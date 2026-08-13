@@ -307,18 +307,51 @@ def _check_embed_geometry(config) -> DoctorFinding:
 
 def _check_config(config) -> DoctorFinding:
     if config.config_path is None:
-        # A missing daecore.toml is the canonical out-of-the-box state:
-        # the package default supplies all necessary values and no file
-        # is written at install time. Surfacing this as WARN would noise
-        # up every fresh install — only a present-but-invalid toml
-        # warrants operator attention.
+        # A genuinely fresh, unabsorbed home may use the packaged schema-v2
+        # authority in memory until install/absorb writes the file.
         return DoctorFinding(
             'config', 'OK',
-            'package defaults active (no daecore.toml needed — sources are '
-            'discovered by convention)',
+            'packaged configuration defaults active (fresh unabsorbed home)',
         )
-    n_sources = len(config.sources)
-    return DoctorFinding('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
+    try:
+        daemon_running = False
+        try:
+            from daecore.doctor.live_status import build_snapshot
+
+            daemon_running = bool(build_snapshot().get('alive'))
+        except Exception:  # noqa: BLE001 - disk receipts remain authoritative
+            pass
+        from daecore.config.application import inspect_config_application
+
+        application = inspect_config_application(
+            daemon_running=daemon_running,
+        )
+    except Exception as exc:  # noqa: BLE001 - doctor reports the failed check
+        return DoctorFinding(
+            'config', 'WARN',
+            f'configuration application state could not be read: '
+            f'{type(exc).__name__}: {exc}',
+        )
+    if not application.valid:
+        return DoctorFinding(
+            'config', 'WARN',
+            f'configuration authority is invalid: {application.error}',
+        )
+    if application.error:
+        return DoctorFinding(
+            'config', 'WARN',
+            f'configuration is valid, but application state could not be read: '
+            f'{application.error}',
+        )
+    if application.actions:
+        return DoctorFinding(
+            'config', 'WARN',
+            'configuration changes are pending: '
+            + ', '.join(application.actions),
+        )
+    return DoctorFinding(
+        'config', 'OK', f'{config.config_path} is valid and fully applied',
+    )
 
 
 def _summarize_names(count_label: str, entries: list[str], *, max_inline: int = 4) -> tuple[str, str | None]:
@@ -345,7 +378,7 @@ def _workspace_display_map() -> dict[str, str]:
 
 
 def _declared_workspace_configs() -> list[tuple[str | None, str | None, object]]:
-    """Resolved configs for registered workspaces that declare a daecore.toml.
+    """Resolved declared-source configs from authority workspace stanzas.
 
     Returns ``(workspace_id, display_name, config)`` triples. Declared-source
     checks (glob overlap, declared-but-zero-chunks, facet-suppression
@@ -360,15 +393,29 @@ def _declared_workspace_configs() -> list[tuple[str | None, str | None, object]]
         reg = load_registry()
     except Exception:  # noqa: BLE001 — the workspace-registry check owns this
         return out
+    try:
+        from daecore.config import load_config
+        from daecore.config.authority import load_authority_document
+
+        global_config = load_config()
+        authority = load_authority_document()
+    except Exception:  # noqa: BLE001 - the global config check owns this failure
+        return out
     for entry in reg.enabled_workspaces():
-        toml_path = Path(entry.root_path) / 'daecore.toml'
-        if not toml_path.is_file():
+        stanza = authority.stanzas.get(entry.workspace_id)
+        if stanza is None or not stanza.sources:
             continue
         try:
-            from daecore.config import load_config
+            from daecore.retrieval.indexer import _resolve_workspace_config
 
-            cfg = load_config(toml_path, repo_root=Path(entry.root_path))
-        except Exception:  # noqa: BLE001 — a broken toml surfaces via its own workspace's config check
+            cfg = _resolve_workspace_config(
+                entry,
+                embedder_model=global_config.embedder_model,
+                skip_discovery_lane=True,
+            )
+        except Exception:  # noqa: BLE001 - authority validation reports the cause
+            continue
+        if cfg is None:
             continue
         out.append((entry.workspace_id, entry.display_name, cfg))
     return out
@@ -391,8 +438,8 @@ def _check_source_quality(config) -> DoctorFinding:
                                               at the embedder window)
 
     The declared-source arms need a ``[[sources]]`` declaration to compare
-    against, so they run per registered workspace that ships its own
-    daecore.toml (autodetect workspaces declare nothing):
+    against, so they run per registered authority workspace stanza that
+    declares sources (convention-discovery stanzas declare nothing):
 
       - declared source w/ chunk_count == 0 → FAIL  (parser produced no output)
       - facet-suppressed source w/ NULL content_types → WARN  (source-routed tool
@@ -493,22 +540,13 @@ def _check_source_quality(config) -> DoctorFinding:
                 )
                 short_labels.append(_label(ws_id, src_name))
 
-        # Declared arms: run against each registered workspace's own toml.
-        # An explicitly loaded config outside the registry checks itself (its
-        # declared sources compare against unattributed index rows, the
-        # pre-registry single-workspace layout). Facet-suppression coverage —
-        # a source whose source-routed recall tool is suppressed relies
+        # Declared arms run against authority workspace stanzas only. A source
+        # whose source-routed recall tool is suppressed relies
         # ENTIRELY on its facet tool, which matches on `content_types`;
         # NULL-stamped chunks there are unreachable.
         from daecore.retrieval.recall_policy import source_has_facet_recall
 
         declared_targets = _declared_workspace_configs()
-        if (
-            not declared_targets
-            and getattr(config, 'config_path', None) is not None
-            and config.sources
-        ):
-            declared_targets = [(None, None, config)]
 
         zero_chunks: list[str] = []
         stranded: dict[str, int] = {}
@@ -630,18 +668,15 @@ def _check_overlapping_sources(config) -> DoctorFinding:
     in the live-reindex section.
 
     Overlap needs a declared glob set, so the check runs per registered
-    workspace that ships its own daecore.toml (each expanded under that
-    workspace's root, never the process cwd). An explicitly loaded config
-    outside the registry checks itself; autodetect-only installs have
-    nothing declared and skip.
+    authority workspace stanza (each expanded under that workspace's root,
+    never the process cwd). Convention-only stanzas have nothing declared
+    and skip.
     """
     from daecore.parsers import expand_paths
 
     targets = [
         (ws_name, ws_cfg) for _ws_id, ws_name, ws_cfg in _declared_workspace_configs()
     ]
-    if not targets and config.config_path is not None and config.sources:
-        targets = [(None, config)]
     if not targets:
         return DoctorFinding(
             'source-globs', 'SKIP',
@@ -691,82 +726,20 @@ def _check_overlapping_sources(config) -> DoctorFinding:
 
 
 def _check_discovery_cascade_notice(config) -> DoctorFinding:
-    """One-time notice: discovery cascade is defaulting AND has broadened the
-    indexed corpus beyond a workspace's deliberately-declared ``[[sources]]``.
+    """Report implicit discovery that broadened a declared stanza boundary.
 
-    ``[discovery] cascade`` defaults True (install-everything, see
-    `DiscoveryConfig`): a ``daecore.toml`` written before the two-lane hybrid
-    feature existed declares a narrow ``[[sources]]`` list with no
-    ``[discovery]`` block at all, and the cascade silently sweeps the rest of
-    the repo into the served corpus -- a least-privilege / data-exposure
-    surprise for that operator. This check never changes the default or the
-    indexing behavior; it only surfaces the choice so the operator makes it
-    deliberately.
-
-    Fires (INFO, non-blocking) only when ALL hold:
-      1. ``config.sources`` is non-empty. ``config`` here is always the
-         DECLARED-lane config: ``config.loader.load_config`` /
-         ``_build_config`` never invoke the discovery-cascade merge (that
-         only happens inside the indexer's build path, via
-         ``retrieval.indexer._merge_discovery_lane``), so a non-empty
-         ``sources`` IS the "deliberately declared" set -- it can never
-         contain a cascade-synthesized entry. No re-parse of daecore.toml
-         needed.
-      2. ``not config.discovery.cascade_explicit`` -- the operator has not
-         yet made an explicit ``[discovery] cascade = true|false`` choice.
-         Setting either value counts as "operator decided" and self-silences
-         this notice (see `DiscoveryConfig.cascade_explicit`).
-      3. The last-built index actually contains chunks whose ``source`` is
-         NOT one of the declared names -- empirical proof the cascade
-         broadened the corpus, not just a config-shape guess.
-
-    Detection for (3) deliberately avoids two fragile alternatives:
-      - ``discovered_by`` (``admission.FileVerdict.discovered_by`` / the
-        in-memory-only chunk key stamped at
-        ``retrieval.indexer._stamp_chunks_from_plan``) is NEVER persisted:
-        ``storage.insert_chunk``'s explicit column list has no such column
-        and does not fold it into the ``metadata`` JSON blob either, so it
-        cannot be queried back out of ``chunks``.
-      - Re-running the admission cascade here (``_merge_discovery_lane`` /
-        ``admission.classify_workspace``) would cost a full repo walk (plus
-        a possible Stage-3 embed) on every ``daecore doctor`` invocation --
-        every other check in this module is a cheap, pure read of already-
-        persisted state, and this one stays consistent with that contract.
-
-    Instead this reuses the exact `_check_source_quality` idiom (``SELECT
-    source, COUNT(DISTINCT source_path) ... GROUP BY source``) against the
-    LAST BUILT index and diffs the source names against the declared set --
-    zero new persistence, zero full-repo re-walk. ``memory_id IS NULL`` is
-    required in the WHERE clause: a generated-memory row's ``source``
-    defaults to the literal ``'memory'`` (``storage.upsert_memory_chunk``),
-    which is never a declared ``[[sources]]`` name and would otherwise
-    misfire this notice for any workspace with generated memory -- i.e.
-    nearly every one.
-
-    Known limitation (shared by every other config-vs-index doctor check,
-    e.g. ``source-quality``): the built index can be stale relative to the
-    CURRENT ``daecore.toml`` if ``daecore refresh`` hasn't re-run since a
-    ``[[sources]]`` rename -- a stale source name could misread as
-    cascade-discovered until the next refresh.
-
-    Skipped when there are no declared ``[[sources]]`` (nothing to broaden
-    beyond) or no index yet (nothing to inspect). Never FAILs: this is an
-    advisory-only notice, and any DB-read problem here is already reported
-    by the ``index`` / ``schema`` / ``source-quality`` checks, so this one
-    degrades to SKIP rather than duplicate that signal as a second FAIL.
+    The installation config deliberately carries no sources, so this check
+    resolves every enabled authority stanza that declares ``[[sources]]`` and
+    compares it with that workspace's persisted corpus rows. It never walks a
+    workspace or loads a model. Store-owned memory rows are excluded, and the
+    SQL predicate keeps identically named sources in other workspaces from
+    affecting the verdict.
     """
-    if getattr(config, 'config_path', None) is None:
+    targets = _declared_workspace_configs()
+    if not targets:
         return DoctorFinding(
             'discovery-cascade-notice', 'SKIP',
-            'workspace uses convention discovery; there is no operator-declared '
-            '[[sources]] boundary to compare',
-        )
-    if not config.sources:
-        return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no [[sources]] declared')
-    if getattr(config.discovery, 'cascade_explicit', False):
-        return DoctorFinding(
-            'discovery-cascade-notice', 'OK',
-            'operator has explicitly set [discovery] cascade -- notice silenced',
+            'no authority workspace stanza declares [[sources]]',
         )
     p = _index_snapshot_path(config)
     if not p.exists():
@@ -779,44 +752,72 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
         return DoctorFinding('discovery-cascade-notice', 'SKIP', f'open_db failed: {e}')
 
     try:
-        try:
-            rows = conn.cursor().execute(
-                "SELECT source, COUNT(DISTINCT source_path) FROM chunks "
-                "WHERE memory_id IS NULL AND served_to IS NULL "
-                "AND invalid_at IS NULL GROUP BY source"
-            ).fetchall()
-        except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
-            return DoctorFinding('discovery-cascade-notice', 'SKIP', f'query failed: {e}')
+        broadened: list[tuple[str, str, dict[str, int]]] = []
+        checked = 0
+        explicit = 0
+        for workspace_id, display_name, workspace_config in targets:
+            if getattr(workspace_config.discovery, 'cascade_explicit', False):
+                explicit += 1
+                continue
+            checked += 1
+            try:
+                rows = conn.execute(
+                    "SELECT source, COUNT(DISTINCT source_path) FROM chunks "
+                    "WHERE workspace_id = ? AND memory_id IS NULL "
+                    "AND served_to IS NULL AND invalid_at IS NULL "
+                    "GROUP BY source",
+                    (workspace_id,),
+                ).fetchall()
+            except Exception as e:  # noqa: BLE001 - advisory check never FAILs
+                return DoctorFinding(
+                    'discovery-cascade-notice', 'SKIP', f'query failed: {e}',
+                )
+            declared_names = {source.name for source in workspace_config.sources}
+            extra = {
+                str(name): int(n_files)
+                for name, n_files in rows
+                if n_files and name not in declared_names
+            }
+            if extra:
+                broadened.append((workspace_id, display_name or workspace_id, extra))
 
-        declared_names = {s.name for s in config.sources}
-        cascade_sources = {
-            name: n_files for name, n_files in rows
-            if n_files and name not in declared_names
-        }
-        if not cascade_sources:
-            return DoctorFinding(
-                'discovery-cascade-notice', 'OK',
-                'cascade has not broadened the corpus beyond declared [[sources]]',
-            )
-        n_files = sum(cascade_sources.values())
-        n_sources = len(cascade_sources)
-        # Counts only on the default screen — a broad workspace can cascade
-        # into hundreds of sources, and dumping every name buries the rest of
-        # the doctor run. The full per-source list rides on `detail`.
-        named = ', '.join(
-            f'{name} ({n} file{"" if n == 1 else "s"})'
-            for name, n in sorted(cascade_sources.items())
+        if not broadened:
+            if explicit == len(targets):
+                message = (
+                    'every declared workspace explicitly sets discovery cascade; '
+                    'notice silenced'
+                )
+            else:
+                message = (
+                    'cascade has not broadened the corpus beyond declared '
+                    f'[[sources]] in {checked} workspace(s)'
+                )
+            return DoctorFinding('discovery-cascade-notice', 'OK', message)
+
+        n_files = sum(
+            sum(sources.values()) for _ws_id, _display, sources in broadened
         )
+        n_sources = sum(
+            len(sources) for _ws_id, _display, sources in broadened
+        )
+        details = []
+        for workspace_id, display_name, sources in broadened:
+            named = ', '.join(
+                f'{name} ({count} file{"" if count == 1 else "s"})'
+                for name, count in sorted(sources.items())
+            )
+            details.append(f'{display_name} ({workspace_id}): {named}')
         return DoctorFinding(
             'discovery-cascade-notice', 'INFO',
             f'Discovery cascade is on by default and has indexed {n_files} '
             f'file{"" if n_files == 1 else "s"} across {n_sources} '
-            f'source{"" if n_sources == 1 else "s"} beyond your declared '
-            f'[[sources]]. If you scoped [[sources]] deliberately: set '
-            f'`[discovery] cascade = false` to index only declared sources, '
-            f'add paths to `.daecoreignore`, or set `[discovery] cascade = '
-            f'true` to accept and silence this notice.',
-            detail=f'non-declared source(s): {named}',
+            f'source{"" if n_sources == 1 else "s"} in {len(broadened)} '
+            f'workspace{"" if len(broadened) == 1 else "s"} beyond declared '
+            '[[sources]]. In ~/.daecore/daecore.toml, set the affected '
+            "workspace's discovery.cascade = false, add patterns to its "
+            'ignore.patterns list, or set discovery.cascade = true to accept '
+            'and silence this notice.',
+            detail='non-declared source(s): ' + '; '.join(details),
         )
     finally:
         conn.close()

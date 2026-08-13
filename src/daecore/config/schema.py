@@ -5,14 +5,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# Bump when the daecore.toml schema breaks back-compat. Mismatches surface
-# as a hard error from `load_config`; users see the conflict immediately.
-CONFIG_SCHEMA_VERSION = 1
+# Shape token for normalized source payloads used by one-time repository
+# intake and generation-pinned source manifests. This is deliberately not the
+# live configuration-authority schema, which is owned by
+# ``config.authority.AUTHORITY_SCHEMA_VERSION``.
+SOURCE_CONFIG_SCHEMA_VERSION = 1
 
 # Every registered workspace shares the installation-global logical index base
 # at ``~/.daecore/index.db``; rows carry workspace provenance and the active
-# pointer selects one immutable generation. ``[index].path`` or
-# ``DAECORE_INDEX`` can explicitly relocate that logical base.
+# pointer selects one immutable generation. ``[index].path`` in the
+# configuration authority can explicitly relocate that logical base.
 DEFAULT_EMBED_MODEL = "Alibaba-NLP/gte-modernbert-base"
 DEFAULT_RERANKER_MODEL = "daecore/gte-reranker-modernbert"
 DEFAULT_FUSION_MODE = "rrf"
@@ -23,7 +25,7 @@ VALID_FUSION_MODES = {"rrf", "tm2c2"}
 
 
 class ConfigError(ValueError):
-    """Raised when daecore.toml is invalid or schema_version mismatches."""
+    """Raised when configuration input is invalid."""
 
 
 class RetiredConfigKeyError(ConfigError):
@@ -78,11 +80,12 @@ class SourceConfig:
     # Agent-facing description of what intent this source answers.
     # Surfaces in the per-tool docstring, MCP `instructions`, and the
     # zero-result routing nudge so an agent picks the right recall tool
-    # for the question it actually has. Excluded from
-    # `index_signature` — purely query-time metadata.
+    # for the question it actually has. Excluded from the workspace-local
+    # chunk signature, but included in the authority publication identity so
+    # edits become visible only with the matching generation.
     purpose: str = ""
     examples: tuple[str, ...] = ()
-    # Whether this source's chunks are eligible for COMPREHENSION-CLASSIFIER
+    # Whether this source's chunks are eligible for CLASSIFIER
     # stamping of the content_types facet set. Default ON: the promoted
     # classifier is the portable, content-based facet authority. The
     # Deterministic frontmatter ``type`` still wins
@@ -168,7 +171,7 @@ class LiveReindexConfig:
 class DaemonConfig:
     """`[daemon]` table — runtime daemon behaviour.
 
-    `idle_timeout_sec = None` means "unset in daecore.toml"; the CLI
+    `idle_timeout_sec = None` means "unset in the installation authority"; the CLI
     argparse default (28800) then applies. A toml value overrides the
     argparse default but is itself overridden by the
     `DAECORE_IDLE_TIMEOUT_SEC` env var (highest precedence).
@@ -392,26 +395,26 @@ class MemoryConfig:
 class DiscoveryConfig:
     """`[discovery]` table — the two-lane hybrid admission kill switch.
 
-    Two-lane hybrid discovery: a `daecore.toml` with `[[sources]]` keeps
-    those sources SOVEREIGN --
+    A workspace authority stanza with ``[[sources]]`` keeps those sources
+    sovereign:
     they bypass the admission cascade entirely (operator intent: purpose
     lines, facet seeds, parser routing, authority). `cascade` controls
     whether a SECOND discovery lane ALSO sweeps the remainder of the repo
-    (every path not already resolved by a declared source, minus
-    `.daecoreignore`) through the same admission cascade a toml-less
-    workspace uses, merging any newly-admitted files into the served source
+    (every path not already resolved by a declared source, minus the composed
+    authority ignore policy) through the same admission cascade a source-less
+    stanza uses, merging any newly-admitted files into the served source
     list. Declared sources are never touched in identity -- the discovery
     lane only ADDS paths the declared sources don't already resolve to.
 
-    Default True (install-everything): a daecore.toml author gets
+    Default True (install-everything): a declared-source stanza gets
     full-repo coverage without hand-declaring every corpus dir.
     Set False to fall back to declared-lane-only -- the pre-hybrid behavior,
     and the operational kill switch if a real-world repo surfaces a
     pathological admission pattern post-ship.
 
-    `cascade_explicit` is True iff the operator explicitly set `[discovery]
-    cascade = true|false` in daecore.toml (a `cascade` key present in the
-    parsed `[discovery]` table) -- False when the `[discovery]` table is
+    `cascade_explicit` is True iff the operator explicitly set
+    ``discovery.cascade = true|false`` in the workspace stanza -- False when
+    the stanza's ``discovery`` table is
     absent, or present without a `cascade` key, i.e. whenever `cascade` above
     is standing on its class default rather than an operator choice. Pure
     observability: it lets doctor's cascade-broadened notice
@@ -477,6 +480,8 @@ class Config:
     reranker_model: str
     fusion: FusionConfig
     sources: tuple[SourceConfig, ...]
+    embedder_lora_dir: Path | None = None
+    reranker_lora_dir: Path | None = None
     # `[discovery]` table -- two-lane hybrid admission kill switch. Defaulted
     # so existing callers that construct `Config(...)` without it (tests,
     # hand-built sub-configs) keep working unchanged.
@@ -509,6 +514,23 @@ class Config:
     is_global: bool = False
     workspace_id: str | None = None
     registry_signature: str | None = None
+    # Identity of the installation authority's hard-refresh plane
+    # ([index], [embedder], [reranker]).  Published generations persist this
+    # exact value so refresh/status compare against served reality, not merely
+    # the daemon's boot state.  None is reserved for synthetic/legacy Config
+    # objects that were not resolved from the schema-v2 authority.
+    authority_geometry_hash: str | None = None
+    # Effective corpus ignore policy carried from the configuration
+    # authority: the installation `[ignore]` layer for the top-level config,
+    # or the composed global+stanza layers for a resolved workspace config.
+    # Ordered raw pattern lines, evaluated last-match-wins. Carrying the
+    # policy itself (not a repo-file fingerprint) keeps config identity
+    # independent of repo-local file reads.
+    ignore_patterns: tuple[str, ...] = ()
+    # Canonical corpus-policy identity for a resolved workspace config
+    # (`authority.workspace_policy_hash`). None for the top-level
+    # installation config and for hand-built sub-configs.
+    policy_hash: str | None = None
     # Build-transient snapshot from the exact convention-discovery admission
     # pass. It is never parsed from TOML and never contributes to the config
     # signature; index publication revalidates it before persisting metadata.
@@ -546,12 +568,9 @@ class Config:
         `daecore_meta.config_hash`; `_index_is_stale` reads it back and
         marks the index stale on mismatch.
 
-        `repo_root` is included as a defense-in-depth measure: even if
-        a user shares a global index path between two repos with
-        identical `[[sources]]` shapes, the signature will differ and
-        the index will refuse to serve the wrong repo's chunks (it
-        will rebuild instead). The per-repo default index path is the
-        primary defense; this is the secondary one.
+        `repo_root` is included so two workspace configs with identical
+        source shapes still have distinct content identities inside the
+        shared index.
 
         Excluded: fusion (query-time), index_path (location, not contents),
         and cross_workspace (query-time recall scope). A registered reranker's
@@ -559,17 +578,15 @@ class Config:
         passage bytes with dense retrieval; its model and score semantics stay
         query-time-only. Unregistered rerankers remain query-time-only.
 
-        Included (kill-switch promptness): `discovery.cascade` AND a content
-        hash of the workspace `.daecoreignore`. The earlier rationale that
-        `cascade` was a pure pass-through to `sources` (so it needed no direct
-        hashing) was WRONG on the real registry-fold path:
-        `loader._compute_registry_signature` resolves every workspace with
-        `skip_discovery_lane=True`, so the discovery-lane's merged sources
-        NEVER enter the fold. Flipping `cascade=false` (the operator kill
-        switch) or adding a `.daecoreignore` entry against a declared source
-        would otherwise leave the signature identical. Hashing both directly
-        keeps restart, explicit refresh, and automatic policy-file rebuilds on
-        the same stale-index contract even if a filesystem event was missed.
+        Included (kill-switch promptness): `discovery.cascade` AND the
+        carried `ignore_patterns` policy. Flipping `cascade=false` (the
+        operator kill switch) or editing the ignore layers changes what the
+        corpus contains, so both are hashed directly — restart, explicit
+        refresh, and automatic policy rebuilds all share the same
+        stale-index contract even if a filesystem event was missed. The
+        policy is the config-carried composition from the configuration
+        authority; repo-local `.daecoreignore` files no longer participate
+        in config identity.
 
         Included (embedding geometry): the resolved embedder's dense truncation
         window (`_effective_embedder_max_seq`). Two indexes built at different
@@ -589,13 +606,12 @@ class Config:
         Sidecar identity is content-addressed so re-mining new rules
         invalidates the index while a metadata-only file touch does not.
 
-        Behavior note: `embedder_model` is the *resolved* (env-then-toml-
-        then-default) value. Switching `DAECORE_EMBED_MODEL` between
-        sessions WILL flip the signature and force a rebuild on next
-        access. This is intentional — query embeddings produced by a
-        different model than the stored vectors give garbage retrieval,
-        so the cache MUST invalidate when the model changes, regardless
-        of whether the swap came from env or toml.
+        Behavior note: `embedder_model` is the *resolved*
+        (configured-then-default) value. Switching `[embedder].model`
+        WILL flip the signature and force a rebuild on next access. This
+        is intentional — query embeddings produced by a different model
+        than the stored vectors give garbage retrieval, so the cache MUST
+        invalidate when the model changes.
         """
         import hashlib as _hashlib
         import json as _json
@@ -608,20 +624,6 @@ class Config:
                 sidecar_fp = _hashlib.sha256(sidecar.read_bytes()).hexdigest()
             except (OSError, FileNotFoundError):
                 sidecar_fp = None
-        # `.daecoreignore` fingerprint: CONTENT hash, matching the sidecar
-        # policy above. The file is tiny (a handful of gitignore-style
-        # lines), so hashing it on the hot path is negligible, and a content
-        # hash means only a real edit -- not a bare touch -- flips the
-        # signature. An absent file contributes None (a no-op), so workspaces
-        # without one are unaffected; adding the first entry moves
-        # None -> a hash and reads the index stale, exactly as intended.
-        ignore_fp: str | None = None
-        if self.repo_root is not None:
-            try:
-                ignore_bytes = (self.repo_root / '.daecoreignore').read_bytes()
-                ignore_fp = _hashlib.sha256(ignore_bytes).hexdigest()[:16]
-            except FileNotFoundError:
-                ignore_fp = None
         from daecore.inference.model_registry import embed_model_fingerprint
 
         reranker_geometry = _reranker_passage_geometry_identity(self.reranker_model)
@@ -636,8 +638,8 @@ class Config:
             # `max_seq_len` clamps are different geometries even at the same
             # model id + dim (see docstring "embedding geometry").
             'embedder_max_seq': _effective_embedder_max_seq(self.embedder_model),
-            # `[discovery] cascade` kill switch + `.daecoreignore` edits are
-            # BOTH folded here so flipping either reads the index stale
+            # `[discovery] cascade` kill switch + the carried ignore policy
+            # are BOTH folded here so flipping either reads the index stale
             # promptly (see docstring "kill-switch promptness"). NOTE:
             # `discovery.cascade_explicit` is deliberately NOT hashed here --
             # it is an observability-only flag (see `DiscoveryConfig`
@@ -646,7 +648,7 @@ class Config:
             # flip (e.g. an operator setting `cascade = true` to silence the
             # doctor notice, with no actual change to `cascade`'s value).
             'discovery_cascade': self.discovery.cascade,
-            'daecoreignore': ignore_fp,
+            'ignore_patterns': list(self.ignore_patterns),
             'repo_root': str(self.repo_root.resolve()) if self.repo_root else '',
             'sources': [
                 {

@@ -1,16 +1,10 @@
-"""daecore.config — public surface re-exported from sub-modules.
-
-Importers using ``from daecore.config import X`` or ``from daecore import config``
-continue to work unchanged after the split into schema and loader modules.
-"""
+"""Public configuration models and the installation-authority loader."""
 from daecore.config.loader import (
-    _companion_paths_probe,
+    _load_daemon_boot_state,
     _load_daemon_config,
-    _read_index_embedder,
     load_config,
 )
 from daecore.config.schema import (
-    CONFIG_SCHEMA_VERSION,
     DEFAULT_EMBED_MODEL,
     DEFAULT_FUSION_ALPHA,
     DEFAULT_FUSION_MODE,
@@ -32,7 +26,6 @@ from daecore.config.schema import (
 
 __all__ = [
     # schema
-    "CONFIG_SCHEMA_VERSION",
     "DEFAULT_EMBED_MODEL",
     "DEFAULT_FUSION_ALPHA",
     "DEFAULT_FUSION_MODE",
@@ -52,7 +45,6 @@ __all__ = [
     "UpdateConfig",
     # loader
     "load_config",
-    "_companion_paths_probe",
+    "_load_daemon_boot_state",
     "_load_daemon_config",
-    "_read_index_embedder",
 ]

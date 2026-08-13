@@ -32,10 +32,8 @@ from tests._helpers.processes import kill_process_tree
 @pytest.fixture
 def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     system_home = tmp_path / 'system-home'
-    memory_home = tmp_path / 'memory-home'
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
-    # The env surface names memory_root; effective_home() is its parent.
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(memory_home / 'projects'))
+    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
     if os.name == 'nt':
         base = tmp_path / 'local-app-data'
         monkeypatch.setenv('LOCALAPPDATA', str(base))
@@ -66,14 +64,13 @@ def test_recommended_localappdata_home_does_not_overlap_control_plane(
     assert not control.is_relative_to(recommended_home)
 
 
-def test_control_directory_is_external_to_both_removable_homes(
+def test_control_directory_is_external_to_the_installation_home(
     isolated_control: Path,
 ) -> None:
     control = lifecycle_control_dir()
 
     assert control == isolated_control
     assert not control.is_relative_to(Path(os.environ['DAECORE_HOME']))
-    assert not control.is_relative_to(Path(os.environ['DAECORE_MEMORY_HOME']))
 
 
 def test_uninstall_journal_uses_persistent_external_state_namespace(
@@ -394,8 +391,6 @@ def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
         scope='all',
         purge=False,
         system_home=tmp_path / 'home',
-        store_home=tmp_path / 'home',
-        store_relocated=False,
         home_id=None,
         manifest_version='1.0.0',
         manifest_created_at='2026-07-13T00:00:00+00:00',
@@ -451,8 +446,6 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
         scope='all',
         purge=True,
         system_home=system_home,
-        store_home=system_home,
-        store_relocated=False,
         home_id=None,
         manifest_version='1.0.0',
         manifest_created_at='2026-07-13T00:00:00+00:00',

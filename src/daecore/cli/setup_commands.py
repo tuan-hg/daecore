@@ -1,10 +1,10 @@
 """Setup, install, and uninstall CLI commands.
 
-Daecore no longer emits a `daecore.toml`: indexing is driven by pure convention
-discovery (the corpus-admission cascade) and the workspace registry. A
-`daecore.toml` is an OPTIONAL power-user override -- still read first by the
-indexer when present, never written by install. The user-facing `init` verb and
-its autodetect-scaffold helpers were removed accordingly.
+Corpus policy lives in the global configuration authority
+(`~/.daecore/daecore.toml`): workspace stanzas declare sources, convention
+discovery covers the rest, and repository-local configuration files are
+inert. Install never writes a repository file; the user-facing `init` verb
+and its autodetect-scaffold helpers were removed accordingly.
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from daecore.cli import data
 
 
 def _delegated_argv(subcommand: str, args) -> list[str]:
-    """Build argv for a delegated parser, preserving top-level --config."""
+    """Build argv for a delegated parser from the raw invocation tail."""
+    del args
     try:
         idx = sys.argv.index(subcommand)
     except ValueError:
@@ -25,13 +26,6 @@ def _delegated_argv(subcommand: str, args) -> list[str]:
         argv = list(sys.argv[idx + 1:])
         if argv and argv[0] == '--':
             argv = argv[1:]
-    config_path = getattr(args, 'config', None) if args is not None else None
-    has_subcommand_config = (
-        '--config' in argv
-        or any(part.startswith('--config=') for part in argv)
-    )
-    if config_path and not has_subcommand_config:
-        argv = ['--config', str(config_path), *argv]
     return argv
 
 
@@ -187,12 +181,13 @@ def _cmd_uninstall(args, *, flow):
     left intact so the bundle stays decryptable, and a later `daecore install`
     auto-adopts it. `--purge` additionally deletes the bundle and this home's
     keychain entries — nothing of this home survives; a legacy shared keychain
-    entry, if present, is retained and reported. `daecore.toml` and consumer chain dispatchers
-    are never touched. The running interpreter cannot delete its own venv on
+    entry, if present, is retained and reported. Consumer chain dispatchers
+    are never touched; the authority file is Daecore-home state and is removed.
+    The running interpreter cannot delete its own venv on
     Windows, so the receipt ends with the one manual `pipx uninstall` step.
     """
     from daecore.cli import exit_codes
-    from daecore.paths import effective_home, home, paths_equal
+    from daecore.paths import home
     from daecore.security.keychain_common import (
         keychain_backend_available,
     )
@@ -212,23 +207,10 @@ def _cmd_uninstall(args, *, flow):
     purge = bool(getattr(args, 'purge', False))
     skip_confirm = bool(getattr(args, 'yes', False))
     confirm_purge = getattr(args, 'confirm_purge', None)
-    # Two homes, modeled separately. `system_home` is the Daecore SYSTEM dir
-    # (`paths.home()`) — runtime, index, model caches, config/registry,
-    # backups, `.keystore/`, and the orphaned manifest all live there, and it
-    # is the ONLY tree this command ever reduces or rmtree's wholesale.
-    # `store_home` is `effective_home()` — the store's ACTUAL parent, which
-    # `DAECORE_MEMORY_HOME` can relocate away from system_home. Conflating the
-    # two used to route every destructive action at whichever one
-    # effective_home() picked; when they differ, that swept the WRONG tree (an
-    # external store's unrelated siblings) while the real system stayed fully
-    # installed and undetected. Reduce, the final home rmtree, and the
-    # manifest all act on system_home only; store_home is used to count the
-    # real store and, on --purge, to remove its bytes precisely (never via a
-    # whole-tree rmtree of its parent). In the common no-override install the
-    # two are identical, so nothing changes there.
+    # Runtime, index, model caches, config, key material, and generated memory
+    # have one installation root. DAECORE_HOME relocates that root wholesale;
+    # the retired split-memory-home selector has no uninstall semantics.
     system_home = home()
-    store_home = effective_home()
-    store_relocated = not paths_equal(store_home, system_home)
 
     # Scope semantics: a scoped run (`--scope user|project`) unwires that
     # scope's host integration ONLY. System removal — daemon stop, home
@@ -344,16 +326,11 @@ def _cmd_uninstall(args, *, flow):
         return exit_codes.FAILED
 
     frozen_system_home_safety = None
-    frozen_store_home_safety = None
     if system_removal:
         home_refusals: list[tuple[str, str]] = []
         reduction_refusal = preflight_home_reduction(system_home)
         if reduction_refusal is not None:
             home_refusals.append(('system home', reduction_refusal))
-        if purge and store_relocated:
-            store_refusal = preflight_home_reduction(store_home)
-            if store_refusal is not None:
-                home_refusals.append(('relocated store home', store_refusal))
         if home_refusals:
             flow.stage('preflight', 'Home reduction', detail='refused')
             for label, refusal in home_refusals:
@@ -371,13 +348,8 @@ def _cmd_uninstall(args, *, flow):
         try:
             frozen_system_home_safety = freeze_home_safety(
                 system_home,
-                include_stores=purge and not store_relocated,
+                include_stores=purge,
             )
-            if purge and store_relocated:
-                frozen_store_home_safety = freeze_home_safety(
-                    store_home,
-                    include_stores=True,
-                )
         except OSError as exc:
             flow.stage('preflight', 'Home identity', detail='refused')
             term.step(
@@ -408,7 +380,7 @@ def _cmd_uninstall(args, *, flow):
     except Exception:  # noqa: BLE001 - corrupt identity is handled by purge apply
         frozen_home_id = None
     frozen_record_count = (
-        count_bundle_records(store_home) if system_removal else None
+        count_bundle_records(system_home) if system_removal else None
     )
     frozen_manifest_version = update._current_package_version()
     frozen_manifest_created_at = utc_now().isoformat()
@@ -417,15 +389,13 @@ def _cmd_uninstall(args, *, flow):
         scope=scope,
         purge=purge,
         system_home=system_home,
-        store_home=store_home,
-        store_relocated=store_relocated,
         home_id=frozen_home_id,
         manifest_version=frozen_manifest_version,
         manifest_created_at=frozen_manifest_created_at,
         record_count=frozen_record_count,
         store_targets=tuple(
             (proof.target / relative, physical)
-            for proof in (frozen_system_home_safety, frozen_store_home_safety)
+            for proof in (frozen_system_home_safety,)
             if proof is not None
             for relative, physical, _identity in proof.store_identities
         ),
@@ -499,8 +469,6 @@ def _cmd_uninstall(args, *, flow):
         'purge': purge,
         'system_removal': system_removal,
         'system_home': system_home,
-        'store_home': store_home,
-        'store_relocated': store_relocated,
         'frozen_record_count': frozen_record_count,
         'frozen_manifest_version': frozen_manifest_version,
         'frozen_manifest_created_at': frozen_manifest_created_at,
@@ -666,10 +634,7 @@ def _cmd_uninstall(args, *, flow):
             )
             return exit_codes.FAILED
         locked_home_refusals = []
-        for label, proof in (
-            ('system home', frozen_system_home_safety),
-            ('relocated store home', frozen_store_home_safety),
-        ):
+        for label, proof in (('system home', frozen_system_home_safety),):
             if proof is None:
                 continue
             refusal = revalidate_home_safety(proof)
@@ -792,8 +757,6 @@ def _apply_uninstall_plan(
     purge: bool,
     system_removal: bool,
     system_home: Path,
-    store_home: Path,
-    store_relocated: bool,
     frozen_record_count: int | None = None,
     frozen_manifest_version: str | None = None,
     frozen_manifest_created_at: str | None = None,
@@ -853,8 +816,6 @@ def _apply_uninstall_plan(
 
     # 2. Record count for the manifest + receipt — best-effort, taken AFTER the
     #    daemon is stopped (handle released) and closed before the reduce runs.
-    #    Counted at store_home: a relocated store lives there, not necessarily
-    #    under system_home, and counting at the wrong one silently reads zero.
     record_count = frozen_record_count
 
     # 3. Host-config scope cleanup — the sentinel-preserving contract.
@@ -863,12 +824,9 @@ def _apply_uninstall_plan(
     if not dry_run and not host_errors:
         complete_step('host-unwired')
 
-    # 4. Reduce the SYSTEM home to the bundle (full scope only); `runtime/` is
+    # 4. Reduce the installation home to the bundle (full scope only); `runtime/` is
     #    routed through the busy-interpreter-tolerant remover so the running
-    #    Windows venv can't crash the sweep. Never store_home: reduce sweeps
-    #    every unrecognised entry, which is correct for the Daecore system
-    #    tree but would be a blast-radius disaster against an external
-    #    directory that merely happens to hold a relocated store.
+    #    Windows venv can't crash the sweep.
     if not system_removal:
         system_reports = []
     elif not dry_run and 'home-reduced' in completed:
@@ -897,7 +855,6 @@ def _apply_uninstall_plan(
     keychain_failed = False
     manifest_ok = True
     manifest_detail = ''
-    store_reports: list = []
     if purge and not reduction_refused:
         # Delete the keychain material FIRST — before the on-disk bundle. A
         # backend that fails at call time (despite the preflight) then leaves
@@ -921,29 +878,16 @@ def _apply_uninstall_plan(
             bundle_already_removed = not dry_run and 'bundle-removed' in completed
             if not bundle_already_removed:
                 system_reports.extend(remove_bundle(system_home, dry_run=dry_run))
-            if store_relocated and not bundle_already_removed:
-                # The store's bytes live outside system_home — purge them too,
-                # PRECISELY: store_only=True restricts remove_bundle to the
-                # recognised store dirs ONLY at this external target — it
-                # never appends or removes a `.keystore` or `orphaned.json`
-                # there. Daecore's REAL keystore + manifest live at
-                # system_home (purged above); a `.keystore` dir or
-                # `orphaned.json` sitting beside an external store parent may
-                # be the operator's own unrelated data, so an unrelated
-                # sibling living next to a relocated store survives untouched.
-                store_reports = remove_bundle(store_home, dry_run=dry_run, store_only=True)
             # Final wipe so nothing of this home survives. A legacy shared
             # keychain entry, if present, is retained and reported. This runs
             # AFTER remove_bundle so the store + sealed key are already gone
-            # even if a busy runtime remnant blocks this last rmtree. Never
-            # store_home: an external store's parent is never rmtree'd, only
-            # surgically purged above.
+            # even if a busy runtime remnant blocks this last rmtree.
             if not bundle_already_removed:
                 system_reports.append(remove_home_root(system_home, dry_run=dry_run))
                 bundle_errors = any(
                     r.status == 'error'
                     or r.item.kind == 'purge-store-residue'
-                    for r in system_reports + store_reports
+                    for r in system_reports
                 )
                 if not dry_run and not bundle_errors:
                     complete_step('bundle-removed')
@@ -965,11 +909,7 @@ def _apply_uninstall_plan(
     # Receipt — summarised (the reduce sweeps dozens of files); anomalies loud:
     # errors fail, and every skip (a refusal to delete — sentinel missing, a
     # linked path) renders its own line so nothing left behind goes unsaid.
-    # store_reports (the relocated store's own purge, when applicable) is kept
-    # out of system_reports so `sys_removed` below still counts only the
-    # system-home sweep, but it is folded into every aggregate check here so
-    # nothing about the relocated store's purge goes unreported.
-    all_reports = host_reports + system_reports + store_reports
+    all_reports = host_reports + system_reports
     errors = [r for r in all_reports if r.status == 'error']
     warns = [r for r in all_reports if r.status == 'warn']
     skips = [r for r in all_reports if r.status == 'skip']
@@ -1009,12 +949,6 @@ def _apply_uninstall_plan(
                 'info', 'memory bundle',
                 detail='would purge store, keys, and manifest', stream=sys.stdout,
             )
-            if store_relocated:
-                term.step(
-                    'info', 'relocated store',
-                    detail=f'would purge paths at {store_home} (DAECORE_MEMORY_HOME)',
-                    stream=sys.stdout,
-                )
         elif keychain_failed:
             # The destructive half was SKIPPED to avoid stranding credentials
             # (keys could not be fully removed) — report honestly: the bundle is
@@ -1050,18 +984,6 @@ def _apply_uninstall_plan(
                 'ok', 'memory bundle',
                 detail='purged — store, keys, and manifest removed', stream=sys.stdout,
             )
-            if store_relocated:
-                store_bad = any(r.status in ('error', 'warn') for r in store_reports)
-                store_removed = sum(1 for r in store_reports if r.status == 'removed')
-                term.step(
-                    'warn' if store_bad else 'ok', 'relocated store',
-                    detail=(
-                        f'residue may remain at {store_home} — see the warning above'
-                        if store_bad else
-                        f'{store_removed} path(s) purged at {store_home} (DAECORE_MEMORY_HOME)'
-                    ),
-                    stream=sys.stdout,
-                )
             if not dry_run:
                 k_removed = sorted(a for a, s in keychain_outcomes.items() if s == 'removed')
                 if k_removed:
@@ -1096,9 +1018,9 @@ def _apply_uninstall_plan(
             term.step(
                 'info' if dry_run else 'ok', 'memory bundle',
                 detail=(
-                    f'would preserve {count_txt} at {store_home / "projects"}'
+                    f'would preserve {count_txt} at {system_home / "projects"}'
                     if dry_run
-                    else f'preserved — {count_txt} at {store_home / "projects"}'
+                    else f'preserved — {count_txt} at {system_home / "projects"}'
                 ),
                 stream=sys.stdout,
             )
@@ -1128,7 +1050,7 @@ def _apply_uninstall_plan(
     # reported. For default uninstall, `install` must adopt the bundle. Any of
     # these failures therefore fails the run even though the sweep finished.
     store_residue = purge and any(
-        r.item.kind == 'purge-store-residue' for r in system_reports + store_reports
+        r.item.kind == 'purge-store-residue' for r in system_reports
     )
     ok = not errors and manifest_ok and not keychain_failed and not store_residue
     if not dry_run and ok:
@@ -1245,8 +1167,6 @@ def _recover_uninstall_transaction(record, checkpoint):
         purge = bool(intent['purge'])
         system_removal = bool(intent['system_removal'])
         system_home = Path(str(intent['system_home']))
-        store_home = Path(str(intent['store_home']))
-        store_relocated = bool(intent['store_relocated'])
         manifest = intent['manifest']
         if not isinstance(manifest, dict):
             raise ValueError('manifest intent is not an object')
@@ -1263,8 +1183,6 @@ def _recover_uninstall_transaction(record, checkpoint):
             purge=purge,
             system_removal=system_removal,
             system_home=system_home,
-            store_home=store_home,
-            store_relocated=store_relocated,
             frozen_record_count=manifest.get('record_count'),
             frozen_manifest_version=str(manifest.get('version') or 'unknown'),
             frozen_manifest_created_at=str(manifest.get('created_at') or ''),
@@ -1291,10 +1209,10 @@ def _recover_uninstall_transaction(record, checkpoint):
             return 1, stores_detail
         try:
             store_residue = [
-                path for path in memory_store_dirs(store_home) if path.exists()
+                path for path in memory_store_dirs(system_home) if path.exists()
             ]
         except OSError as exc:
-            return 1, f'cannot verify relocated store purge: {exc}'
+            return 1, f'cannot verify memory store purge: {exc}'
         if store_residue:
             return 1, 'purge postcondition failed: a memory store still exists'
         return 0, 'purge postconditions verified'

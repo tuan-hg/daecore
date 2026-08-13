@@ -1,0 +1,1007 @@
+"""Daemon configuration observer — stable-save classification and response.
+
+The observer answers each stable save of ``<home>/daecore.toml`` per the
+save-response contract: scoped rebuild for one workspace's corpus policy,
+one full build for global/multi-workspace changes, receipts-only for
+no-ops and staged (refresh/restart/setup) groups, a wildcard corpus pause
+for invalid saves that the NEXT valid save clears automatically, and
+byte-exact restoration from the recovery copy when the active file is
+stably deleted. Repository-local files never participate.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from daecore.config.application import (
+    runtime_config_stamp_payload,
+    write_runtime_config_stamp,
+)
+from daecore.config.authority import load_authority_document
+from daecore.paths import home
+from daecore.server.config_observer import (
+    REASON_CUSTODY,
+    REASON_INVALID,
+    REASON_MISSING,
+    ConfigObserver,
+    start_config_observer,
+)
+from daecore.server.watcher_state import read_corpus_pause
+from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from tests._authority_fixtures import write_authority
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    (tmp_path / 'home').mkdir()
+    return tmp_path
+
+
+def _register(*workspace_ids: str) -> None:
+    for ws_id in workspace_ids:
+        register_workspace(WorkspaceEntry(
+            workspace_id=ws_id,
+            display_name=ws_id,
+            root_path=f'C:/p/{ws_id}',
+        ))
+
+
+def _authority_bytes(
+    *,
+    workspace_ids=('ws-a', 'ws-b'),
+    global_ignore=(),
+    stanza_bodies=None,
+    top_level='',
+) -> bytes:
+    path = write_authority(
+        home(),
+        workspace_ids=tuple(workspace_ids),
+        global_ignore=tuple(global_ignore),
+        stanza_bodies=stanza_bodies,
+        top_level=top_level,
+    )
+    return path.read_bytes()
+
+
+class _Recorder:
+    def __init__(self):
+        self.scoped: list[str] = []
+        self.global_builds = 0
+
+    def rebuild_workspace(self, scope: str) -> bool:
+        self.scoped.append(scope)
+        return True
+
+    def rebuild_all(self) -> bool:
+        self.global_builds += 1
+        return True
+
+
+def _observer(recorder: _Recorder) -> ConfigObserver:
+    return ConfigObserver(
+        baseline_doc=load_authority_document(),
+        rebuild_workspace=recorder.rebuild_workspace,
+        rebuild_all=recorder.rebuild_all,
+        synchronous=True,
+    )
+
+
+def _settle(observer: ConfigObserver, ticks: int = 3) -> None:
+    for _ in range(ticks):
+        observer.poll()
+
+
+def _receipts() -> list[dict]:
+    log = home() / 'reindex_events.jsonl'
+    if not log.exists():
+        return []
+    rows = []
+    for line in log.read_text(encoding='utf-8').splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+def _kinds() -> list[str]:
+    return [row['kind'] for row in _receipts()]
+
+
+def test_locked_diagnostic_mode_parks_rebuild_until_content_unlocks(_home):
+    from daecore.security import lock_state
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    lock_state.set_locked('test key unavailable')
+    try:
+        observer.dispatch_scope('ws-a')
+        assert recorder.scoped == []
+
+        lock_state.clear_locked()
+        observer.poll()
+        assert recorder.scoped == ['ws-a']
+    finally:
+        lock_state.clear_locked()
+
+
+def test_single_workspace_stanza_edit_rebuilds_only_that_workspace(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(stanza_bodies={
+        'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+    })
+    _settle(observer)
+
+    assert recorder.scoped == ['ws-a']
+    assert recorder.global_builds == 0
+    kinds = _kinds()
+    assert 'config_semantic_change' in kinds
+    assert 'config_rebuild_queued' in kinds
+    queued = [r for r in _receipts() if r['kind'] == 'config_rebuild_queued']
+    assert queued[0]['scope'] == 'ws-a'
+    # The recovery copy tracks the exact bytes of the validated save.
+    active = (home() / 'daecore.toml').read_bytes()
+    assert (home() / 'daecore.toml.last-valid').read_bytes() == active
+
+
+def test_boot_baseline_does_not_consume_a_file_that_advanced_before_observer_start(
+    _home,
+):
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    boot_doc = load_authority_document()
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+    recorder = _Recorder()
+    observer = ConfigObserver(
+        baseline_doc=boot_doc,
+        rebuild_workspace=recorder.rebuild_workspace,
+        rebuild_all=recorder.rebuild_all,
+        synchronous=True,
+    )
+
+    _settle(observer)
+
+    assert recorder.scoped == ['ws-a']
+
+
+def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
+    _home, monkeypatch,
+):
+    """The current authority is the observer baseline at daemon start, so
+    cold-start convergence must compare it with the served generation rather
+    than wait for another editor save that may never come."""
+    from daecore.config import application
+    from daecore.server import watcher
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    monkeypatch.setattr(application, 'hard_refresh_required', lambda _cfg: False)
+    monkeypatch.setattr(
+        ConfigObserver,
+        '_corpus_revision_is_applied',
+        lambda _self, _doc, _registry: False,
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_rebuild_workspace_for_policy_change',
+        recorder.rebuild_workspace,
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_rebuild_all_for_config_change',
+        recorder.rebuild_all,
+    )
+
+    observer = start_config_observer()
+    assert observer is not None
+    observer.wait_idle()
+
+    assert recorder.scoped == []
+    assert recorder.global_builds == 1
+    queued = [r for r in _receipts() if r['kind'] == 'config_rebuild_queued']
+    assert queued[-1]['scope'] == '*'
+    assert queued[-1]['trigger'] == 'daemon-start'
+
+
+def test_daemon_start_custodies_the_exact_valid_offline_edit(
+    _home, monkeypatch,
+):
+    _register('ws-a')
+    payload = _authority_bytes(
+        workspace_ids=('ws-a',),
+        top_level='# offline operator note',
+    )
+    monkeypatch.setattr(
+        ConfigObserver,
+        '_corpus_revision_is_applied',
+        lambda _self, _doc, _registry: True,
+    )
+
+    observer = start_config_observer()
+
+    assert observer is not None
+    assert (home() / 'daecore.toml.last-valid').read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    ('hard_pending', 'corpus_applied', 'expected_builds'),
+    ((False, True, 0), (True, False, 0)),
+)
+def test_daemon_start_does_not_auto_build_current_or_hard_staged_config(
+    _home, monkeypatch, hard_pending, corpus_applied, expected_builds,
+):
+    from daecore.config import application
+    from daecore.server import watcher
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    monkeypatch.setattr(
+        application, 'hard_refresh_required', lambda _cfg: hard_pending,
+    )
+    monkeypatch.setattr(
+        ConfigObserver,
+        '_corpus_revision_is_applied',
+        lambda _self, _doc, _registry: corpus_applied,
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_rebuild_workspace_for_policy_change',
+        recorder.rebuild_workspace,
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_rebuild_all_for_config_change',
+        recorder.rebuild_all,
+    )
+
+    observer = start_config_observer()
+    assert observer is not None
+    observer.wait_idle()
+
+    assert recorder.global_builds == expected_builds
+    assert recorder.scoped == []
+
+
+def test_payload_that_advanced_after_confirmation_is_not_marked_as_applied(_home):
+    _register('ws-a')
+    baseline = _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    stale = _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+    current = _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.tmp"]',
+        },
+    )
+    assert stale != current != baseline
+
+    observer._handle_stable_payload(stale)
+    _settle(observer)
+
+    assert observer._baseline.stanzas['ws-a'].ignore_patterns == ('*.tmp',)
+    assert (home() / 'daecore.toml.last-valid').read_bytes() == current
+
+
+def test_global_ignore_edit_runs_one_full_build(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(global_ignore=('node_modules/',))
+    _settle(observer)
+
+    assert recorder.scoped == []
+    assert recorder.global_builds == 1
+    queued = [r for r in _receipts() if r['kind'] == 'config_rebuild_queued']
+    assert [r['scope'] for r in queued] == ['*']
+
+
+def test_multi_workspace_change_coalesces_into_one_full_build(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(stanza_bodies={
+        'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        'ws-b': '[workspace."ws-b".ignore]\npatterns = ["*.tmp"]',
+    })
+    _settle(observer)
+
+    assert recorder.scoped == []
+    assert recorder.global_builds == 1
+
+
+def test_comment_only_save_is_a_semantic_noop_receipt(_home):
+    _register('ws-a', 'ws-b')
+    payload = _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    (home() / 'daecore.toml').write_bytes(
+        payload + b'# operator note: reviewed today\n'
+    )
+    _settle(observer)
+
+    assert recorder.scoped == []
+    assert recorder.global_builds == 0
+    assert _kinds() == ['config_noop']
+    assert (home() / 'daecore.toml.last-valid').read_bytes().endswith(
+        b'# operator note: reviewed today\n'
+    )
+
+
+def test_byte_identical_rewrite_is_silent(_home):
+    _register('ws-a', 'ws-b')
+    payload = _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    # Same bytes, new stat identity (mtime bump).
+    (home() / 'daecore.toml').write_bytes(payload)
+    _settle(observer)
+
+    assert recorder.scoped == []
+    assert recorder.global_builds == 0
+    assert _kinds() == []
+
+
+def test_invalid_save_pauses_wildcard_and_valid_save_auto_resumes(_home):
+    """Replacement pin for the retired repo-ignore pause: an invalid save of
+    ``~/.daecore/daecore.toml`` pauses ALL corpus convergence with a
+    required action naming the authority file, and the next valid save
+    clears the pause without any operator queue action."""
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    (home() / 'daecore.toml').write_bytes(b'schema_version = 2\nthis is [not toml')
+    _settle(observer)
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None
+    assert pause.scope == '*'
+    assert pause.reason == REASON_INVALID
+    assert 'daecore.toml' in pause.required_action
+    assert 'resumes automatically' in pause.required_action
+    invalid = [r for r in _receipts() if r['kind'] == 'config_invalid']
+    assert len(invalid) == 1
+    assert invalid[0]['error_class'] == 'AuthorityConfigError'
+    assert invalid[0]['level'] == 'error'
+    assert recorder.scoped == [] and recorder.global_builds == 0
+
+    # Scoped corpus work is dropped while the wildcard pause holds; the next
+    # valid save clears it and reconciles the semantic change in that save.
+    _authority_bytes(stanza_bodies={
+        'ws-b': '[workspace."ws-b".ignore]\npatterns = ["*.bak"]',
+    })
+    _settle(observer)
+
+    assert read_corpus_pause(scope='*') is None
+    assert recorder.scoped == ['ws-b']
+
+
+def test_invalid_save_retries_when_pause_cannot_be_persisted(
+    _home, monkeypatch,
+):
+    from daecore.server import watcher_state
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    real_latch = watcher_state.latch_corpus_pause
+    attempts = 0
+
+    def flaky_latch(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError('state store unavailable')
+        return real_latch(**kwargs)
+
+    monkeypatch.setattr(watcher_state, 'latch_corpus_pause', flaky_latch)
+    (home() / 'daecore.toml').write_bytes(
+        b'schema_version = 2\nthis is [not toml'
+    )
+
+    _settle(observer, ticks=2)
+    assert attempts == 1
+    assert read_corpus_pause(scope='*') is None
+
+    # The failed safety write must leave this revision unconsumed so the
+    # next lifecycle tick retries it without another editor save.
+    observer.poll()
+
+    assert attempts == 2
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None and pause.reason == REASON_INVALID
+    assert recorder.scoped == [] and recorder.global_builds == 0
+
+
+def test_valid_repair_retries_when_pause_cannot_be_cleared(
+    _home, monkeypatch,
+):
+    from daecore.server import watcher_state
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    (home() / 'daecore.toml').write_bytes(
+        b'schema_version = 2\nthis is [not toml'
+    )
+    _settle(observer)
+    assert read_corpus_pause(scope='*') is not None
+
+    real_clear = watcher_state.clear_corpus_pause
+    attempts = 0
+
+    def flaky_clear(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError('state store unavailable')
+        return real_clear(**kwargs)
+
+    monkeypatch.setattr(watcher_state, 'clear_corpus_pause', flaky_clear)
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.bak"]',
+        },
+    )
+
+    _settle(observer, ticks=2)
+    assert attempts == 1
+    assert read_corpus_pause(scope='*') is not None
+    assert recorder.scoped == [] and recorder.global_builds == 0
+
+    # Clearing the safety latch is part of applying the save. Retry that
+    # boundary first; classify and rebuild exactly once only after it holds.
+    observer.poll()
+
+    assert attempts == 2
+    assert read_corpus_pause(scope='*') is None
+    assert recorder.scoped == ['ws-a']
+
+
+def test_missing_stanza_save_is_invalid_not_applied(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(workspace_ids=('ws-a',))  # drops ws-b's stanza
+    _settle(observer)
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None and pause.reason == REASON_INVALID
+    assert recorder.scoped == [] and recorder.global_builds == 0
+
+
+def test_stanza_registry_transaction_window_revalidates_without_another_save(_home):
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    # This is the durable order used by intake: stanza, then registry row.
+    _authority_bytes(workspace_ids=('ws-a', 'ws-b'))
+    _settle(observer, ticks=2)
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None and pause.reason == REASON_INVALID
+
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-b',
+        display_name='ws-b',
+        root_path='C:/p/ws-b',
+    ))
+    observer.poll()
+
+    assert read_corpus_pause(scope='*') is None
+    assert recorder.scoped == ['ws-b']
+
+
+def test_classification_failure_leaves_valid_save_unconsumed(
+    _home, monkeypatch,
+):
+    from daecore.server import config_observer
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    real_classify = config_observer.classify_change
+    attempts = 0
+
+    def flaky_classify(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError('classification unavailable')
+        return real_classify(*args, **kwargs)
+
+    monkeypatch.setattr(config_observer, 'classify_change', flaky_classify)
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+
+    observer.poll()
+    with pytest.raises(RuntimeError, match='classification unavailable'):
+        observer.poll()
+
+    assert observer._baseline.stanzas['ws-a'].ignore_patterns == ()
+    assert recorder.scoped == []
+
+    observer.poll()
+
+    assert attempts == 2
+    assert observer._baseline.stanzas['ws-a'].ignore_patterns == ('*.log',)
+    assert recorder.scoped == ['ws-a']
+
+
+def test_loader_invalid_save_is_not_backed_up_or_applied(_home):
+    _register('ws-a', 'ws-b')
+    original = _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    (home() / 'daecore.toml').write_bytes(
+        original + b'\n[fusion]\nmode = "not-a-mode"\n'
+    )
+    _settle(observer)
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None and pause.reason == REASON_INVALID
+    assert not (home() / 'daecore.toml.last-valid').exists()
+    assert recorder.scoped == [] and recorder.global_builds == 0
+
+
+def test_invalid_file_at_startup_is_observed_from_empty_baseline(_home):
+    _register('ws-a')
+    active = home() / 'daecore.toml'
+    active.write_text('schema_version = 2\nthis is [not toml', encoding='utf-8')
+    recorder = _Recorder()
+    observer = ConfigObserver(
+        baseline_doc=None,
+        rebuild_workspace=recorder.rebuild_workspace,
+        rebuild_all=recorder.rebuild_all,
+        synchronous=True,
+    )
+
+    _settle(observer)
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None and pause.reason == REASON_INVALID
+
+
+def test_failed_rebuild_remains_pending_and_retries(_home):
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    attempts: list[str] = []
+
+    def rebuild(scope: str) -> bool:
+        attempts.append(scope)
+        return len(attempts) > 1
+
+    observer = ConfigObserver(
+        baseline_doc=load_authority_document(),
+        rebuild_workspace=rebuild,
+        rebuild_all=lambda: True,
+        synchronous=True,
+        retry_base_seconds=0,
+    )
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+
+    _settle(observer, ticks=2)
+    assert attempts == ['ws-a']
+
+    # An unchanged lifecycle tick retries the still-pending scope. The first
+    # failed attempt is never mistaken for an applied config revision.
+    observer.poll()
+    assert attempts == ['ws-a', 'ws-a']
+
+
+def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes(_home):
+    from daecore.daemon.sync_policy import write_sync_policy
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    attempts: list[str] = []
+
+    def rebuild(scope: str) -> bool:
+        attempts.append(scope)
+        return len(attempts) > 1
+
+    observer = ConfigObserver(
+        baseline_doc=load_authority_document(),
+        rebuild_workspace=rebuild,
+        rebuild_all=lambda: True,
+        synchronous=True,
+        retry_base_seconds=0,
+    )
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+    _settle(observer, ticks=2)
+    assert attempts == ['ws-a']
+
+    write_sync_policy(automatic=False)
+    observer.poll()
+    assert attempts == ['ws-a']
+
+    write_sync_policy(automatic=True)
+    observer.poll()
+    assert attempts == ['ws-a', 'ws-a']
+
+
+def test_stable_absence_restores_the_recovery_copy_byte_exact(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    # One applied save establishes the recovery copy (with a comment to
+    # prove byte-exactness of the later restore).
+    payload = _authority_bytes(top_level='# authored by the operator')
+    _settle(observer)
+    assert (home() / 'daecore.toml.last-valid').read_bytes() == payload
+
+    (home() / 'daecore.toml').unlink()
+    _settle(observer)
+
+    assert (home() / 'daecore.toml').read_bytes() == payload
+    assert 'config_restored' in _kinds()
+    assert read_corpus_pause(scope='*') is None
+    # Restoration reinstates the applied revision — no rebuild follows.
+    restored_index = _kinds().index('config_restored')
+    assert 'config_rebuild_queued' not in _kinds()[restored_index:]
+
+
+def test_observer_custody_uses_the_shared_configuration_writer_boundary(
+    _home, monkeypatch,
+):
+    from contextlib import contextmanager
+
+    from daecore.workspace import config_transaction
+
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    real_locks = config_transaction.configuration_writer_locks
+    entries = 0
+
+    @contextmanager
+    def counted_locks():
+        nonlocal entries
+        entries += 1
+        with real_locks():
+            yield
+
+    monkeypatch.setattr(
+        config_transaction, 'configuration_writer_locks', counted_locks,
+    )
+    _authority_bytes(stanza_bodies={
+        'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+    })
+
+    _settle(observer)
+
+    assert entries == 1
+    assert recorder.scoped == ['ws-a']
+
+
+def test_restore_write_failure_latches_custody_instead_of_escaping(
+    _home, monkeypatch,
+):
+    from daecore.server import config_observer
+
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    payload = _authority_bytes(top_level='# last valid')
+    _settle(observer)
+    assert (home() / 'daecore.toml.last-valid').read_bytes() == payload
+
+    (home() / 'daecore.toml').unlink()
+
+    def fail_restore(*_args, **_kwargs):
+        raise OSError('read only')
+
+    monkeypatch.setattr(
+        config_observer,
+        'restore_active_from_recovery',
+        fail_restore,
+    )
+
+    _settle(observer)
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None
+    assert pause.reason == REASON_CUSTODY
+    assert not (home() / 'daecore.toml').exists()
+
+
+def test_both_missing_fails_closed_without_recreating_defaults(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    (home() / 'daecore.toml').unlink()
+    _settle(observer)
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None
+    assert pause.reason == REASON_MISSING
+    assert not (home() / 'daecore.toml').exists()
+    assert recorder.scoped == [] and recorder.global_builds == 0
+
+
+def test_unreadable_authority_pauses_without_restoring_over_it(_home):
+    _register('ws-a', 'ws-b')
+    payload = _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    active = home() / 'daecore.toml'
+    active.unlink()
+    active.mkdir()
+
+    _settle(observer)
+
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None
+    assert pause.reason == REASON_CUSTODY
+    assert active.is_dir()
+    assert recorder.scoped == [] and recorder.global_builds == 0
+
+    active.rmdir()
+    active.write_bytes(payload)
+    _settle(observer)
+    assert read_corpus_pause(scope='*') is None
+
+
+def test_sync_off_validates_and_backs_up_without_rebuilding(_home):
+    from daecore.daemon.sync_policy import write_sync_policy
+
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    write_sync_policy(automatic=False)
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(stanza_bodies={
+        'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+    })
+    _settle(observer)
+
+    assert recorder.scoped == [] and recorder.global_builds == 0
+    kinds = _kinds()
+    assert 'config_semantic_change' in kinds
+    assert 'config_rebuild_queued' not in kinds
+    active = (home() / 'daecore.toml').read_bytes()
+    assert (home() / 'daecore.toml.last-valid').read_bytes() == active
+
+
+def test_disabled_workspace_policy_edit_waits_for_enable_recovery(_home):
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-a', display_name='ws-a', root_path='C:/p/ws-a',
+        disabled=True,
+    ))
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+    _settle(observer)
+
+    assert recorder.scoped == [] and recorder.global_builds == 0
+    assert 'config_semantic_change' in _kinds()
+    assert 'config_rebuild_queued' not in _kinds()
+
+
+def test_global_corpus_edit_does_not_build_when_every_workspace_is_disabled(_home):
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-a', display_name='ws-a', root_path='C:/p/ws-a',
+        disabled=True,
+    ))
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(workspace_ids=('ws-a',), global_ignore=('*.log',))
+    _settle(observer)
+
+    assert recorder.scoped == [] and recorder.global_builds == 0
+    assert 'config_semantic_change' in _kinds()
+    assert 'config_rebuild_queued' not in _kinds()
+
+
+def test_geometry_change_stages_refresh_without_corpus_work(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    assert write_runtime_config_stamp(load_authority_document()) is True
+    boot_stamp = json.loads(
+        (home() / 'runtime-config-stamp.json').read_text(encoding='utf-8')
+    )
+
+    _authority_bytes(top_level='[embedder]\nmodel = "daecore/other-model"')
+    _settle(observer)
+
+    assert recorder.scoped == [] and recorder.global_builds == 0
+    change = [r for r in _receipts() if r['kind'] == 'config_semantic_change']
+    assert len(change) == 1
+    assert change[0]['staged_refresh'] is True
+    assert change[0]['changed_workspaces'] == 0
+    # The staged action is visible as a stamp divergence (sync --status /
+    # doctor compare exactly these groups).
+    live = runtime_config_stamp_payload(load_authority_document())
+    assert live['geometry_hash'] != boot_stamp['geometry_hash']
+    assert live['process_stable_hash'] == boot_stamp['process_stable_hash']
+
+
+def test_geometry_and_corpus_change_wait_for_one_manual_refresh(_home):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    _authority_bytes(
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+        top_level='[embedder]\nmodel = "daecore/other-model"',
+    )
+    _settle(observer)
+
+    assert recorder.scoped == [] and recorder.global_builds == 0
+    change = [r for r in _receipts() if r['kind'] == 'config_semantic_change']
+    assert change[-1]['staged_refresh'] is True
+    assert change[-1]['changed_workspaces'] == 1
+    assert 'config_rebuild_queued' not in _kinds()
+
+
+def test_automatic_build_refuses_new_geometry_until_daemon_restart(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from daecore.config import application, authority, loader
+    from daecore.server import watcher
+
+    pinned = SimpleNamespace(authority_geometry_hash='boot-geometry')
+    requested = SimpleNamespace(authority_geometry_hash='served-geometry')
+    monkeypatch.setattr(authority, 'load_authority_document', lambda: object())
+    monkeypatch.setattr(
+        authority, 'validate_authority_document', lambda _doc, _registry: None,
+    )
+    monkeypatch.setattr(
+        loader, '_config_from_authority', lambda _doc, registry: requested,
+    )
+    monkeypatch.setattr(application, 'hard_refresh_required', lambda _cfg: False)
+    events = []
+    monkeypatch.setattr(watcher, '_append_reindex_event', events.append)
+
+    assert watcher._automatic_corpus_config(pinned, object()) is None
+    assert events[-1]['required_action'] == 'daecore restart'
+
+
+def test_reverting_staged_geometry_resumes_the_parked_corpus_scope(_home):
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    observer._hard_refresh_pending_for_document = (
+        lambda doc, _registry: 'embedder' in doc.raw
+    )
+
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+        top_level='[embedder]\nmodel = "daecore/other-model"',
+    )
+    _settle(observer)
+    assert recorder.scoped == []
+
+    # Keep the corpus edit but return geometry to the served value. The
+    # previous implementation compared only against the last save and lost
+    # this still-unapplied corpus revision.
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+    _settle(observer)
+
+    assert recorder.scoped == ['ws-a']
+
+
+def test_completed_manual_refresh_clears_parked_scope_without_rebuild(_home):
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    hard = {'pending': True}
+    observer._hard_refresh_pending_for_document = (
+        lambda _doc, _registry: hard['pending']
+    )
+    observer._corpus_revision_is_applied = lambda _doc, _registry: True
+
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+        top_level='[embedder]\nmodel = "daecore/other-model"',
+    )
+    _settle(observer)
+    assert recorder.scoped == []
+
+    hard['pending'] = False
+    observer.poll()
+
+    assert recorder.scoped == [] and recorder.global_builds == 0
+    assert observer._pending_scopes == set()
+
+
+def test_repo_local_files_never_reach_the_observer(_home, tmp_path):
+    """The observer watches exactly one path; repository-local daecore.toml
+    and .daecoreignore files are permanently inert."""
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    recorder = _Recorder()
+    observer = _observer(recorder)
+
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / 'daecore.toml').write_text('schema_version = 1\n', encoding='utf-8')
+    (repo / '.daecoreignore').write_text('*.md\n', encoding='utf-8')
+    _settle(observer)
+
+    assert recorder.scoped == [] and recorder.global_builds == 0
+    assert _kinds() == []

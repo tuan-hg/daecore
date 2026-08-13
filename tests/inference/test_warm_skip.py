@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,9 +44,7 @@ class ModelCacheProbeTests(unittest.TestCase):
                 self.assertTrue(warm._model_present('BAAI/x'))
 
     def test_registered_reranker_requires_current_stage_identity(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
-            os.environ, {'DAECORE_LORA_RERANKER_DIR': ''}, clear=False,
-        ):
+        with tempfile.TemporaryDirectory() as tmp:
             bundle = Path(tmp)
             (bundle / 'tokenizer.json').write_text('{}', encoding='utf-8')
             with mock.patch(

@@ -21,8 +21,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.config import load_config  # noqa: E402
 from daecore.config.schema import VALID_FUSION_MODES  # noqa: E402
+from tests._config_factory import load_test_config as load_config  # noqa: E402
 
 
 @pytest.mark.contract

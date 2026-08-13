@@ -185,9 +185,9 @@ def _reranker_present(name: str, bundle_dir: Path | None) -> bool:
 
     if not name.startswith('daecore/') or bundle_dir is None:
         return _model_present(name, lora_dir=bundle_dir)
-    from daecore import envconf
+    from daecore.config.loader import installation_lora_dir
 
-    if envconf.get('DAECORE_LORA_RERANKER_DIR'):
+    if installation_lora_dir('reranker'):
         return _model_present(name, lora_dir=bundle_dir)
     from daecore.inference.lora_reranker import (
         RERANK_BUNDLE_SPECS,

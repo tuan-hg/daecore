@@ -19,24 +19,34 @@ _BODY = (
 )
 
 
+def _stanza_workspace(repo: Path, wsid: str, source_lines: str) -> WorkspaceEntry:
+    """Register `repo` and author its stanza in the configuration authority."""
+    from daecore.workspace.registry import register_workspace
+    from tests._authority_fixtures import write_stanzas
+
+    entry = WorkspaceEntry(
+        workspace_id=wsid,
+        display_name=wsid,
+        root_path=str(repo),
+        added_at="2026-08-03T00:00:00Z",
+    )
+    register_workspace(entry)
+    write_stanzas({wsid: source_lines})
+    return entry
+
+
 def _resolved_hybrid_config(tmp_path: Path):
     repo = tmp_path / "repo"
     document = repo / "docs" / "guide.md"
     document.parent.mkdir(parents=True)
     document.write_text(_BODY, encoding="utf-8")
-    (repo / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\n'
-        'path_glob = "docs/guide.md"\n',
-        encoding="utf-8",
+    entry = _stanza_workspace(
+        repo, "ws-hybrid",
+        '[[workspace."ws-hybrid".sources]]\nname = "docs"\n'
+        'path_glob = "docs/guide.md"',
     )
     config = indexer._resolve_workspace_config(
-        WorkspaceEntry(
-            workspace_id="ws-hybrid",
-            display_name="hybrid",
-            root_path=str(repo),
-            sources_origin="toml",
-            added_at="2026-08-03T00:00:00Z",
-        ),
+        entry,
         embedder_model="test-embedder",
         persistent_admission_cache=False,
     )
@@ -51,19 +61,13 @@ def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path
     covered.parent.mkdir(parents=True)
     covered.write_text(_BODY, encoding="utf-8")
     remainder.write_text(_BODY.replace("guide", "reference"), encoding="utf-8")
-    (repo / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "covered"\n'
-        'path_glob = "docs/covered.md"\n',
-        encoding="utf-8",
+    entry = _stanza_workspace(
+        repo, "ws-hybrid",
+        '[[workspace."ws-hybrid".sources]]\nname = "covered"\n'
+        'path_glob = "docs/covered.md"',
     )
     config = indexer._resolve_workspace_config(
-        WorkspaceEntry(
-            workspace_id="ws-hybrid",
-            display_name="hybrid",
-            root_path=str(repo),
-            sources_origin="toml",
-            added_at="2026-08-03T00:00:00Z",
-        ),
+        entry,
         embedder_model="test-embedder",
         persistent_admission_cache=False,
     )
@@ -138,20 +142,14 @@ def test_long_declared_overlap_uses_logical_path_identity(tmp_path):
     document = repo / relative
     physical_path(document.parent).mkdir(parents=True)
     physical_path(document).write_text(_BODY, encoding="utf-8")
-    (repo / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "long_guide"\n'
-        f'path_glob = "{relative.as_posix()}"\n',
-        encoding="utf-8",
+    entry = _stanza_workspace(
+        repo, "ws-longhybrid",
+        '[[workspace."ws-longhybrid".sources]]\nname = "long_guide"\n'
+        f'path_glob = "{relative.as_posix()}"',
     )
 
     config = indexer._resolve_workspace_config(
-        WorkspaceEntry(
-            workspace_id="ws-long-hybrid",
-            display_name="long-hybrid",
-            root_path=str(repo),
-            sources_origin="toml",
-            added_at="2026-08-03T00:00:00Z",
-        ),
+        entry,
         embedder_model="test-embedder",
         persistent_admission_cache=False,
     )

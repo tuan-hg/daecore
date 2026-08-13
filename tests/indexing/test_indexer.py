@@ -878,10 +878,12 @@ class RefreshScopeLabelTests(unittest.TestCase):
     """
 
     def _fake_entry(self, root):
-        return types.SimpleNamespace(root_path=root, workspace_id='ws1')
+        from tests._authority_fixtures import write_stanzas
+        write_stanzas({'ws-1': ''})  # a source-less stanza -> discovery path
+        return types.SimpleNamespace(root_path=root, workspace_id='ws-1')
 
     def test_resolve_forwards_scope_label_to_autodetect(self):
-        with tempfile.TemporaryDirectory() as tmp:  # no daecore.toml -> autodetect
+        with tempfile.TemporaryDirectory() as tmp:  # no stanza sources -> autodetect
             with mock.patch.object(
                 indexer, '_autodetect_workspace_config', return_value=None,
             ) as auto:
@@ -902,32 +904,27 @@ class RefreshScopeLabelTests(unittest.TestCase):
                 )
             self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
 
-    def test_retired_key_in_explicit_workspace_config_is_not_autodetected(self):
+    def test_retired_key_in_authority_is_not_autodetected(self):
         from daecore.config import ConfigError
         from daecore.workspace.registry import WorkspaceEntry
+        from tests._authority_fixtures import write_stanzas
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'daecore.toml').write_text(
-                'schema_version = 1\n'
-                '[[sources]]\n'
-                'name = "docs"\n'
-                'path = "docs"\n'
-                '[live_reindex]\n'
-                'enabled = true\n',
-                encoding='utf-8',
+            write_stanzas(
+                {'ws-retired': ''},
+                top_level='[live_reindex]\nenabled = true',
             )
             entry = WorkspaceEntry(
-                workspace_id='ws-retired-sync-key',
+                workspace_id='ws-retired',
                 display_name='retired-sync-key',
                 root_path=str(root),
-                sources_origin='toml',
             )
 
             with mock.patch.object(
                 indexer,
                 '_autodetect_workspace_config',
-                side_effect=AssertionError('explicit config must not fall back'),
+                side_effect=AssertionError('retired-key config must not fall back'),
             ), self.assertRaisesRegex(ConfigError, 'delete live_reindex.enabled'):
                 indexer._resolve_workspace_config(entry, embedder_model='m')
 
@@ -1038,18 +1035,18 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
                 for i in range(20)
             )
             events.write_text(original, encoding='utf-8')
-            (root / 'daecore.toml').write_text(
-                'schema_version = 1\n\n'
-                '[[sources]]\n'
-                'name = "events"\n'
-                'path = "docs/events.jsonl"\n',
-                encoding='utf-8',
-            )
+            from tests._authority_fixtures import write_stanzas
+            write_stanzas({
+                'ws-declaredrejected': (
+                    '[[workspace."ws-declaredrejected".sources]]\n'
+                    'name = "events"\n'
+                    'path = "docs/events.jsonl"'
+                ),
+            })
             entry = WorkspaceEntry(
-                workspace_id='declared-rejected',
+                workspace_id='ws-declaredrejected',
                 display_name='declared-rejected',
                 root_path=str(root),
-                sources_origin='toml',
             )
             config = indexer._resolve_workspace_config(
                 entry,
@@ -1140,18 +1137,18 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             original = '# Original\n\nDECLARED_NON_WALKER_A\n'
             transient = '# Transient\n\nDECLARED_NON_WALKER_B\n'
             note.write_text(original, encoding='utf-8')
-            (root / 'daecore.toml').write_text(
-                'schema_version = 1\n\n'
-                '[[sources]]\n'
-                'name = "declared"\n'
-                'path = "tests/note.md"\n',
-                encoding='utf-8',
-            )
+            from tests._authority_fixtures import write_stanzas
+            write_stanzas({
+                'ws-declarednonwalker': (
+                    '[[workspace."ws-declarednonwalker".sources]]\n'
+                    'name = "declared"\n'
+                    'path = "tests/note.md"'
+                ),
+            })
             entry = WorkspaceEntry(
-                workspace_id='declared-non-walker',
+                workspace_id='ws-declarednonwalker',
                 display_name='declared-non-walker',
                 root_path=str(root),
-                sources_origin='toml',
             )
             config = indexer._resolve_workspace_config(
                 entry,
@@ -1189,17 +1186,19 @@ class DiscoveryInventoryPublicationTests(unittest.TestCase):
             docs = root / 'docs'
             docs.mkdir()
             (docs / 'shared.md').write_text('# Shared\n\nOne file.\n', encoding='utf-8')
-            (root / 'daecore.toml').write_text(
-                'schema_version = 1\n\n'
-                '[[sources]]\nname = "first"\npath = "docs/shared.md"\n\n'
-                '[[sources]]\nname = "second"\npath = "docs/shared.md"\n',
-                encoding='utf-8',
-            )
+            from tests._authority_fixtures import write_stanzas
+            write_stanzas({
+                'ws-overlap': (
+                    '[[workspace."ws-overlap".sources]]\n'
+                    'name = "first"\npath = "docs/shared.md"\n'
+                    '[[workspace."ws-overlap".sources]]\n'
+                    'name = "second"\npath = "docs/shared.md"'
+                ),
+            })
             entry = WorkspaceEntry(
-                workspace_id='overlap',
+                workspace_id='ws-overlap',
                 display_name='overlap',
                 root_path=str(root),
-                sources_origin='toml',
             )
             config = indexer._resolve_workspace_config(
                 entry,

@@ -917,22 +917,22 @@ def test_a_non_nvidia_accelerator_is_not_told_to_switch_to_cuda(monkeypatch):
 # === environment: unknown vars + model shadows ===============================
 
 
-def test_both_environment_problems_render_in_one_row(monkeypatch):
-    """A typo'd variable and a forgotten model override are separate causes."""
+def test_unregistered_environment_problems_render_in_one_row(monkeypatch):
+    """Typos and retired selectors are both reported as ignored."""
     from daecore import envconf
 
-    monkeypatch.setattr(envconf, 'unknown_env_vars', lambda: ['DAECORE_RERANK_MOD'])
     monkeypatch.setattr(
-        envconf, 'get',
-        lambda name: 'some-model' if name == 'DAECORE_EMBED_MODEL' else None,
+        envconf,
+        'unknown_env_vars',
+        lambda: ['DAECORE_EMBED_MODEL', 'DAECORE_RERANK_MOD'],
     )
 
     finding = runtime._check_environment()
 
     assert finding.status == 'WARN'
     assert 'DAECORE_RERANK_MOD' in finding.message
-    assert 'DAECORE_EMBED_MODEL=some-model' in finding.message
-    assert 'env overrides toml' in finding.message
+    assert 'DAECORE_EMBED_MODEL' in finding.message
+    assert 'ignored' in finding.message
 
 
 def test_a_clean_environment_reports_ok(monkeypatch):

@@ -184,7 +184,7 @@ def _build_candidate_pattern(field_raw: str, regex_class: str) -> str:
 class InductionConfig:
     """Tunable knobs for an induction pass. Defaults come from the plan.
 
-    Exposed via `daecore.toml` `[induce]`.
+    Exposed via `[induce]` in the installation authority.
     """
 
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD
@@ -463,8 +463,8 @@ def run_induction_pass(
     """High-level orchestration: drift-check, induce, emit, return summary.
 
     The CLI / host integration calls this once per index pass when
-    `[induce] enabled = true` in daecore.toml. Returns a JSON-serializable
-    summary the CLI can log.
+    `[induce] enabled = true` in the installation authority. Returns a
+    JSON-serializable summary the CLI can log.
     """
     from datetime import datetime
 

@@ -810,11 +810,9 @@ def observed_index_base(config=None) -> Path:
     """Resolve the index base used by config-free status/health surfaces."""
     if config is not None and getattr(config, 'index_path', None) is not None:
         return Path(config.index_path)
-    from daecore import envconf
     from daecore.paths import home
 
-    override = envconf.get('DAECORE_INDEX')
-    return Path(override) if override else home() / 'index.db'
+    return home() / 'index.db'
 
 
 def served_generation_state(base: str | Path) -> tuple[int | None, float | None]:

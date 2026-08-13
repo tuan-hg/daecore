@@ -7,6 +7,7 @@ use proportional to workspaces rather than sources.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -155,6 +156,186 @@ def test_watcher_resolve_uses_one_recursive_workspace_root(tmp_path, monkeypatch
     assert watcher._resolve_watch_specs(cfg) == [(tmp_path.resolve(), True)]
 
 
+def test_global_watcher_does_not_fall_back_to_the_installation_home(
+    tmp_path, monkeypatch,
+):
+    """An empty global workspace map means there is no corpus root to watch;
+    the global Config's repo_root is the installation home, not a workspace."""
+    import daecore.server.watcher as watcher
+
+    monkeypatch.setattr(watcher, '_workspace_config_map', lambda: {})
+    cfg = SimpleNamespace(repo_root=tmp_path, is_global=True)
+
+    assert watcher._resolve_watch_specs(cfg) == []
+
+
+def test_watcher_map_fails_closed_while_served_config_revision_is_pending(
+    tmp_path, monkeypatch,
+):
+    """Offline authority drift must not be routed through live policy before
+    the cached boot reconcile publishes its generation."""
+    import daecore.server.watcher as watcher
+    from daecore.config import application
+    from daecore.storage import index_generations
+
+    pinned_config = SimpleNamespace(
+        is_global=True,
+        index_path=tmp_path / 'index.db',
+        embedder_model='embedder',
+    )
+    requested_config = SimpleNamespace(
+        is_global=True,
+        index_path=tmp_path / 'index.db',
+        embedder_model='embedder',
+    )
+    monkeypatch.setattr(watcher._state, '_watcher_workspace_configs', None)
+    monkeypatch.setattr(watcher, '_get_config', lambda: pinned_config)
+    monkeypatch.setattr(
+        watcher,
+        '_automatic_corpus_config',
+        lambda config, _registry: (
+            requested_config
+            if config is pinned_config
+            else (_ for _ in ()).throw(AssertionError('wrong pinned config'))
+        ),
+    )
+    monkeypatch.setattr(index_generations, 'index_exists', lambda _path: True)
+    monkeypatch.setattr(
+        application,
+        'corpus_revision_is_applied',
+        lambda config: (
+            False
+            if config is requested_config
+            else True
+            if config is pinned_config
+            else (_ for _ in ()).throw(AssertionError('unexpected config'))
+        ),
+    )
+    monkeypatch.setattr(watcher._state, '_first_build_in_progress', False)
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: object(),
+    )
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer._resolve_workspace_config',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError('pending policy must not resolve workspace configs')
+        ),
+    )
+
+    assert watcher._workspace_config_map() == {}
+
+
+def test_successful_boot_config_reconcile_restarts_the_corpus_watcher(
+    tmp_path, monkeypatch,
+):
+    import daecore.server as server
+    import daecore.server.watcher as watcher
+    from daecore.retrieval import indexer
+
+    config = SimpleNamespace(index_path=tmp_path / 'index.db')
+    monkeypatch.setattr(watcher, '_get_config', lambda: config)
+    monkeypatch.setattr(
+        watcher, '_automatic_corpus_config', lambda _cfg, _registry: config,
+    )
+    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: object())
+    monkeypatch.setattr(
+        indexer,
+        'build_global_index',
+        lambda *_args, **_kwargs: {'chunk_count': 7},
+    )
+    monkeypatch.setattr(watcher._state, '_watcher_started', False)
+    monkeypatch.setattr(watcher._state, '_watcher_workspace_configs', {})
+    monkeypatch.setattr(watcher._state, '_searcher', None)
+    monkeypatch.setattr(server, '_cache_clear', lambda: None)
+    monkeypatch.setattr(watcher.server_cache, 'mark_index_refreshed', lambda _p: None)
+    starts = []
+    monkeypatch.setattr(watcher, '_start_file_watcher', lambda: starts.append(True))
+    monkeypatch.setattr(watcher, '_append_reindex_event', lambda _event: None)
+
+    assert watcher._rebuild_all_for_config_change() is True
+    assert starts == [True]
+
+
+def test_successful_returned_workspace_rebuild_restarts_the_corpus_watcher(
+    tmp_path, monkeypatch,
+):
+    import daecore.server as server
+    import daecore.server.watcher as watcher
+    from daecore.retrieval import indexer
+
+    entry = SimpleNamespace(workspace_id='ws-returned')
+    registry = SimpleNamespace(get=lambda _scope: entry)
+    global_config = SimpleNamespace(
+        index_path=tmp_path / 'index.db', embedder_model='embedder',
+    )
+    @dataclass(frozen=True)
+    class _Fresh:
+        index_path: Path | None = None
+        is_global: bool = False
+
+    fresh = _Fresh()
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
+    monkeypatch.setattr(
+        watcher, '_automatic_corpus_config', lambda _cfg, _registry: global_config,
+    )
+    monkeypatch.setattr(indexer, '_resolve_workspace_config', lambda *_a, **_k: fresh)
+    monkeypatch.setattr(
+        indexer,
+        'build_workspace_index',
+        lambda *_args, **_kwargs: {'chunk_count': 3, 'scoped': True},
+    )
+    monkeypatch.setattr(watcher._state, '_watcher_started', False)
+    monkeypatch.setattr(watcher._state, '_watcher_workspace_configs', {})
+    monkeypatch.setattr(watcher._state, '_searcher', None)
+    monkeypatch.setattr(server, '_cache_clear', lambda: None)
+    monkeypatch.setattr(watcher.server_cache, 'mark_index_refreshed', lambda _p: None)
+    monkeypatch.setattr(watcher, '_append_reindex_event', lambda _event: None)
+    starts = []
+    monkeypatch.setattr(watcher, '_start_file_watcher', lambda: starts.append(True))
+
+    assert watcher._rebuild_workspace_for_policy_change('ws-returned') is True
+    assert starts == [True]
+
+
+def test_published_routing_view_extends_existing_watch_coverage(
+    tmp_path, monkeypatch,
+):
+    import daecore.server.watcher as watcher
+
+    root_a = tmp_path / 'a'
+    root_b = tmp_path / 'b'
+    root_a.mkdir()
+    root_b.mkdir()
+    scheduled = []
+    observer = SimpleNamespace(
+        schedule=lambda _handler, path, *, recursive: scheduled.append(
+            (path, recursive)
+        ),
+    )
+    monkeypatch.setattr(watcher._state, '_watcher_started', True)
+    monkeypatch.setattr(watcher._state, '_watcher_observer', observer)
+    monkeypatch.setattr(watcher._state, '_watcher_handler', object())
+    monkeypatch.setattr(watcher._state, '_watcher_root_config', object())
+    monkeypatch.setattr(
+        watcher._state,
+        '_watcher_scheduled_paths',
+        {str(root_a).replace('\\', '/').lower()},
+    )
+    monkeypatch.setattr(watcher._state, '_watcher_watch_count', 1)
+    monkeypatch.setattr(
+        watcher,
+        '_resolve_watch_specs',
+        lambda _config: [(root_a, True), (root_b, True)],
+    )
+
+    watcher._ensure_corpus_watch_coverage()
+
+    assert scheduled == [(str(root_b), True)]
+    assert watcher._state._watcher_watch_count == 2
+
+
 def test_native_event_matching_uses_ledger_routes_not_full_discovery(
     tmp_path,
     monkeypatch,
@@ -263,57 +444,6 @@ def test_startup_change_sweep_covers_every_watched_workspace(
         shared.resolve(),
     ]
     assert seen == [cfg_a, cfg_b]
-
-
-def test_startup_change_sweep_retries_inherited_policy_pause(
-    tmp_path, monkeypatch,
-):
-    """A legacy manual-refresh pause self-heals on the next daemon start."""
-    import daecore.server.watcher as watcher
-    from daecore.retrieval import indexer
-
-    root = tmp_path / "workspace"
-    cfg = SimpleNamespace(repo_root=root, workspace_id="ws-a")
-    daemon_cfg = SimpleNamespace(repo_root=tmp_path / "daemon")
-    monkeypatch.setattr(watcher, "_workspace_config_map", lambda: {"ws-a": cfg})
-    monkeypatch.setattr(indexer, "files_changed_since_indexed", lambda _cfg: [])
-    monkeypatch.setattr(
-        "daecore.server.watcher_state.read_corpus_pauses",
-        lambda: (
-            SimpleNamespace(scope="ws-a", reason="workspace_policy_changed"),
-        ),
-    )
-
-    assert watcher._startup_changed_paths(daemon_cfg) == [
-        (root / ".daecoreignore").resolve(),
-    ]
-
-
-def test_startup_change_sweep_retries_path_keyed_policy_pause(
-    tmp_path, monkeypatch,
-):
-    """Pre-workspace-id pauses use the registered root as their scope."""
-    import daecore.server.watcher as watcher
-    from daecore.retrieval import indexer
-
-    root = (tmp_path / "workspace").resolve()
-    cfg = SimpleNamespace(repo_root=root, workspace_id="ws-a")
-    daemon_cfg = SimpleNamespace(repo_root=tmp_path / "daemon")
-    monkeypatch.setattr(watcher, "_workspace_config_map", lambda: {"ws-a": cfg})
-    monkeypatch.setattr(indexer, "files_changed_since_indexed", lambda _cfg: [])
-    monkeypatch.setattr(
-        "daecore.server.watcher_state.read_corpus_pauses",
-        lambda: (
-            SimpleNamespace(
-                scope=str(root),
-                reason="workspace_policy_changed",
-            ),
-        ),
-    )
-
-    assert watcher._startup_changed_paths(daemon_cfg) == [
-        (root / ".daecoreignore").resolve(),
-    ]
 
 
 def test_corrupt_sync_policy_latches_a_visible_pause_before_dropping_event(

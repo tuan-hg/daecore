@@ -12,6 +12,13 @@ from daecore import envconf, term
 from daecore.cli import exit_codes
 
 
+def _hard_refresh_required(config) -> bool:
+    """Package-patchable facade over the canonical served-geometry check."""
+    from daecore.config.application import hard_refresh_required
+
+    return hard_refresh_required(config)
+
+
 @dataclass(frozen=True)
 class RefreshPreflightState:
     """Read-only evidence available before a refresh starts expensive work."""
@@ -447,18 +454,13 @@ def _render_refresh_build_receipt(result: dict) -> int:
 
 
 def _refresh_workspace_root(args) -> Path:
-    """Resolve the workspace root `refresh` acts on, mirroring `load_config`'s
-    repo-root resolution exactly: the `--config` file's parent if given, else
-    `$DAECORE_CONFIG`'s parent, else cwd. Tracking all three branches keeps the
-    intake gate validating the SAME workspace `load_config` will index — an
-    operator with `DAECORE_CONFIG` exported outside cwd must not have the gate
-    check cwd while the build targets the env-pointed workspace."""
+    """Resolve the workspace root `refresh` acts on: an explicit internal
+    override (the daemon convergence pass), else the invocation directory.
+    Workspace policy itself comes from the configuration authority; the root
+    only selects WHICH registered workspace the scoped refresh targets."""
     explicit_root = getattr(args, 'workspace_root', None)
     if explicit_root is not None:
         return Path(explicit_root).expanduser().resolve()
-    cfg_arg = getattr(args, 'config', None) or envconf.get('DAECORE_CONFIG')
-    if cfg_arg:
-        return Path(cfg_arg).expanduser().resolve().parent
     return Path.cwd().resolve()
 
 
@@ -647,6 +649,21 @@ def _cmd_refresh(
         )
         term.fix_hint('daecore refresh --all --cold', stream=sys.stderr)
         return exit_codes.USAGE
+    reembed_only = bool(getattr(args, 'reembed_only', False))
+    requested_all = bool(getattr(args, 'rebuild_global', False))
+    # Resolve hard authority drift before the cwd gate. A plain refresh is
+    # workspace-scoped only in the ordinary case; applying a model/index
+    # geometry change is installation-wide and must work from any directory.
+    if config_override is not None:
+        config = config_override
+    else:
+        config = getattr(args, '_daecore_resolved_config', None)
+        if config is None:
+            config = _pkg._load_config(args)
+    if not _pkg._approved_install_config_matches(config):
+        return exit_codes.FAILED
+    hard_pending = bool(not cold and _pkg._hard_refresh_required(config))
+    refresh_all = requested_all or hard_pending
     # `--all` and `--reembed-only` are maintenance ops on the resolved
     # (global) index used by update/import/install/embedder-swap: they rebuild or
     # re-vector EXISTING rows and intake nothing, so they skip the per-workspace
@@ -655,7 +672,7 @@ def _cmd_refresh(
     # been absorbed. A bare `refresh` additionally requires the cwd workspace to
     # be registered (it is the per-workspace re-index path). reembed-only must NOT
     # be cwd-gated: an embedder swap is naturally run from ~ or any directory.
-    if getattr(args, 'rebuild_global', False) or bool(getattr(args, 'reembed_only', False)):
+    if refresh_all or reembed_only:
         from daecore.workspace.registry import load_registry
         reg = load_registry()
         if reg is None or not reg.workspaces:
@@ -674,12 +691,6 @@ def _cmd_refresh(
         gate_rc = _pkg._require_registered_workspace(args)
         if gate_rc is not None:
             return gate_rc
-    # `config_override` (the daemon convergence pass) pins this rebuild to the
-    # exact config the pass planned against; the operator path passes None and
-    # resolves from `args` as before.
-    config = config_override if config_override is not None else _pkg._load_config(args)
-    if not _pkg._approved_install_config_matches(config):
-        return exit_codes.FAILED
     frozen_inputs = None
     snapshot_path = os.environ.get('DAECORE_INSTALL_REFRESH_SNAPSHOT')
     if snapshot_path and workspace_config_overrides is None:
@@ -704,8 +715,32 @@ def _cmd_refresh(
             return exit_codes.FAILED
         workspace_config_overrides = frozen_inputs.workspace_configs
         registry_override = frozen_inputs.registry
-    reembed_only = bool(getattr(args, 'reembed_only', False))
-    refresh_all = bool(getattr(args, 'rebuild_global', False))
+    if reembed_only and hard_pending:
+        # Re-embedding only rewrites vectors already present in the served
+        # corpus. It cannot apply an index relocation, reranker change, or
+        # LoRA geometry swap, so accepting it here would publish a misleading
+        # partial result and leave configuration state split across receipts.
+        term.step(
+            'fail',
+            'hard configuration change cannot use --reembed-only',
+            detail='run the ordinary refresh so Daecore can rebuild the full index',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh', stream=sys.stderr)
+        return exit_codes.FAILED
+    if hard_pending:
+        # The ordinary verb selects the minimum *correct* rebuild.  A hard
+        # authority swap cannot reuse the prior generation safely, so promote
+        # it internally to the one clean global path; operators need not know
+        # or repeat the implementation flag.
+        cold = True
+        refresh_all = True
+        term.step(
+            'info',
+            'hard configuration change',
+            detail='refreshing every workspace without reusable build state',
+            stream=sys.stdout,
+        )
     # Default `refresh` re-indexes ONLY the current (cwd-resolved) workspace;
     # `--all` / `--global` rebuilds every registered workspace. Resolve the cwd
     # workspace up front so the header can name it and the dispatch can target it.
@@ -916,8 +951,11 @@ def _cmd_refresh(
         pass
     # Indexed zero chunks usually means a stale path or wrong glob.
     # Surfacing the per-source paths the indexer actually expanded helps
-    # the user spot a typo without hunting through daecore.toml.
+    # the user spot a typo without hunting through the authority stanza.
     if chunk_count == 0:
+        from daecore.retrieval.workspace_resolution import configured_source_entries
+
+        source_entries = configured_source_entries(config)
         term.step(
             'warn', 'no chunks indexed',
             detail='configured source paths and globs matched nothing',
@@ -927,11 +965,12 @@ def _cmd_refresh(
             'configured sources',
             [
                 (
-                    s.name,
+                    f'{entry.workspace_name}:{s.name}',
                     f"path={s.path or s.path_glob or '?'} glob={s.glob!r} "
                     f"recursive={s.recursive}",
                 )
-                for s in config.sources
+                for entry in source_entries
+                for s in (entry.source,)
             ],
             stream=sys.stderr,
         )
@@ -1052,7 +1091,7 @@ def _cmd_refresh(
         )
     return (
         exit_codes.PARTIAL
-        if memory_projection_degraded or publication_incomplete
+        if restart_failed or memory_projection_degraded or publication_incomplete
         else exit_codes.OK
     )
 

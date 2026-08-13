@@ -471,6 +471,45 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
 
+    def test_config_migration_runs_through_new_exe_before_warm(self):
+        # The authority migration is part of the install sequence: it runs
+        # through the NEW runtime's exe (the only code that understands the
+        # target schema), after the daemon stop and before any later
+        # convergence step touches the configuration.
+        rc, calls, _, _ = self._run_full()
+        self.assertEqual(rc, 0)
+        migrate_idx = next(
+            (i for i, c in enumerate(calls) if '_config-migrate' in c), None,
+        )
+        self.assertIsNotNone(migrate_idx, calls)
+        migrate_cmd = calls[migrate_idx]
+        self.assertIn('--apply', migrate_cmd)
+        self.assertIn('daecore-9.9.9', str(migrate_cmd[0]))
+        warm_idx = next(
+            (i for i, c in enumerate(calls) if c[-2:] == ['runtime', 'warm']),
+            None,
+        )
+        self.assertIsNotNone(warm_idx, calls)
+        self.assertLess(migrate_idx, warm_idx)
+
+    def test_failed_config_migration_aborts_the_update(self):
+        # A refused or failed migration stops the update before warm, host
+        # configs, launcher refresh, and restart — the operator resolves the
+        # reported configuration state and re-runs.
+        from daecore.cli import exit_codes
+
+        def _fail_migrate(cmd):
+            return 1 if '_config-migrate' in cmd else None
+
+        rc, calls, _, _ = self._run_full(run_override=_fail_migrate)
+
+        self.assertEqual(rc, exit_codes.FAILED)
+        self.assertTrue(any('_config-migrate' in c for c in calls), calls)
+        self.assertFalse(
+            any(c[-2:] == ['runtime', 'warm'] for c in calls), calls,
+        )
+        self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
+
     def test_update_lock_stays_held_through_migration_and_restart(self):
         # Host relays use update.lock to avoid starting a daemon while package
         # data still belongs to the old runtime. The update command invokes
@@ -764,7 +803,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def test_registry_workspace_without_toml_still_detects_reconcile(self):
         # Zero-config setups — an absorbed directory the global registry knows,
-        # with no local daecore.toml (`sources_origin = "autodetect"`) — must
+        # with no declared sources of its own — must
         # still run reconcile detection post-install. Live-smoke regression:
         # gating on the toml alone silently skipped it on exactly the default
         # setup while the receipt still read "update complete".

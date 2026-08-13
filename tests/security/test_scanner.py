@@ -143,7 +143,6 @@ def test_install_banner_discloses_layer4(capsys):
         yes=True,
         refresh_templates=False,
         project_root=Path("/tmp/fake"),
-        config_path=None,
         host=("all",),
         scope="all",
     )

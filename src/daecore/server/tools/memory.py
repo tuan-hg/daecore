@@ -387,7 +387,7 @@ def remember(
     constraint that future recalls should be able to surface. This is the
     write counterpart to `recall_memory`.
 
-    **Free-form write:** no type tags. The comprehension classifier reads
+    **Free-form write:** no type tags. The classifier reads
     the content and stamps the facet set it asserts ({trap, decision,
     constraint, mechanism, procedure}; `observation` when nothing clears
     its threshold), with the full per-facet posteriors stored on the record. Durability derives
@@ -781,7 +781,7 @@ def brief(
     memory_count = len(delivered_memory)
     filtered_memory_count = int(memory_context.get('filtered_total', 0))
     found_total = len(corpus_results) + len(memory_context.get('items', [])) + filtered_memory_count
-    source_count = len(config.sources)
+    source_count = len(_s._configured_source_entries(config))
     detail = (
         f"{_s._count_text(corpus_count, ('canonical corpus', 'canonical corpus'))}, "
         f"{_s._count_text(memory_count, ('generated memory', 'generated memories'))}"

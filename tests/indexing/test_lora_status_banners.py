@@ -27,4 +27,5 @@ class LoraStatusBannerTests(unittest.TestCase):
     def test_lora_embedder_has_dormant_banner(self):
         content = (SRC / 'lora_embedder.py').read_text(encoding='utf-8')
         self.assertIn('Status: DORMANT', content)
-        self.assertIn('DAECORE_EMBED_MODEL', content)
+        self.assertIn('[embedder].lora_dir', content)
+        self.assertNotIn('DAECORE_EMBED_MODEL', content)

@@ -140,7 +140,7 @@ def _wire_lifecycle_verbs(sub):
         help='Destructive full wipe: remove the store, index, and the rest of '
              '`~/.daecore/` (queries log, ledger). Interactive use requires '
              'typing PURGE; unattended use requires --yes --confirm-purge PURGE. '
-             'daecore.toml is never touched.',
+             'This includes the configuration authority.',
     )
     uninstall_p.add_argument(
         '--dry-run',
@@ -384,7 +384,7 @@ def _wire_daemon_verbs(sub):
             'idle shutdown is invisible to clients. '
             'Override precedence (highest to lowest): '
             'DAECORE_IDLE_TIMEOUT_SEC env > [daemon].idle_timeout_sec '
-            'in daecore.toml > this flag.'
+            'in ~/.daecore/daecore.toml > this flag.'
         ),
     )
     serve_p.add_argument(

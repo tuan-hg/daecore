@@ -49,8 +49,9 @@ _CLI_PATHS = (
     "sync", "refresh", "absorb",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
+    "_config-migrate",
     "maintenance status", "maintenance recover", "_context-bind",
-    "console", "search", "remember", "brief", "memory search", "memory activate",
+    "search", "remember", "brief", "memory search", "memory activate",
     "memory decay",
     "memory map", "memory clear-flag", "memory sync-native",
     "memory reclassify", "memory revert-correction", "memory maintain",
@@ -361,7 +362,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "verify anchor": _READ,
     "archon log": _READ,
     "archon breach": _READ,
-    "console": _READ,
     "search": _READ,
     "memory search": _READ,
     "memory map": _READ,
@@ -429,6 +429,12 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
             (Authority.INDEX_GENERATION, Effect.OBSERVE),
+        ),
+    },
+    "_config-migrate": {
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.MUTATE),
+            (Authority.CANONICAL_STORE, Effect.OBSERVE),
         ),
     },
     # Host and configuration writers. `install --confirm-detected` imports

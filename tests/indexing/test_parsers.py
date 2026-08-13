@@ -429,24 +429,33 @@ class ExpandPathsTests(unittest.TestCase):
         self.assertEqual(len(no_filter), 2)
         self.assertEqual(len(none_filter), 2)
 
+    def test_exclude_glob_single_star_does_not_cross_path_separator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'docs' / 'drafts' / 'deep').mkdir(parents=True)
+            shallow = root / 'docs' / 'drafts' / 'shallow.md'
+            deep = root / 'docs' / 'drafts' / 'deep' / 'nested.md'
+            shallow.write_text('a', encoding='utf-8')
+            deep.write_text('a', encoding='utf-8')
+
+            paths = list(parsers.expand_paths(
+                'docs', None, '*.md', True, root,
+                exclude_globs=('docs/drafts/*',),
+            ))
+
+        self.assertEqual([path.name for path in paths], ['nested.md'])
+
 
 class PathContainmentTests(unittest.TestCase):
-    """Source paths can't escape `repo_root`.
+    """Source paths can't escape `repo_root` or enter intrinsic trees.
 
-    Without this fence, a malicious or careless `daecore.toml` with
+    Without this fence, a malicious or careless configuration with
     `path = "/etc"` or `path = "~/.ssh"` would expand as-is, get
-    indexed, and be exposed via the MCP `recall_<source>` tools.
-    `_ensure_within_repo` is the containment.
+    indexed, and be exposed via the MCP recall tools.
+    `_ensure_within_repo` is the containment; it is an intrinsic safety
+    boundary with NO override — the former `DAECORE_ALLOW_OUTSIDE_REPO`
+    escape hatch is retired.
     """
-
-    def setUp(self):
-        # Make sure the escape hatch is OFF for these tests (would mask the
-        # containment check).
-        self._saved = os.environ.pop('DAECORE_ALLOW_OUTSIDE_REPO', None)
-
-    def tearDown(self):
-        if self._saved is not None:
-            os.environ['DAECORE_ALLOW_OUTSIDE_REPO'] = self._saved
 
     def test_inside_repo_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -467,16 +476,42 @@ class PathContainmentTests(unittest.TestCase):
                 ))
         self.assertIn('outside', str(ctx.exception))
 
-    def test_escape_hatch_allows_outside_repo(self):
+    def test_outside_repo_has_no_environment_override(self):
+        # Containment is non-bypassable: the retired escape hatch must not
+        # resurrect through the environment.
         with tempfile.TemporaryDirectory() as repo, tempfile.TemporaryDirectory() as outside:
             (Path(outside) / 'a.md').write_text('hi', encoding='utf-8')
             os.environ['DAECORE_ALLOW_OUTSIDE_REPO'] = '1'
             try:
-                paths = list(parsers.expand_paths(
-                    str(outside), None, '*.md', False, Path(repo),
-                ))
+                with self.assertRaises(ValueError):
+                    list(parsers.expand_paths(
+                        str(outside), None, '*.md', False, Path(repo),
+                    ))
             finally:
                 del os.environ['DAECORE_ALLOW_OUTSIDE_REPO']
+
+    def test_source_anchor_may_not_enter_intrinsic_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.git').mkdir()
+            (root / '.git' / 'notes.md').write_text('hi', encoding='utf-8')
+            (root / '.daecore').mkdir()
+            (root / '.daecore' / 'state.md').write_text('hi', encoding='utf-8')
+            for anchor in ('.git', '.daecore'):
+                with self.assertRaises(ValueError) as ctx:
+                    list(parsers.expand_paths(anchor, None, '*.md', False, root))
+                self.assertIn('never indexable', str(ctx.exception))
+
+    def test_files_resolving_into_intrinsic_trees_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'docs').mkdir()
+            (root / 'docs' / 'a.md').write_text('hi', encoding='utf-8')
+            (root / '.git' / 'docs').mkdir(parents=True)
+            (root / '.git' / 'docs' / 'b.md').write_text('hi', encoding='utf-8')
+            paths = list(parsers.expand_paths(
+                '.', None, '**/*.md', True, root,
+            ))
         self.assertEqual([p.name for p in paths], ['a.md'])
 
 

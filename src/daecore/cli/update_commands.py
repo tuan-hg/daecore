@@ -110,7 +110,7 @@ class UpdatePlan:
     venv_root: Path
     install_spec: str
     current_version: str | None
-    workspace: Path | None = None          # cwd when it holds a daecore.toml (config override)
+    workspace: Path | None = None          # always None; repo-local config is inert
     workspace_label: str | None = None     # registered-workspace name (global registry; gates reconcile)
 
 
@@ -122,16 +122,14 @@ def build_plan(args) -> UpdatePlan:
         current = _pkg_version('daecore')
     except Exception:  # noqa: BLE001 — version display is best-effort
         current = None
-    # `workspace` stays the cwd-if-it-holds-a-daecore.toml Path (cwd override for the
-    # template probe and the post-install reconcile detection). Workspace PRESENCE is
-    # `workspace_label`: the global registry knows absorbed directories regardless of
-    # a local daecore.toml (an optional override).
-    workspace = Path.cwd() if (Path.cwd() / 'daecore.toml').exists() else None
+    # Workspace PRESENCE is `workspace_label`: the global registry knows
+    # absorbed directories. Repository-local daecore.toml files are inert
+    # under the configuration authority, so no cwd override exists anymore.
     return UpdatePlan(
         venv_root=venv_root,
         install_spec=install_spec,
         current_version=current,
-        workspace=workspace,
+        workspace=None,
         workspace_label=_cwd_workspace_label(),
     )
 
@@ -294,7 +292,7 @@ def _published_code_current(
     return _installed_version(current_rt) == target_version
 
 
-def _remaining_reconcile_rules(new_exe: str, config, cwd: str) -> list[str] | None:
+def _remaining_reconcile_rules(new_exe: str, cwd: str) -> list[str] | None:
     """Names of the rules the NEW runtime still plans (``[]`` = provably
     nothing), or ``None`` on any probe failure.
 
@@ -303,10 +301,7 @@ def _remaining_reconcile_rules(new_exe: str, config, cwd: str) -> list[str] | No
     code actually carries. Rule identity matters: the classifier rule can only
     converge through ``daecore memory reclassify --all`` (an explicit offline
     operation), so the hint always names the actual owning command."""
-    cmd = [new_exe]
-    if config:
-        cmd += ['--config', str(config)]
-    cmd += ['_drift-plan']
+    cmd = [new_exe, '_drift-plan']
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', cwd=cwd)
@@ -321,6 +316,41 @@ def _remaining_reconcile_rules(new_exe: str, config, cwd: str) -> list[str] | No
         ]
     except (OSError, ValueError):
         return None
+
+
+def _config_migrate_apply_command(exe: str) -> list[str]:
+    """The bridge apply invocation, granting prompts only on a real TTY.
+
+    The migration's overlap and conflict decisions are hard interactive
+    prompts a generic --yes cannot answer; ``--interactive`` is passed only
+    when this update itself has an operator terminal to forward.
+    """
+    cmd = [exe, '_config-migrate', '--apply']
+    try:
+        if sys.stdin.isatty():
+            cmd.append('--interactive')
+    except Exception:  # noqa: BLE001 — an unknown stdin is non-interactive
+        pass
+    return cmd
+
+
+def _config_migration_needed(exe: str) -> bool:
+    """True when `_config-migrate --check` reports a pending migration.
+
+    Fail-soft toward not-pending: a runtime too old to carry the bridge (or
+    an unreadable probe) cannot block the currency check — the install path
+    always runs the migration through the freshly installed runtime, so a
+    real pending migration still converges on the next code update.
+    """
+    try:
+        proc = subprocess.run(
+            [exe, '_config-migrate', '--check'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
+        )
+        payload = json.loads(proc.stdout or '{}')
+        return payload.get('ok') is True and bool(payload.get('needed'))
+    except (OSError, ValueError):
+        return False
 
 
 def _pending_reconcile_hint(manual_rules: list[str] | None) -> str:
@@ -339,13 +369,10 @@ def _pending_reconcile_hint(manual_rules: list[str] | None) -> str:
 
 def _migration_commands(
     new_exe: str,
-    config,
     rules: list[str],
 ) -> list[list[str]]:
     """Return each distinct owning command, with normal cache reuse enabled."""
     prefix = [new_exe]
-    if config:
-        prefix += ['--config', str(config)]
     commands: list[list[str]] = []
     if {'schema', 'embedder'}.intersection(rules):
         commands.append([*prefix, 'refresh', '--all'])
@@ -356,7 +383,6 @@ def _migration_commands(
 
 def _converge_data_migrations(
     new_exe: str,
-    config,
     cwd: str,
     rules: list[str] | None,
 ) -> tuple[bool, str | None]:
@@ -370,12 +396,12 @@ def _converge_data_migrations(
         return False, 'the new runtime could not inspect required data migrations'
     if not rules:
         return True, None
-    for command in _migration_commands(new_exe, config, rules):
+    for command in _migration_commands(new_exe, rules):
         rc = _run(command, check=False, quiet=False, cwd=cwd)
         if rc != 0:
             rendered = ' '.join(command[1:])
             return False, f'`daecore {rendered}` failed with exit {rc}'
-    remaining = _remaining_reconcile_rules(new_exe, config, cwd)
+    remaining = _remaining_reconcile_rules(new_exe, cwd)
     if remaining is None:
         return False, 'the new runtime could not verify data migration convergence'
     if remaining:
@@ -867,13 +893,14 @@ def _cmd_update(args, *, activate_flow=None) -> int:
 
     templates_stale = False
     reconcile_pending = False
+    config_pending = False
     reconcile_rules: list[str] | None = []
     if code_current:
         probe_cwd = plan.workspace if plan.workspace is not None else Path.cwd()
         templates_stale = not _templates_current(daecore_exe_pre, probe_cwd)
+        config_pending = _config_migration_needed(daecore_exe_pre)
         reconcile_rules = _remaining_reconcile_rules(
             daecore_exe_pre,
-            getattr(args, 'config', None),
             reconcile_cwd,
         )
         reconcile_pending = reconcile_rules is None or bool(reconcile_rules)
@@ -882,6 +909,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         code_current
         and not templates_stale
         and not reconcile_pending
+        and not config_pending
         and not accelerator_pending
         and not runtime_repair_pending
         and not launcher_pending
@@ -922,7 +950,67 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         # Nothing to install. Converge every remaining owned surface through
         # the active runtime; a run with nothing pending stays a one-line no-op.
         setup_rc = 0
+        config_rc = 0
         launcher_error: str | None = None
+        if config_pending:
+            # Configuration must converge before any data migration: the
+            # owning rebuild commands resolve workspaces through the
+            # authority file. The bridge requires a stopped daemon, and a
+            # daemon stop is runtime mutation — it runs only under the same
+            # maintenance lease the install path holds, so uninstall/purge
+            # can never interleave with the stop+migrate window.
+            from daecore.daemon.lifecycle_gate import (
+                LifecycleGateError,
+                LifecycleMode,
+                acquire_lifecycle_lease,
+            )
+
+            if flow is not None:
+                flow.stage(
+                    'apply',
+                    'Migrating configuration authority',
+                    detail='pending schema-v2 migration on the current runtime',
+                )
+            config_lease = None
+            try:
+                config_attempt = acquire_lifecycle_lease(
+                    LifecycleMode.MAINTENANCE,
+                    operation='update',
+                )
+                config_lease = config_attempt.lease
+            except (LifecycleGateError, OSError):
+                config_lease = None
+            if config_lease is None:
+                config_rc = 1
+                term.step(
+                    'fail',
+                    'configuration migration blocked',
+                    detail=(
+                        'the lifecycle maintenance lease is unavailable; '
+                        'retry after the conflicting operation finishes'
+                    ),
+                    stream=sys.stderr,
+                )
+            else:
+                try:
+                    _stop_daemon()
+                    config_rc = _run(
+                        _config_migrate_apply_command(daecore_exe_pre),
+                        check=False, quiet=False,
+                    )
+                finally:
+                    config_lease.release()
+                if config_rc != 0:
+                    term.step(
+                        'fail',
+                        'configuration migration did not converge',
+                        detail=(
+                            f'`daecore _config-migrate --apply` exited '
+                            f'{config_rc}; resolve the reported configuration '
+                            'state and re-run `daecore update`'
+                        ),
+                        stream=sys.stderr,
+                    )
         if templates_stale:
             if flow is not None:
                 flow.stage(
@@ -950,10 +1038,9 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     stream=sys.stderr,
                 )
         migration_error: str | None = None
-        if reconcile_pending:
+        if reconcile_pending and config_rc == 0:
             _ok, migration_error = _converge_data_migrations(
                 daecore_exe_pre,
-                getattr(args, 'config', None),
                 reconcile_cwd,
                 reconcile_rules,
             )
@@ -962,7 +1049,12 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     'fail', 'data migration', detail=migration_error,
                     stream=sys.stderr,
                 )
-        if setup_rc != 0 or launcher_error is not None or migration_error is not None:
+        if (
+            setup_rc != 0
+            or config_rc != 0
+            or launcher_error is not None
+            or migration_error is not None
+        ):
             if flow is None:
                 term.summary('update failed', ok=False, stream=sys.stdout)
             return exit_codes.FAILED
@@ -1167,6 +1259,35 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             term.step('info', 'daemon', detail='already stopped', stream=sys.stdout)
         _touch_lock(lock)
 
+        # 2b. Migrate the configuration authority through the NEW runtime —
+        # the only code guaranteed to understand the target schema. The
+        # daemon is stopped and the maintenance lease is held. The command
+        # streams (not quiet): its overlap and conflict decisions are hard
+        # interactive prompts a generic --yes cannot answer. A failed or
+        # refused migration stops the update here, before any further
+        # convergence step runs against an unmigrated configuration.
+        _stage(
+            'apply',
+            'Migrating configuration authority',
+            'single-file schema-v2 migration through the new runtime',
+        )
+        migrate_rc = _run(
+            _config_migrate_apply_command(new_exe), check=False, quiet=False,
+        )
+        _touch_lock(lock)
+        if migrate_rc != 0:
+            term.step(
+                'fail',
+                'configuration migration did not converge',
+                detail=(
+                    f'`daecore _config-migrate --apply` exited {migrate_rc}; '
+                    'resolve the reported configuration state and re-run '
+                    '`daecore update`'
+                ),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+
         # 3. Warm the new runtime so first use never ambushes a cold model.
         if not getattr(args, 'skip_warm', False):
             _stage('apply', 'Warming runtime models', 'new runtime bundles')
@@ -1215,9 +1336,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         # 6. Ask the NEW runtime for its global data plan. This is not gated on
         # cwd being a workspace: the index and memory store are installation
         # state, and `refresh --all` resolves registered workspaces itself.
-        migration_rules = _remaining_reconcile_rules(
-            new_exe, getattr(args, 'config', None), reconcile_cwd,
-        )
+        migration_rules = _remaining_reconcile_rules(new_exe, reconcile_cwd)
         _touch_lock(lock)
 
         # 7. GC old runtimes, keeping whatever `current` and `rollback` point
@@ -1293,7 +1412,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 )
             _migration_ok, migration_error = _converge_data_migrations(
                 str(_exe(new_venv, 'daecore')),
-                getattr(args, 'config', None),
                 reconcile_cwd,
                 migration_rules,
             )

@@ -468,7 +468,7 @@ def run_all_checks(
             if cached is None:
                 from daecore.config import load_config
                 try:
-                    cached = (load_config(None, repo_root=target.root), None)
+                    cached = (load_config(repo_root=target.root), None)
                 except Exception as exc:  # noqa: BLE001 — surfaced as the finding
                     cached = (None, DoctorFinding(
                         name='config',

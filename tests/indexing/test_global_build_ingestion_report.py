@@ -11,6 +11,7 @@ from tests.indexing.test_global_build import (
     _chunks_by_workspace,
     _entry,
     _make_workspace,
+    _sync_stanzas,
 )
 
 
@@ -34,7 +35,8 @@ def test_global_build_persists_complete_report_for_each_workspace(
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
     register_workspace(_entry("ws-b", b, "repo-b"))
-    config = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    config = load_config(repo_root=a)
 
     stats = _build_global(config, load_registry())
 

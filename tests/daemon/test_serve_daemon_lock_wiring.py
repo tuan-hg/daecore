@@ -61,6 +61,64 @@ def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
 
 class CmdServeLockWiringTests:
 
+    def test_cmd_serve_fails_closed_when_authority_cannot_load(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        from daecore import server as srv_mod
+        from daecore.cli import daemon_commands as cli_daemon
+        from daecore.cli import exit_codes
+
+        def invalid_config():
+            raise ValueError('invalid configuration authority')
+
+        monkeypatch.setattr(cli_daemon, '_load_daemon_boot_state', invalid_config)
+        monkeypatch.setattr(
+            cli_daemon,
+            'bootstrap_master_key',
+            lambda _config: pytest.fail('startup must stop before key access'),
+        )
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+
+        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
+
+        assert rc == exit_codes.FAILED
+        rendered = capsys.readouterr().err
+        assert 'configuration authority' in rendered
+        assert 'falling back' not in rendered
+
+    def test_cmd_serve_refuses_an_unapplied_hard_configuration(
+        self, monkeypatch, tmp_path, capsys,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        from daecore import server as srv_mod
+        from daecore.cli import daemon_commands as cli_daemon
+        from daecore.cli import exit_codes
+        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        from tests._authority_fixtures import write_authority
+
+        root = tmp_path / 'repo'
+        root.mkdir()
+        register_workspace(WorkspaceEntry(
+            workspace_id='ws-a', display_name='a', root_path=str(root),
+        ))
+        write_authority(tmp_path, workspace_ids=('ws-a',))
+        monkeypatch.setattr(
+            cli_daemon,
+            'bootstrap_master_key',
+            lambda _config: None,
+        )
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+
+        rc = cli_daemon.cmd_serve(_make_args(tmp_path))
+
+        assert rc == exit_codes.FAILED
+        rendered = capsys.readouterr().err
+        assert 'daecore refresh' in rendered
+        assert not (tmp_path / 'runtime-config-stamp.json').exists()
+
     def test_cmd_serve_acquires_daemon_lock(self, monkeypatch, tmp_path, capsys):
         """cmd_serve must call acquire_exclusive on $DAECORE_HOME/daemon.lock."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -86,6 +144,7 @@ class CmdServeLockWiringTests:
             f"expected exactly one acquire_exclusive call, got {len(acquired_paths)}"
         )
         assert acquired_paths[0] == tmp_path / 'daemon.lock'
+        assert (tmp_path / 'runtime-config-stamp.json').is_file()
         rendered = capsys.readouterr().err
         assert 'starting Daecore daemon' in rendered
         assert 'complete' not in rendered.lower()
@@ -115,30 +174,30 @@ class CmdServeLockWiringTests:
         # startup race as a real failure.
         assert rc == 0, f"expected rc=0 on LockHeldError, got rc={rc}"
 
-    def test_cmd_serve_refuses_unsafe_effective_store_before_key_bootstrap(
+    def test_cmd_serve_refuses_unsafe_installation_home_before_key_bootstrap(
         self,
         monkeypatch,
         tmp_path,
         capsys,
     ):
-        """System and effective store homes are guarded before stores can open."""
+        """The installation home is guarded before stores can open."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.storage import fs_safety
 
-        effective = tmp_path / 'relocated-store'
-        config = types.SimpleNamespace(memory_root=effective / 'memory')
-        monkeypatch.setattr(cli_daemon, '_load_daemon_config', lambda: config)
+        config = types.SimpleNamespace(memory_root=tmp_path / 'memory')
+        monkeypatch.setattr(
+            cli_daemon, '_load_daemon_boot_state', lambda: (config, None),
+        )
         guarded: list[Path] = []
 
         def guard(candidate, *, ack_present=False):
             guarded.append(candidate)
-            if candidate == effective:
-                raise fs_safety.StoreFsUnsafeError(
-                    'rule=drive-remote; injected unsafe effective store'
-                )
+            raise fs_safety.StoreFsUnsafeError(
+                'rule=drive-remote; injected unsafe installation home'
+            )
 
         monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', guard)
         monkeypatch.setattr(cli_daemon, 'read_virtualization_ack', lambda: None)
@@ -153,8 +212,8 @@ class CmdServeLockWiringTests:
             cli_daemon.cmd_serve(_make_args(tmp_path))
 
         assert exc_info.value.code == 2
-        assert guarded == [tmp_path, effective]
-        assert 'injected unsafe effective store' in capsys.readouterr().err
+        assert guarded == [tmp_path]
+        assert 'injected unsafe installation home' in capsys.readouterr().err
 
 
 class LockContractIntegrationTests:

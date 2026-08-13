@@ -152,22 +152,16 @@ def _doctor_workspace_targets(args) -> list:
 def _doctor_global_config(args):
     """Load doctor's config from a CWD-INDEPENDENT global identity.
 
-    An explicit ``--config`` names a file and always wins. An explicit
-    ``--project-root`` pins the load to that root (the operator asked for that
-    workspace's view). Otherwise the load is pinned to the daecore home — the
-    invocation directory's ``daecore.toml`` must neither govern the
-    install-wide report (its salience/source settings would silently apply to
-    every workspace) nor abort it (a malformed foreign toml would fail a
-    report that is supposed to be global). Per-workspace checks resolve each
-    registered root's own config separately inside ``run_all_checks``.
+    An explicit ``--project-root`` pins the load to that root (the operator
+    asked for that workspace's view). Otherwise the load is pinned to the
+    daecore home so the install-wide report never depends on the invocation
+    directory. Per-workspace checks resolve each registered root's own
+    config separately inside ``run_all_checks``.
     """
     from daecore.config import load_config
     from daecore.paths import home
-    explicit_config = getattr(args, 'config', None)
-    if explicit_config:
-        return load_config(explicit_config)
     explicit_root = getattr(args, 'project_root', None)
-    return load_config(None, repo_root=explicit_root or home())
+    return load_config(repo_root=explicit_root or home())
 
 
 def _finding_row_label(finding) -> str:
@@ -245,7 +239,7 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False):
         term.step('fail', 'config', detail=str(e), stream=sys.stdout)
         if not connected:
             term.summary(
-                'could not load daecore.toml — fix the config error before re-running',
+                'could not load the configuration authority — fix the error before re-running',
                 ok=False,
                 stream=sys.stdout,
             )

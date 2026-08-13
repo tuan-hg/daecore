@@ -14,13 +14,12 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from daecore import envconf, term
+from daecore import term
 
 if TYPE_CHECKING:
     from daecore.setup.install import (
         AcceleratorInstallPlan,
         DriftAuditPlan,
-        InitInstallPlan,
         InstallOptions,
         InstallPlan,
         RefreshInstallPlan,
@@ -101,9 +100,17 @@ def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
     if 'setup' in opts.skip:
         return None, None
     try:
+        from daecore.config.loader import _load_authority_for_install
         from daecore.setup.cli import (
             CliOptions,
             resolve_setup_plan,
+        )
+        from daecore.setup.config import _build_setup_config
+
+        authority = _load_authority_for_install()
+        setup_config = _build_setup_config(
+            authority.raw.get('setup') or {},
+            approval_source=authority.path or Path('daecore.toml'),
         )
 
         resolved = resolve_setup_plan(
@@ -117,12 +124,12 @@ def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
                 emit_plan=False,
                 scope=opts.scope,
                 project_root=opts.project_root,
-                config_path=opts.config_path,
                 interactive=opts.interactive_host_selection,
                 prompt_on_tty=False,
                 allow_editable_runtime=opts.allow_editable_runtime,
             ),
             connected=True,
+            setup_config=setup_config,
         )
         if isinstance(resolved, int):
             return None, f'setup plan resolution exited {resolved}'
@@ -143,12 +150,23 @@ def _resolve_setup_hosts(opts: InstallOptions) -> tuple[tuple[str, ...], str | N
 def _print_install_plan(plan: InstallPlan) -> None:
     """Render the frozen choices, blast-radius ceilings, and postconditions."""
     selected_sources = plan.native_memory.selected
+    frozen_workspace_configs = (
+        dict(plan.refresh.workspace_configs)
+        if plan.refresh is not None and plan.refresh.workspace_configs
+        else {}
+    )
+    source_ceiling = sum(
+        len(config.sources) for config in frozen_workspace_configs.values()
+    )
+    if not frozen_workspace_configs:
+        source_ceiling = len(
+            tuple(
+                getattr(plan.workspace_intake.declared_config, 'sources', ())
+                or ()
+            )
+        )
     rows: list[tuple[str, str]] = [
         ('steps', ' -> '.join(plan.nodes) if plan.nodes else '(none)'),
-        (
-            'workspace config',
-            f'{plan.init.action}: {plan.init.path}',
-        ),
         (
             'models',
             f'{plan.runtime_config.config.embedder_model} / '
@@ -156,7 +174,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
         ),
         (
             'source ceiling',
-            f'{len(plan.runtime_config.config.sources)} configured rule(s)',
+            f'{source_ceiling} approved workspace source(s)',
         ),
         ('hosts', ', '.join(plan.setup_hosts) if plan.setup_hosts else '(none)'),
         (
@@ -347,24 +365,11 @@ def _resolve_accelerator_install_plan(opts: InstallOptions) -> AcceleratorInstal
 
 def _install_corpus_applicability(plan: InstallPlan) -> bool | None:
     """Classify whether this approved install owed a populated corpus index.
-
-    ``deferred`` is the one branch whose concrete indexability exists only
-    after the approved init predecessor lands. Re-resolving that read-only
-    predicate is permitted by the intent DAG; it cannot widen host/source
-    choices or mutate registration.
     """
-    import daecore.setup.install as _install
     status = plan.workspace_intake.status
     if status == 'not-indexable':
         return False
     if status in {'skipped', 'error'}:
-        return None
-    if status != 'deferred':
-        return True
-    post_init = _install._resolve_workspace_intake_plan(plan.options)
-    if post_init.status == 'not-indexable':
-        return False
-    if post_init.status == 'deferred':
         return None
     return True
 
@@ -377,95 +382,49 @@ def _read_path_preimage(path: Path) -> tuple[bool, str | None, bytes | None]:
     return True, hashlib.sha256(payload).hexdigest(), payload
 
 
-def _resolve_init_install_plan(opts: InstallOptions) -> InitInstallPlan:
-    """Resolve the exact config acknowledgement/backup before approval."""
-    import tomllib
-
-    import daecore.setup.install as _install
-
-    path = (opts.config_path or (opts.project_root / 'daecore.toml')).resolve()
-    try:
-        exists, content_hash, payload = _read_path_preimage(path)
-    except OSError as exc:
-        return _install.InitInstallPlan(
-            path, 'refuse', True, None,
-            refusal=f'could not read {path}: {exc}',
-        )
-    if 'init' in opts.skip:
-        return _install.InitInstallPlan(path, 'skipped', exists, content_hash)
-    if not exists:
-        return _install.InitInstallPlan(path, 'absent', False, None)
-    assert payload is not None
-    try:
-        tomllib.loads(payload.decode('utf-8'))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        base = path.with_suffix(f'.toml.malformed.{time.time_ns()}')
-        backup = base
-        counter = 1
-        while backup.exists():
-            backup = Path(f'{base}.{counter}')
-            counter += 1
-        return _install.InitInstallPlan(
-            path,
-            'backup-malformed',
-            True,
-            content_hash,
-            backup_path=backup,
-            detail=f'{type(exc).__name__}: {exc}',
-        )
-    return _install.InitInstallPlan(path, 'keep-valid', True, content_hash)
-
-
-def _default_runtime_config(project_root: Path):
-    from daecore.config.loader import (
-        _companion_paths_probe,
-        _build_config,
-        _load_default_from_package,
-    )
-
-    data = _load_default_from_package(_companion_paths_probe(project_root))
-    return _build_config(data, None, project_root)
-
-
 def _resolve_runtime_config_plan(
     opts: InstallOptions,
-    init_plan: InitInstallPlan,
 ) -> RuntimeConfigPlan:
-    """Freeze the config, model ids, and source globs used downstream."""
-    import daecore.setup.install as _install
-    ambient = envconf.get('DAECORE_CONFIG')
-    embed_env = envconf.get('DAECORE_EMBED_MODEL')
-    reranker_env = envconf.get('DAECORE_RERANKER')
-    try:
-        ambient_path = (
-            Path(ambient).expanduser().resolve()
-            if ambient and Path(ambient).expanduser().exists()
-            else None
-        )
-        init_will_remove_selected_source = (
-            init_plan.action == 'backup-malformed'
-            and (
-                opts.config_path is not None
-                or ambient_path is None
-                or ambient_path == init_plan.path
-            )
-        )
-        if init_will_remove_selected_source:
-            config = _default_runtime_config(opts.project_root)
-        else:
-            from daecore.config import load_config
+    """Freeze the config, model ids, and source globs used downstream.
 
-            with term.suspend_live_output(stream=sys.stderr):
-                config = load_config(opts.config_path, repo_root=opts.project_root)
+    The runtime config is the global configuration authority; a repository
+    ``daecore.toml`` is only a possible one-time workspace intake input and
+    never redirects this resolution.
+    """
+    import daecore.setup.install as _install
+    try:
+        from daecore.config.loader import (
+            _config_from_authority,
+            _load_authority_for_install,
+        )
+        from daecore.workspace.registry import load_registry
+
+        with term.suspend_live_output(stream=sys.stderr):
+            document = _load_authority_for_install()
+            config = _config_from_authority(
+                document,
+                opts.project_root,
+                registry=load_registry(),
+            )
 
         source_path = getattr(config, 'config_path', None)
         source_exists = False
         source_hash = None
         if source_path is not None:
             source_path = Path(source_path).resolve()
-            source_exists, source_hash, _payload = _read_path_preimage(source_path)
+            source_exists, source_hash, authority_payload = _read_path_preimage(
+                source_path
+            )
             if not source_exists:
                 raise OSError(f'resolved config disappeared: {source_path}')
+        else:
+            from daecore.config.authority import (
+                authority_config_path,
+                packaged_authority_template_bytes,
+            )
+
+            source_path = authority_config_path().resolve()
+            authority_payload = packaged_authority_template_bytes()
 
         from daecore import storage
 
@@ -486,59 +445,39 @@ def _resolve_runtime_config_plan(
             source_path=source_path,
             source_exists=source_exists,
             source_hash=source_hash,
-            ambient_config=ambient,
-            embed_env=embed_env,
-            reranker_env=reranker_env,
+            authority_payload=authority_payload,
+            approved_postimage_hashes=tuple(dict.fromkeys(
+                value
+                for value in (
+                    source_hash,
+                    hashlib.sha256(authority_payload).hexdigest(),
+                )
+                if value is not None
+            )),
             fingerprint=runtime_config_fingerprint(config),
         )
     except Exception as exc:  # noqa: BLE001 - config failure is a hard preflight
         return _install.RuntimeConfigPlan(
-            ambient_config=ambient,
-            embed_env=embed_env,
-            reranker_env=reranker_env,
             refusal=f'{type(exc).__name__}: {exc}',
         )
-
-
-def _validate_init_install_plan(
-    plan: InitInstallPlan,
-    *,
-    after_apply: bool = False,
-) -> str | None:
-    expected_exists = (
-        False if after_apply and plan.action == 'backup-malformed'
-        else plan.expected_exists
-    )
-    expected_hash = None if not expected_exists else plan.expected_hash
-    try:
-        actual_exists, actual_hash, _payload = _read_path_preimage(plan.path)
-    except OSError as exc:
-        return f'could not validate config preimage: {exc}'
-    if actual_exists != expected_exists:
-        return f'{plan.path}: existence changed after install plan resolution'
-    if actual_hash != expected_hash:
-        return f'{plan.path}: content changed after install plan resolution'
-    if not after_apply and plan.backup_path is not None and plan.backup_path.exists():
-        return f'{plan.backup_path}: planned backup destination is no longer free'
-    return None
 
 
 def _validate_runtime_config_plan(plan: RuntimeConfigPlan) -> str | None:
     if plan.refusal:
         return plan.refusal
-    if envconf.get('DAECORE_CONFIG') != plan.ambient_config:
-        return 'DAECORE_CONFIG changed after install plan resolution'
-    if envconf.get('DAECORE_EMBED_MODEL') != plan.embed_env:
-        return 'DAECORE_EMBED_MODEL changed after install plan resolution'
-    if envconf.get('DAECORE_RERANKER') != plan.reranker_env:
-        return 'DAECORE_RERANKER changed after install plan resolution'
     if plan.source_path is None:
         return None
     try:
         exists, content_hash, _payload = _read_path_preimage(plan.source_path)
     except OSError as exc:
         return f'could not validate runtime config: {exc}'
-    if exists != plan.source_exists or content_hash != plan.source_hash:
+    approved_hashes = plan.approved_postimage_hashes or tuple(
+        value for value in (plan.source_hash,) if value is not None
+    )
+    approved_states = {(plan.source_exists, plan.source_hash)} | {
+        (True, content_hash) for content_hash in approved_hashes
+    }
+    if (exists, content_hash) not in approved_states:
         return f'{plan.source_path}: runtime config changed after approval'
     return None
 
@@ -547,36 +486,82 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     """Resolve workspace identity and indexability without registering it."""
     import daecore.setup.install as _install
     root = opts.project_root
-    config_path = opts.config_path or (root / 'daecore.toml')
+    # The repository toml is read here ONLY as the one-time legacy import
+    # source for the workspace stanza; it never selects the runtime config.
+    config_path = root / 'daecore.toml'
     from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import WorkspaceEntry, load_registry
 
     identity = identify_workspace(root)
+    existing = load_registry()
+    registered = existing.get(identity.workspace_id)
+    if registered is not None:
+        return _install.WorkspaceIntakePlan(
+            'already-registered',
+            root,
+            f'{identity.workspace_id} ({identity.display_name})',
+            registry=existing,
+        )
 
-    def entry(source_origin: str) -> WorkspaceEntry:
+    def entry() -> WorkspaceEntry:
         return WorkspaceEntry(
             workspace_id=identity.workspace_id,
             display_name=identity.display_name,
             root_path=identity.root_path,
             git_remote=identity.git_remote,
-            sources_origin=source_origin,
             added_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         )
 
-    if config_path.exists():
-        from daecore.config import load_config
+    config_exists, config_hash, _config_payload = _read_path_preimage(config_path)
+    ignore_path = root / '.daecoreignore'
+    try:
+        from daecore.config.legacy_intake import (
+            load_legacy_ignore,
+            refuse_declared_ignore_widening,
+        )
+
+        legacy_ignore = load_legacy_ignore(ignore_path)
+    except Exception as exc:  # noqa: BLE001 - intake policy is fail-closed
+        return _install.WorkspaceIntakePlan(
+            'error', root, f'legacy .daecoreignore import is invalid: {exc}',
+        )
+    ignore_payload = legacy_ignore.payload
+    ignore_exists = ignore_payload is not None
+    ignore_hash = (
+        hashlib.sha256(ignore_payload).hexdigest()
+        if ignore_payload is not None
+        else None
+    )
+    declared_config = None
+    if config_exists:
         from daecore.retrieval.indexer import _collect_source_files
 
         try:
             with term.suspend_live_output(stream=sys.stderr):
-                config = load_config(config_path, repo_root=root)
-            resolved_count = len(_collect_source_files(config)) if config.sources else 0
+                from daecore.config.loader import load_legacy_workspace_policy
+
+                declared_config = load_legacy_workspace_policy(
+                    config_path, repo_root=root,
+                )
+            refuse_declared_ignore_widening(
+                root,
+                tuple(
+                    source
+                    for source in declared_config.sources
+                    if getattr(source, 'origin', 'declared') == 'declared'
+                ),
+                legacy_ignore.patterns,
+            )
+            resolved_count = (
+                len(_collect_source_files(declared_config))
+                if declared_config.sources
+                else 0
+            )
         except Exception as exc:  # noqa: BLE001
             return _install.WorkspaceIntakePlan(
-                'deferred',
+                'error',
                 root,
-                f'config must be re-evaluated after init: {exc}',
-                entry('toml'),
+                f'legacy daecore.toml import is invalid: {exc}',
             )
         if resolved_count == 0:
             return _install.WorkspaceIntakePlan(
@@ -584,12 +569,25 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
                 root,
                 'daecore.toml resolves to no indexable files',
             )
-        source_origin = 'toml'
     else:
         from daecore.admission.cascade import classify_workspace
+        from daecore.cli.absorb_commands import _prospective_workspace_policy
+        from daecore.config.loader import _load_authority_for_install
 
         try:
-            report = classify_workspace(root, embed_fn=None)
+            policy = _prospective_workspace_policy(
+                _load_authority_for_install(),
+                identity.workspace_id,
+                (),
+                None,
+                ignore_patterns=legacy_ignore.patterns,
+            )
+            report = classify_workspace(
+                root,
+                embed_fn=None,
+                ignore_rules=policy.ignore_rules,
+                policy_hash=policy.policy_hash,
+            )
         except Exception as exc:  # noqa: BLE001
             return _install.WorkspaceIntakePlan(
                 'error',
@@ -602,21 +600,73 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
                 root,
                 'no indexable docs found via convention discovery',
             )
-        source_origin = 'autodetect'
 
-    existing = load_registry()
-    if existing is not None and existing.get(identity.workspace_id) is not None:
+    new_entry = entry()
+    from daecore.cli.absorb_commands import preview_workspace_intake
+    from daecore.workspace.registry import project_registry_with_entry
+
+    projected_registry, new_entry = project_registry_with_entry(existing, new_entry)
+    try:
+        preview = preview_workspace_intake(
+            new_entry,
+            declared_config=declared_config,
+            registry=projected_registry,
+            ignore_patterns=legacy_ignore.patterns,
+        )
+    except Exception as exc:  # noqa: BLE001 - postimage must be approval-safe
         return _install.WorkspaceIntakePlan(
-            'already-registered',
-            root,
-            f'{identity.workspace_id} ({identity.display_name})',
+            'error', root, f'workspace intake postimage is invalid: {exc}',
         )
     return _install.WorkspaceIntakePlan(
         'register',
         root,
         f'{identity.workspace_id} ({identity.display_name})',
-        entry(source_origin),
+        new_entry,
+        registry=existing,
+        declared_config=declared_config,
+        ignore_patterns=legacy_ignore.patterns,
+        config_path=config_path,
+        config_exists=config_exists,
+        config_hash=config_hash,
+        ignore_path=ignore_path,
+        ignore_exists=ignore_exists,
+        ignore_hash=ignore_hash,
+        authority_existed=preview.authority_existed,
+        authority_hash=preview.authority_sha256,
+        projected_authority_payload=preview.payload,
     )
+
+
+def _validate_workspace_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
+    """Verify every one-time intake preimage before install's first write."""
+    if plan.status != 'register':
+        return None
+    for label, path, expected_exists, expected_hash in (
+        ('daecore.toml', plan.config_path, plan.config_exists, plan.config_hash),
+        (
+            '.daecoreignore', plan.ignore_path,
+            plan.ignore_exists, plan.ignore_hash,
+        ),
+    ):
+        if path is None:
+            continue
+        try:
+            exists, content_hash, _payload = _read_path_preimage(path)
+        except OSError as exc:
+            return f'could not validate {label}: {exc}'
+        if exists != expected_exists or content_hash != expected_hash:
+            return f'{path}: {label} changed after approval'
+
+    from daecore.config.authority import authority_config_path
+
+    authority = authority_config_path()
+    try:
+        exists, content_hash, _payload = _read_path_preimage(authority)
+    except OSError as exc:
+        return f'could not validate configuration authority: {exc}'
+    if exists != plan.authority_existed or content_hash != plan.authority_hash:
+        return f'{authority}: configuration authority changed after approval'
+    return None
 
 
 def _refresh_install_plan_currentness(
@@ -757,7 +807,7 @@ def _new_discovery_inputs_since_indexed(
             f'{type(exc).__name__}: {exc}'
         )
     if current.get('ignore_sha256') != stored.get('ignore_sha256'):
-        return True, '.daecoreignore changed after indexing'
+        return True, 'workspace ignore policy changed after indexing'
     if (
         current.get('schema_version') != 2
         or current.get('complete') is not True

@@ -59,35 +59,6 @@ def codex_config_home() -> Path:
     return Path.home() / ".codex"
 
 
-def effective_home(config=None) -> Path:
-    """The home that actually holds the store, honoring a relocated memory root.
-
-    :func:`home` resolves ``DAECORE_HOME`` only. The store can be relocated via
-    ``DAECORE_MEMORY_HOME`` (→ ``config.memory_root``), and then it lives under
-    ``memory_root``'s parent, which can differ from :func:`home`. Resolution:
-
-      1. an explicit ``config.memory_root`` (when a loaded config is supplied) →
-         its parent — the caller already resolved the override, so it wins;
-      2. else the ``DAECORE_MEMORY_HOME`` env override → its parent — a caller
-         without a config still honors the relocation;
-      3. else :func:`home` — the default store lives under ``home()/projects``.
-
-    This is the single config-aware store-home resolver; surfaces that must act
-    on the REAL store home (the ``--purge`` sweep, the encrypted-store presence
-    probe) use it instead of re-deriving ``memory_root.parent`` inline. ``config``
-    is duck-typed (``memory_root`` attribute) so this leaf module never imports
-    the config package.
-    """
-    if config is not None:
-        memory_root = getattr(config, "memory_root", None)
-        if memory_root is not None:
-            return Path(memory_root).parent
-    override = os.environ.get("DAECORE_MEMORY_HOME", "").strip()
-    if override:
-        return Path(override).expanduser().parent
-    return home()
-
-
 def relay_script_path(daecore_home: Path | None = None) -> Path:
     """Stable, version-independent path of the native-free MCP relay script.
 
@@ -220,11 +191,7 @@ def store_presence(config=None) -> tuple[str, str | None]:
             # MemoryStore also accepts a project-root Path.
             found = memory_store_present(Path(config) / ".daecore")
         else:
-            memory_root = getattr(config, "memory_root", None)
-            if memory_root:
-                found = memory_store_present(Path(memory_root).parent)
-            else:
-                found = memory_store_present(effective_home())
+            found = memory_store_present(home())
     except OSError as exc:
         return ("error", f"{type(exc).__name__}: {exc}")
     return ("present", None) if found else ("absent", None)
@@ -243,7 +210,6 @@ def store_on_disk(config=None) -> bool:
 __all__ = [
     "home",
     "codex_config_home",
-    "effective_home",
     "relay_script_path",
     "paths_equal",
     "memory_store_present",

@@ -122,14 +122,13 @@ class ResolveSourceTests(unittest.TestCase):
 class ReconcilePlanProbeTests(unittest.TestCase):
     """The active runtime owns one global, plan-only fingerprint decision."""
 
-    def test_exact_runtime_probe_threads_config_and_cwd(self):
+    def test_exact_runtime_probe_threads_cwd(self):
         completed = mock.Mock(
             stdout='{"ok":true,"planned":[{"name":"schema"}]}',
         )
         with mock.patch.object(up.subprocess, 'run', return_value=completed) as run:
             result = up._remaining_reconcile_rules(
                 'C:/runtime/daecore.exe',
-                'C:/workspace/daecore.toml',
                 'C:/unregistered-cwd',
             )
 
@@ -137,8 +136,6 @@ class ReconcilePlanProbeTests(unittest.TestCase):
         run.assert_called_once_with(
             [
                 'C:/runtime/daecore.exe',
-                '--config',
-                'C:/workspace/daecore.toml',
                 '_drift-plan',
             ],
             capture_output=True,

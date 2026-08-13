@@ -1,7 +1,7 @@
 """Global multi-workspace registry at `~/.daecore/config.toml`.
 
 Every workspace absorbed via `daecore absorb` is recorded here:
-`{workspace_id, display_name, root_path, git_remote, sources_origin, added_at}`.
+`{workspace_id, display_name, root_path, git_remote, added_at}`.
 Daecore is always in global-index mode — one `~/.daecore/index.db` tagged by
 `workspace_id`. An absent registry file means a fresh (un-absorbed) global
 install with zero workspaces, not a per-repo single-repo mode. Once a workspace
@@ -43,9 +43,6 @@ class WorkspaceEntry:
     display_name: str
     root_path: str
     git_remote: str | None = None
-    # How the workspace's sources are resolved at index time:
-    # 'toml' = the repo ships a daecore.toml; 'autodetect' = inferred.
-    sources_origin: str = "autodetect"
     added_at: str = ""
     # Registry-authoritative availability toggle. A disabled workspace behaves
     # as though it is not registered: no recall evidence, no watcher delivery,
@@ -122,18 +119,18 @@ class Registry:
         return tuple(p for p in self.workspaces if p.disabled)
 
     def signature(self) -> str:
-        """Stable hash of registry membership (workspace ids + roots + origins).
+        """Stable hash of registry membership (workspace ids + roots).
 
         Folded into the global index's `config_hash` (with embedder + schema
         version) so adding/removing a workspace invalidates the index and the
         next open rebuilds every registered workspace from the registry. Does
-        NOT hash a workspace's resolved sources — `daecore refresh` rebuilds the
-        whole global index on demand and the per-source mtime check covers
-        file edits.
+        NOT hash a workspace's resolved sources — corpus-policy identity is
+        the configuration authority's job (per-workspace policy hashes in the
+        loader's registry-signature fold) and the per-source mtime check
+        covers file edits.
         """
         material = "|".join(
             f"{p.workspace_id}::{_norm_path(p.root_path)}::{p.git_remote or ''}"
-            f"::{p.sources_origin}"
             for p in sorted(self.workspaces, key=lambda e: e.workspace_id)
         )
         return hashlib.sha256(
@@ -250,7 +247,7 @@ def load_registry() -> Registry:
                 f'daecore registry at {path} requires '
                 f'workspaces[{index}].root_path to be a non-empty string'
             )
-        for field in ('display_name', 'git_remote', 'sources_origin', 'added_at'):
+        for field in ('display_name', 'git_remote', 'added_at'):
             value = raw.get(field)
             if value is not None and not isinstance(value, str):
                 raise ValueError(
@@ -263,19 +260,16 @@ def load_registry() -> Registry:
                 f'daecore registry at {path} requires '
                 f'workspaces[{index}].disabled to be true or false'
             )
-        sources_origin = raw.get('sources_origin', 'autodetect')
-        if sources_origin not in {'autodetect', 'toml'}:
-            raise ValueError(
-                f'daecore registry at {path} has unsupported '
-                f'workspaces[{index}].sources_origin={sources_origin!r}'
-            )
+        # `sources_origin` predates the single configuration authority (how a
+        # workspace's sources resolve is now the authority document's job).
+        # A pre-migration registry may still carry the key: tolerated on read,
+        # never validated, never re-emitted.
         workspaces.append(
             WorkspaceEntry(
                 workspace_id=wsid,
                 display_name=raw.get('display_name') or wsid,
                 root_path=root,
                 git_remote=raw.get('git_remote') or None,
-                sources_origin=sources_origin,
                 added_at=raw.get('added_at') or '',
                 disabled=disabled,
             )
@@ -349,6 +343,26 @@ def save_registry(registry: Registry) -> Path:
             return _save_registry_unlocked(registry)
 
 
+def project_registry_with_entry(
+    current: Registry,
+    entry: WorkspaceEntry,
+) -> tuple[Registry, WorkspaceEntry]:
+    """Return the registry state produced by adding or replacing ``entry``."""
+    existing = current.get(entry.workspace_id)
+    if existing is not None and existing.disabled and not entry.disabled:
+        # Re-absorbing a disabled workspace must not silently re-enable it:
+        # `daecore enable <workspace>` is the only way back.
+        entry = dataclasses.replace(entry, disabled=True)
+    kept = tuple(
+        item for item in current.workspaces
+        if item.workspace_id != entry.workspace_id
+    )
+    return Registry(
+        workspaces=(*kept, entry),
+        registry_version=current.registry_version,
+    ), entry
+
+
 def register_workspace(
     entry: WorkspaceEntry,
     *,
@@ -373,19 +387,7 @@ def register_workspace(
                     'workspace registry changed after action-plan resolution; '
                     'refusing to overwrite concurrent operator state'
                 )
-            existing = current.get(entry.workspace_id)
-            if existing is not None and existing.disabled and not entry.disabled:
-                # Re-absorbing a disabled workspace must not silently re-enable
-                # it: `daecore enable <workspace>` is the only way back.
-                entry = dataclasses.replace(entry, disabled=True)
-            kept = tuple(
-                p for p in current.workspaces
-                if p.workspace_id != entry.workspace_id
-            )
-            updated = Registry(
-                workspaces=(*kept, entry),
-                registry_version=current.registry_version,
-            )
+            updated, _ = project_registry_with_entry(current, entry)
             _save_registry_unlocked(updated)
     return updated
 
@@ -588,7 +590,6 @@ def _emit_registry(registry: Registry) -> str:
         lines.append(f"root_path = {_toml_str(str(Path(p.root_path)).replace(chr(92), '/'))}")
         if p.git_remote:
             lines.append(f"git_remote = {_toml_str(p.git_remote)}")
-        lines.append(f"sources_origin = {_toml_str(p.sources_origin)}")
         if p.added_at:
             lines.append(f"added_at = {_toml_str(p.added_at)}")
         if p.disabled:
@@ -604,6 +605,7 @@ __all__ = [
     "set_workspace_disabled",
     "load_registry",
     "load_registry_cached",
+    "project_registry_with_entry",
     "register_workspace",
     "registry_exists",
     "registry_path",

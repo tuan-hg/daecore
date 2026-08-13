@@ -1,0 +1,481 @@
+"""Crash-safe workspace-intake transaction over the configuration authority.
+
+One intake performs two durable writes that must never diverge: the
+workspace's stanza in ``<home>/daecore.toml`` and its entry in the
+machine-owned registry. A journal (``<home>/config-transaction.json``)
+brackets the pair so a crash at any byte boundary leaves a state recovery
+can converge — either both writes complete or the authority reverts to its
+exact preimage bytes. Recovery runs wherever an inconsistent pair would
+otherwise be observed: at the next intake, at daemon boot, and under
+doctor.
+
+Lock order is fixed: the registry writer lock (outer) then the authority
+config lock, both user-wide and outside the removable home, so concurrent
+intakes serialize and neither file is read-modify-written against a torn
+peer.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+_LOCK_TIMEOUT_SECONDS = 10.0
+_LOCK_POLL_SECONDS = 0.05
+
+
+def config_transaction_path() -> Path:
+    from daecore.paths import home
+
+    return home() / 'config-transaction.json'
+
+
+def authority_config_lock_path() -> Path:
+    """User-wide authority writer lock, outside the removable home."""
+    from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+
+    return lifecycle_state_dir() / 'authority-config.lock'
+
+
+@contextmanager
+def _authority_config_lock():
+    from daecore.daemon.filelock import acquire_held_lock
+
+    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+    lock = acquire_held_lock(authority_config_lock_path())
+    while lock is None and time.monotonic() < deadline:
+        time.sleep(_LOCK_POLL_SECONDS)
+        lock = acquire_held_lock(authority_config_lock_path())
+    if lock is None:
+        raise TimeoutError(
+            'timed out waiting for the configuration authority writer lock'
+        )
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def configuration_writer_locks():
+    """Hold the sole lock order for registry/authority coordinated writes."""
+    from daecore.workspace.registry import _registry_writer_lock
+
+    with _registry_writer_lock(), _authority_config_lock():
+        yield
+
+
+def _record_sha256(record: dict) -> str:
+    body = {k: v for k, v in record.items() if k != 'record_sha256'}
+    canonical = json.dumps(body, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+def _write_record(record: dict) -> None:
+    from daecore._atomic_file import atomic_write_bytes
+
+    record = dict(record)
+    record['record_sha256'] = _record_sha256(record)
+    payload = json.dumps(
+        record, sort_keys=True, separators=(',', ':')
+    ).encode('utf-8')
+    path = config_transaction_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not atomic_write_bytes(path, payload):
+        raise OSError(f'could not persist the intake journal at {path}')
+
+
+def _read_record() -> dict | None:
+    path = config_transaction_path()
+    try:
+        payload = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    record = json.loads(payload.decode('utf-8'))
+    if not isinstance(record, dict):
+        raise ValueError(f'{path}: intake journal is not a record')
+    if record.get('schema_version') != SCHEMA_VERSION:
+        raise ValueError(f'{path}: unsupported intake journal schema')
+    if record.get('record_sha256') != _record_sha256(record):
+        raise ValueError(f'{path}: intake journal integrity check failed')
+    return record
+
+
+def _entry_payload(entry) -> dict:
+    return {
+        'workspace_id': entry.workspace_id,
+        'display_name': entry.display_name,
+        'root_path': entry.root_path,
+        'git_remote': entry.git_remote,
+        'added_at': entry.added_at,
+        'disabled': bool(entry.disabled),
+    }
+
+
+def _entry_from_payload(payload: dict):
+    from daecore.workspace.registry import WorkspaceEntry
+
+    return WorkspaceEntry(
+        workspace_id=str(payload['workspace_id']),
+        display_name=str(payload['display_name']),
+        root_path=str(payload['root_path']),
+        git_remote=payload.get('git_remote'),
+        added_at=str(payload.get('added_at') or ''),
+        disabled=bool(payload.get('disabled', False)),
+    )
+
+
+def _sha256(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def run_intake_transaction(entry, *, expected_registry=None, compose_authority):
+    """Append the workspace's stanza and register its entry as one unit.
+
+    ``compose_authority(updated_registry)`` receives the registry as it will
+    exist after registration and returns the complete new authority bytes,
+    or ``None`` when no configuration write is needed (the stanza already
+    exists). The callable must have validated the document it returns.
+
+    Returns the updated registry. Crash windows between the two writes are
+    journaled; :func:`recover_config_transaction` converges them.
+    """
+    from daecore.config.authority import (
+        authority_config_path,
+        parse_authority_document,
+        recovery_copy_path,
+        validate_authority_document,
+    )
+    from daecore.config.authority_store import update_recovery_copy
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+    from daecore.workspace.registry import (
+        _save_registry_unlocked,
+        load_registry,
+        project_registry_with_entry,
+    )
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        with configuration_writer_locks():
+            # Recovery and preparation of the next transaction are one locked
+            # operation. Releasing these locks between the two would let a
+            # concurrent intake create a fresh journal that this process could
+            # then overwrite.
+            outcome = _recover_config_transaction_unlocked()
+            if outcome.status == 'corrupt':
+                raise OSError(
+                    f'{config_transaction_path()}: a prior intake journal is '
+                    'unreadable; resolve it before absorbing'
+                )
+            current = load_registry()
+            if expected_registry is not None and current != expected_registry:
+                raise ValueError(
+                    'workspace registry changed after action-plan resolution; '
+                    'refusing to overwrite concurrent operator state'
+                )
+            updated, entry = project_registry_with_entry(current, entry)
+            active_path = authority_config_path()
+            try:
+                preimage: bytes | None = active_path.read_bytes()
+            except FileNotFoundError:
+                preimage = None
+            composed = compose_authority(updated)
+            if composed is None and preimage is None:
+                raise OSError(
+                    f'{active_path}: composer reported an existing stanza but '
+                    'the configuration authority is missing'
+                )
+            new_payload = composed if composed is not None else preimage
+            assert new_payload is not None
+            doc = parse_authority_document(new_payload, source=active_path)
+            validate_authority_document(doc, updated)
+            from daecore._atomic_file import atomic_write_bytes
+
+            record = {
+                'schema_version': SCHEMA_VERSION,
+                'transaction_id': uuid.uuid4().hex,
+                'phase': 'prepared',
+                'workspace_id': entry.workspace_id,
+                'entry': _entry_payload(entry),
+                'authority_existed': preimage is not None,
+                'authority_preimage_sha256': (
+                    _sha256(preimage) if preimage is not None else None
+                ),
+                'authority_preimage_b64': (
+                    base64.b64encode(preimage).decode('ascii')
+                    if preimage is not None
+                    else None
+                ),
+                'authority_postimage_sha256': _sha256(new_payload),
+                'registry_preimage_signature': current.signature(),
+            }
+            _write_record(record)
+            if composed is not None and not atomic_write_bytes(active_path, new_payload):
+                config_transaction_path().unlink(missing_ok=True)
+                raise OSError(f'could not write {active_path}')
+            record['phase'] = 'stanza_appended'
+            _write_record(record)
+            _save_registry_unlocked(updated)
+            record['phase'] = 'registered'
+            _write_record(record)
+            update_recovery_copy(new_payload, recovery_copy_path())
+            config_transaction_path().unlink(missing_ok=True)
+            return updated
+
+
+def provision_authority(payload: bytes) -> None:
+    """Create a fresh installation authority under the canonical writer locks.
+
+    This is the no-workspace companion to intake: one atomic authority write,
+    validated against the registry while both writer locks are held. Existing
+    authored bytes are never replaced by provisioning.
+    """
+    from daecore.config.authority import (
+        authority_config_path,
+        parse_authority_document,
+        recovery_copy_path,
+        validate_authority_document,
+    )
+    from daecore.config.authority_store import update_recovery_copy
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+    from daecore.workspace.registry import load_registry
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        with configuration_writer_locks():
+            outcome = _recover_config_transaction_unlocked()
+            if outcome.status == 'corrupt':
+                raise OSError(
+                    f'{config_transaction_path()}: a prior intake journal is '
+                    'unreadable; resolve it before installing'
+                )
+            active = authority_config_path()
+            try:
+                current = active.read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current is not None:
+                if current != payload:
+                    raise ValueError(
+                        'configuration authority changed after install approval'
+                    )
+                update_recovery_copy(payload, recovery_copy_path())
+                return
+            doc = parse_authority_document(payload, source=active)
+            validate_authority_document(doc, load_registry())
+            from daecore._atomic_file import atomic_write_bytes
+
+            active.parent.mkdir(parents=True, exist_ok=True)
+            if not atomic_write_bytes(active, payload):
+                raise OSError(f'could not create {active}')
+            update_recovery_copy(payload, recovery_copy_path())
+
+
+@dataclass(frozen=True)
+class RecoveryOutcome:
+    status: str  # 'none' | 'completed' | 'reverted' | 'released' | 'corrupt'
+    detail: str = ''
+
+
+def recover_config_transaction() -> RecoveryOutcome:
+    """Recover one transaction while holding both configuration writer locks."""
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        with configuration_writer_locks():
+            return _recover_config_transaction_unlocked()
+
+
+def _recover_config_transaction_unlocked() -> RecoveryOutcome:
+    """Converge a crashed intake so stanza and registry never diverge.
+
+    - ``stanza_appended`` with the registry unchanged completes the
+      registration; a drifted registry counts as registered only when it
+      carries the exact journaled entry.
+    - ``stanza_appended`` with a drifted registry (without the entry)
+      reverts the authority to its exact preimage bytes — including a
+      created file, which is removed.
+    - ``prepared`` inspects which side of the authority write the crash
+      fell on and either adopts the landed write or drops the journal.
+    - ``registered`` means both writes landed; the journal is released.
+    """
+    try:
+        record = _read_record()
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return RecoveryOutcome('corrupt', str(exc))
+    if record is None:
+        return RecoveryOutcome('none')
+
+    from daecore.config.authority import (
+        AuthorityConfigError,
+        authority_config_path,
+        parse_authority_document,
+        recovery_copy_path,
+        validate_authority_document,
+    )
+    from daecore.config.authority_store import update_recovery_copy
+    from daecore.workspace.registry import (
+        _save_registry_unlocked,
+        load_registry,
+        project_registry_with_entry,
+    )
+
+    active_path = authority_config_path()
+    try:
+        current_payload: bytes | None = active_path.read_bytes()
+    except FileNotFoundError:
+        current_payload = None
+    current_sha = _sha256(current_payload) if current_payload is not None else None
+
+    phase = record.get('phase')
+    if phase == 'prepared':
+        if current_sha == record.get('authority_postimage_sha256'):
+            record = dict(record)
+            record['phase'] = 'stanza_appended'
+            phase = 'stanza_appended'
+        else:
+            preimage_matches = (
+                current_sha == record.get('authority_preimage_sha256')
+                if record.get('authority_existed')
+                else current_payload is None
+            )
+            if not preimage_matches:
+                return RecoveryOutcome(
+                    'corrupt',
+                    'configuration authority differs from both transaction images',
+                )
+            # The authority write never landed; nothing durable happened.
+            config_transaction_path().unlink(missing_ok=True)
+            return RecoveryOutcome('released', 'authority write never landed')
+
+    if phase == 'stanza_appended':
+        if current_sha != record.get('authority_postimage_sha256'):
+            return RecoveryOutcome(
+                'corrupt',
+                'configuration authority changed after the stanza write',
+            )
+        try:
+            registry = load_registry()
+        except (OSError, ValueError) as exc:
+            return RecoveryOutcome('corrupt', f'registry unreadable: {exc}')
+        try:
+            entry = _entry_from_payload(record.get('entry') or {})
+            assert current_payload is not None
+            doc = parse_authority_document(current_payload, source=active_path)
+        except (AssertionError, AuthorityConfigError, KeyError, TypeError, ValueError) as exc:
+            return RecoveryOutcome('corrupt', f'journal postimage is invalid: {exc}')
+        registered = registry.get(entry.workspace_id)
+        if registered is not None:
+            if registered != entry:
+                return RecoveryOutcome(
+                    'corrupt',
+                    'registry entry differs from the journaled intake entry',
+                )
+            try:
+                validate_authority_document(doc, registry)
+                update_recovery_copy(current_payload, recovery_copy_path())
+            except (AuthorityConfigError, OSError) as exc:
+                return RecoveryOutcome('corrupt', str(exc))
+            config_transaction_path().unlink(missing_ok=True)
+            return RecoveryOutcome('completed', 'entry already registered')
+        if registry.signature() == record.get('registry_preimage_signature'):
+            updated, _ = project_registry_with_entry(registry, entry)
+            try:
+                validate_authority_document(doc, updated)
+                _save_registry_unlocked(updated)
+                record = dict(record)
+                record['phase'] = 'registered'
+                _write_record(record)
+                update_recovery_copy(current_payload, recovery_copy_path())
+            except (AuthorityConfigError, OSError, ValueError) as exc:
+                return RecoveryOutcome('corrupt', str(exc))
+            config_transaction_path().unlink(missing_ok=True)
+            return RecoveryOutcome(
+                'completed', f'registration completed: {entry.workspace_id}',
+            )
+        # The registry moved under someone else's hands and the entry is not
+        # in it: revert the authority to its exact preimage bytes.
+        from daecore._atomic_file import atomic_write_bytes
+
+        if record.get('authority_existed'):
+            try:
+                preimage = base64.b64decode(
+                    record['authority_preimage_b64'], validate=True
+                )
+                if _sha256(preimage) != record.get('authority_preimage_sha256'):
+                    raise ValueError('preimage hash mismatch')
+                pre_doc = parse_authority_document(preimage, source=active_path)
+                validate_authority_document(pre_doc, registry)
+            except (AuthorityConfigError, KeyError, TypeError, ValueError) as exc:
+                return RecoveryOutcome(
+                    'corrupt', f'cannot safely revert the authority: {exc}'
+                )
+            if not atomic_write_bytes(active_path, preimage):
+                return RecoveryOutcome('corrupt', f'could not revert {active_path}')
+            try:
+                update_recovery_copy(preimage, recovery_copy_path())
+            except OSError as exc:
+                return RecoveryOutcome('corrupt', str(exc))
+        else:
+            active_path.unlink(missing_ok=True)
+            recovery_copy_path().unlink(missing_ok=True)
+        config_transaction_path().unlink(missing_ok=True)
+        return RecoveryOutcome(
+            'reverted', f'stanza reverted: {entry.workspace_id}',
+        )
+
+    if phase == 'registered':
+        try:
+            registry = load_registry()
+            entry = _entry_from_payload(record.get('entry') or {})
+            registered = registry.get(entry.workspace_id)
+            if registered is None:
+                raise ValueError('registered phase has no matching registry entry')
+            if registered != entry:
+                raise ValueError(
+                    'registered phase entry differs from the journaled intake entry'
+                )
+            if current_sha != record.get('authority_postimage_sha256'):
+                raise ValueError('registered phase authority does not match postimage')
+            assert current_payload is not None
+            doc = parse_authority_document(current_payload, source=active_path)
+            validate_authority_document(doc, registry)
+            update_recovery_copy(current_payload, recovery_copy_path())
+        except (AssertionError, AuthorityConfigError, KeyError, OSError, TypeError, ValueError) as exc:
+            return RecoveryOutcome('corrupt', str(exc))
+        config_transaction_path().unlink(missing_ok=True)
+        return RecoveryOutcome('released', 'both writes were durable')
+
+    return RecoveryOutcome('corrupt', f'unknown intake journal phase {phase!r}')
+
+
+__all__ = [
+    'RecoveryOutcome',
+    'authority_config_lock_path',
+    'configuration_writer_locks',
+    'config_transaction_path',
+    'provision_authority',
+    'recover_config_transaction',
+    'run_intake_transaction',
+]

@@ -245,7 +245,8 @@ def _eligible_rules(
 
 def _args_for(args, **overrides) -> argparse.Namespace:
     """Build the minimal namespace needed by an internal migration action."""
-    ns = argparse.Namespace(config=getattr(args, 'config', None))
+    del args  # configuration resolves through the authority file only
+    ns = argparse.Namespace()
     for key, value in overrides.items():
         setattr(ns, key, value)
     return ns

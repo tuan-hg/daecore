@@ -29,7 +29,6 @@ tool_timeout_sec = 30
 
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
-DAECORE_CONFIG = '{{config_path}}'
 DAECORE_CLI = '{{daecore_command}}'
 DAECORE_DAEMON_PORT = '{{daemon_port}}'
 DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
@@ -37,7 +36,7 @@ DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 # Tool approval mode is rendered from Daecore config, not hand-edited here:
 # a direct edit inside this owned block is discarded the next time
 # `daecore setup` or `daecore update` re-renders it. Set
-# `[setup.codex] approval_mode = "auto"` in daecore.toml (default
+# `[setup.codex] approval_mode = "auto"` in ~/.daecore/daecore.toml (default
 # "approve") to flip every tool below in one place — recall_* tools are
 # read-only over the local corpus and remember is local-only with
 # lifecycle gating, so both are safe candidates for "auto".

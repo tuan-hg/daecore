@@ -173,7 +173,6 @@ def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
     if os.name == "nt" and python_executable.name.lower() == "python.exe":
         python_executable = python_executable.with_name("pythonw.exe")
 
-    monkeypatch.setenv("DAECORE_CONFIG", str(config))
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
@@ -197,7 +196,6 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
     config = tmp_path / "daecore.toml"
     wrong_python = tmp_path / "other-env" / ("python.exe" if os.name == "nt" else "python")
 
-    monkeypatch.setenv("DAECORE_CONFIG", str(config))
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
@@ -215,9 +213,8 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
 
 
 def test_pidfile_claim_adopts_across_workspaces_in_global_mode(monkeypatch, tmp_path):
-    # Global mode: workspace B (DAECORE_CONFIG=B) must ADOPT the daemon workspace
-    # A spawned — whose pidfile stamped the GLOBAL registry path — instead of
-    # thrashing on the divergent DAECORE_CONFIG.
+    # A registered installation adopts the singleton whose pidfile stamps the
+    # one machine registry identity.
     launcher = load_launcher(monkeypatch, tmp_path)
     registry = tmp_path / "home" / "config.toml"  # _daecore_home() == tmp_path/home
     registry.parent.mkdir(parents=True, exist_ok=True)
@@ -226,7 +223,6 @@ def test_pidfile_claim_adopts_across_workspaces_in_global_mode(monkeypatch, tmp_
     if os.name == "nt" and python_executable.name.lower() == "python.exe":
         python_executable = python_executable.with_name("pythonw.exe")
 
-    monkeypatch.setenv("DAECORE_CONFIG", str(tmp_path / "workspace-b" / "daecore.toml"))
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
@@ -243,31 +239,6 @@ def test_pidfile_claim_adopts_across_workspaces_in_global_mode(monkeypatch, tmp_
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
     assert launcher._pidfile_claims_daemon("127.0.0.1", 7424)
-
-
-def test_pidfile_claim_single_repo_still_guards_divergent_config(monkeypatch, tmp_path):
-    # No global registry (single-repo): the DAECORE_CONFIG guard is preserved —
-    # a daemon stamped with a DIFFERENT launch config is still refused.
-    launcher = load_launcher(monkeypatch, tmp_path)  # no config.toml under home
-    python_executable = Path(sys.executable)
-    if os.name == "nt" and python_executable.name.lower() == "python.exe":
-        python_executable = python_executable.with_name("pythonw.exe")
-
-    monkeypatch.setenv("DAECORE_CONFIG", str(tmp_path / "wsB" / "daecore.toml"))
-    monkeypatch.setattr(
-        launcher,
-        "_read_pidfile",
-        lambda: {
-            "pid": 123,
-            "host": "127.0.0.1",
-            "port": 7424,
-            "python_executable": str(python_executable),
-            "config": str(tmp_path / "wsA" / "daecore.toml"),  # different config
-        },
-    )
-    monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
-
-    assert not launcher._pidfile_claims_daemon("127.0.0.1", 7424)
 
 
 def test_pidfile_claim_rejects_old_daemon_after_runtime_current_flip(monkeypatch, tmp_path):
@@ -287,7 +258,6 @@ def test_pidfile_claim_rejects_old_daemon_after_runtime_current_flip(monkeypatch
     current = home / "runtime" / "current"
     current.write_text(str(target), encoding="utf-8")
 
-    monkeypatch.setenv("DAECORE_CONFIG", str(config))
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
@@ -618,7 +588,6 @@ def test_end_to_end_adoption_through_real_pidfile_gate(monkeypatch, tmp_path):
     # compatibility by /health. Pre-fix the pidfile fingerprint clause rejected
     # this and the whole feature was dead, so this is the load-bearing test the
     # health-half unit tests above could not provide.
-    monkeypatch.delenv("DAECORE_CONFIG", raising=False)
     launcher = load_launcher(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
@@ -667,7 +636,6 @@ def test_pidfile_claim_rejects_stale_runtime_fingerprint(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
     config = tmp_path / "daecore.toml"
 
-    monkeypatch.setenv("DAECORE_CONFIG", str(config))
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,

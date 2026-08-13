@@ -353,8 +353,6 @@ def build_uninstall_intent(
     scope: str,
     purge: bool,
     system_home: Path,
-    store_home: Path,
-    store_relocated: bool,
     home_id: str | None,
     manifest_version: str,
     manifest_created_at: str,
@@ -373,8 +371,6 @@ def build_uninstall_intent(
         'purge': bool(purge),
         'system_removal': scope == 'all',
         'system_home': str(system_home.resolve(strict=False)),
-        'store_home': str(store_home.resolve(strict=False)),
-        'store_relocated': bool(store_relocated),
         'store_targets': [
             {
                 'logical_path': str(Path(logical).resolve(strict=False)),

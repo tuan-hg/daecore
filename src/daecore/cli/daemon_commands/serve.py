@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from daecore import envconf, term
+from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.daemon_commands.doctor import _resolve_doctor_home
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
@@ -13,7 +13,7 @@ from daecore.daemon.identity import runtime_fingerprint
 from daecore.security.keys import validate_master_key_against_existing_artifacts
 
 
-def _resolve_idle_timeout(argparse_default: int) -> int:
+def _resolve_idle_timeout(argparse_default: int, *, config=None) -> int:
     """Resolve the shared daemon's install-global idle-timeout policy.
 
     Precedence (highest to lowest):
@@ -43,7 +43,7 @@ def _resolve_idle_timeout(argparse_default: int) -> int:
     try:
         # The daemon is a cross-workspace singleton. Its idle budget cannot
         # come from whichever workspace happened to launch it.
-        cfg = _pkg._load_daemon_config()
+        cfg = config if config is not None else _pkg._load_daemon_config()
         if cfg.daemon.idle_timeout_sec is not None:
             return cfg.daemon.idle_timeout_sec
     except Exception:
@@ -89,19 +89,14 @@ def _preflight_warmup() -> None:
         )
 
 
-def _ensure_daemon_store_filesystems(config) -> None:
-    """Guard the system and effective store homes before daemon store use."""
+def _ensure_daemon_store_filesystems(_config) -> None:
+    """Guard the installation home before daemon store use."""
     import daecore.cli.daemon_commands as _pkg
-    from daecore.paths import effective_home, home
+    from daecore.paths import home
     from daecore.storage.fs_safety import ensure_active_store_fs
 
-    homes: list[Path] = []
-    for candidate in (home(), effective_home(config)):
-        if candidate not in homes:
-            homes.append(candidate)
     ack_present = _pkg.read_virtualization_ack() is not None
-    for candidate in homes:
-        ensure_active_store_fs(candidate, ack_present=ack_present)
+    ensure_active_store_fs(home(), ack_present=ack_present)
 
 
 def cmd_serve(args):
@@ -260,9 +255,35 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
 
     import daecore.cli.daemon_commands as _pkg
 
+    # A crashed workspace intake may still hold the configuration authority
+    # and registry apart. Serving against an ambiguous pair would make recall
+    # and later writes disagree, so startup stops when recovery cannot prove a
+    # converged state.
+    try:
+        from daecore.workspace.config_transaction import (
+            recover_config_transaction,
+        )
+
+        config_recovery = recover_config_transaction()
+    except Exception as exc:  # noqa: BLE001 - render one fail-closed boundary
+        term.step(
+            'fail',
+            'configuration transaction recovery failed',
+            detail=f'{type(exc).__name__}: {exc}',
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    if config_recovery.status == 'corrupt':
+        term.step(
+            'fail',
+            'configuration transaction needs repair',
+            detail=config_recovery.detail,
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+
     host = args.host
     port = args.port
-    idle_timeout = _pkg._resolve_idle_timeout(args.idle_timeout_sec)
 
     pidfile = Path(args.pidfile).expanduser() if args.pidfile else _pkg._default_pidfile_path()
 
@@ -284,6 +305,7 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     from daecore.daemon.lock import LockHeldError, acquire_exclusive
     from daecore.paths import home as _daecore_home_fn
     _lock_path = _daecore_home_fn() / 'daemon.lock'
+    _daemon_config_pinned = False
     try:
         with acquire_exclusive(_lock_path):
             # Master key bootstrap — runs before the bind probe so a
@@ -291,22 +313,28 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # start with the operator-visible
             # F-encstore-keychain-unreachable-at-startup error before
             # any pidfile or socket allocation.
-            # Load daecore's OWN config once (global config + index + index-
-            # matched embedder in global mode; the cwd workspace config in
-            # single-repo mode). Used for the master key, the serving-config
-            # seed, the scheduler, and the reconciler home so they all agree.
+            # Load the installation authority once. Startup cannot use a
+            # fallback document: that would let the scheduler, serving layer,
+            # and publication identity disagree about operator intent.
             try:
-                _daemon_cfg = _pkg._load_daemon_config()
+                from daecore.config.loader import _pin_daemon_config
+
+                _daemon_cfg, _daemon_authority_doc = (
+                    _pkg._load_daemon_boot_state()
+                )
+                _pin_daemon_config(_daemon_cfg)
+                _daemon_config_pinned = True
+                idle_timeout = _pkg._resolve_idle_timeout(
+                    args.idle_timeout_sec,
+                    config=_daemon_cfg,
+                )
             except Exception as exc:  # noqa: BLE001
-                # Surface the failure — a silent None here would quietly revert
-                # the served config + scheduler + reconciler to the launch-context
-                # config with no operator signal as to why.
                 term.step(
-                    'warn', 'could not load the daemon config',
-                    detail=f'{exc}; falling back to the launch-context config',
+                    'fail', 'could not load the configuration authority',
+                    detail=f'{type(exc).__name__}: {exc}',
                     stream=sys.stderr,
                 )
-                _daemon_cfg = None
+                return exit_codes.FAILED
             from daecore.storage.fs_safety import StoreFsUnsafeError
             try:
                 _pkg._ensure_daemon_store_filesystems(_daemon_cfg)
@@ -355,6 +383,30 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # access. A None master means locked diagnostic mode; content
             # dispatch is refused before a backend can be selected.
             _PROJECT_KEY_CACHE.set_master(_master_key)
+            if not _lock_state.snapshot().locked:
+                from daecore.config.application import hard_refresh_required
+                from daecore.workspace.registry import load_registry
+
+                if (
+                    load_registry().enabled_workspaces()
+                    and hard_refresh_required(_daemon_cfg)
+                ):
+                    term.step(
+                        'fail',
+                        'requested index/model configuration is not published',
+                        detail='run `daecore refresh` before starting the daemon',
+                        stream=sys.stderr,
+                    )
+                    return exit_codes.FAILED
+            from daecore.config.application import write_runtime_config_stamp
+
+            if not write_runtime_config_stamp(_daemon_authority_doc):
+                term.step(
+                    'fail',
+                    'could not record the daemon configuration authority',
+                    stream=sys.stderr,
+                )
+                return exit_codes.FAILED
             # NOTE: the serving config (searcher, embedder, recall tools, and the
             # intent instructions) is resolved by server.lifecycle._get_config(),
             # which now loads daecore's own global config via _load_daemon_config.
@@ -439,7 +491,10 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             last_seen_path = _default_last_seen_path()
             last_seen_path.parent.mkdir(parents=True, exist_ok=True)
             _pkg._start_heartbeat(last_seen_path)
-            lifecycle_watcher_stop = _pkg._start_lifecycle_watcher(pidfile)
+            lifecycle_watcher_stop = _pkg._start_lifecycle_watcher(
+                pidfile,
+                baseline_doc=_daemon_authority_doc,
+            )
             if not _lock_state.snapshot().locked:
                 try:
                     _pkg._start_scheduler(config=_daemon_cfg or _pkg._load_config(args))
@@ -491,8 +546,9 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # at a daemon that hasn't finished booting — the ownership check in
             # `_daemon_alive_and_trusted` only succeeds after the port is live.
             # `config` records the daemon's effective config IDENTITY (the global
-            # registry path in global mode, else DAECORE_CONFIG) as a string — the
-            # singleton-attach key both this daemon and the launcher compare against.
+            # registry path when registered, else the authority content hash) —
+            # the singleton-attach key both this daemon and the launcher compare
+            # against.
             _config_path = _effective_config_identity()
             _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
             # Publish the daemon's EFFECTIVE per-tool timeout (env > config >
@@ -592,6 +648,11 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             detail=f'{_lock_path} is held; exiting', stream=sys.stderr,
         )
         return exit_codes.OK
+    finally:
+        if _daemon_config_pinned:
+            from daecore.config.loader import _pin_daemon_config
+
+            _pin_daemon_config(None)
 
 
 def _default_pidfile_path():
@@ -613,21 +674,14 @@ def _default_last_seen_path():
 def _effective_config_identity():
     """Config identity for the daemon pidfile + singleton-attach check.
 
-    In GLOBAL multi-workspace mode (a `~/.daecore/config.toml` registry exists)
-    every workspace's daemon is the SAME singleton serving the shared global
-    index — so the identity is the global registry path, NOT each workspace's
-    launch `DAECORE_CONFIG`. Stamping this into the pidfile AND comparing against
-    it on both the daemon (`_check_singleton`) and launcher adoption sides lets
-    workspace B reuse the daemon workspace A spawned instead of thrashing on
-    differing `DAECORE_CONFIG`. Single-repo mode keeps the launch-config guard
-    (returns `DAECORE_CONFIG`), so a stray config leak is still refused there.
+    The singleton belongs to one installation home, not to one revision or
+    registry state. Always naming the authority path keeps the identity stable
+    across valid edits and the first absorb while still distinguishing two
+    installations that contend for the same port.
     """
-    from daecore.paths import home
-    registry = home() / 'config.toml'
-    if registry.is_file():
-        return str(registry)
-    cfg = envconf.get('DAECORE_CONFIG')
-    return str(cfg) if cfg is not None else None
+    from daecore.config.authority import authority_config_path
+
+    return str(authority_config_path())
 
 
 def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
@@ -701,9 +755,8 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     else:
         same_env = True  # no executable recorded — treat as match
 
-    # Check config match — against the effective identity (global registry in
-    # global mode) so two workspaces sharing one global daemon don't read as
-    # "different config" and refuse to reuse it.
+    # Check installation-authority path, not revision: the running observer
+    # owns live saves, so an edit must not make the same home look foreign.
     claimed_config = data.get('config')
     expected_config = _effective_config_identity()
     if expected_config and claimed_config:
@@ -880,29 +933,58 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
     return True
 
 
-def _start_lifecycle_watcher(pidfile):
+def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
     """Observe the durable user sentinel for the lifetime of the daemon."""
     import threading as _threading
 
     stop_event = _threading.Event()
+    observer_slot: list = []
 
     def _watch() -> None:
         while not stop_event.is_set():
             if _shutdown_daemon_if_lifecycle_fenced(pidfile):
                 return
-            # Registry availability reconciliation rides the same poll: a
-            # `daecore enable <workspace>` from another process schedules the
-            # workspace's watch and queues its authoritative catch-up rescan
-            # without a daemon restart. Stat-guarded, so a quiet registry
-            # costs one os.stat per tick.
+            # Workspace availability reconciliation rides the same poll: a
+            # `daecore enable <workspace>` or a previously offline root
+            # returning schedules its watch and queues the canonical cached
+            # rebuild without a daemon restart. The quiet cost is one registry
+            # stat plus one directory-presence stat per enabled workspace.
             try:
                 from daecore.server.watcher import (
                     reconcile_workspace_availability,
                 )
 
-                reconcile_workspace_availability()
+                reconcile_workspace_availability(
+                    on_available=(
+                        observer_slot[0].dispatch_scope
+                        if observer_slot and observer_slot[0] is not None
+                        else None
+                    ),
+                )
             except Exception:  # noqa: BLE001 - reconciliation must not kill the poller
                 pass
+            # The configuration authority rides the same one-second tick:
+            # stable saves classify and reconcile, invalid saves pause,
+            # absence restores from the recovery copy. A failed construction
+            # retries on the next tick, while a poll failure keeps the observer
+            # (and its stable-save baseline) alive. The boot path alone owns
+            # the runtime-config stamp.
+            if not observer_slot:
+                try:
+                    from daecore.server.config_observer import (
+                        start_config_observer,
+                    )
+
+                    observer_slot.append(
+                        start_config_observer(baseline_doc=baseline_doc)
+                    )
+                except Exception:  # noqa: BLE001 - construction retries next tick
+                    pass
+            if observer_slot and observer_slot[0] is not None:
+                try:
+                    observer_slot[0].poll()
+                except Exception:  # noqa: BLE001 - observation must not kill the poller
+                    pass
             stop_event.wait(1.0)
 
     _threading.Thread(

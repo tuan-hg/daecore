@@ -9,9 +9,8 @@ from daecore.cli import exit_codes
 
 
 def cmd_warm(args, *, config_override=None, connected: bool = False):
-    # Pre-download the resolved (config-or-env) models, not the env-time
-    # defaults — otherwise users with a TOML LoRA config would download
-    # bge-base unnecessarily and never download their LoRA.
+    # Pre-download the models resolved from the configuration authority,
+    # rather than unrelated package defaults.
     import daecore.cli.retrieval_commands as _pkg
     from daecore import storage, term
     from daecore.inference.classifier import (
@@ -32,8 +31,8 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
     embedder = config.embedder_model
     reranker = config.reranker_model
     # `cmd_setup` runs the same allow-list check that `make_embedder` /
-    # `make_reranker` enforce at runtime. Without it, a user with
-    # `DAECORE_EMBED_MODEL=evil/typosquat` would download a malicious
+    # `make_reranker` enforce at runtime. Without it, a configured
+    # `[embedder] model = "evil/typosquat"` would download a malicious
     # model at setup time before the runtime guard had a chance to fire.
     try:
         storage._check_model_allowed(

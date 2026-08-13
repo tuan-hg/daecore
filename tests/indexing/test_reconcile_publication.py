@@ -56,11 +56,6 @@ def _ambient_operation_authority(index_and_store_write_authority):
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
-        encoding="utf-8",
-    )
     docs = root / "docs"
     docs.mkdir(exist_ok=True)
     (docs / doc_name).write_text(body, encoding="utf-8")
@@ -71,9 +66,21 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
         workspace_id=wsid,
         display_name=name,
         root_path=str(root),
-        sources_origin="toml",
         added_at="2026-06-13T00:00:00Z",
     )
+
+
+def _sync_stanzas() -> None:
+    """One declared-docs stanza per registered workspace."""
+    from daecore.workspace.registry import load_registry as _load_registry
+    from tests._authority_fixtures import (
+        docs_source_stanza,
+        sync_authority_with_registry,
+    )
+    sync_authority_with_registry({
+        entry.workspace_id: docs_source_stanza(entry.workspace_id)
+        for entry in _load_registry().workspaces
+    })
 
 
 def _write_doc(root: Path, name: str, body: str) -> Path:
@@ -141,7 +148,8 @@ def _one_workspace(tmp_path) -> tuple:
              "section parser to index it as a real chunk.\n",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
-    return root, load_config(root / "daecore.toml", repo_root=root)
+    _sync_stanzas()
+    return root, load_config(repo_root=root)
 
 
 # ---------------------------------------------------------------------------
@@ -429,6 +437,7 @@ def test_the_scoped_workspace_path_never_re_attests_publication(tmp_path):
              "promoted to a full global rebuild.\n",
     )
     register_workspace(_entry("ws-b", second, "repo-b"))
+    _sync_stanzas()
     _build(cfg)
 
     def _publication_state():

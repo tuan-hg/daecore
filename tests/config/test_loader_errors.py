@@ -18,8 +18,9 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.config import ConfigError, load_config  # noqa: E402
+from daecore.config import ConfigError  # noqa: E402
 from daecore.paths import home  # noqa: E402
+from tests._config_factory import load_test_config  # noqa: E402
 
 _MINIMAL = 'schema_version = 1\n[[sources]]\nname = "docs"\npath = "docs"\n'
 
@@ -45,16 +46,15 @@ class ConfigLoaderTestBase(unittest.TestCase):
     def _load(self, toml_text: str):
         path = self._root / 'daecore.toml'
         path.write_text(toml_text, encoding='utf-8')
-        return load_config(config_path=path, repo_root=self._root)
+        return load_test_config(path, repo_root=self._root)
 
 
 class IndexOverrideTests(ConfigLoaderTestBase):
-    """Index defaults to ~/.daecore/index.db, but an explicit DAECORE_INDEX env
-    or [index].path override must be HONORED. REGRESSION: the global-only refactor
-    dropped the override branch, raising UnboundLocalError whenever either was set
-    (the override path had zero coverage -- conftest strips DAECORE_INDEX)."""
+    """Index defaults to ~/.daecore/index.db; only the authority's
+    [index].path relocates it. The retired DAECORE_INDEX env override is
+    permanently inert — geometry lives in the configuration authority."""
 
-    def test_env_index_override_honored(self) -> None:
+    def test_env_index_override_is_inert(self) -> None:
         target = self._root / 'custom' / 'idx.db'
         saved = os.environ.get('DAECORE_INDEX')
         os.environ['DAECORE_INDEX'] = str(target)
@@ -65,7 +65,9 @@ class IndexOverrideTests(ConfigLoaderTestBase):
                 os.environ.pop('DAECORE_INDEX', None)
             else:
                 os.environ['DAECORE_INDEX'] = saved
-        self.assertEqual(cfg.index_path.resolve(), target.resolve())
+        self.assertEqual(
+            cfg.index_path.resolve(), (home() / 'index.db').resolve(),
+        )
 
     def test_toml_index_path_override_honored(self) -> None:
         target = self._root / 'toml-idx.db'
@@ -88,7 +90,9 @@ class ValidConfigTests(ConfigLoaderTestBase):
 
     def test_missing_config_file_raises(self) -> None:
         with self.assertRaises(ConfigError):
-            load_config(config_path=self._root / 'nope.toml', repo_root=self._root)
+            load_test_config(
+                self._root / 'nope.toml', repo_root=self._root,
+            )
 
 
 class ConfigErrorBranchTests(ConfigLoaderTestBase):
@@ -104,6 +108,30 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
             'source_missing_path': 'schema_version=1\n[[sources]]\nname="a"\n',
             'bad_fusion_mode': (
                 'schema_version=1\n[fusion]\nmode="nonsense"\n'
+                '[[sources]]\nname="a"\npath="x"\n'
+            ),
+            'fusion_alpha_below_zero': (
+                'schema_version=1\n[fusion]\nalpha=-0.1\n'
+                '[[sources]]\nname="a"\npath="x"\n'
+            ),
+            'fusion_alpha_above_one': (
+                'schema_version=1\n[fusion]\nalpha=1.1\n'
+                '[[sources]]\nname="a"\npath="x"\n'
+            ),
+            'fusion_rrf_k_zero': (
+                'schema_version=1\n[fusion]\nrrf_k=0\n'
+                '[[sources]]\nname="a"\npath="x"\n'
+            ),
+            'negative_quiet_window': (
+                'schema_version=1\n[live_reindex]\nquiet_window_ms=-1\n'
+                '[[sources]]\nname="a"\npath="x"\n'
+            ),
+            'negative_max_wait': (
+                'schema_version=1\n[live_reindex]\nmax_wait_ms=-1\n'
+                '[[sources]]\nname="a"\npath="x"\n'
+            ),
+            'negative_idle_timeout': (
+                'schema_version=1\n[daemon]\nidle_timeout_sec=-1\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
             'bad_graph_type': (
@@ -176,41 +204,6 @@ class RetiredConfigTablesTests(ConfigLoaderTestBase):
                 + 'enabled = true\n'
                 + 'quiet_window_ms = 500\n'
             )
-
-
-class DanglingEnvConfigTests(ConfigLoaderTestBase):
-    """A dangling ``$DAECORE_CONFIG`` (set, but the file is missing) must NOT
-    raise -- daecore.toml is an OPTIONAL power-user override, never a hard
-    requirement, so nothing may depend on its presence.
-
-    REGRESSION: a stale ``DAECORE_CONFIG`` pointing at a deleted workspace toml
-    took the daemon down at ``server/__init__`` import (``load_config`` raised),
-    crash-looping the daemon and timing out ``/mcp``. The explicit ``config_path``
-    ARG stays strict (``test_missing_config_file_raises``); only the AMBIENT env
-    pointer falls through.
-    """
-
-    def test_dangling_env_config_falls_back_not_raises(self) -> None:
-        import os
-        from unittest import mock
-        missing = self._root / 'deleted.toml'  # never created
-        # repo_root has no daecore.toml either -> must fall to the built-in default.
-        with mock.patch.dict(os.environ, {'DAECORE_CONFIG': str(missing)}, clear=False):
-            cfg = load_config(repo_root=self._root)  # must NOT raise
-        self.assertGreaterEqual(
-            len(cfg.sources), 1, 'dangling DAECORE_CONFIG must fall back to a usable default'
-        )
-
-    def test_dangling_env_config_still_prefers_repo_root_toml(self) -> None:
-        import os
-        from unittest import mock
-        # A real toml at repo_root still wins -- the dangling env is ignored,
-        # resolution proceeds as if it were unset.
-        (self._root / 'daecore.toml').write_text(_MINIMAL, encoding='utf-8')
-        missing = self._root / 'deleted.toml'
-        with mock.patch.dict(os.environ, {'DAECORE_CONFIG': str(missing)}, clear=False):
-            cfg = load_config(repo_root=self._root)
-        self.assertEqual(cfg.sources[0].name, 'docs')
 
 
 if __name__ == '__main__':  # pragma: no cover

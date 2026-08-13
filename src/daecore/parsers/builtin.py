@@ -2,7 +2,7 @@
 
 These are the regex extractors the single `auto` dispatcher
 (`parsers/auto.py`) routes to once it has detected a file's shape. They are
-NOT selectable parsers — `auto` is the only parser key a daecore.toml source
+NOT selectable parsers — `auto` is the only parser key an authority source
 names; it detects the shape per file and calls the matching extractor here:
 
   parse_dated_entries     `- TYPE (date): body` bullets, configurable label set.

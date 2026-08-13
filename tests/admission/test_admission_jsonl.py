@@ -85,8 +85,9 @@ def test_json_object_density_remains_a_dump_signal_for_plain_text(tmp_path):
     assert "json-per-line density" in verdict.reason
 
 
-def test_daecoreignore_precedes_dense_jsonl_stage2_routing(tmp_path):
-    _write(tmp_path, ".daecoreignore", "docs/ignored.jsonl\n")
+def test_ignore_policy_precedes_dense_jsonl_stage2_routing(tmp_path):
+    from daecore.admission.ignore_policy import compile_pattern_layers
+
     _write(
         tmp_path,
         "docs/ignored.jsonl",
@@ -99,13 +100,16 @@ def test_daecoreignore_precedes_dense_jsonl_stage2_routing(tmp_path):
     def unexpected_embed(_texts):
         pytest.fail("an ignored file must never reach Stage 2")
 
-    report = classify_workspace(tmp_path, embed_fn=unexpected_embed)
+    report = classify_workspace(
+        tmp_path, embed_fn=unexpected_embed,
+        ignore_rules=compile_pattern_layers(("docs/ignored.jsonl",)),
+    )
 
     verdict = {item.rel_path: item for item in report.rejected}[
         "docs/ignored.jsonl"
     ]
     assert verdict.stage == "stage1"
-    assert ".daecoreignore" in verdict.reason
+    assert "ignore policy" in verdict.reason
 
 
 def test_jsonl_admission_sample_uses_complete_records_from_three_regions(tmp_path):

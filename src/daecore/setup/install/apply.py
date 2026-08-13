@@ -26,7 +26,6 @@ if TYPE_CHECKING:
         AcceleratorApplyOutcome,
         AcceleratorInstallPlan,
         DriftAuditPlan,
-        InitInstallPlan,
         InstallOptions,
         PlanApplyOutcome,
         RefreshInstallPlan,
@@ -222,13 +221,6 @@ def _run_step_in_fresh_runtime(
     """Run an ONNX-loading approved node in a cold interpreter."""
     import daecore.setup.install as _install
     argv = [sys.executable, '-m', 'daecore']
-    config_arg = (
-        runtime_config.source_path
-        if runtime_config is not None
-        else opts.config_path
-    )
-    if config_arg:
-        argv.extend(['--config', str(config_arg)])
     if name == 'warm':
         argv.extend(['runtime', 'warm'])
     elif name == 'refresh':
@@ -266,99 +258,6 @@ def _run_step_in_fresh_runtime(
     return int(completed.returncode)
 
 
-def _apply_init_install_plan(plan: InitInstallPlan) -> int:
-    """Apply one frozen init action with compare-and-swap semantics.
-
-    Daecore no longer emits a daecore.toml at install. Indexing is driven by
-    pure convention discovery -- the corpus-admission cascade walks the repo,
-    admits its knowledge docs, and the registry records the workspace. A
-    daecore.toml is now an OPTIONAL power-user override: when present and valid
-    it still wins (the indexer loads it first), so this step only has to leave a
-    valid one in place and clear a malformed one out of the way.
-
-    Outcomes:
-      - valid daecore.toml present -> kept as the power-user override; note it.
-      - malformed daecore.toml present -> backed up (renamed) so it stops
-        shadowing convention discovery; the operator can recover the original.
-        If the rename fails, the malformed file is left in place and the
-        indexer's own bad-toml->autodetect fallback handles it on refresh.
-      - no daecore.toml -> nothing to do; convention discovery governs.
-    """
-    import daecore.setup.install as _install
-    stale = _install._validate_init_install_plan(plan)
-    if stale:
-        term.step('fail', 'init plan is stale', detail=stale, stream=sys.stderr)
-        return 1
-    if plan.refusal:
-        term.step('fail', 'init preflight refused', detail=plan.refusal, stream=sys.stderr)
-        return 1
-    if plan.action == 'skipped':
-        term.step('skip', 'daecore.toml', detail='--skip flag', stream=sys.stdout)
-        return 0
-    if plan.action == 'absent':
-        term.step(
-            'skip',
-            'daecore.toml',
-            detail=(
-                f'not present at {plan.path}; using convention discovery '
-                '(admission cascade); no file written'
-            ),
-            stream=sys.stdout,
-        )
-        return 0
-    if plan.action == 'keep-valid':
-        term.step(
-            'ok',
-            'daecore.toml present',
-            detail=(
-                f'{plan.path}; kept as the power-user override; convention '
-                'discovery is bypassed for this workspace'
-            ),
-            stream=sys.stdout,
-        )
-        return 0
-    if plan.action == 'backup-malformed' and plan.backup_path is not None:
-        try:
-            plan.path.rename(plan.backup_path)
-            term.step(
-                'warn',
-                'daecore.toml is malformed',
-                detail=(
-                    f'{plan.path} ({plan.detail}); renamed to '
-                    f'{plan.backup_path.name}; convention discovery (admission cascade) '
-                    'now governs this workspace; no daecore.toml was written'
-                ),
-                stream=sys.stdout,
-            )
-        except OSError as exc:
-            term.step(
-                'fail', 'could not apply approved config backup',
-                detail=str(exc), stream=sys.stderr,
-            )
-            return 1
-        return 0
-    term.step('fail', 'unknown init plan action', detail=plan.action, stream=sys.stderr)
-    return 1
-
-
-def _run_init(opts: InstallOptions) -> int:
-    """Compatibility wrapper for standalone tests and internal callers."""
-    import daecore.setup.install as _install
-    return _install._apply_init_install_plan(_install._resolve_init_install_plan(opts))
-
-
-def _run_warm(opts: InstallOptions) -> int:
-    """Pre-fetch embedder + reranker bundles into the local cache."""
-    import daecore.setup.install as _install
-    from daecore.cli.retrieval_commands.warm import cmd_warm
-    warm_args = argparse.Namespace(config=str(opts.config_path) if opts.config_path else None)
-    return _safe_call(
-        cmd_warm,
-        warm_args,
-        required_attrs=_install._CMD_WARM_REQUIRED_ATTRS,
-    )
-
-
 def _apply_warm_install_plan(plan: RuntimeConfigPlan) -> int:
     """Warm the exact approved model ids without reloading configuration."""
     import daecore.setup.install as _install
@@ -377,6 +276,33 @@ def _apply_warm_install_plan(plan: RuntimeConfigPlan) -> int:
         argparse.Namespace(config=None),
         required_attrs=_install._CMD_WARM_REQUIRED_ATTRS,
     )
+
+
+def _apply_authority_install_plan(plan: RuntimeConfigPlan) -> int:
+    """Provision the approved base authority only when planning found none."""
+    if plan.source_exists:
+        return 0
+    if plan.authority_payload is None:
+        term.step(
+            'fail',
+            'configuration authority provisioning failed',
+            detail='approved authority bytes are unavailable',
+            stream=sys.stderr,
+        )
+        return 1
+    from daecore.workspace.config_transaction import provision_authority
+
+    try:
+        provision_authority(plan.authority_payload)
+    except (OSError, ValueError, TimeoutError) as exc:
+        term.step(
+            'fail',
+            'configuration authority provisioning failed',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def _apply_resolved_setup_plan(
@@ -416,103 +342,41 @@ def _apply_resolved_setup_plan(
     )
 
 
-def _run_setup(opts: InstallOptions) -> int:
-    """Compatibility wrapper over install's concrete setup subplan boundary."""
-    import daecore.setup.install as _install
-    plan, error = _install._resolve_setup_plan(opts)
-    if error:
-        term.step('fail', 'setup preflight failed', detail=error, stream=sys.stderr)
-        return 1
-    return _install._apply_resolved_setup_plan(plan)
-
-
 def _apply_workspace_intake_plan(
     plan: WorkspaceIntakePlan,
-    opts: InstallOptions | None = None,
 ) -> int:
     """Apply the exact workspace registration frozen into the install plan."""
-    if plan.status == 'deferred':
-        if plan.entry is None or opts is None:
-            term.step(
-                'fail',
-                'deferred workspace intake lacks a frozen identity',
-                stream=sys.stderr,
-            )
-            return 1
-        from daecore.workspace.identity import identify_workspace
-
-        current = identify_workspace(plan.root)
-        if current.workspace_id != plan.entry.workspace_id:
-            term.step(
-                'fail',
-                'workspace identity changed after install approval',
-                detail=(
-                    f'approved={plan.entry.workspace_id}; '
-                    f'current={current.workspace_id}'
-                ),
-                stream=sys.stderr,
-            )
-            return 1
-        config_path = opts.config_path or (plan.root / 'daecore.toml')
-        if config_path.exists():
-            from daecore.config import load_config
-            from daecore.retrieval.indexer import _collect_source_files
-
-            try:
-                with term.suspend_live_output(stream=sys.stderr):
-                    config = load_config(config_path, repo_root=plan.root)
-                indexable = bool(config.sources and _collect_source_files(config))
-            except Exception as exc:  # noqa: BLE001 - predecessor did not converge
-                term.step(
-                    'fail',
-                    'workspace config remains invalid after init',
-                    detail=str(exc),
-                    stream=sys.stderr,
-                )
-                return 1
-            source_origin = 'toml'
-        else:
-            from daecore.admission.cascade import classify_workspace
-
-            try:
-                indexable = bool(classify_workspace(plan.root, embed_fn=None).admitted)
-            except Exception as exc:  # noqa: BLE001 - structured intake failure
-                term.step(
-                    'fail',
-                    'convention discovery failed after init',
-                    detail=str(exc),
-                    stream=sys.stderr,
-                )
-                return 1
-            source_origin = 'autodetect'
-        if not indexable:
-            term.step(
-                'skip',
-                'workspace has no indexable content after init',
-                detail='skipping workspace intake',
-                stream=sys.stdout,
-            )
-            return 0
-        from daecore.workspace.registry import load_registry
-
-        registry = load_registry()
-        if registry is not None and registry.get(plan.entry.workspace_id) is not None:
-            term.step(
-                'skip',
-                'workspace already registered',
-                detail=f'{plan.entry.display_name}; skipping intake',
-                stream=sys.stdout,
-            )
-            return 0
-        plan = replace(
-            plan,
-            status='register',
-            entry=replace(plan.entry, sources_origin=source_origin),
-        )
     if plan.status == 'register' and plan.entry is not None:
-        from daecore.workspace.registry import register_workspace
+        # Registration and stanza authorship are one recoverable intake:
+        # the workspace's declared sources (legacy repo toml, if any) import
+        # into the configuration authority alongside the registry entry.
+        from daecore.cli.absorb_commands import perform_workspace_intake
 
-        register_workspace(plan.entry)
+        try:
+            perform_workspace_intake(
+                plan.entry,
+                declared_config=plan.declared_config,
+                expected_registry=plan.registry,
+                ignore_patterns=plan.ignore_patterns,
+                expected_authority_existed=(
+                    plan.intake_authority_existed
+                    if plan.intake_authority_existed is not None
+                    else plan.authority_existed
+                ),
+                expected_authority_sha256=(
+                    plan.intake_authority_hash
+                    if plan.intake_authority_existed is not None
+                    else plan.authority_hash
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - the journal converges any partial intake
+            term.step(
+                'fail',
+                'workspace intake could not be persisted',
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+            return 1
         term.step(
             'ok',
             'registered workspace',
@@ -547,160 +411,6 @@ def _apply_workspace_intake_plan(
     return 1
 
 
-def _confirm_absorb_workspace(opts: InstallOptions, root: Path) -> bool:
-    """Approve the already-resolved deferred workspace-intake node."""
-    from daecore.cli.approval import ApprovalStatus, approve_binary
-
-    decision = approve_binary(
-        prompt=f'Trust and index this workspace ({root})?',
-        assume_yes=opts.yes,
-        dry_run=False,
-        stream=sys.stderr,
-    )
-    if decision.approved:
-        approval_source = '--yes' if opts.yes else 'interactive approval'
-        term.step(
-            'ok',
-            'workspace intake approved',
-            detail=f'{approval_source}; absorbing this workspace ({root})',
-            persistent=True,
-            stream=sys.stdout,
-        )
-        return True
-    if decision.status is ApprovalStatus.REFUSED:
-        term.step(
-            'warn',
-            'workspace intake refused on a non-interactive terminal',
-            detail='pass --yes, or run `daecore absorb` later',
-            stream=sys.stdout,
-        )
-    return False
-
-
-def _run_absorb(opts: InstallOptions) -> int:
-    """Confirm-gated intake of the current workspace as registered workspace #1.
-
-    Registers the project root in the global registry so the subsequent refresh
-    step rebuilds its index. Registration alone is performed here (the
-    lightweight, idempotent registry write) — the actual index build is the
-    refresh step's job, avoiding a double build. A declined or skipped confirm
-    leaves the registry untouched; `_run_refresh` then skips gracefully.
-
-    When no daecore.toml is present the same autodetect path that `cmd_absorb`
-    uses runs: the admission cascade classifies the workspace via convention
-    discovery, and the workspace is registered with sources_origin='autodetect'
-    when at least one file is admitted. Convention-only workspaces (no toml) are
-    the canonical default and must not be silently skipped.
-    """
-    config_path = opts.config_path or (opts.project_root / 'daecore.toml')
-    root = opts.project_root
-
-    if config_path.exists():
-        # Parity with `cmd_absorb`: a daecore.toml whose [[sources]] resolve to
-        # zero files must not register a dead workspace — it would build a 0-chunk
-        # global index the EmptyRebuildError guard cannot catch on a fresh N=1
-        # install. Gate on resolved files (the same expand_paths the build uses)
-        # before prompting.
-        from daecore.config import load_config
-        from daecore.retrieval.indexer import _collect_source_files
-        try:
-            with term.suspend_live_output(stream=sys.stderr):
-                _cfg = load_config(config_path, repo_root=root)
-            _n_resolved = len(_collect_source_files(_cfg)) if _cfg.sources else 0
-        except Exception as e:  # noqa: BLE001
-            term.step(
-                'warn',
-                'daecore.toml is present but invalid',
-                detail=f'{e}; skipping workspace intake',
-                stream=sys.stdout,
-            )
-            return 0
-        if _n_resolved == 0:
-            term.step(
-                'skip',
-                'daecore.toml resolves to no indexable files',
-                detail='skipping workspace intake',
-                stream=sys.stdout,
-            )
-            return 0
-    else:
-        # No daecore.toml: mirror `cmd_absorb`'s convention-discovery gate.
-        # Stage-1 of the admission cascade (embed_fn=None) is a cheap admit/reject
-        # count — the full build re-runs the cascade with the embedder. When
-        # nothing is admitted the workspace has no indexable content; skip without
-        # error rather than registering an empty entry.
-        from daecore.admission.cascade import classify_workspace
-        try:
-            report = classify_workspace(root, embed_fn=None)
-            indexable = len(report.admitted) > 0
-        except Exception as e:  # noqa: BLE001
-            term.step(
-                'warn',
-                'convention discovery failed',
-                detail=f'{e}; skipping workspace intake',
-                stream=sys.stdout,
-            )
-            return 0
-        if not indexable:
-            term.step(
-                'skip',
-                'no indexable docs found via convention discovery',
-                detail='skipping workspace intake',
-                stream=sys.stdout,
-            )
-            return 0
-
-    from daecore.workspace.identity import identify_workspace
-    from daecore.workspace.registry import (
-        WorkspaceEntry,
-        load_registry,
-        register_workspace,
-    )
-
-    root = opts.project_root
-    ident = identify_workspace(root)
-
-    # Idempotent: an already-registered workspace needs no re-prompt and no
-    # re-write (re-running install must not nag).
-    existing = load_registry()
-    if existing is not None and existing.get(ident.workspace_id) is not None:
-        term.step(
-            'skip',
-            'workspace already registered',
-            detail=f'{ident.display_name}; skipping intake',
-            stream=sys.stdout,
-        )
-        return 0
-
-    if not _confirm_absorb_workspace(opts, root):
-        term.step(
-            'skip',
-            'workspace not absorbed',
-            detail='refresh will be skipped',
-            stream=sys.stdout,
-        )
-        return 0
-
-    register_workspace(
-        WorkspaceEntry(
-            workspace_id=ident.workspace_id,
-            display_name=ident.display_name,
-            root_path=ident.root_path,
-            git_remote=ident.git_remote,
-            sources_origin=('toml' if config_path.exists() else 'autodetect'),
-            added_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-        )
-    )
-    term.step(
-        'ok',
-        'registered workspace',
-        detail=f'{ident.workspace_id} ({ident.display_name})',
-        persistent=True,
-        stream=sys.stdout,
-    )
-    return 0
-
-
 def _runtime_config_after_intake(runtime_config: RuntimeConfigPlan):
     """Project the approved config onto the registry produced by intake.
 
@@ -729,6 +439,9 @@ def _runtime_config_for_registry(runtime_config: RuntimeConfigPlan, registry):
         registry,
         config.embedder_model,
         getattr(config, 'reranker_model', DEFAULT_RERANKER_MODEL),
+        authority_geometry_hash=getattr(
+            config, 'authority_geometry_hash', None,
+        ),
     )
     if signature == config.registry_signature:
         return config
@@ -889,14 +602,8 @@ def _run_refresh(
     workspace_config_overrides=None,
     registry_override=None,
 ) -> int:
-    """Index only the install plan's approved workspace.
-
-    Works for both toml-configured and convention-only (no daecore.toml)
-    workspaces: when no toml is present, config=None lets load_config resolve
-    to global/registry mode rather than raising on a missing explicit path.
-    """
+    """Index only the install plan's approved workspace."""
     import daecore.setup.install as _install
-    config_path = opts.config_path or (opts.project_root / 'daecore.toml')
     from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import load_registry
 
@@ -922,15 +629,12 @@ def _run_refresh(
         )
         return 0
     from daecore.cli.retrieval_commands.refresh import cmd_refresh
-    # cmd_refresh signature: needs full / dry_run / verbose / config attrs.
-    # Pass config=None when no daecore.toml exists: load_config treats an
-    # explicit-but-missing path as a hard error, but None safely resolves to
-    # global/registry mode — the correct behaviour for convention-only workspaces.
+    # Refresh resolves the workspace through the configuration authority;
+    # workspace_root only selects WHICH registered workspace is rebuilt.
     refresh_args = argparse.Namespace(
         full=False,
         dry_run=False,
         verbose=False,
-        config=str(config_path) if config_path.exists() else None,
         workspace_root=opts.project_root,
         delta=False,
         sources=None,
@@ -948,21 +652,6 @@ def _run_refresh(
         lambda args: cmd_refresh(args, **refresh_kwargs),
         refresh_args,
         required_attrs=_install._CMD_REFRESH_REQUIRED_ATTRS,
-    )
-
-
-def _run_doctor(opts: InstallOptions) -> int:
-    """Final health check — non-zero exit propagates."""
-    import daecore.setup.install as _install
-    from daecore.cli.daemon_commands.doctor import cmd_doctor
-    doctor_args = argparse.Namespace(
-        json=False,
-        config=str(opts.config_path) if opts.config_path else None,
-    )
-    return _safe_call(
-        cmd_doctor,
-        doctor_args,
-        required_attrs=_install._CMD_DOCTOR_REQUIRED_ATTRS,
     )
 
 

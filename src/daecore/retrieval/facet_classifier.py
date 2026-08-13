@@ -1,7 +1,7 @@
 """Deterministic content-type resolution for corpus ingest.
 
 A valid frontmatter ``type`` wins over learned classification. Otherwise the
-content-based comprehension classifier decides; file paths are deliberately
+content-based classifier decides; file paths are deliberately
 not a content-type signal because repository layouts are not portable.
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ def resolve_deterministic_facets(
 ) -> DeterministicFacets:
     """Resolve the deterministic (non-learned) facet tiers for one section.
 
-    A missing or non-current type falls through to the comprehension classifier.
+    A missing or non-current type falls through to the classifier.
     """
     fm = frontmatter or {}
     content_type: str | None = None

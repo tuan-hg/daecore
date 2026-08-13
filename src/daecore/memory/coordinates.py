@@ -212,7 +212,7 @@ def salience_floor(
     return Attention(attention) is Attention.ESTABLISHED or evidence_promoted or operator_override
 
 
-# The comprehension classifier's asserted facets — the only content types with
+# The classifier's asserted facets — the only content types with
 # routing authority. `observation` is the residual stamp when no facet clears
 # its threshold; it is general-pool, never routed.
 CLASSIFIER_FACETS: tuple[str, ...] = (

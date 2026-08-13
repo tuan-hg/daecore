@@ -1137,17 +1137,12 @@ def _restore_full_backup_owned(
             '--confirm-key-migration after migrating local encryption keys'
     )
     _preflight_restore_inputs(config, backup_dir, manifest)
-    from daecore.paths import effective_home
     from daecore.paths import home as system_home
     from daecore.setup.fs_probe import read_virtualization_ack
     from daecore.storage.fs_safety import ensure_active_store_fs
 
     ack_present = read_virtualization_ack() is not None
-    guarded_homes: list[Path] = []
-    for candidate in (system_home(), effective_home(config)):
-        if candidate not in guarded_homes:
-            guarded_homes.append(candidate)
-            ensure_active_store_fs(candidate, ack_present=ack_present)
+    ensure_active_store_fs(system_home(), ack_present=ack_present)
     rollback_dir = _restore_rollback_dir(config, journal_id)
     # The lease spans snapshot -> replace -> rollback as one unit. The daemon
     # is already excluded (maintenance refuses while it holds daemon.lock), so

@@ -41,11 +41,11 @@ def _read_served_generation() -> tuple[int | None, float | None]:
     it must still answer after a `daecore refresh` with no daemon running —
     which is precisely when an operator checks whether the rebuild landed.
 
-    The index location honours ``DAECORE_INDEX`` and otherwise takes the
-    installation default. A ``[index] path`` relocation declared in a
-    ``daecore.toml`` is not resolved here: ``status`` loads no config, and
-    reporting nothing is the correct degrade — the daemon's ``/health``
-    reflects the real configured location for that case.
+    The index location takes the installation default. A ``[index] path``
+    relocation declared in the configuration authority is not resolved
+    here: ``status`` loads no config, and reporting nothing is the correct
+    degrade — the daemon's ``/health`` reflects the real configured
+    location for that case.
 
     Tolerant: the pointer read RAISES in the fail-closed state (generations
     activated, pointer unusable), and `status` must report rather than crash.

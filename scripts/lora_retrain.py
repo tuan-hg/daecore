@@ -24,8 +24,8 @@ Commands:
             dynamic int8 quantization via _ft_onnx.quantize_to_int8
 
 The output bundle ``models/gte-modernbert-lora/`` is parallel to any existing
-bundle so it can be A/B tested via ``DAECORE_LORA_ONNX_DIR`` before swapping the
-configured embedder. Mining/training constants are exposed as argparse flags.
+bundle so it can be A/B tested through ``[embedder].lora_dir`` before swapping
+the configured embedder. Mining/training constants are exposed as argparse flags.
 """
 from __future__ import annotations
 
@@ -724,7 +724,11 @@ def cmd_export(args) -> None:
     quantize_to_int8(fp32_path, int8_path)
     print(f"exported ONNX bundle to {ONNX_DIR_OUT}", file=sys.stderr)
     print("  bundle id: daecore/gte-modernbert-lora", file=sys.stderr)
-    print(f"  serve via: DAECORE_LORA_ONNX_DIR={ONNX_DIR_OUT}", file=sys.stderr)
+    lora_dir = ONNX_DIR_OUT.resolve().as_posix()
+    print("  add to the active daecore.toml:", file=sys.stderr)
+    print("    [embedder]", file=sys.stderr)
+    print(f'    lora_dir = "{lora_dir}"', file=sys.stderr)
+    print("  then run: daecore refresh", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------

@@ -522,8 +522,7 @@ class CliTests:
         mcp_command = mcp_doc['mcpServers']['daecore']['command']
         assert mcp_command == 'C:/bin/daecore-mcp.exe'
         assert mcp_doc['mcpServers']['daecore']['args'] == []
-        # No daecore.toml in scaffolded fixture, so DAECORE_CONFIG renders as ''.
-        assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'] == ''
+        assert 'DAECORE_CONFIG' not in mcp_doc['mcpServers']['daecore']['env']
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert 'DAECORE_EMBED_MODEL' not in mcp_doc['mcpServers']['daecore']['env']
         assert 'DAECORE_RERANKER' not in mcp_doc['mcpServers']['daecore']['env']
@@ -936,8 +935,6 @@ class ScopeAndDelegationRegressionTests:
         project_b = tmp_path / 'project-b'
         project_a.mkdir()
         project_b.mkdir()
-        (project_a / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
-        (project_b / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
 
         assert cli.main(['--host', 'claude', '--yes', '--project-root', str(project_a)]) == 0
         assert cli.main(['--host', 'claude', '--yes', '--project-root', str(project_b)]) == 0
@@ -954,10 +951,9 @@ class ScopeAndDelegationRegressionTests:
         script = (
             "const assert = require('node:assert/strict');"
             f"const hook = require({json.dumps(str(hook_path))});"
-            f"const expected = {json.dumps(str(project_b / 'daecore.toml'))};"
             f"process.env.CLAUDE_PROJECT_DIR = {json.dumps(str(project_b))};"
             "delete process.env.DAECORE_CONFIG;"
-            "assert.equal(hook.daemonEnv().DAECORE_CONFIG, expected);"
+            "assert.equal('DAECORE_CONFIG' in hook.daemonEnv(), false);"
         )
         proc = subprocess.run(
             ['node', '-e', script],
@@ -1132,7 +1128,6 @@ class ScopeAndDelegationRegressionTests:
             emit_plan=False,
             scope=None,
             project_root=scaffolded,
-            config_path=None,
             interactive=False,
             allow_editable_runtime=True,
         )
@@ -1211,7 +1206,7 @@ class ScopeAndDelegationRegressionTests:
             hosts=('agents_md',), plan_file=None, yes=True,
             force=False, refresh_templates=False, check=False,
             emit_plan=False, scope=None, project_root=scaffolded,
-            config_path=None, interactive=False,
+            interactive=False,
             allow_editable_runtime=True,
         )
         resolved = cli.resolve_setup_plan(opts, connected=True)
@@ -1241,7 +1236,7 @@ class ScopeAndDelegationRegressionTests:
             hosts=('agents_md',), plan_file=None, yes=True,
             force=False, refresh_templates=False, check=False,
             emit_plan=False, scope=None, project_root=scaffolded,
-            config_path=None, interactive=False,
+            interactive=False,
             allow_editable_runtime=True,
         )
 
@@ -1306,7 +1301,7 @@ class ScopeAndDelegationRegressionTests:
             hosts=('agents_md',), plan_file=None, yes=True,
             force=False, refresh_templates=False, check=False,
             emit_plan=False, scope=None, project_root=scaffolded,
-            config_path=None, interactive=False, migrate=True,
+            interactive=False, migrate=True,
             allow_editable_runtime=True,
         )
         resolved = cli.resolve_setup_plan(opts, connected=True)
@@ -1333,7 +1328,7 @@ class ScopeAndDelegationRegressionTests:
         opts = cli.CliOptions(
             hosts=(), plan_file=None, yes=True, force=False,
             refresh_templates=False, check=False, emit_plan=False, scope=None,
-            project_root=tmp_path, config_path=None, interactive=False,
+            project_root=tmp_path, interactive=False,
         )
         plan = cli.ResolvedSetupPlan(
             options=opts,

@@ -33,15 +33,13 @@ def _encrypted_store_presence(config=None) -> tuple[str, str | None]:
     absence — a permissions failure on a real store needs the operator, so
     the caller skips naming it instead of reading the home as zero-state.
 
-    Scans :func:`daecore.paths.effective_home` rather than bare :func:`home`
-    so a store routed via ``config.memory_root`` (``DAECORE_MEMORY_HOME``) is
-    not missed just because it lives outside the plain ``DAECORE_HOME`` root.
+    DAECORE_HOME is the one encrypted-store authority.
     """
     try:
-        from daecore.paths import effective_home, memory_store_dirs
+        from daecore.paths import memory_store_dirs
         found = any(
             (d / 'store.enc').exists()
-            for d in memory_store_dirs(effective_home(config))
+            for d in memory_store_dirs(home())
         )
     except OSError as exc:
         return ('error', f'{type(exc).__name__}: {exc}')
@@ -536,8 +534,7 @@ def _plaintext_wal_residues(config) -> list[Path]:
     the two production roots and exact sidecar spelling emitted by the retired
     implementation.
     """
-    from daecore.paths import effective_home
-    root = effective_home(config)
+    root = home()
     return [
         path
         for queue_root in (root, root / 'projects')
@@ -551,11 +548,10 @@ def _plaintext_wal_residues(config) -> list[Path]:
 def _plaintext_auxiliary_residues(config) -> list[Path]:
     """Retired canonical-store files and recovery JSONL outside SQLCipher."""
     from daecore.paths import (
-        effective_home,
         retired_plaintext_memory_residues,
     )
 
-    root = effective_home(config)
+    root = home()
     out = retired_plaintext_memory_residues(root)
     quarantine = root / 'quarantine'
     if quarantine.is_dir():

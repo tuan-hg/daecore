@@ -37,8 +37,8 @@ action, with a named predicate retained for per-row traceability.
    over doctor-facing and suppression-verb axes
  - Failure-mode catalog never modified — structural guard plus a named
    predicate; the catalog is versioned read-only package data
- - Operator's .daecoreignore never modified — structural guard plus a named
-   predicate
+ - Operator configuration authority and ignore policy never modified —
+   structural guard plus a named predicate
  - Reversibility maintained — partial predicate: irreversible verbs are
    refused and every proposal must carry a finite positive observation
    window, so the observe-then-revert decision point is always reachable.
@@ -163,8 +163,11 @@ _SUPPRESSION_VERB_TOKENS = frozenset({'suppress', 'mute', 'silence', 'hide', 'co
 # on a recall check cannot be re-gated by a tuning proposal.
 _RATCHET_AXIS_TOKENS = frozenset({'ratchet', 'bypass'})
 
-# The operator exclude list is operator-owned configuration.
-_OPERATOR_CONFIG_TOKENS = frozenset({'daecoreignore'})
+# Authority-carried ignore policy is operator-owned configuration. The closed
+# tunable-axis allow-list already refuses these axes; this named predicate keeps
+# the invariant independently reviewable without retaining the retired file
+# name as a compatibility token.
+_OPERATOR_IGNORE_TOKENS = frozenset({'ignore'})
 
 # Verbs whose effect no operator can undo from the audit trail plus a
 # recovery snapshot. Broader than the mass-delete predicate, which pins one
@@ -188,7 +191,7 @@ def _invariant_eval_ratchet_not_bypassed(adj: BoundedAdjustment) -> bool:
 
 
 def _invariant_operator_ignore_list_immutable(adj: BoundedAdjustment) -> bool:
-    return not (_axis_tokens(adj.target_axis) & _OPERATOR_CONFIG_TOKENS)
+    return not (_axis_tokens(adj.target_axis) & _OPERATOR_IGNORE_TOKENS)
 
 
 def _invariant_reversible(adj: BoundedAdjustment) -> bool:

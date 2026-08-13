@@ -50,10 +50,14 @@ class TestNoRegistryGlobalOnly:
         cfg = load_config(repo_root=tmp_path)
         assert cfg.registry_signature is not None
 
-    def test_at_least_one_source(self, tmp_path):
+    def test_fresh_home_defaults_carry_no_sources(self, tmp_path):
+        # Corpus sources live in workspace stanzas of the configuration
+        # authority; the packaged template declares none — only the noise
+        # ignore layer rides along.
         from daecore.config.loader import load_config
         cfg = load_config(repo_root=tmp_path)
-        assert len(cfg.sources) >= 1
+        assert cfg.sources == ()
+        assert 'node_modules/' in cfg.ignore_patterns
 
 
 class TestRegistryErrorsStillRaise:

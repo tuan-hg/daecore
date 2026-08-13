@@ -153,6 +153,10 @@ def _workspace_harness(tmp_path, monkeypatch):
     config = replace(
         load_config(repo_root=ws_root),
         index_path=tmp_path / 'index.db',
+        # This harness deliberately supplies an in-memory registry with no
+        # authority pair. Mark the cloned config synthetic so build-entry
+        # authority pinning stays outside the commit-containment boundary.
+        authority_geometry_hash=None,
     )
     base = Path(config.index_path)
     conn = storage.open_db(str(base))
@@ -181,6 +185,10 @@ def _workspace_harness(tmp_path, monkeypatch):
         indexer, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},
     )
     monkeypatch.setattr(indexer, '_publication_drift_notes', lambda *_a, **_k: [])
+    # This harness owns only the exception boundary around pointer commit.
+    # Authority-revision withholding has its own end-to-end suite; a synthetic
+    # in-memory registry has no on-disk authority pair for that gate to prove.
+    monkeypatch.setattr(indexer, '_config_revision_gate', lambda *_a, **_k: None)
     pcfg = replace(config, workspace_id='ws-a')
     return config, registry, base, pcfg
 

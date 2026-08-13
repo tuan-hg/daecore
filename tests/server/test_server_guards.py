@@ -80,6 +80,10 @@ class RefreshArchiveGuardTests(unittest.TestCase):
         os.environ['DAECORE_MCP_ALLOW_REFRESH'] = '1'
         server, _ = _load_server_with_config(_BASIC_TOML)
         with (
+            patch(
+                'daecore.server.watcher._automatic_corpus_config',
+                return_value=server._get_config(),
+            ),
             patch.object(server, '_background_rebuild_and_swap', return_value=False) as atomic,
             patch.object(
                 indexer,
@@ -88,8 +92,25 @@ class RefreshArchiveGuardTests(unittest.TestCase):
             ),
         ):
             result = server.refresh_archive()
-        atomic.assert_called_once()
+        atomic.assert_called_once_with(server._get_config())
         self.assertIn('did not swap', result)
+
+    def test_opt_in_refresh_refuses_a_pending_hard_configuration(self):
+        os.environ['DAECORE_MCP_ALLOW_REFRESH'] = '1'
+        server, _ = _load_server_with_config(_BASIC_TOML)
+
+        with (
+            patch(
+                'daecore.server.watcher._automatic_corpus_config',
+                return_value=None,
+            ),
+            patch.object(server, '_background_rebuild_and_swap') as rebuild,
+        ):
+            result = server.refresh_archive()
+
+        rebuild.assert_not_called()
+        self.assertIn('manual hard refresh', result)
+        self.assertIn('daecore refresh', result)
 
 
 class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):

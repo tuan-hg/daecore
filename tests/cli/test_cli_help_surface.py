@@ -158,7 +158,7 @@ def test_retired_store_attribute_is_not_registered() -> None:
     assert "unknown command 'attribute'" in command_result.stderr
 
 
-def test_absorb_and_report_stats_config_contract() -> None:
+def test_absorb_and_report_stats_have_no_config_selector() -> None:
     absorb = _run_cli('absorb', '--help')
     assert absorb.returncode == 0
     assert '--yes' in absorb.stdout
@@ -166,12 +166,9 @@ def test_absorb_and_report_stats_config_contract() -> None:
         assert retired[0] not in absorb.stdout
         result = _run_cli('absorb', *retired)
         assert result.returncode != 0, retired
-    prefixed = _run_cli('--config', 'alternate.toml', 'absorb')
-    assert prefixed.returncode != 0
-    assert 'absorb does not accept --config' in prefixed.stderr
     report = _run_cli('reports', 'stats', '--help')
     assert report.returncode == 0
-    assert '--config' in report.stdout and 'daecore.toml' in report.stdout
+    assert '--config' not in report.stdout
 
 
 def test_bare_reports_accepts_the_stats_json_mode() -> None:

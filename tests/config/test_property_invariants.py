@@ -1,9 +1,8 @@
-"""Property tests for config precedence + index-signature invariants.
+"""Property tests for configuration and index-signature invariants.
 
 Properties pinned here:
 
-  * Override precedence — a non-empty ``DAECORE_EMBED_MODEL`` env var always
-    wins over ``[embedder] model`` in toml, which wins over the default.
+  * Retired model environment overrides remain inert.
   * index_signature determinism — identical config inputs always hash to
     the same signature.
   * index_signature sensitivity — a field that affects index *contents*
@@ -29,8 +28,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.config import load_config  # noqa: E402
 from daecore.config.schema import DEFAULT_EMBED_MODEL  # noqa: E402
+from tests._config_factory import load_test_config as load_config  # noqa: E402
 
 _PROFILE = settings(max_examples=30, deadline=2000)
 _MODEL_NAME = st.text(alphabet=string.ascii_letters + string.digits + '-/._', min_size=1, max_size=24)
@@ -53,7 +52,7 @@ class EmbedderPrecedenceTests(unittest.TestCase):
 
     @_PROFILE
     @given(env_model=_MODEL_NAME, toml_model=_MODEL_NAME)
-    def test_env_overrides_toml(self, env_model: str, toml_model: str) -> None:
+    def test_retired_env_override_is_inert(self, env_model: str, toml_model: str) -> None:
         path = _write(
             self._root,
             f'schema_version=1\n[embedder]\nmodel="{toml_model}"\n'
@@ -62,8 +61,9 @@ class EmbedderPrecedenceTests(unittest.TestCase):
         os.environ['DAECORE_EMBED_MODEL'] = env_model
         try:
             config = load_config(config_path=path, repo_root=self._root)
-            # Env always wins when non-empty, regardless of the toml value.
-            self.assertEqual(config.embedder_model, env_model)
+            # The retired env override never wins: the configured value is
+            # the only model authority.
+            self.assertEqual(config.embedder_model, toml_model)
         finally:
             os.environ.pop('DAECORE_EMBED_MODEL', None)
 

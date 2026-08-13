@@ -31,11 +31,11 @@ def _detect_and_report_memory_store(*, quiet: bool = False) -> None:
     adoption has already announced the restore.
     """
     from daecore.paths import (
-        effective_home,
+        home,
         retired_plaintext_memory_residues,
         store_presence,
     )
-    residues = retired_plaintext_memory_residues(effective_home())
+    residues = retired_plaintext_memory_residues(home())
     if residues:
         raise RuntimeError(
             'retired plaintext memory artifacts require manual disposition: '

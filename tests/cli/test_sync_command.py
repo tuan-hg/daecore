@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
@@ -16,12 +17,24 @@ def _args(mode: str = 'manual') -> argparse.Namespace:
     return argparse.Namespace(sync_mode=mode, config=None)
 
 
+@contextmanager
 def _registered_workspace():
     """Keep catch-up tests independent of the developer machine's registry."""
-    return patch(
-        'daecore.workspace.registry.load_registry',
-        return_value=SimpleNamespace(enabled_workspaces=lambda: (object(),)),
-    )
+    with (
+        patch(
+            'daecore.workspace.registry.load_registry',
+            return_value=SimpleNamespace(enabled_workspaces=lambda: (object(),)),
+        ),
+        patch(
+            'daecore.config.load_config',
+            return_value=SimpleNamespace(index_path='index.db'),
+        ),
+        patch(
+            'daecore.config.application.hard_refresh_required',
+            return_value=False,
+        ),
+    ):
+        yield
 
 
 def test_sync_parser_defaults_to_manual_and_modes_are_exclusive():
@@ -116,6 +129,30 @@ def test_sync_auto_enables_only_after_every_source_catches_up(capsys):
     rendered = capsys.readouterr()
     assert 'corpus' in (rendered.out + rendered.err).lower()
     assert 'daecore refresh --all' in rendered.err
+
+
+def test_sync_refuses_to_hide_a_hard_swap_behind_catch_up(capsys):
+    with (
+        _registered_workspace(),
+        patch(
+            'daecore.config.application.hard_refresh_required',
+            return_value=True,
+        ),
+        patch(
+            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+        ) as refresh,
+        patch(
+            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
+        ) as native,
+    ):
+        rc = cmd_sync(_args())
+
+    assert rc == exit_codes.FAILED
+    refresh.assert_not_called()
+    native.assert_not_called()
+    rendered = capsys.readouterr().err
+    assert 'configuration did not synchronize' in rendered
+    assert 'daecore refresh' in rendered
 
 
 def test_bare_sync_failure_says_the_saved_policy_was_not_changed(capsys):
@@ -268,38 +305,6 @@ def test_sync_off_restart_failure_renders_as_failure(capsys):
     assert '▲' not in rendered
 
 
-def test_sync_status_normalizes_legacy_policy_pause(capsys):
-    snapshot = {
-        'alive': True,
-        'live_updates': {
-            'corpus': {
-                'state': 'active',
-                'paused_scopes': 1,
-                'pauses': [{
-                    'scope': 'ws-a',
-                    'reason': 'workspace_policy_changed',
-                    'required_action': 'daecore refresh',
-                }],
-            },
-            'native_memory': {'state': 'active'},
-        },
-    }
-    with (
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            return_value=SimpleNamespace(automatic=True, source='default'),
-        ),
-        patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot),
-    ):
-        rc = cmd_sync(_args('status'))
-
-    rendered = capsys.readouterr().out
-    assert rc == exit_codes.OK
-    assert 'startup retries automatically' in rendered
-    assert 'otherwise daecore sync' in rendered
-    assert 'daecore refresh' not in rendered
-
-
 def test_sync_status_reads_durable_pauses_while_daemon_is_down(
     tmp_path, monkeypatch, capsys,
 ):
@@ -307,10 +312,10 @@ def test_sync_status_reads_durable_pauses_while_daemon_is_down(
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     latch_corpus_pause(
-        scope='ws-a',
-        reason='workspace_policy_invalid',
-        detail='invalid ignore rule',
-        required_action='fix C:/workspace/.daecoreignore and save it',
+        scope='*',
+        reason='global_config_invalid',
+        detail='invalid authority',
+        required_action='fix ~/.daecore/daecore.toml and save it',
     )
     with (
         patch(
@@ -328,7 +333,7 @@ def test_sync_status_reads_durable_pauses_while_daemon_is_down(
     assert rc == exit_codes.OK
     assert 'paused workspaces' in rendered
     assert '1' in rendered
-    assert 'fix C:/workspace/.daecoreignore and save it' in rendered
+    assert 'fix ~/.daecore/daecore.toml and save it' in rendered
 
 
 def test_sync_status_lists_each_recovery_action_without_truncating(
@@ -336,7 +341,7 @@ def test_sync_status_lists_each_recovery_action_without_truncating(
 ):
     monkeypatch.setenv('COLUMNS', '60')
     actions = [
-        'fix C:/workspace-one/.daecoreignore and save it',
+        'fix ~/.daecore/daecore.toml and save it',
         'repair the automatic-sync policy with daecore sync --off',
         'run daecore sync after restoring C:/workspace-three',
     ]
@@ -349,7 +354,7 @@ def test_sync_status_lists_each_recovery_action_without_truncating(
                 'pauses': [
                     {
                         'scope': f'ws-{index}',
-                        'reason': 'workspace_policy_invalid',
+                        'reason': 'global_config_custody_failed',
                         'required_action': action,
                     }
                     for index, action in enumerate(actions)

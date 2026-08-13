@@ -284,9 +284,9 @@ class EmbedderMismatchTests(unittest.TestCase):
 class ModelAllowListTests(unittest.TestCase):
     """Model identifiers go through an allow-list at download time.
 
-    Defends against `DAECORE_EMBED_MODEL=evil/typosquat` causing Daecore
-    to pull arbitrary HF content. Local LoRA bundles (`daecore/...`) are
-    always allowed; arbitrary IDs require explicit env opt-in.
+    Defends against an unapproved configuration-authority model identifier
+    causing Daecore to pull arbitrary HF content. Local LoRA bundles
+    (`daecore/...`) are always allowed; arbitrary IDs require explicit opt-in.
     """
 
     def test_default_embedder_allowed(self):

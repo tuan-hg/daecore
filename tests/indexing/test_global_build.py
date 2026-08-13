@@ -61,11 +61,6 @@ def _home(tmp_path, monkeypatch):
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
-        encoding="utf-8",
-    )
     docs = root / "docs"
     docs.mkdir(exist_ok=True)
     (docs / doc_name).write_text(body, encoding="utf-8")
@@ -76,9 +71,21 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
         workspace_id=wsid,
         display_name=name,
         root_path=str(root),
-        sources_origin="toml",
         added_at="2026-06-13T00:00:00Z",
     )
+
+
+def _sync_stanzas() -> None:
+    """One declared-docs stanza per registered workspace."""
+    from daecore.workspace.registry import load_registry as _load_registry
+    from tests._authority_fixtures import (
+        docs_source_stanza,
+        sync_authority_with_registry,
+    )
+    sync_authority_with_registry({
+        entry.workspace_id: docs_source_stanza(entry.workspace_id)
+        for entry in _load_registry().workspaces
+    })
 
 
 def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
@@ -114,7 +121,8 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
         body="# Fresh\n\nA complete global build must read as fresh immediately.\n",
     )
     register_workspace(_entry("ws-fresh", repo, "repo"))
-    cfg = load_config(repo / "daecore.toml", repo_root=repo)
+    _sync_stanzas()
+    cfg = load_config(repo_root=repo)
 
     _build_global(cfg, load_registry())
 
@@ -153,7 +161,8 @@ def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
         body="# Guard\n\nAn incomplete admission snapshot must fail before inference.\n",
     )
     register_workspace(_entry("ws-guard", repo, "repo"))
-    cfg = load_config(repo / "daecore.toml", repo_root=repo)
+    _sync_stanzas()
+    cfg = load_config(repo_root=repo)
     incomplete = replace(
         cfg,
         workspace_id="ws-guard",
@@ -193,7 +202,8 @@ def test_global_build_refuses_to_drop_an_unavailable_registered_workspace(tmp_pa
     )
     register_workspace(_entry("ws-a", first, "repo-a"))
     register_workspace(_entry("ws-b", second, "repo-b"))
-    cfg = load_config(first / "daecore.toml", repo_root=first)
+    _sync_stanzas()
+    cfg = load_config(repo_root=first)
     _build_global(cfg, load_registry())
     before = _chunks_by_workspace(cfg.index_path)
     pointer_before = read_pointer(cfg.index_path)
@@ -225,12 +235,14 @@ def test_a_survives_b_absorb(tmp_path):
     )
 
     register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     _build_global(cfg, load_registry())
     assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
 
     # Absorb B: a full rebuild from the registry-with-B. A must survive.
     register_workspace(_entry("ws-b", b, "repo-b"))
+    _sync_stanzas()
     _build_global(cfg, load_registry())
     by_wsid = _chunks_by_workspace(cfg.index_path)
     assert by_wsid.get("ws-a", 0) >= 1, "A's chunks must survive B's absorb"
@@ -245,7 +257,8 @@ def test_identical_docs_across_workspaces_do_not_collide(tmp_path):
     register_workspace(_entry("ws-a", a, "repo-a"))
     register_workspace(_entry("ws-b", b, "repo-b"))
 
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     _build_global(cfg, load_registry())
     by_wsid = _chunks_by_workspace(cfg.index_path)
     # Workspace-scoped chunk_id keeps both identical docs instead of collapsing
@@ -260,7 +273,8 @@ def test_no_registry_is_global_not_single_repo(tmp_path):
     a = tmp_path / "solo"
     _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content.\n")
     assert load_registry().workspaces == ()
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     assert cfg.is_global is True
     assert cfg.registry_signature is not None
 
@@ -289,7 +303,8 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
         ) + "\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     assert cfg.is_global is True
 
     # A memory record exercises the memory-embed cache half.
@@ -407,7 +422,8 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
              "content for the section parser to index it as a real chunk.\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
 
     seen: list[str] = []
 
@@ -488,7 +504,8 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
              "content for the section parser to index it as a real chunk.\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
 
     # Seed a populated live index via a clean build.
     _build_global(cfg, load_registry())
@@ -557,7 +574,8 @@ def test_source_preparation_cancel_stops_at_durable_boundary_and_resumes(
         body="# Alpha\n\nSource preparation cancellation must remain resumable.\n",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
-    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
     real_guard = pipeline.defer_first_sigint
 
     @contextmanager
@@ -587,7 +605,8 @@ def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
         body="# Alpha\n\nContent for a resumable candidate that cold mode must retire.\n",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
-    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
     _build_global(cfg, load_registry())
     pointer = read_pointer(cfg.index_path)
     assert pointer is not None
@@ -634,7 +653,8 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
         encoding="utf-8",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
-    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
     monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
     # One source file per facet batch so the second file's classify call is a
     # separate durable transaction — the injected failure must land between
@@ -727,7 +747,8 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
         encoding="utf-8",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
-    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
     monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
     governors = []
 
@@ -796,7 +817,8 @@ def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(
         body="# Alpha\n\nStable content whose vector is warm on the next build.\n",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
-    cfg = load_config(root / "daecore.toml", repo_root=root)
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
     _build_global(cfg, load_registry())
 
     with mock.patch.dict(os.environ), mock.patch.object(
@@ -821,7 +843,8 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
              "content for the section parser to index it as a real chunk.\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     _build_global(cfg, load_registry())
     assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
     ptr_before = read_pointer(cfg.index_path)
@@ -854,11 +877,6 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
         doc_name="keep.md",
         body="# Keep\n\nThe surviving markdown source keeps this workspace non-empty.\n",
     )
-    with (root / "daecore.toml").open("a", encoding="utf-8") as handle:
-        handle.write(
-            '\n[[sources]]\nname = "legacy"\npath = "legacy"\n'
-            'recursive = true\nglob = "*.rst"\n'
-        )
     legacy = root / "legacy"
     legacy.mkdir()
     (legacy / "knowledge.rst").write_text(
@@ -866,7 +884,20 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
         encoding="utf-8",
     )
     register_workspace(_entry("ws-a", root, "repo-a"))
-    cfg = load_config(root / "daecore.toml", repo_root=root)
+    from tests._authority_fixtures import (
+        docs_source_stanza,
+        sync_authority_with_registry,
+    )
+    sync_authority_with_registry({
+        "ws-a": (
+            docs_source_stanza("ws-a")
+            + "\n"
+            + docs_source_stanza(
+                "ws-a", name="legacy", path="legacy", glob="*.rst",
+            )
+        ),
+    })
+    cfg = load_config(repo_root=root)
     _build_global(cfg, load_registry())
     pointer_before = read_pointer(cfg.index_path)
     assert pointer_before is not None
@@ -918,7 +949,8 @@ def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):
     )
     register_workspace(_entry("ws-a", first, "repo-a"))
     register_workspace(_entry("ws-b", second, "repo-b"))
-    cfg = load_config(first / "daecore.toml", repo_root=first)
+    _sync_stanzas()
+    cfg = load_config(repo_root=first)
     _build_global(cfg, load_registry())
     pointer = read_pointer(cfg.index_path)
     assert pointer is not None
@@ -948,7 +980,8 @@ def test_global_build_refuses_semantic_artifact_drift_before_publication(tmp_pat
         body="# Knowledge\n\nFrozen parser semantics must survive through publication.\n",
     )
     register_workspace(_entry("ws-artifact", repo, "repo"))
-    cfg = load_config(repo / "daecore.toml", repo_root=repo)
+    _sync_stanzas()
+    cfg = load_config(repo_root=repo)
     sidecar = repo / ".daecore" / "induced-rules.json"
 
     def mutate_semantic_artifact(_target):
@@ -984,7 +1017,8 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
              "content for the section parser to index it as a real chunk.\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     _build_global(cfg, load_registry())
     (a / "docs" / "a.md").unlink()
 
@@ -1003,7 +1037,8 @@ def test_build_index_wrapper_raises_without_registry(tmp_path):
     a = tmp_path / "solo"
     _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content.\n")
     assert load_registry().workspaces == ()
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     with pytest.raises(indexer.EmptyRebuildError):
         indexer.build_index(cfg)
 
@@ -1025,7 +1060,8 @@ def test_build_index_wrapper_records_duration(tmp_path):
              "content for the section parser to index it as a real chunk.\n",
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _sync_stanzas()
+    cfg = load_config(repo_root=a)
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()
     ):

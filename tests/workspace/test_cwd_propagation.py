@@ -48,7 +48,6 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
         workspace_id=wsid,
         display_name=name,
         root_path=str(root.resolve()),
-        sources_origin="toml",
         added_at="2026-06-20T00:00:00Z",
     )
 

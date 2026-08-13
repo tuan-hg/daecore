@@ -1,90 +1,105 @@
-from __future__ import annotations
+"""Ignore-policy IO boundaries under the single configuration authority.
 
-from pathlib import Path
+The composed ignore policy comes from `~/.daecore/daecore.toml`; repository
+files named `.daecoreignore` are inert bytes. The fail-closed states these
+tests pin: an unparseable authority document stops resolution, and a policy
+revision advancing between the hybrid lanes aborts the resolve.
+"""
+from __future__ import annotations
 
 import pytest
 
 import daecore.admission.cascade as admission
-import daecore.admission.ignore_policy as ignore_policy
+from daecore.config.authority import AuthorityConfigError
 from daecore.retrieval import indexer, workspace_resolution
-from daecore.workspace.registry import WorkspaceEntry
+from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from tests._authority_fixtures import write_authority
 
 
-def test_existing_unreadable_ignore_policy_is_not_treated_as_absent(
-    tmp_path, monkeypatch,
-):
-    policy = tmp_path / ".daecoreignore"
-    policy.write_text("private/**\n", encoding="utf-8")
-    real_read_bytes = Path.read_bytes
-
-    def _read_bytes(path, *args, **kwargs):
-        if path.name == ".daecoreignore":
-            raise PermissionError("denied")
-        return real_read_bytes(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_bytes", _read_bytes)
-    with pytest.raises(ignore_policy.UnreadableIgnoreFileError, match="could not read"):
-        ignore_policy.load_ignore_rules(tmp_path)
-
-
-def test_workspace_resolution_propagates_unreadable_ignore_policy(
-    tmp_path, monkeypatch,
-):
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "daecore.toml").write_text(
-        'schema_version = 1\n[discovery]\ncascade = false\n'
-        '[[sources]]\nname = "docs"\npath = "docs"\n',
-        encoding="utf-8",
-    )
+def _registered_workspace(monkeypatch, tmp_path, *, stanza_body: str = ""):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    repo = tmp_path / "repo"
+    repo.mkdir()
     entry = WorkspaceEntry(
-        workspace_id="ws",
+        workspace_id="ws-a",
         display_name="workspace",
-        root_path=str(tmp_path),
-        sources_origin="toml",
+        root_path=str(repo),
     )
+    register_workspace(entry)
+    write_authority(
+        home,
+        workspace_ids=("ws-a",),
+        stanza_bodies={"ws-a": stanza_body} if stanza_body else None,
+    )
+    return home, repo, entry
 
-    def _denied(_root):
-        raise ignore_policy.UnreadableIgnoreFileError("denied")
 
-    monkeypatch.setattr(ignore_policy, "load_ignore_policy", _denied)
-    with pytest.raises(ignore_policy.UnreadableIgnoreFileError, match="denied"):
+def test_workspace_resolution_propagates_invalid_authority(
+    tmp_path, monkeypatch,
+):
+    # The fail-closed boundary moved with the policy: an unparseable
+    # authority document stops resolution — serving through an unknown
+    # exclusion policy is not a fail-soft state.
+    home, repo, entry = _registered_workspace(monkeypatch, tmp_path)
+    (repo / "docs").mkdir()
+    (home / "daecore.toml").write_bytes(b"\xff")
+
+    with pytest.raises(AuthorityConfigError):
         indexer._resolve_workspace_config(entry, embedder_model="embedder")
 
 
-def test_ignore_policy_drift_between_hybrid_lanes_aborts_resolution(
+def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
     tmp_path, monkeypatch,
 ):
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
-    (tmp_path / ".daecoreignore").write_text("", encoding="utf-8")
-    (tmp_path / "daecore.toml").write_text(
-        'schema_version = 1\n[[sources]]\nname = "docs"\npath = "docs"\n',
-        encoding="utf-8",
+    home, repo, entry = _registered_workspace(
+        monkeypatch, tmp_path,
+        stanza_body=(
+            '[[workspace."ws-a".sources]]\n'
+            'name = "docs"\npath = "docs"'
+        ),
     )
-    entry = WorkspaceEntry("ws", "workspace", str(tmp_path), sources_origin="toml")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
     real_report = workspace_resolution._discovery_lane_report
 
-    def _change_policy(*args, **kwargs):
-        (tmp_path / ".daecoreignore").write_text("docs/guide.md\n", encoding="utf-8")
+    def _stale_policy_report(*args, **kwargs):
+        # The sweep runs under an older policy identity than the resolve
+        # carries — exactly the state a mid-resolve authority save creates.
+        kwargs["policy_hash"] = "f" * 64
         return real_report(*args, **kwargs)
 
-    monkeypatch.setattr(workspace_resolution, "_discovery_lane_report", _change_policy)
+    monkeypatch.setattr(
+        workspace_resolution, "_discovery_lane_report", _stale_policy_report
+    )
     with pytest.raises(indexer.DiscoveryInputsChangedError, match="changed"):
         indexer._resolve_workspace_config(entry, embedder_model="embedder")
 
 
-def test_ignore_policy_directory_marks_discovery_snapshot_incomplete(tmp_path):
+def test_repo_daecoreignore_directory_is_inert(tmp_path):
+    # A directory named `.daecoreignore` is just a directory: the cascade
+    # never stats repository policy paths, so the snapshot stays complete.
     (tmp_path / ".daecoreignore").mkdir()
 
     report = admission.classify_workspace(tmp_path, embed_fn=None)
 
     assert report.discovery_inventory is not None
-    assert report.discovery_inventory.complete is False
-    assert report.discovery_inventory.error == "IsADirectoryError"
+    assert report.discovery_inventory.complete is True
 
 
-def test_invalid_ignore_policy_aborts_before_admission(tmp_path):
+def test_repo_daecoreignore_invalid_bytes_are_inert(tmp_path):
+    # Invalid bytes in a repo `.daecoreignore` no longer abort admission —
+    # the file is never read. (The authority-side analog is pinned by
+    # `test_workspace_resolution_propagates_invalid_authority`.)
     (tmp_path / ".daecoreignore").write_bytes(b"\xff")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text(
+        "# A\n\nProse body with enough real sentences for the data-dump\n"
+        "sniff to admit this document normally.\n",
+        encoding="utf-8",
+    )
 
-    with pytest.raises(ignore_policy.InvalidIgnoreFileError, match="valid UTF-8"):
-        admission.classify_workspace(tmp_path, embed_fn=None)
+    report = admission.classify_workspace(tmp_path, embed_fn=None)
+
+    assert "docs/a.md" in {v.rel_path for v in report.admitted}

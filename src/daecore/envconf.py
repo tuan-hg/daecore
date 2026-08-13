@@ -129,11 +129,13 @@ _REGISTRY: dict[str, EnvVar] = {
         'Refuse to stage or modify model bundles', OwnerCategory.PATHS,
     ),
     # === Config / index ===
-    'DAECORE_CONFIG': EnvVar(
-        'DAECORE_CONFIG', Path, None,
-        'Path to daecore.toml (overrides repo-walk search)',
-        OwnerCategory.CONFIG,
-    ),
+    # The retired selector/override vars (DAECORE_CONFIG, DAECORE_INDEX,
+    # DAECORE_MEMORY_HOME, DAECORE_EMBED_MODEL, DAECORE_RERANKER,
+    # DAECORE_LORA_ONNX_DIR, DAECORE_LORA_RERANKER_DIR) are deliberately
+    # absent: configuration has exactly one home — the installation's
+    # authority file — and DAECORE_HOME selects isolated installations
+    # wholesale. A shell still exporting one surfaces in doctor's
+    # unknown-env check as ignored.
     'DAECORE_REEXEC': EnvVar(
         'DAECORE_REEXEC', str, None,
         'Set by the entry stub on the redirected child so it runs the CLI '
@@ -180,16 +182,6 @@ _REGISTRY: dict[str, EnvVar] = {
         '`daecore serve` without importing the package',
         OwnerCategory.DAEMON,
     ),
-    'DAECORE_INDEX': EnvVar(
-        'DAECORE_INDEX', Path, None,
-        'SQLite index path (overrides [storage] path)',
-        OwnerCategory.CONFIG,
-    ),
-    'DAECORE_MEMORY_HOME': EnvVar(
-        'DAECORE_MEMORY_HOME', Path, None,
-        'Override for memory store root',
-        OwnerCategory.CONFIG,
-    ),
     'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(
         'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', bool, False,
         'Allow setup to render MCP host configs from an editable/source runtime',
@@ -208,11 +200,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'operator knob)',
         OwnerCategory.SETUP,
     ),
-    'DAECORE_ALLOW_OUTSIDE_REPO': EnvVar(
-        'DAECORE_ALLOW_OUTSIDE_REPO', bool, False,
-        'Allow daecore.toml sources outside the repo root',
-        OwnerCategory.CONFIG,
-    ),
     'DAECORE_ALLOW_EMPTY_REBUILD': EnvVar(
         'DAECORE_ALLOW_EMPTY_REBUILD', bool, False,
         'Allow `daecore refresh` to produce an empty index',
@@ -225,16 +212,6 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
 
     # === Embedder / reranker / search ===
-    'DAECORE_EMBED_MODEL': EnvVar(
-        'DAECORE_EMBED_MODEL', str, None,
-        'Embedder model ID (env overrides daecore.toml when set)',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RERANKER': EnvVar(
-        'DAECORE_RERANKER', str, None,
-        'Reranker model ID (env overrides daecore.toml when set)',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_RERANK_MODE': EnvVar(
         'DAECORE_RERANK_MODE', str, 'replace',
         'Rerank mode: replace (default; cross-encoder reorder) | off (disable)',
@@ -416,17 +393,8 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SEARCH,
     ),
 
-    # === LoRA bundles (opt-in; modules dormant) ===
-    'DAECORE_LORA_ONNX_DIR': EnvVar(
-        'DAECORE_LORA_ONNX_DIR', Path, None,
-        'Local LoRA embedder bundle directory (opt-in)',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_LORA_RERANKER_DIR': EnvVar(
-        'DAECORE_LORA_RERANKER_DIR', Path, None,
-        'Local LoRA reranker bundle directory (opt-in)',
-        OwnerCategory.SEARCH,
-    ),
+    # === Model bundles (opt-in; LoRA dirs live in the authority as
+    # [embedder].lora_dir / [reranker].lora_dir) ===
     'DAECORE_CLASSIFIER_DIR': EnvVar(
         'DAECORE_CLASSIFIER_DIR', Path, None,
         'Classifier model directory (opt-in). When unset or '

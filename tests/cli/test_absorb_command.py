@@ -83,14 +83,6 @@ def test_absorb_refuses_global_config_in_both_argument_positions() -> None:
     assert help_result.returncode == 0
     assert '--config' not in help_result.stdout
 
-    prefixed = run('--config', 'alternate.toml', 'absorb')
-    assert prefixed.returncode != 0
-    assert 'absorb does not accept --config' in prefixed.stderr
-
-    postfix = run('absorb', '--config', 'alternate.toml')
-    assert postfix.returncode != 0
-    assert 'unrecognized arguments' in postfix.stderr
-
 
 def test_absorb_registers_and_builds(tmp_path, capsys):
     root = tmp_path / "repo-a"
@@ -108,6 +100,44 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
     # Builds install generationally (index.db.gen-NNNN + pointer flip), so the
     # bare logical filename is never written — resolve via the pointer.
     assert index_exists(tmp_path / "home" / "index.db")
+
+    # The generation must carry the registry signature AFTER registration;
+    # stamping the pre-intake config makes the new index immediately stale.
+    from daecore import storage
+    from daecore.config import load_config
+    from daecore.storage.index_generations import resolve_index_path
+
+    conn = storage.open_db_readonly(
+        resolve_index_path(tmp_path / 'home' / 'index.db'), allow_wal=True,
+    )
+    try:
+        assert storage.get_meta(conn, 'config_hash') == load_config().registry_signature
+    finally:
+        conn.close()
+
+
+def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
+    tmp_path,
+):
+    root = tmp_path / 'repo-repeat'
+    _make_workspace(
+        root,
+        doc_name='guide.md',
+        body='# Guide\n\nEnough durable workspace knowledge to index this file.\n',
+    )
+    assert _absorb(root) == exit_codes.OK
+
+    # These files became inert at first intake. Invalid bytes make any second
+    # legacy import unmistakable while the authority stanza remains valid.
+    (root / 'daecore.toml').write_text('{ not toml', encoding='utf-8')
+    (root / '.daecoreignore').write_bytes(b'\xff')
+
+    assert _absorb(root) == exit_codes.OK
+    from daecore.config.authority import load_authority_document
+
+    (entry,) = load_registry().workspaces
+    stanza = load_authority_document().stanzas[entry.workspace_id]
+    assert [source.name for source in stanza.sources] == ['docs']
 
 
 def test_absorb_first_workspace_sets_active_pointer(tmp_path):
@@ -215,7 +245,6 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
         workspace_id=ident.workspace_id,
         display_name=ident.display_name,
         root_path=str(root),
-        sources_origin="toml",
     ))
     set_workspace_disabled(ident.workspace_id, True)
 
@@ -335,6 +364,77 @@ def test_absorb_invalid_toml_fails_loud(tmp_path, capsys):
     assert load_registry().workspaces == ()
 
 
+def test_absorb_rejects_workspace_installation_tables(tmp_path, capsys):
+    root = tmp_path / 'repo-global-table'
+    _make_workspace(
+        root,
+        doc_name='a.md',
+        body='# A\n\nEnough workspace knowledge to index this document.\n',
+    )
+    with (root / 'daecore.toml').open('a', encoding='utf-8') as stream:
+        stream.write('\n[embedder]\nmodel = "different/model"\n')
+
+    rc = _absorb(root)
+
+    assert rc == exit_codes.FAILED
+    assert 'installation-wide' in capsys.readouterr().err
+    assert load_registry().workspaces == ()
+
+
+def test_absorb_rejects_unreadable_legacy_ignore(tmp_path, capsys):
+    root = tmp_path / 'repo-bad-ignore'
+    _make_workspace(
+        root,
+        doc_name='a.md',
+        body='# A\n\nEnough workspace knowledge to index this document.\n',
+    )
+    (root / '.daecoreignore').write_bytes(b'\xff')
+
+    rc = _absorb(root)
+
+    assert rc == exit_codes.FAILED
+    assert 'ignore input' in capsys.readouterr().err
+    assert load_registry().workspaces == ()
+
+
+def test_absorb_rejects_legacy_ignore_entry_that_is_not_a_rule(tmp_path, capsys):
+    root = tmp_path / 'repo-bad-ignore-rule'
+    _make_workspace(
+        root,
+        doc_name='a.md',
+        body='# A\n\nEnough workspace knowledge to index this document.\n',
+    )
+    (root / '.daecoreignore').write_text('!\n', encoding='utf-8')
+
+    rc = _absorb(root)
+
+    assert rc == exit_codes.FAILED
+    assert 'non-rule' in capsys.readouterr().err
+    assert load_registry().workspaces == ()
+
+
+def test_absorb_yes_cannot_approve_ignore_declared_source_widening(
+    tmp_path, capsys,
+):
+    root = tmp_path / 'repo-overlap'
+    _make_workspace(
+        root,
+        doc_name='secret.md',
+        body='# Secret\n\nEnough workspace knowledge to index this document.\n',
+    )
+    (root / '.daecoreignore').write_text(
+        'docs/secret.md\n', encoding='utf-8',
+    )
+
+    rc = _absorb(root)
+
+    assert rc == exit_codes.FAILED
+    rendered = capsys.readouterr().err
+    assert 'overlap declared sources' in rendered
+    assert 'Generic --yes cannot approve' in rendered
+    assert load_registry().workspaces == ()
+
+
 def test_absorb_not_a_directory(tmp_path, capsys):
     missing = tmp_path / "nope"
     rc = cmd_absorb(SimpleNamespace(path=str(missing), yes=True))
@@ -380,8 +480,8 @@ def test_absorb_no_indexable_docs_rejects_without_registering(tmp_path, capsys):
 def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     # Convention discovery: absorbing a workspace with NO daecore.toml registers
     # it and indexes its knowledge docs via the admission cascade, and must NOT
-    # write a daecore.toml (it is now an optional power-user override, not a
-    # machine-emitted artifact).
+    # write a daecore.toml (repository config is a one-time import input, not a
+    # machine-emitted or live artifact).
     root = tmp_path / "repo-conv"
     docs = root / "docs"
     docs.mkdir(parents=True)
@@ -402,6 +502,32 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     # The load-bearing assertion: absorb wrote no daecore.toml.
     assert not (root / "daecore.toml").exists(), (
         "absorb must not emit a daecore.toml -- convention discovery governs"
+    )
+
+
+def test_absorb_toml_less_workspace_imports_ignore_into_its_stanza(
+    tmp_path, capsys,
+):
+    root = tmp_path / 'repo-convention-ignore'
+    docs = root / 'docs'
+    docs.mkdir(parents=True)
+    for name in ('keep.md', 'drop.md'):
+        (docs / name).write_text(
+            f'# {name}\n\nEnough durable documentation to index this file.\n',
+            encoding='utf-8',
+        )
+    (root / '.daecoreignore').write_text(
+        'docs/drop.md\n', encoding='utf-8',
+    )
+
+    assert _absorb(root) == exit_codes.OK
+    capsys.readouterr()
+
+    from daecore.config.authority import load_authority_document
+
+    (entry,) = load_registry().workspaces
+    assert load_authority_document().stanzas[entry.workspace_id].ignore_patterns == (
+        'docs/drop.md',
     )
 
 
@@ -459,12 +585,17 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
     captured = []
     built = []
 
-    def register(entry, *, expected_registry=None):
+    def intake(entry, *, expected_registry=None, compose_authority=None):
+        # The transactional boundary receives the revalidated pre-absorb
+        # registry snapshot and a stanza composer for the entry.
         assert expected_registry is not None
+        assert compose_authority is not None
         captured.append(entry)
         return SimpleNamespace(workspaces=(entry,))
 
-    monkeypatch.setattr('daecore.workspace.registry.register_workspace', register)
+    monkeypatch.setattr(
+        'daecore.workspace.config_transaction.run_intake_transaction', intake,
+    )
 
     def build(*_args, **_kwargs):
         built.append(True)

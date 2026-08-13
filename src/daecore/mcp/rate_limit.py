@@ -24,8 +24,8 @@ from dataclasses import dataclass
 
 DEFAULT_CALLS_PER_MINUTE: int = 60
 """Default per-(client, tool) cap.  Configurable via
-``[mcp].rate_limit_per_min`` in ``daecore.toml``; the wrapper module
-resolves the precedence (env > config > default)."""
+``[mcp].rate_limit_per_min`` in ``~/.daecore/daecore.toml``; the wrapper
+module resolves the precedence (env > authority > default)."""
 
 WINDOW_SEC: float = 60.0
 

@@ -7,6 +7,7 @@ operator-facing mirror of the index-time loud log.
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -62,6 +63,17 @@ def _cfg(db, *names):
         "sources": [src(n) for n in names],
         "config_path": str(db.parent / "daecore.toml"),
     })()
+
+
+def _check_with_declared_sources(config):
+    """Run the declared-source arms through the authority-resolution seam."""
+    from daecore.doctor import checks
+
+    with patch(
+        'daecore.doctor.checks.index._declared_workspace_configs',
+        return_value=[(None, None, config)],
+    ):
+        return checks._check_source_quality(config)
 
 
 def _abstain(shape="unknown"):
@@ -149,13 +161,11 @@ def test_facet_suppressed_source_with_unstamped_chunks_warns(tmp_path):
     # 'decisions' is facet-suppressed (its source tool is dropped in favor of
     # recall_decisions). Chunks with NULL content_types are unreachable via the
     # facet tool — surface them.
-    from daecore.doctor import checks
-
     db = _make_index(tmp_path, [
         ("decisions", "decisions/adr-1.md", _LONG, None, None),
         ("decisions", "decisions/adr-2.md", _LONG, None, None),
     ])
-    f = checks._check_source_quality(_cfg(db, "decisions"))
+    f = _check_with_declared_sources(_cfg(db, "decisions"))
     assert f.status == "WARN"
     assert "facet-suppressed" in f.message
     assert "decisions" in f.message
@@ -164,13 +174,11 @@ def test_facet_suppressed_source_with_unstamped_chunks_warns(tmp_path):
 def test_facet_suppressed_source_stamped_is_ok(tmp_path):
     # Same facet-suppressed source, but chunks carry a content_types facet set →
     # reachable via recall_decisions → not flagged.
-    from daecore.doctor import checks
-
     db = _make_index(tmp_path, [
         ("decisions", "decisions/adr-1.md", _LONG, None, '["decision"]'),
         ("decisions", "decisions/adr-2.md", _LONG, None, '["decision"]'),
     ])
-    f = checks._check_source_quality(_cfg(db, "decisions"))
+    f = _check_with_declared_sources(_cfg(db, "decisions"))
     assert f.status == "OK"
     assert "facet-suppressed" not in f.message
 
@@ -178,13 +186,11 @@ def test_facet_suppressed_source_stamped_is_ok(tmp_path):
 def test_non_suppressed_source_with_null_content_types_not_flagged(tmp_path):
     # A normal source keeps its own recall_<name> tool, so NULL content_types is
     # NOT stranding — it must NOT be flagged by the facet-suppression arm.
-    from daecore.doctor import checks
-
     db = _make_index(tmp_path, [
         ("docs", "docs/a.md", _LONG, None, None),
         ("docs", "docs/b.md", _LONG, None, None),
     ])
-    f = checks._check_source_quality(_cfg(db, "docs"))
+    f = _check_with_declared_sources(_cfg(db, "docs"))
     assert f.status == "OK"
     assert "facet-suppressed" not in f.message
 

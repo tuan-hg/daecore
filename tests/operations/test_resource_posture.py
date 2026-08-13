@@ -71,12 +71,23 @@ def _cfg():
 # --- classify_refresh_build -------------------------------------------------
 
 
-def test_classify_returns_none_for_bare_scoped_refresh():
-    # Behavior: a bare/scoped per-workspace refresh is NOT build-shaped and must
-    # never escalate. Defect guarded: forcing a lightweight scoped refresh into
-    # exclusive offline maintenance. Killing mutation: classify returning any
-    # BuildClass for args with neither rebuild_global nor reembed_only.
+def test_classify_returns_none_for_ordinary_bare_scoped_refresh():
+    # Behavior: a bare refresh with no hard authority drift remains scoped and
+    # must never escalate. Defect guarded: forcing an ordinary lightweight
+    # refresh into exclusive offline maintenance.
     assert rp.classify_refresh_build(_refresh_args(), config=object()) is None
+
+
+def test_classify_bare_hard_refresh_as_cold(monkeypatch):
+    # A plain refresh promotes to the global cold build when authority geometry
+    # is pending. Dispatch must price that implicit build before it opens the
+    # live operation scope, or a constrained host can refuse every rerun.
+    monkeypatch.setattr(
+        "daecore.config.application.hard_refresh_required",
+        lambda _config: True,
+    )
+
+    assert rp.classify_refresh_build(_refresh_args(), object()) is BuildClass.COLD
 
 
 def test_classify_reembed_only_is_reembed():

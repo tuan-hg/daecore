@@ -1,13 +1,12 @@
-"""`index_signature()` folds embedding geometry, the discovery cascade kill
-switch, and the workspace `.daecoreignore`.
+"""`index_signature()` folds embedding geometry and discovery/ignore policy.
 
 Regression cover for two integration findings:
 
   * a dense clamp (`max_seq_len`) change must flip the index fingerprint
     even when the embedder model id + dim are unchanged, so the index reads
     stale instead of silently mixing two truncation geometries.
-  * flipping `[discovery] cascade` or editing `.daecoreignore` must flip
-    the fingerprint, so the kill switch / ignore edit reads the index stale
+  * flipping `[discovery] cascade` or the carried ignore layer must flip
+    the fingerprint, so the policy edit reads the index stale
     promptly (the registry fold resolves per-workspace with
     `skip_discovery_lane=True`, so neither reaches the fold via `sources`).
 """
@@ -16,8 +15,8 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from daecore.config import load_config
 from daecore.config import schema as _schema
+from tests._config_factory import load_test_config as load_config
 
 _BASE_TOML = 'schema_version = 1\n[[sources]]\nname = "docs"\npath = "docs"\n'
 
@@ -127,30 +126,32 @@ def test_cascade_explicit_does_not_flip_signature(tmp_path):
     )
 
 
-# --- the .daecoreignore content is part of index identity ---
+# --- authority-carried ignore content is part of index identity ---
 
-def test_daecoreignore_addition_flips_signature(tmp_path):
+def test_carried_ignore_policy_flips_signature(tmp_path):
+    """Ignore policy lives on the config (authority-composed), not on disk:
+    the carried patterns flip the signature; a repo `.daecoreignore` is
+    inert (see also tests/config/test_loader_v2.py)."""
+    import dataclasses
+
     root = tmp_path
     cfg_path = _write(root, _BASE_TOML)
-    absent = load_config(config_path=cfg_path, repo_root=root).index_signature()
-    (root / '.daecoreignore').write_text('*.log\n', encoding='utf-8')
-    present = load_config(config_path=cfg_path, repo_root=root).index_signature()
-    assert absent != present, 'adding a .daecoreignore must flip the index signature'
+    cfg = load_config(config_path=cfg_path, repo_root=root)
+    bare = cfg.index_signature()
+    with_policy = dataclasses.replace(cfg, ignore_patterns=('*.log',))
+    assert bare != with_policy.index_signature(), (
+        'the carried ignore policy must flip the index signature'
+    )
+    reordered = dataclasses.replace(cfg, ignore_patterns=('scratch/', '*.log'))
+    assert with_policy.index_signature() != reordered.index_signature(), (
+        'pattern content/order is identity — last-match-wins layering'
+    )
 
 
-def test_daecoreignore_content_change_flips_signature(tmp_path):
+def test_repo_daecoreignore_is_inert_for_signature(tmp_path):
     root = tmp_path
     cfg_path = _write(root, _BASE_TOML)
-    (root / '.daecoreignore').write_text('*.log\n', encoding='utf-8')
     a = load_config(config_path=cfg_path, repo_root=root).index_signature()
-    (root / '.daecoreignore').write_text('*.tmp\nscratch/\n', encoding='utf-8')
+    (root / '.daecoreignore').write_text('*.log\n', encoding='utf-8')
     b = load_config(config_path=cfg_path, repo_root=root).index_signature()
-    assert a != b, 'editing .daecoreignore content must flip the index signature'
-
-
-def test_absent_daecoreignore_is_stable(tmp_path):
-    root = tmp_path
-    cfg_path = _write(root, _BASE_TOML)
-    a = load_config(config_path=cfg_path, repo_root=root).index_signature()
-    b = load_config(config_path=cfg_path, repo_root=root).index_signature()
-    assert a == b, 'no .daecoreignore is a no-op, and the signature stays stable'
+    assert a == b, 'repo-local .daecoreignore no longer participates in identity'

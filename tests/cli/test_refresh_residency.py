@@ -614,23 +614,33 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
 # --- parser dispatch seam ---------------------------------------------------
 
 
-def test_dispatch_seam_leaves_scoped_refresh_untouched_without_loading_config(monkeypatch):
-    # Boundary family: a bare/scoped refresh is not build-shaped, so the seam
-    # must not even load config (preserving the pre-config intake refusal) and
-    # must not rewrite the type. Killing mutation: dropping the shape-gate so
-    # every refresh loads config and probes.
+def test_dispatch_seam_leaves_ordinary_scoped_refresh_live_and_stashes_config(monkeypatch):
+    # Every refresh resolves authority before admission because a bare command
+    # may implicitly promote to global cold. An ordinary scoped refresh still
+    # keeps the live operation type, and execution must reuse that exact config.
     import daecore.cli.common as cli_common
     from daecore.cli import parser
+    from daecore.operations import resource_posture as rp
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
 
+    config = object()
     monkeypatch.setattr(
         cli_common,
         "_load_config",
-        lambda _a: pytest.fail("scoped refresh must not load config at dispatch"),
+        lambda _a: config,
+    )
+    monkeypatch.setattr(
+        rp,
+        "resolve_cli_residency",
+        lambda operation_type, _args, supplied: (
+            operation_type,
+            None,
+        ) if supplied is config else pytest.fail("dispatch changed config objects"),
     )
     args = SimpleNamespace(rebuild_global=False, reembed_only=False)
     assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
-    assert getattr(args, "_daecore_residency_decision", "unset") == "unset"
+    assert args._daecore_residency_decision is None
+    assert args._daecore_resolved_config is config
 
 
 def test_dispatch_seam_passes_non_refresh_through_without_loading_config(monkeypatch):
@@ -662,7 +672,8 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
     )
 
     decision = _offline_decision()
-    monkeypatch.setattr(cli_common, "_load_config", lambda _a: object())
+    config = object()
+    monkeypatch.setattr(cli_common, "_load_config", lambda _a: config)
     monkeypatch.setattr(
         rp, "resolve_cli_residency",
         lambda op, args, config: (REFRESH_OFFLINE_OPERATION_TYPE, decision),
@@ -671,6 +682,41 @@ def test_dispatch_seam_rewrites_build_shaped_refresh_and_stashes_decision(monkey
     out = parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
     assert out == REFRESH_OFFLINE_OPERATION_TYPE
     assert args._daecore_residency_decision is decision
+    assert args._daecore_resolved_config is config
+
+
+def test_dispatch_seam_rewrites_implicit_hard_refresh(monkeypatch):
+    # Regression: a plain hard refresh must enter the offline operation on a
+    # constrained host. Requiring an explicit --all here makes reruns loop,
+    # because the handler discovers the implicit cold build only after live
+    # admission.
+    import daecore.cli.common as cli_common
+    from daecore.cli import parser
+    from daecore.operations import resource_posture as rp
+    from daecore.operations.registry import (
+        REFRESH_OFFLINE_OPERATION_TYPE,
+        REFRESH_OPERATION_TYPE,
+    )
+
+    config = object()
+    decision = _offline_decision()
+    monkeypatch.setattr(cli_common, "_load_config", lambda _a: config)
+    monkeypatch.setattr(
+        rp,
+        "resolve_cli_residency",
+        lambda op, args, supplied: (
+            REFRESH_OFFLINE_OPERATION_TYPE,
+            decision,
+        ) if supplied is config else pytest.fail("dispatch changed config objects"),
+    )
+    args = SimpleNamespace(rebuild_global=False, reembed_only=False)
+
+    assert (
+        parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE)
+        == REFRESH_OFFLINE_OPERATION_TYPE
+    )
+    assert args._daecore_residency_decision is decision
+    assert args._daecore_resolved_config is config
 
 
 def test_dispatch_seam_falls_back_to_live_type_on_config_error(monkeypatch):
@@ -687,6 +733,33 @@ def test_dispatch_seam_falls_back_to_live_type_on_config_error(monkeypatch):
     monkeypatch.setattr(cli_common, "_load_config", _boom)
     args = SimpleNamespace(rebuild_global=True, reembed_only=False)
     assert parser._resolve_dispatch_residency(args, REFRESH_OPERATION_TYPE) == REFRESH_OPERATION_TYPE
+
+
+def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
+    # Admission and execution are one decision. Reloading authority in the
+    # handler could execute different geometry under the residency posture
+    # chosen for the earlier revision.
+    config = object()
+    monkeypatch.setattr(
+        retrieval,
+        "_load_config",
+        lambda _args: pytest.fail("execution must reuse dispatch config"),
+    )
+    seen = []
+    monkeypatch.setattr(
+        retrieval,
+        "_approved_install_config_matches",
+        lambda supplied: seen.append(supplied) or False,
+    )
+    args = SimpleNamespace(
+        cold=False,
+        rebuild_global=False,
+        reembed_only=False,
+        _daecore_resolved_config=config,
+    )
+
+    assert retrieval._cmd_refresh(args, connected=True) == exit_codes.FAILED
+    assert seen == [config]
 
 
 # --- residency-skip marker cleared on a successful operator rebuild ----------

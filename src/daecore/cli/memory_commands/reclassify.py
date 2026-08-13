@@ -724,12 +724,12 @@ def _cmd_reclassify_locked(
         return exit_codes.OK
 
     workspace_configs = None
-    if all_ws and corpus_rows:
+    if corpus_rows:
         if flow is not None:
             flow.stage(
                 'preflight',
                 'Resolving per-workspace classification policies',
-                detail='reusing each corpus workspace ingest contract',
+                detail='reusing each in-scope corpus workspace ingest contract',
             )
         try:
             workspace_configs = _pkg._resolve_corpus_reclassify_configs(config, corpus_rows)

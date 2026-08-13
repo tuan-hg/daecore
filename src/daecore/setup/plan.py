@@ -373,7 +373,6 @@ def _plan_claude(
     js_engine = WholeFileSentinelEngine('.js')
     hook_params = replace(
         params,
-        config_path='' if scope == 'user' else params.config_path,
         host_adapter_id='claude-code',
         host_hook_sentinel='claude.hooks.session-start-banner@1',
     )
@@ -465,13 +464,9 @@ def _plan_claude(
     # (`/mcpServers/daecore`) is identical for both targets.
     if scope == 'user':
         mcp_target = Path.home() / '.claude.json'
-        # A user-scope server is not bound to one project's daecore.toml, so it
-        # must not bake a project-specific DAECORE_CONFIG (mirrors the user-scope
-        # hook blanking above); the relay falls back to cwd-based discovery.
-        mcp_params = replace(params, config_path='')
     else:
         mcp_target = project_root / '.mcp.json'
-        mcp_params = params
+    mcp_params = params
     mcp_patch_tmpl = base / 'mcp.json.patch'
     raw_mcp = mcp_patch_tmpl.read_text(encoding='utf-8')
     mcp_text = render(raw_mcp, mcp_params)
@@ -635,7 +630,6 @@ def _plan_cursor(
     hook_target = cursor_root / 'hooks' / 'daecore-context-bind.js'
     hook_params = replace(
         params,
-        config_path='' if scope == 'user' else params.config_path,
         host_adapter_id='cursor-agent',
         host_hook_sentinel='cursor.hooks.session-context-bind@1',
     )

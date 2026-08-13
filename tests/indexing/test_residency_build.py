@@ -117,11 +117,6 @@ class _StubClassifier:
 
 def _make_workspace(root, *, doc="a.md", body=None):
     root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
-        encoding="utf-8",
-    )
     docs = root / "docs"
     docs.mkdir(exist_ok=True)
     (docs / doc).write_text(
@@ -133,7 +128,7 @@ def _make_workspace(root, *, doc="a.md", body=None):
 def _entry(wsid, root, name):
     return WorkspaceEntry(
         workspace_id=wsid, display_name=name, root_path=str(root),
-        sources_origin="toml", added_at="2026-07-01T00:00:00Z",
+        added_at="2026-07-01T00:00:00Z",
     )
 
 
@@ -149,7 +144,12 @@ def _register_one(tmp_path):
     root = tmp_path / "repo-a"
     _make_workspace(root)
     register_workspace(_entry("ws-a", root, "repo-a"))
-    return load_config(root / "daecore.toml", repo_root=root)
+    from tests._authority_fixtures import (
+        docs_source_stanza,
+        sync_authority_with_registry,
+    )
+    sync_authority_with_registry({"ws-a": docs_source_stanza("ws-a")})
+    return load_config(repo_root=root)
 
 
 # --------------------------------------------------------------------------

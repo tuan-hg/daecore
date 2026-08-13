@@ -40,12 +40,41 @@ def _make_server_stub():
     return stub
 
 
+def _snapshot_cli_modules() -> dict:
+    return {
+        name: module
+        for name, module in sys.modules.items()
+        if name == 'daecore.cli' or name.startswith('daecore.cli.')
+    }
+
+
+def _restore_cli_modules(saved: dict) -> None:
+    """Reinstate the exact pre-test ``daecore.cli`` module family.
+
+    Popping only the package object leaves cached submodules bound to a
+    stale parent, and every later test that resolves a dotted monkeypatch
+    target like ``daecore.cli.approval.approve_binary`` then fails with
+    "module 'daecore.cli' has no attribute ...". Restoring the snapshot
+    keeps the per-test fresh-import behavior when the file runs standalone
+    (an empty snapshot removes what the test imported) without tearing the
+    package for the rest of a full-suite run.
+    """
+    for name in [
+        n for n in sys.modules
+        if n == 'daecore.cli' or n.startswith('daecore.cli.')
+    ]:
+        if name not in saved:
+            del sys.modules[name]
+    sys.modules.update(saved)
+
+
 class WarmupCallTests:
     """Tests install a lightweight daecore.server stub before importing
     daecore.cli so the real MCPServer is never imported into the test process.
     """
 
     def setup_method(self, method):
+        self._saved_cli = _snapshot_cli_modules()
         # Install the stub before any import of daecore.cli touches server.
         if 'daecore.server' not in sys.modules:
             sys.modules['daecore.server'] = _make_server_stub()
@@ -58,8 +87,7 @@ class WarmupCallTests:
             # This is the test stub (real module has `mcp` attribute); remove it so
             # subsequent tests get a clean slate.
             del sys.modules['daecore.server']
-        # Also clear daecore.cli so cmd_serve is re-imported fresh per test.
-        sys.modules.pop('daecore.cli', None)
+        _restore_cli_modules(self._saved_cli)
 
     def test_warmup_fires_on_cmd_serve_startup(self, monkeypatch, tmp_path):
         """cmd_serve starts _preflight_embed_warmup() on its warmup thread."""
@@ -198,6 +226,7 @@ class WarmupFailureTests:
     """Warmup is best-effort: an embedder fault must not abort startup."""
 
     def setup_method(self, method):
+        self._saved_cli = _snapshot_cli_modules()
         if 'daecore.server' not in sys.modules:
             sys.modules['daecore.server'] = _make_server_stub()
 
@@ -205,7 +234,7 @@ class WarmupFailureTests:
         stub = sys.modules.get('daecore.server')
         if stub is not None and not hasattr(stub, 'mcp'):
             del sys.modules['daecore.server']
-        sys.modules.pop('daecore.cli', None)
+        _restore_cli_modules(self._saved_cli)
 
     def test_warmup_raises_is_non_fatal(self, monkeypatch, capsys):
         """_preflight_embed_warmup swallows embedder exceptions and returns."""

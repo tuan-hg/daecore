@@ -89,19 +89,24 @@ def test_directory_alias_outside_workspace_is_reported_logically(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows filesystems ignore case")
-def test_skip_directory_names_follow_windows_case_behavior(tmp_path):
-    generated = tmp_path / "NODE_MODULES" / "package"
-    generated.mkdir(parents=True)
-    (generated / "README.md").write_text(
-        "# Third-party package",
-        encoding="utf-8",
-    )
-    (tmp_path / "knowledge.md").write_text(
-        "# Workspace knowledge",
-        encoding="utf-8",
-    )
+def test_noise_exclusion_is_case_sensitive_ignore_policy(tmp_path):
+    # Noise directories are excluded by ignore PATTERNS now, and ignore
+    # evaluation is deliberately case-sensitive on every platform
+    # (`fnmatchcase` — gitignore semantics, one rule engine for the whole
+    # policy). Tooling creates these directories lowercase; a hand-renamed
+    # uppercase variant is discoverable and needs its own pattern.
+    lowercase = tmp_path / "node_modules" / "package"
+    lowercase.mkdir(parents=True)
+    (lowercase / "README.md").write_text("# Third-party package", encoding="utf-8")
+    uppercase = tmp_path / "NODE_MODULES_COPY" / "package"
+    uppercase.mkdir(parents=True)
+    (uppercase / "README.md").write_text("# Renamed copy", encoding="utf-8")
+    (tmp_path / "knowledge.md").write_text("# Workspace knowledge", encoding="utf-8")
 
     candidates, excluded = discover_candidates(tmp_path)
 
-    assert [candidate.rel_path for candidate in candidates] == ["knowledge.md"]
-    assert any(item.rel_path == "NODE_MODULES" for item in excluded)
+    rels = {candidate.rel_path for candidate in candidates}
+    assert "knowledge.md" in rels
+    assert not any(rel.startswith("node_modules/") for rel in rels)
+    assert "NODE_MODULES_COPY/package/README.md" in rels
+    assert any(item.rel_path == "node_modules" for item in excluded)

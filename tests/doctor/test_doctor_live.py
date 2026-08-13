@@ -87,7 +87,11 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
                 SourceConfig(name='aa', path_glob='a/**/*.md', parser='auto'),
                 SourceConfig(name='bb', path_glob='b/**/*.md', parser='auto'),
             ))
-            _finding_3 = _doctor_check_overlapping_sources(cfg)
+            with patch(
+                'daecore.doctor.checks.index._declared_workspace_configs',
+                return_value=[(None, None, cfg)],
+            ):
+                _finding_3 = _doctor_check_overlapping_sources(cfg)
             _name, status, _msg = _finding_3.name, _finding_3.status, _finding_3.message
             self.assertEqual(status, 'OK')
 
@@ -102,7 +106,11 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
                 SourceConfig(name='broad', path_glob='docs/**/*.md', parser='auto'),
                 SourceConfig(name='narrow', path='docs/lessons.md', parser='auto'),
             ))
-            _finding_4 = _doctor_check_overlapping_sources(cfg)
+            with patch(
+                'daecore.doctor.checks.index._declared_workspace_configs',
+                return_value=[(None, None, cfg)],
+            ):
+                _finding_4 = _doctor_check_overlapping_sources(cfg)
             _name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
             self.assertEqual(status, 'WARN')
             self.assertIn('broad ↔ narrow', msg)

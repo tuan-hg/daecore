@@ -827,17 +827,12 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
     def test_resolved_workspace_omits_notice_and_key(self):
         from unittest.mock import patch
 
-        from daecore.workspace.registry import (
-            WorkspaceEntry,
-            register_workspace,
-            write_active_workspace,
-        )
-        register_workspace(WorkspaceEntry(
-            workspace_id='ws-a', display_name='repo-a',
-            root_path=str(self._server._get_config().repo_root),
-            sources_origin='toml', added_at='2026-06-14T00:00:00Z',
-        ))
-        write_active_workspace('ws-a')
+        from daecore.workspace.registry import write_active_workspace
+
+        # The server fixture already registered ws-test and authored its
+        # matching authority stanza. Use that valid pair; inventing a second
+        # registry-only workspace violates the schema-v2 bijection.
+        write_active_workspace('ws-test')
 
         with patch.object(self._server, '_search_brief_channels',
                           return_value=([], None)), \

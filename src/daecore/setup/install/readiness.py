@@ -256,8 +256,6 @@ def _install_retry_command(opts: InstallOptions) -> str:
     if opts.yes:
         argv.append('--yes')
     argv.extend(['--project-root', str(opts.project_root)])
-    if opts.config_path:
-        argv.extend(['--config', str(opts.config_path)])
 
     def quote(value: str) -> str:
         return value if value and not re.search(r'[\s"]', value) else (

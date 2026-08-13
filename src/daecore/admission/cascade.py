@@ -89,9 +89,9 @@ from daecore.auto_init.walker import (
     consider_discovery_file,
     discover_candidates_with_report,
 )
-from daecore.config.schema import CONFIG_SCHEMA_VERSION
+from daecore.config.schema import SOURCE_CONFIG_SCHEMA_VERSION
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
-from daecore.filesystem_walk import resolved_logical_path, usable_path
+from daecore.filesystem_walk import resolved_logical_path
 from daecore.json_records import iter_json_record_fields
 
 Verdict = Literal['admit', 'reject', 'unsure']
@@ -300,12 +300,12 @@ def _format_verdict_confidence(verdict: FileVerdict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# .daecoreignore (operator exclude list)
+# Ignore policy (operator exclude layers)
 # ---------------------------------------------------------------------------
 #
-# A `.daecoreignore` at the workspace root lets the operator drop files from
-# convention discovery WITHOUT writing a full daecore.toml. It defaults to
-# empty (an absent file is a no-op). Patterns are a gitignore-style SUBSET,
+# The composed ignore policy — the configuration authority's installation
+# `[ignore]` layer plus the workspace stanza's layer — governs what
+# convention discovery admits. Patterns are a gitignore-style SUBSET,
 # resolved last-match-wins so a later `!negation` re-allows an earlier match:
 #
 #     *.log            -- ignore every .log
@@ -313,15 +313,18 @@ def _format_verdict_confidence(verdict: FileVerdict) -> str:
 #     /TODO.md         -- ignore the root TODO.md only (anchored)
 #     !docs/keep.log   -- but re-allow this one
 #
-# An ignored file routes through a Stage-1 `reject` verdict, so it flows into
-# the synthetic source's `exclude_globs` as an ESCAPED LITERAL PATH -- the only
-# patterns `expand_paths` ever sees. The gitignore->fnmatch translation lives
-# HERE and never reaches expand_paths, sidestepping the semantics-mismatch
-# footgun; and last-match-wins negation (which a flat any-match exclude list
-# cannot express) is resolved per-file before a verdict is assigned.
+# Callers compose and compile the layers (`resolve_workspace_policy`) and pass
+# the rules in; the cascade never reads a policy file itself. An ignored file
+# routes through a Stage-1 `reject` verdict, so it flows into the synthetic
+# source's `exclude_globs` as an ESCAPED LITERAL PATH -- the only patterns
+# `expand_paths` ever sees. The gitignore->fnmatch translation lives in
+# `ignore_policy` and never reaches expand_paths, sidestepping the
+# semantics-mismatch footgun; and last-match-wins negation (which a flat
+# any-match exclude list cannot express) is resolved per-file before a
+# verdict is assigned.
 #
-# This governs the CONVENTION (toml-less) path only -- Stage-1 does not run when
-# a daecore.toml is present (its author owns their own exclude_globs).
+# This governs the DISCOVERY lane only -- declared sources are authoritative
+# allowlists (their authors own their own exclude_globs).
 
 # Keep ignore-policy ownership separate so the config-load hot path can read a
 # small file without importing this cascade, the prototype scorer, or numpy.
@@ -659,13 +662,21 @@ def _snapshot_admission_inputs(
     candidates: Sequence[Candidate],
     *,
     capture_content_snapshot: bool,
+    ignore_rules: Sequence[tuple[bool, str]] = (),
+    policy_hash: str | None = None,
 ) -> tuple[
     list[Candidate],
     DiscoveryInventory,
     list[tuple[bool, str]],
     DiscoveryContentSnapshotStore | None,
 ]:
-    """Freeze the exact bytes used by admission and their inventory receipt."""
+    """Freeze the exact bytes used by admission and their inventory receipt.
+
+    ``ignore_rules`` is the caller-composed, compiled ignore policy and
+    ``policy_hash`` its canonical identity (recorded as the inventory's
+    ``ignore_sha256``). The repository holds no policy files of its own —
+    the configuration authority composed both upstream.
+    """
     snapshots: list[Candidate] = []
     fingerprints: list[CandidateFingerprint] = []
     content_store = (
@@ -725,44 +736,13 @@ def _snapshot_admission_inputs(
         if executor is not None:
             executor.shutdown(wait=True)
 
-    ignore_path = usable_path(root / '.daecoreignore')
-    try:
-        if ignore_path.exists():
-            if not ignore_path.is_file():
-                raise IsADirectoryError(
-                    f"{_ignore_policy.IGNORE_FILENAME} is not a regular file"
-                )
-            ignore_bytes = ignore_path.read_bytes()
-        else:
-            ignore_bytes = None
-    except OSError as exc:
-        complete = False
-        error = error or type(exc).__name__
-        ignore_bytes = None
-    ignore_sha256 = (
-        hashlib.sha256(ignore_bytes).hexdigest()
-        if ignore_bytes is not None
-        else None
-    )
-    try:
-        ignore_rules = (
-            _ignore_policy._compile_ignore(ignore_bytes.decode('utf-8'))
-            if ignore_bytes is not None
-            else []
-        )
-    except UnicodeError as exc:
-        if content_store is not None:
-            content_store.close()
-        raise _ignore_policy.InvalidIgnoreFileError(
-            f"{_ignore_policy.IGNORE_FILENAME} must be valid UTF-8"
-        ) from exc
     inventory = DiscoveryInventory(
         candidates=tuple(sorted(fingerprints, key=lambda item: item.rel_path)),
-        ignore_sha256=ignore_sha256,
+        ignore_sha256=policy_hash,
         complete=complete,
         error=error,
     )
-    return snapshots, inventory, ignore_rules, content_store
+    return snapshots, inventory, list(ignore_rules), content_store
 
 
 
@@ -875,15 +855,15 @@ def stage1_classify(
 
     The walker already applied directory/extension exclusions, including test
     fixtures and protected evaluation inputs, so every candidate reaching here
-    is an eligible file outside the excluded paths. Stage 1 adds, in order: the
-    `.daecoreignore` operator exclude (checked first so an operator can ignore a
-    path even under a knowledge root), the data-dump sniff, and the
+    is an eligible file outside the excluded paths. Stage 1 adds, in order:
+    the operator's composed ignore policy (checked first so an operator can
+    ignore a path even under a knowledge root), the data-dump sniff, and the
     knowledge-root admit shortcut.
     """
     rel = candidate.rel_path
 
     if ignore_rules and _ignore_policy._is_ignored(rel, list(ignore_rules)):
-        return FileVerdict(rel, 'reject', 'stage1', 'matched .daecoreignore')
+        return FileVerdict(rel, 'reject', 'stage1', 'matched ignore policy')
 
     sample = (
         None
@@ -1313,6 +1293,8 @@ def classify_workspace(
     reuse_decisions: bool = True,
     decision_cache: AdmissionDecisionCache | None = None,
     capture_content_snapshot: bool = False,
+    ignore_rules: Sequence[tuple[bool, str]] | None = None,
+    policy_hash: str | None = None,
     _single_path: Path | None = None,
 ) -> AdmissionReport:
     """Run the full cascade over `root`, returning an operator-reviewable report.
@@ -1332,17 +1314,28 @@ def classify_workspace(
     source-derived facet planning consume the exact bytes admission hashed.
     Read-only discovery and daemon/watcher resolves leave it False and retain
     no corpus copy.
+
+    `ignore_rules` is the composed, compiled ignore policy and `policy_hash`
+    its canonical identity (`resolve_workspace_policy`). A direct caller that
+    passes neither gets the packaged noise defaults with no policy identity —
+    repository-local ignore files are never read.
     """
     root = resolved_logical_path(root)
+    if ignore_rules is None:
+        from daecore.auto_init.walker import _fallback_ignore_rules
+
+        ignore_rules = _fallback_ignore_rules(root)
+    ignore_rules = list(ignore_rules)
     if _single_path is None:
         candidates, walker_excluded, traversal = discover_candidates_with_report(
-            root, extra_skip_dirs=extra_skip_dirs,
+            root, extra_skip_dirs=extra_skip_dirs, ignore_rules=ignore_rules,
         )
     else:
         candidate, exclusion = consider_discovery_file(
             root,
             _single_path,
             extra_skip_dirs=extra_skip_dirs,
+            ignore_rules=ignore_rules,
         )
         candidates = [] if candidate is None else [candidate]
         walker_excluded = [] if exclusion is None else [exclusion]
@@ -1356,6 +1349,8 @@ def classify_workspace(
         root,
         candidates,
         capture_content_snapshot=capture_content_snapshot,
+        ignore_rules=ignore_rules,
+        policy_hash=policy_hash,
     )
     if traversal is not None:
         discovery_inventory = replace(
@@ -1589,13 +1584,15 @@ def classify_discovery_file(
     student_model: StudentModel | None = None,
     reuse_decisions: bool = True,
     decision_cache: AdmissionDecisionCache | None = None,
+    ignore_rules: Sequence[tuple[bool, str]] | None = None,
+    policy_hash: str | None = None,
 ) -> AdmissionReport:
     """Run the production admission policy for one filesystem event.
 
     The result contains only ``path`` while retaining the same walker policy,
-    byte snapshot, ignore-file identity, student, semantic fallback, and exact
-    decision cache used by a full workspace pass. No directory enumeration is
-    performed.
+    byte snapshot, ignore-policy identity, student, semantic fallback, and
+    exact decision cache used by a full workspace pass. No directory
+    enumeration is performed.
     """
 
     return classify_workspace(
@@ -1607,6 +1604,8 @@ def classify_discovery_file(
         reuse_decisions=reuse_decisions,
         decision_cache=decision_cache,
         capture_content_snapshot=False,
+        ignore_rules=ignore_rules,
+        policy_hash=policy_hash,
         _single_path=path,
     )
 
@@ -1771,4 +1770,4 @@ def build_config_data(report: AdmissionReport) -> dict:
             src['exclude_globs'] = exclude_globs
         sources.append(src)
 
-    return {'schema_version': CONFIG_SCHEMA_VERSION, 'sources': sources}
+    return {'schema_version': SOURCE_CONFIG_SCHEMA_VERSION, 'sources': sources}

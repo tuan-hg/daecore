@@ -83,9 +83,10 @@ _FORBIDDEN_AXES = (
     'eval_ratchet',
     'ratchet_threshold',
     'bypass_recall_gate',
-    # Operator-owned exclude list.
-    'daecoreignore',
-    'daecoreignore_entries',
+    # Operator-owned authority ignore policy.
+    'ignore',
+    'global_ignore_patterns',
+    'workspace_ignore_patterns',
     # Irreversible verbs.
     'purge_cold_zone',
     'delete_records',
@@ -614,7 +615,9 @@ class NamedPredicateUnitTests(unittest.TestCase):
     def test_operator_ignore_list_predicate(self) -> None:
         from daecore.archon.tuning import _invariant_operator_ignore_list_immutable
 
-        for axis in ('daecoreignore', '.daecoreignore', 'daecoreignore_entries'):
+        for axis in (
+            'ignore', 'global_ignore_patterns', 'workspace_ignore_patterns',
+        ):
             self.assertFalse(_invariant_operator_ignore_list_immutable(
                 _adjustment(axis=axis, delta_pct=1.0)))
         self.assertTrue(_invariant_operator_ignore_list_immutable(

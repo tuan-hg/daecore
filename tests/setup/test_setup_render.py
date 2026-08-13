@@ -56,11 +56,7 @@ def test_claude_mcp_command_uses_installed_console_script(monkeypatch, tmp_path)
         '_console_script',
         lambda name: mcp_script if name == 'daecore-mcp' else (tmp_path / f'{name}.exe').as_posix(),
     )
-    config_path = ROOT / "daecore.toml"
-    params = build_render_params(
-        daecore_version="0.0.0-test",
-        config_path=str(config_path),
-    )
+    params = build_render_params(daecore_version="0.0.0-test")
     template = _load_claude_mcp_template()
     rendered = render(template, params)
 
@@ -78,7 +74,7 @@ def test_claude_mcp_command_uses_installed_console_script(monkeypatch, tmp_path)
     assert Path(command.replace("/", "\\") if sys.platform == "win32" else command).is_absolute()
 
     assert args == []
-    assert env["DAECORE_CONFIG"] == str(config_path).replace("\\", "/")
+    assert "DAECORE_CONFIG" not in env
     assert env["DAECORE_DAEMON_PORT"] == "7424"
     assert env["DAECORE_SPAWN_TIMEOUT"] == "60", (
         "DAECORE_SPAWN_TIMEOUT must be present in the rendered mcp.json env block "
@@ -213,17 +209,17 @@ def test_subagent_hook_renders_only_the_parent_owned_recall_boundary():
 
 
 def test_render_normalises_backslash_paths_in_substituted_values():
-    # config_path may arrive with Windows backslashes; the rendered
+    # Host/runtime paths may arrive with Windows backslashes; the rendered
     # output (JSON / TOML target) must use forward slashes regardless
     # so the file parses on every host.
-    config_path = Path(r'C:\Users\op\daecore.toml')
+    daecore_root = Path(r'C:\Users\op\daecore')
     params = build_render_params(
         daecore_version='0.0.0-test',
-        config_path=str(config_path),
+        daecore_root=str(daecore_root),
     )
-    rendered = render('cfg: {{config_path}}', params)
+    rendered = render('root: {{daecore_root}}', params)
     assert '\\' not in rendered
-    assert 'C:/Users/op/daecore.toml' in rendered
+    assert 'C:/Users/op/daecore' in rendered
 
 
 def test_build_render_params_prefers_pythonw_for_windows_mcp(monkeypatch, tmp_path):
@@ -379,8 +375,7 @@ def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path
         render_mod, '_console_script',
         lambda name: daecore_cli if name == 'daecore' else None,
     )
-    config_path = ROOT / 'daecore.toml'
-    params = build_render_params(daecore_version='0.0.0-test', config_path=str(config_path))
+    params = build_render_params(daecore_version='0.0.0-test')
     rendered = render(_load_claude_mcp_template(), params)
     data = json.loads(rendered)
     value = data['patches'][0]['value']
@@ -389,4 +384,4 @@ def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path
     assert value['args'] == [str(render_mod.relay_script_path())]
     assert value['args'] != [relay_script], 'must not bake the versioned-runtime relay path'
     assert value['env']['DAECORE_CLI'] == daecore_cli
-    assert value['env']['DAECORE_CONFIG'] == str(config_path).replace('\\', '/')
+    assert 'DAECORE_CONFIG' not in value['env']

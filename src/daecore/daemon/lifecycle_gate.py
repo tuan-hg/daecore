@@ -105,14 +105,9 @@ def _resolve(path: Path) -> Path:
 
 
 def _removable_homes() -> tuple[Path, ...]:
-    from daecore.paths import effective_home, home
+    from daecore.paths import home
 
-    roots: list[Path] = []
-    for candidate in (home(), effective_home()):
-        resolved = _resolve(candidate)
-        if resolved not in roots:
-            roots.append(resolved)
-    return tuple(roots)
+    return (_resolve(home()),)
 
 
 def _validate_external_control_dir(control: Path) -> Path:

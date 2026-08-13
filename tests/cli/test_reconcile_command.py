@@ -54,24 +54,28 @@ def test_run_rule_unknown_name_raises():
     with pytest.raises(ValueError):
         rc._run_rule(_rule('mystery', ['nope']), _args())
 
-def test_args_for_threads_through_operator_config_and_overrides():
+def test_args_for_carries_only_action_overrides():
     ns = rc._args_for(_args(config='/tmp/daecore.toml'), rebuild_global=True)
-    assert ns.config == '/tmp/daecore.toml'
+    assert not hasattr(ns, 'config')
     assert ns.rebuild_global is True
 
 
 # --- `_stored_fingerprints`: real I/O against an isolated index + store ---
 
 def _fp_args(tmp_path, monkeypatch):
-    cfg = tmp_path / 'daecore.toml'
-    cfg.write_text(
-        '[daecore]\nrepo_root = "."\n'
-        '[[sources]]\nname = "docs"\npath_glob = "docs/**/*.md"\n',
-        encoding='utf-8',
-    )
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from tests._authority_fixtures import write_authority
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
     monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'mem'))
-    monkeypatch.setenv('DAECORE_INDEX', str(tmp_path / 'index.db'))
+    write_authority(
+        home,
+        top_level=(
+            '[index]\n'
+            f'path = "{(tmp_path / "index.db").as_posix()}"'
+        ),
+    )
     # These probes exercise real store/index I/O; resolve keys from a fixed
     # test verdict so no real TPM/OS keychain is ever consulted.
     from daecore.security import sqlcipher_keystore as keystore
@@ -83,7 +87,7 @@ def _fp_args(tmp_path, monkeypatch):
         ),
     )
     index_key.clear_index_key_cache()
-    return Namespace(config=str(cfg))
+    return Namespace()
 
 
 def _seed_store_meta(config, key, value):

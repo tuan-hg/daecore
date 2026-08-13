@@ -71,7 +71,12 @@ def _search_brief_channels(
     def _scoped(rowids: set[int]) -> set[int]:
         return rowids if workspace_rowids is None else rowids & workspace_rowids
 
-    needs_reconstitute = any(source.reconstitute for source in config.sources)
+    needs_reconstitute = any(
+        entry.source.reconstitute
+        for entry in _s._configured_source_entries(
+            config, workspace_selection=workspace_ids,
+        )
+    )
     channels = [RerankChannel(
         name='corpus',
         # Only LIVE corpus is recallable as current guidance; sealed rows

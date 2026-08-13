@@ -65,14 +65,9 @@ class _FakeEmbedder:
 
 
 def _make_ws_root(tmp_path: Path, name: str, body: str) -> Path:
-    """Create a minimal workspace with a daecore.toml + one doc."""
+    """Create a minimal workspace root with one doc (sources live in stanzas)."""
     root = tmp_path / name
     root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
-        encoding="utf-8",
-    )
     docs = root / "docs"
     docs.mkdir(exist_ok=True)
     (docs / "main.md").write_text(body, encoding="utf-8")
@@ -84,14 +79,33 @@ def _make_entry(workspace_id: str, root: Path) -> WorkspaceEntry:
         workspace_id=workspace_id,
         display_name=workspace_id,
         root_path=str(root),
-        sources_origin="toml",
     )
+
+
+def _persist_registry_and_stanzas(
+    registry: Registry, overrides: dict[str, str] | None = None,
+) -> None:
+    """Mirror the in-memory registry on disk with one stanza per workspace.
+
+    Every workspace gets the declared-docs stanza unless ``overrides``
+    supplies its body ('' = a source-less, discovery-only stanza).
+    """
+    from daecore.workspace.registry import save_registry
+    from tests._authority_fixtures import docs_source_stanza, write_stanzas
+
+    save_registry(registry)
+    bodies = {
+        entry.workspace_id: docs_source_stanza(entry.workspace_id)
+        for entry in registry.workspaces
+    }
+    bodies.update(overrides or {})
+    write_stanzas(bodies)
 
 
 def _load_config(root: Path, index_path: Path) -> object:
     """Load a global Config pointed at our temp index."""
     from daecore.config import load_config
-    cfg = load_config(root / "daecore.toml", repo_root=root)
+    cfg = load_config(repo_root=root)
     import dataclasses
     return dataclasses.replace(
         cfg,
@@ -123,6 +137,7 @@ def _seed_index(index_path: Path, root_a: Path, ws_a: str,
     entry_a = _make_entry(ws_a, root_a)
     entry_b = _make_entry(ws_b, root_b)
     registry = Registry(workspaces=(entry_a, entry_b))
+    _persist_registry_and_stanzas(registry)
     cfg = _load_config(root_a, index_path)
     with _patch_embedder(seed=1), _patch_classifier():
         with mock.patch.dict(os.environ):
@@ -206,7 +221,7 @@ class TestFallbacksToFullRebuild:
         import dataclasses
 
         from daecore.config import load_config
-        cfg_base = load_config(root_a / "daecore.toml", repo_root=root_a)
+        cfg_base = load_config(repo_root=root_a)
         cfg_mismatched = dataclasses.replace(
             cfg_base,
             index_path=index_path,
@@ -251,28 +266,29 @@ class TestManifestWritten:
         monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
         monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
 
-        # ws-anchor is the toml workspace; ws-toml-less has no daecore.toml
+        # ws-anchor declares stanza sources; ws-sourceless has none
+        # (pure convention discovery).
         root_anchor = _make_ws_root(
             tmp_path, "ws-anchor",
             "# Anchor\n\nAnchor workspace content.\n",
         )
-        root_toml_less = tmp_path / "ws-toml-less"
+        root_toml_less = tmp_path / "ws-sourceless"
         root_toml_less.mkdir(parents=True, exist_ok=True)
         docs_tl = root_toml_less / "docs"
         docs_tl.mkdir(exist_ok=True)
         (docs_tl / "doc.md").write_text(
-            "# Toml Less\n\nThis workspace has no daecore.toml.\n",
+            "# Source Less\n\nThis workspace declares no stanza sources.\n",
             encoding="utf-8",
         )
-        # No daecore.toml for ws-toml-less
 
         index_path = tmp_path / "home" / "index.db"
         index_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Seed: build initial two-workspace index (anchor + toml-less)
+        # Seed: build initial two-workspace index (anchor + source-less)
         entry_anchor = _make_entry("ws-anchor", root_anchor)
-        entry_tl = _make_entry("ws-toml-less", root_toml_less)
+        entry_tl = _make_entry("ws-sourceless", root_toml_less)
         registry = Registry(workspaces=(entry_anchor, entry_tl))
+        _persist_registry_and_stanzas(registry, {"ws-sourceless": ""})
         cfg_anchor = _load_config(root_anchor, index_path)
 
         with _patch_embedder(seed=1), _patch_classifier(), mock.patch(
@@ -290,15 +306,15 @@ class TestManifestWritten:
 
         assert index_exists(index_path)
 
-        # Now do a scoped re-absorb of ws-toml-less via build_workspace_index
+        # Now do a scoped re-absorb of ws-sourceless via build_workspace_index
         # We patch _resolve_workspace_config to return a minimal autodetect config
         # so we don't need the real admission cascade to run.
         import dataclasses
 
         from daecore.config import load_config as _lc
 
-        # Build a minimal config for the toml-less workspace pointing at its docs
-        toml_less_cfg = _lc(root_anchor / "daecore.toml", repo_root=root_toml_less)
+        # Build a minimal config for the source-less workspace pointing at its docs
+        toml_less_cfg = _lc(repo_root=root_toml_less)
         # Redirect sources path to the toml-less docs
         from daecore.admission.cascade import classify_workspace
 
@@ -307,12 +323,19 @@ class TestManifestWritten:
             embed_fn=None,
             capture_content_snapshot=True,
         )
+        from daecore.retrieval.workspace_resolution import (
+            _sources_from_admission_report,
+        )
+
         toml_less_cfg = dataclasses.replace(
             toml_less_cfg,
-            workspace_id="ws-toml-less",
+            workspace_id="ws-sourceless",
             repo_root=root_toml_less,
             embedder_model=_MODEL,
             is_global=False,
+            sources=_sources_from_admission_report(
+                root_toml_less, admission_report,
+            ),
             discovery_inventory=admission_report.discovery_inventory,
             admission_report=admission_report,
             discovery_content_snapshot_store=admission_report.content_snapshot_store,
@@ -321,7 +344,7 @@ class TestManifestWritten:
 
         def _fake_resolve(entry, *, embedder_model, embed_for_admission=False,
                           manifest_index_path=None):
-            if entry.workspace_id == "ws-toml-less":
+            if entry.workspace_id == "ws-sourceless":
                 return toml_less_cfg
             return None
 
@@ -333,7 +356,7 @@ class TestManifestWritten:
             with _patch_embedder(seed=2), _patch_classifier():
                 with mock.patch.dict(os.environ):
                     os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-                    build_workspace_index(cfg_anchor, registry, "ws-toml-less")
+                    build_workspace_index(cfg_anchor, registry, "ws-sourceless")
         assert scoped_validate.call_count == 1, (
             'scoped publication revalidates once, immediately before its '
             'pointer flip'
@@ -342,9 +365,9 @@ class TestManifestWritten:
         # The toml-less workspace should have written a manifest meta key
         # (because root_toml_less has no daecore.toml)
         conn_m = storage.open_db(str(index_path))
-        manifest_key = "workspace_source_manifest:ws-toml-less"
+        manifest_key = "workspace_source_manifest:ws-sourceless"
         manifest_val = storage.get_meta(conn_m, manifest_key)
-        inventory_key = "workspace_discovery_inventory:ws-toml-less"
+        inventory_key = "workspace_discovery_inventory:ws-sourceless"
         inventory_val = storage.get_meta(conn_m, inventory_key)
         conn_m.close()
 
@@ -353,7 +376,7 @@ class TestManifestWritten:
         )
         import json
         parsed = json.loads(manifest_val)
-        assert parsed["schema"] == "daecore.workspace-source-manifest.v2"
+        assert parsed["schema"] == "daecore.workspace-source-manifest.v3"
         assert parsed["config"]["sources"]
         assert parsed["admission_report"]["discovery_inventory"]["complete"] is True
         assert inventory_val is not None, (
@@ -486,30 +509,38 @@ def _corpus_row_ids(index_path: Path, workspace_id: str) -> set[str]:
 
 
 def _repoint_to_zero_match(root: Path) -> None:
-    """Rewrite a workspace's daecore.toml so its glob matches zero files.
+    """Rewrite a workspace's stanza so its declared glob matches zero files.
 
     expand_paths then returns empty WITHOUT raising — the exact reachable path
     the empty-result guard guards (a registered workspace whose source now
-    resolves to no files).
+    resolves to no files). The workspace id is the root's directory name
+    (this module's fixture convention).
 
-    `[discovery] cascade = false`: under the two-lane hybrid discovery model,
-    a declared source matching zero files no longer means the WHOLE workspace
-    yields zero
-    chunks by default — the discovery lane would otherwise sweep the repo
-    remainder and re-admit the workspace's real doc(s) via convention
+    `cascade = false`: under the two-lane hybrid discovery model, a declared
+    source matching zero files no longer means the WHOLE workspace yields
+    zero chunks by default — the discovery lane would otherwise sweep the
+    repo remainder and re-admit the workspace's real doc(s) via convention
     discovery, defeating this fixture's "populated workspace re-scans to
-    truly zero" premise. Disabling cascade here isolates the scenario the
-    empty-result guard is
-    actually about — a declared-source config mistake — from "the operator
-    also deleted every real document in the repo" (a different, and much
-    rarer, scenario the discovery lane is not meant to paper over).
+    truly zero" premise. Disabling cascade isolates the scenario the
+    empty-result guard is actually about — a declared-source config
+    mistake — from "the operator also deleted every real document" (a
+    different, rarer scenario the discovery lane is not meant to paper
+    over).
     """
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[discovery]\ncascade = false\n\n'
-        '[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.no-such-extension"\n',
-        encoding="utf-8",
+    from daecore.workspace.registry import load_registry
+    from tests._authority_fixtures import docs_source_stanza, write_stanzas
+
+    wsid = root.name
+    bodies = {
+        entry.workspace_id: docs_source_stanza(entry.workspace_id)
+        for entry in load_registry().workspaces
+    }
+    bodies.setdefault(wsid, "")
+    bodies[wsid] = (
+        f'[workspace."{wsid}".discovery]\ncascade = false\n'
+        + docs_source_stanza(wsid, glob="*.no-such-extension")
     )
+    write_stanzas(bodies)
 
 
 class TestEmptyResultGuard:
@@ -608,7 +639,6 @@ class TestEmptyResultGuard:
         # ws-new is registered but its source matches zero files from the start.
         root_new = tmp_path / "ws-new"
         (root_new / "docs").mkdir(parents=True, exist_ok=True)
-        _repoint_to_zero_match(root_new)
 
         index_path = tmp_path / "home" / "index.db"
         index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -618,6 +648,8 @@ class TestEmptyResultGuard:
         entry_a = _make_entry("ws-a", root_a)
         entry_new = _make_entry("ws-new", root_new)
         registry = Registry(workspaces=(entry_a, entry_new))
+        _persist_registry_and_stanzas(registry)
+        _repoint_to_zero_match(root_new)
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1), _patch_classifier():
             with mock.patch.dict(os.environ):
@@ -671,6 +703,7 @@ class TestScopedAbsorbLateFailureAtomic:
         entry_a = _make_entry("ws-a", root_a)
         entry_b = _make_entry("ws-b", root_b)
         registry = Registry(workspaces=(entry_a, entry_b))
+        _persist_registry_and_stanzas(registry)
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1), _patch_classifier():
             with mock.patch.dict(os.environ):
@@ -763,12 +796,6 @@ def _make_collapsing_ws_root(tmp_path: Path, name: str) -> Path:
     """
     root = tmp_path / name
     root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n'
-        '[[sources]]\nname = "notes"\npath = "notes"\n'
-        'recursive = true\nglob = "**/*.rst"\n',
-        encoding="utf-8",
-    )
     notes = root / "notes"
     notes.mkdir(exist_ok=True)
     (notes / "a.rst").write_text(_RST_BODY, encoding="utf-8")
@@ -808,6 +835,14 @@ class TestPerSourceDataLossGuard:
         entry_a = _make_entry("ws-a", root_a)
         entry_b = _make_entry("ws-b", root_b)
         registry = Registry(workspaces=(entry_a, entry_b))
+        from tests._authority_fixtures import docs_source_stanza
+        _persist_registry_and_stanzas(registry, {
+            # ws-a declares the collapsing non-markdown source; discovery
+            # (cascade default on) sweeps its docs/ markdown alongside.
+            "ws-a": docs_source_stanza(
+                "ws-a", name="notes", path="notes", glob="**/*.rst",
+            ),
+        })
         cfg = _load_config(root_a, index_path)
         with _patch_embedder(seed=1), _patch_classifier():
             with mock.patch.dict(os.environ):

@@ -64,9 +64,10 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         workspace_id="ws-discovered",
         display_name="discovered",
         root_path=str(repo),
-        sources_origin="autodetect",
         added_at="2026-08-03T00:00:00Z",
     ))
+    from tests._authority_fixtures import sync_authority_with_registry
+    sync_authority_with_registry()
     config = load_config(repo_root=repo)
     real_pipeline = pipeline_mod.run_candidate_pipeline
 
@@ -113,10 +114,18 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     assert report.complete
     assert report.student_fingerprint is not None
 
+    from daecore.config.authority import (
+        load_authority_document,
+        resolve_workspace_policy,
+    )
+
+    policy = resolve_workspace_policy(load_authority_document(), "ws-discovered")
     current_admission = admission.classify_workspace(
         repo,
         embed_fn=None,
         embedder_fingerprint=config.embedder_model,
+        ignore_rules=policy.ignore_rules,
+        policy_hash=policy.policy_hash,
     )
     identity_payload = indexer._discovery_inventory_identity_payload(
         current_admission.discovery_inventory
@@ -130,12 +139,16 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         repo,
         embedder_model=config.embedder_model,
         embed_for_admission=False,
+        ignore_rules=policy.ignore_rules,
+        policy_hash=policy.policy_hash,
     )
     assert watcher_config is not None
     watcher_config = replace(
         watcher_config,
         index_path=config.index_path,
         workspace_id="ws-discovered",
+        ignore_patterns=policy.ignore_patterns,
+        policy_hash=policy.policy_hash,
     )
     new_document = repo / "wiki" / "new-guide.md"
     new_document.parent.mkdir()

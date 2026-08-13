@@ -291,13 +291,23 @@ class TestDoctorGlobalConfigIdentity:
         config = _doctor_global_config(SimpleNamespace(config=None, project_root=None))
         assert config.cross_workspace.default != 'all'
 
-    def test_explicit_project_root_pins_that_workspaces_config(self, tmp_path):
+    def test_explicit_project_root_still_reads_the_authority(self, tmp_path, monkeypatch):
+        """`--project-root` scopes the report's view to that root, but the
+        installation settings still come from the configuration authority —
+        a repository-local daecore.toml is inert and cannot fork them."""
         from daecore.cli.daemon_commands import _doctor_global_config
+        from tests._authority_fixtures import write_authority
 
+        home = tmp_path / 'home'
+        home.mkdir()
+        monkeypatch.setenv('DAECORE_HOME', str(home))
+        write_authority(
+            home, top_level='[recall.cross_workspace]\ndefault = "all"',
+        )
         root = tmp_path / 'pinned'
         root.mkdir()
         (root / 'daecore.toml').write_text(
-            '[recall.cross_workspace]\ndefault = "all"\n\n'
+            '[recall.cross_workspace]\ndefault = "active"\n\n'
             '[[sources]]\nname = "docs"\npath = "docs"\n',
             encoding='utf-8',
         )
@@ -367,17 +377,26 @@ class TestPerTargetDispatch:
         with pytest.raises(ValueError):
             run_all_checks(SimpleNamespace(), [])
 
-    def test_config_project_root_checks_get_the_targets_own_config(
+    def test_config_project_root_checks_get_a_root_scoped_authority_config(
         self, monkeypatch, tmp_path,
     ):
-        """A per-workspace check runs under ITS root's resolved config, not
-        the cwd-loaded config passed for global checks."""
+        """A per-workspace check runs under a config resolved FOR its root
+        (never the object passed for global checks), and that config carries
+        the authority's installation settings — the target's repository
+        daecore.toml is inert."""
         from daecore.doctor import checks as checks_mod
+        from tests._authority_fixtures import write_authority
 
+        home = tmp_path / 'home'
+        home.mkdir()
+        monkeypatch.setenv('DAECORE_HOME', str(home))
+        write_authority(
+            home, top_level='[recall.cross_workspace]\ndefault = "all"',
+        )
         root = tmp_path / 'ws'
         root.mkdir()
         (root / 'daecore.toml').write_text(
-            '[recall.cross_workspace]\ndefault = "all"\n\n'
+            '[recall.cross_workspace]\ndefault = "active"\n\n'
             '[[sources]]\nname = "docs"\npath = "docs"\n',
             encoding='utf-8',
         )
@@ -397,9 +416,13 @@ class TestPerTargetDispatch:
         assert seen['config'] is not global_config
         assert seen['config'].cross_workspace.default == 'all'
 
-    def test_broken_workspace_toml_fails_that_workspace_not_the_report(
+    def test_broken_repo_toml_is_inert_for_workspace_checks(
         self, monkeypatch, tmp_path,
     ):
+        """A malformed repository daecore.toml cannot fail a workspace's
+        checks: repo-local configuration is never read. The analogous
+        failure surface is the installation's configuration authority,
+        whose invalidity fails the report globally, not per target."""
         from daecore.doctor import checks as checks_mod
 
         healthy = tmp_path / 'healthy'
@@ -422,13 +445,8 @@ class TestPerTargetDispatch:
             WorkspaceTarget(root=broken, label='broken'),
         ])
 
-        # The healthy workspace's check still ran; the broken one surfaced as
-        # a per-workspace config FAIL instead of aborting the report.
-        assert seen['ran_at'] == [healthy]
-        failures = [f for f in findings if f.status == 'FAIL']
-        assert len(failures) == 1
-        assert failures[0].name == 'config'
-        assert failures[0].workspace == 'broken'
+        assert seen['ran_at'] == [healthy, broken]
+        assert [f for f in findings if f.status == 'FAIL'] == []
 
     @pytest.mark.usefixtures('generation_publication_authority')
     def test_index_checks_share_one_generation_snapshot(self, monkeypatch, tmp_path):

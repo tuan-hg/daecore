@@ -155,8 +155,6 @@ def _stage_uninstall_transaction(*, commit: bool) -> None:
         scope="all",
         purge=False,
         system_home=Path("C:/nonexistent-home") if os.name == "nt" else Path("/nonexistent-home"),
-        store_home=Path("C:/nonexistent-home") if os.name == "nt" else Path("/nonexistent-home"),
-        store_relocated=False,
         home_id=None,
         manifest_version="0.0.0",
         manifest_created_at="2026-07-18T00:00:00+00:00",

@@ -12,7 +12,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore.auto_init.walker import (
-    DEFAULT_SKIP_DIRS,
+    DEFAULT_NOISE_IGNORE_PATTERNS,
+    INTRINSIC_SKIP_DIRS,
     LARGE_CHANGELOG_BYTES,
     discover_candidates,
     discover_candidates_with_report,
@@ -45,7 +46,10 @@ def test_skips_node_modules(tmp_path):
     paths = {c.rel_path for c in cands}
     assert "docs/x.md" in paths
     assert "node_modules/lodash/README.md" not in paths
-    assert any("node_modules" in e.reason for e in excluded)
+    assert any(
+        e.rel_path == "node_modules" and "ignore policy" in e.reason
+        for e in excluded
+    )
 
 
 def test_skips_dot_git(tmp_path):
@@ -55,7 +59,7 @@ def test_skips_dot_git(tmp_path):
     })
     cands, _ = discover_candidates(tmp_path)
     assert ".git/HOOKS.md" not in {c.rel_path for c in cands}
-    assert ".git" in DEFAULT_SKIP_DIRS
+    assert ".git" in INTRINSIC_SKIP_DIRS
 
 
 def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
@@ -114,14 +118,15 @@ def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
         and "protected evaluation subtree" in item.reason
         for item in excluded
     )
-    assert "eval" not in DEFAULT_SKIP_DIRS
+    assert "eval" not in INTRINSIC_SKIP_DIRS
+    assert "eval/" not in DEFAULT_NOISE_IGNORE_PATTERNS
     for d in ("tests", "test", "fixtures", "templates"):
-        assert d in DEFAULT_SKIP_DIRS
+        assert f"{d}/" in DEFAULT_NOISE_IGNORE_PATTERNS
     # `archive` is intentionally NOT skipped: archived knowledge (compacted-out
     # logs, historical docs) is recallable temporal memory, gated per-content by
     # the admission cascade rather than dropped by a blunt dir-name skip.
-    assert "archive" not in DEFAULT_SKIP_DIRS
-    assert "_archive" not in DEFAULT_SKIP_DIRS
+    assert "archive/" not in DEFAULT_NOISE_IGNORE_PATTERNS
+    assert "_archive/" not in DEFAULT_NOISE_IGNORE_PATTERNS
 
 
 def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
@@ -141,7 +146,8 @@ def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
         f"docs/{name}/knowledge.md"
         for name in ambiguous
     }
-    assert not (set(ambiguous) & DEFAULT_SKIP_DIRS)
+    assert not (set(ambiguous) & INTRINSIC_SKIP_DIRS)
+    assert not ({f"{name}/" for name in ambiguous} & set(DEFAULT_NOISE_IGNORE_PATTERNS))
 
 
 def test_excludes_oversize_changelog(tmp_path):

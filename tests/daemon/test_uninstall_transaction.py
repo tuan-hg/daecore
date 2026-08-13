@@ -57,8 +57,6 @@ def _intent(
         scope=scope,
         purge=purge,
         system_home=tmp_path / 'system-home',
-        store_home=tmp_path / 'system-home',
-        store_relocated=False,
         home_id='a' * 32,
         manifest_version='1.0.0',
         manifest_created_at='2026-07-13T00:00:00+00:00',
@@ -370,7 +368,7 @@ from daecore.daemon.uninstall_transaction import begin_uninstall_transaction, bu
 lifecycle = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation="hard-kill-test")
 host = acquire_host_config_lease(operation="hard-kill-test")
 assert lifecycle.lease is not None and host.lease is not None
-intent = build_uninstall_intent(items=[], scope="all", purge=False, system_home=Path({str(tmp_path / 'home')!r}), store_home=Path({str(tmp_path / 'home')!r}), store_relocated=False, home_id=None, manifest_version="1.0.0", manifest_created_at="2026-07-13T00:00:00+00:00", record_count=None)
+intent = build_uninstall_intent(items=[], scope="all", purge=False, system_home=Path({str(tmp_path / 'home')!r}), home_id=None, manifest_version="1.0.0", manifest_created_at="2026-07-13T00:00:00+00:00", record_count=None)
 transaction = begin_uninstall_transaction(intent)
 if {commit!r}:
     commit_uninstall_transaction(transaction)

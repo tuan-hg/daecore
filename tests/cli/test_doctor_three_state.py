@@ -276,9 +276,10 @@ class DoctorDiscoveryCascadeNoticeExitTests(unittest.TestCase):
             message='Discovery cascade is on by default and has indexed 3 '
                      'files beyond your declared [[sources]] (non-declared '
                      "source(s): scratch). If you scoped [[sources]] "
-                     'deliberately: set `[discovery] cascade = false` to '
+                     'deliberately: set `discovery.cascade = false` in the '
+                     'workspace stanza to '
                      'index only declared sources, add paths to '
-                     '`.daecoreignore`, or set `[discovery] cascade = true` '
+                     '`ignore.patterns`, or set `discovery.cascade = true` '
                      'to accept and silence this notice.',
         )
 

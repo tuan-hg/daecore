@@ -350,6 +350,18 @@ sys.path.insert(0, _SRC)
 for _ambient in ('DAECORE_CLASSIFIER_DIR', 'DAECORE_USE_GPU'):
     os.environ.pop(_ambient, None)
 
+# Collection-time hermetic home: test modules that import ``daecore.server``
+# run module-level config resolution during collection, before any fixture
+# isolates the environment. The configuration authority fails closed on an
+# established installation whose ``daecore.toml`` is missing or invalid, so
+# collection must never resolve against the operator's real home (or any
+# ambient DAECORE_HOME). The per-test isolation fixture below still owns
+# test-body state — it removes DAECORE_HOME and sandboxes HOME/USERPROFILE
+# for every test.
+import tempfile as _tempfile  # noqa: E402
+
+os.environ['DAECORE_HOME'] = _tempfile.mkdtemp(prefix='daecore-collect-home-')
+
 # Fail fast if the bootstrap landed on a stale installed copy.
 import daecore as _daecore_bootstrap_probe  # noqa: E402
 

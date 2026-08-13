@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
 
-from daecore import envconf, storage
+from daecore import storage
 from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
     ArtifactDigest,
@@ -202,7 +202,9 @@ def resolve_staged_embedder_bundle(model_id: str) -> Path | None:
     """Return an already-qualified bundle without downloading or migrating it."""
 
     if model_id.startswith("daecore/"):
-        configured = envconf.get("DAECORE_LORA_ONNX_DIR")
+        from daecore.config.loader import installation_lora_dir
+
+        configured = installation_lora_dir('embedder')
         return Path(configured) if configured else None
     from daecore.inference.model_registry import (
         _staged_dir,

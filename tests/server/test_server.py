@@ -1,5 +1,6 @@
 """daecore.server regression tests."""
 import inspect
+import json
 import os
 import tempfile
 import types
@@ -63,15 +64,15 @@ class AutoToolRegistrationTests(unittest.TestCase):
         # project_notes), no per-source recall_<name> tools are minted.
         # The fixed facet tools are the entire public recall surface.
         ws_toml = (
-            'schema_version = 1\n'
-            '[[sources]]\n'
+            'schema_version = 2\n'
+            '[[workspace."ws-test".sources]]\n'
             'name = "decisions"\n'
             'path = "docs/decisions"\n'
-            '[[sources]]\n'
+            '[[workspace."ws-test".sources]]\n'
             'name = "handoffs"\n'
             'path = ".claude/handoffs"\n'
             'glob = "*.md"\n'
-            '[[sources]]\n'
+            '[[workspace."ws-test".sources]]\n'
             'name = "project_notes"\n'
             'path = "docs/notes"\n'
         )
@@ -123,6 +124,17 @@ class AutoToolRegistrationTests(unittest.TestCase):
         self.assertIn('daecore://memory/stats', resource_uris)
         self.assertIn('daecore://eval/candidates', resource_uris)
 
+    def test_source_resource_reads_workspace_authority_not_empty_global_config(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+
+        payload = json.loads(server.resource_sources())
+
+        self.assertEqual(payload['source_count'], 2)
+        self.assertEqual(
+            {(row['workspace_id'], row['name']) for row in payload['sources']},
+            {('ws-test', 'lessons'), ('ws-test', 'errors')},
+        )
+
 
 class HealthToolTests(unittest.TestCase):
     def test_health_source_breakdown_is_bounded(self):
@@ -141,7 +153,7 @@ class HealthToolTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         index_path = Path(tmp.name) / 'missing-index.db'
-        toml = f'[index]\npath = "{index_path.as_posix()}"\n' + _BASIC_TOML
+        toml = _BASIC_TOML + f'\n[index]\npath = "{index_path.as_posix()}"\n'
         server, _ = _load_server_with_config(toml)
         old_memory_health_block = server._memory_health_block
         server._memory_health_block = lambda _config: (
@@ -164,7 +176,7 @@ class HealthToolTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         index_path = Path(tmp.name) / 'index.db'
-        toml = f'[index]\npath = "{index_path.as_posix()}"\n' + _BASIC_TOML
+        toml = _BASIC_TOML + f'\n[index]\npath = "{index_path.as_posix()}"\n'
         server, _ = _load_server_with_config(toml)
         cfg = server._get_config()
         conn = storage.open_db(str(cfg.index_path))
@@ -218,7 +230,7 @@ class HealthToolTests(unittest.TestCase):
             conn.close()
         commit_generation(index_base, generation)
 
-        toml = f'[index]\npath = "{index_base.as_posix()}"\n' + _BASIC_TOML
+        toml = _BASIC_TOML + f'\n[index]\npath = "{index_base.as_posix()}"\n'
         server, _ = _load_server_with_config(toml)
         previous_timeout = os.environ.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')
         os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = '0'

@@ -1,7 +1,7 @@
 """One-shot bootstrap: `daecore install` runs the full new-workspace flow.
 
-Orchestrates the six individual verbs (init → warm → setup → absorb →
-refresh → doctor) so the repeatable package bootstrap reaches a working,
+Orchestrates warm → setup → absorb → refresh → doctor so the repeatable
+package bootstrap reaches a working,
 agent-wired, indexed workspace with a single workspace command. Each step is
 delegated to the corresponding `cmd_*` handler so power users running
 the verbs individually see the same behaviour.
@@ -45,9 +45,9 @@ from daecore.setup.fs_probe import write_virtualization_ack  # noqa: F401
 from daecore.setup.install.apply import (  # noqa: F401
     _append_audit_log,
     _apply_accelerator_install_plan,
+    _apply_authority_install_plan,
     _apply_doctor_install_plan,
     _apply_drift_audit_plan,
-    _apply_init_install_plan,
     _apply_refresh_install_plan,
     _apply_refresh_install_plan_inner,
     _apply_resolved_setup_plan,
@@ -55,15 +55,9 @@ from daecore.setup.install.apply import (  # noqa: F401
     _apply_workspace_intake_plan,
     _autofix_orphans,
     _cleanup_install_refresh_inputs,
-    _confirm_absorb_workspace,
     _drift_audit,
-    _run_absorb,
-    _run_doctor,
-    _run_init,
     _run_refresh,
-    _run_setup,
     _run_step_in_fresh_runtime,
-    _run_warm,
     _runtime_config_after_intake,
     _runtime_config_for_registry,
     _safe_call,
@@ -88,7 +82,6 @@ from daecore.setup.install.native_memory import (  # noqa: F401
 from daecore.setup.install.planning import (  # noqa: F401
     _approve_install_plan,
     _blocked_install_dependencies,
-    _default_runtime_config,
     _freeze_install_dependencies,
     _install_corpus_applicability,
     _install_setup_unmet_postconditions,
@@ -99,13 +92,12 @@ from daecore.setup.install.planning import (  # noqa: F401
     _refresh_install_plan_currentness,
     _resolve_accelerator_install_plan,
     _resolve_drift_audit_plan,
-    _resolve_init_install_plan,
     _resolve_runtime_config_plan,
     _resolve_setup_hosts,
     _resolve_setup_plan,
     _resolve_workspace_intake_plan,
-    _validate_init_install_plan,
     _validate_runtime_config_plan,
+    _validate_workspace_intake_plan,
 )
 from daecore.setup.install.readiness import (  # noqa: F401
     _ensure_install_daemon,
@@ -119,22 +111,21 @@ from daecore.setup.install.readiness import (  # noqa: F401
 )
 
 # Steps and their default skip flags. Ordering matters — earlier steps
-# create state that later steps consume (init → workspace config ack; warm →
-# embedder cache; setup → host hooks; absorb → register cwd as workspace #1;
+# create state that later steps consume (warm → embedder cache; setup → host
+# hooks; absorb → register cwd as workspace #1;
 # refresh → build the registered workspace's index; doctor reads everything
 # above to verify). `absorb` must precede `refresh`: registration is what makes
 # the --all refresh have a workspace to build.
-STEP_NAMES = ('init', 'warm', 'setup', 'absorb', 'refresh', 'doctor')
-_CMD_WARM_REQUIRED_ATTRS = ('config',)
+STEP_NAMES = ('warm', 'setup', 'absorb', 'refresh', 'doctor')
+_CMD_WARM_REQUIRED_ATTRS = ()
 _CMD_REFRESH_REQUIRED_ATTRS = (
     'full',
     'dry_run',
     'verbose',
-    'config',
     'delta',
     'sources',
 )
-_CMD_DOCTOR_REQUIRED_ATTRS = ('json', 'config')
+_CMD_DOCTOR_REQUIRED_ATTRS = ('json',)
 _REFRESH_WORKSPACE_ID_ENV = 'DAECORE_REFRESH_WORKSPACE_ID'
 _INSTALL_CONFIG_FINGERPRINT_ENV = 'DAECORE_INSTALL_CONFIG_FINGERPRINT'
 
@@ -147,7 +138,6 @@ class InstallOptions:
     yes: bool
     refresh_templates: bool
     project_root: Path
-    config_path: Path | None
     host: tuple[str, ...]
     scope: str | None
     allow_editable_runtime: bool = False
@@ -288,19 +278,6 @@ class AcceleratorInstallPlan:
 
 
 @dataclass(frozen=True)
-class InitInstallPlan:
-    """Exact daecore.toml acknowledgement/backup action."""
-
-    path: Path
-    action: str
-    expected_exists: bool
-    expected_hash: str | None
-    backup_path: Path | None = None
-    detail: str = ''
-    refusal: str | None = None
-
-
-@dataclass(frozen=True)
 class RuntimeConfigPlan:
     """Frozen model/source configuration consumed by warm and refresh."""
 
@@ -308,9 +285,8 @@ class RuntimeConfigPlan:
     source_path: Path | None = None
     source_exists: bool = False
     source_hash: str | None = None
-    ambient_config: Path | None = None
-    embed_env: str | None = None
-    reranker_env: str | None = None
+    authority_payload: bytes | None = None
+    approved_postimage_hashes: tuple[str, ...] = ()
     fingerprint: str | None = None
     refusal: str | None = None
 
@@ -323,6 +299,20 @@ class WorkspaceIntakePlan:
     root: Path
     detail: str
     entry: Any | None = None
+    registry: Any | None = None
+    declared_config: Any | None = None
+    ignore_patterns: tuple[str, ...] = ()
+    config_path: Path | None = None
+    config_exists: bool = False
+    config_hash: str | None = None
+    ignore_path: Path | None = None
+    ignore_exists: bool = False
+    ignore_hash: str | None = None
+    authority_existed: bool | None = None
+    authority_hash: str | None = None
+    intake_authority_existed: bool | None = None
+    intake_authority_hash: str | None = None
+    projected_authority_payload: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -351,7 +341,6 @@ class InstallPlan:
 
     options: InstallOptions
     fs: FsInstallPlan
-    init: InitInstallPlan
     runtime_config: RuntimeConfigPlan
     accelerator: AcceleratorInstallPlan
     native_memory: NativeMemoryPlan
@@ -371,14 +360,13 @@ class InstallPlan:
 
 
 _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
-    'init': (),
-    'accelerator': ('init',),
-    'filesystem': ('init',),
+    'accelerator': (),
+    'filesystem': (),
     'native-memory': ('filesystem',),
     'drift-audit': ('filesystem',),
-    'warm': ('init', 'accelerator', 'filesystem'),
-    'setup': ('init', 'filesystem'),
-    'absorb': ('init', 'filesystem'),
+    'warm': ('accelerator', 'filesystem'),
+    'setup': ('filesystem',),
+    'absorb': ('filesystem',),
     'refresh': ('warm', 'absorb'),
     'daemon+mcp': ('warm', 'setup', 'absorb', 'refresh', 'native-memory'),
     'doctor': ('daemon+mcp',),
@@ -393,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog='daecore install',
         description=(
             'Bootstrap a working Daecore install in one shot -- '
-            'init, warm, setup, absorb, refresh, doctor.'
+            'warm, setup, absorb, refresh, doctor.'
         ),
         epilog=(
             'Completion: ready or memory-ready exits 0; operator-selected partial '
@@ -471,7 +459,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path.cwd(),
         help='Project root (defaults to CWD).',
     )
-    p.add_argument('--config', type=Path, help='Path to daecore.toml.')
     p.add_argument(
         '--check-records',
         action='store_true',
@@ -562,7 +549,6 @@ def main(argv: list[str] | None = None) -> int:
         yes=bool(args.yes),
         refresh_templates=bool(args.refresh_templates),
         project_root=args.project_root.resolve(),
-        config_path=args.config,
         host=tuple(args.host),
         scope=args.scope,
         allow_editable_runtime=bool(args.allow_editable_runtime),
@@ -653,12 +639,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         return 1
     flow.stage('preflight', 'Memory-store compatibility', detail='passed')
 
-    init_plan = _resolve_init_install_plan(opts)
-    if init_plan.refusal:
-        flow.stage('preflight', 'Workspace config', detail='refused')
-        term.step('fail', 'init preflight failed', detail=init_plan.refusal, stream=sys.stderr)
-        return 1
-    runtime_config = _resolve_runtime_config_plan(opts, init_plan)
+    runtime_config = _resolve_runtime_config_plan(opts)
     if runtime_config.refusal:
         flow.stage('preflight', 'Runtime config', detail='refused')
         term.step(
@@ -669,10 +650,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     flow.stage(
         'preflight',
         'Runtime config',
-        detail=(
-            f'{runtime_config.config.embedder_model}; '
-            f'{len(runtime_config.config.sources)} source rule(s)'
-        ),
+        detail=f'{runtime_config.config.embedder_model}; authority validated',
     )
 
     # Resolve the accelerator node before approval. Runtime replacement is an
@@ -735,6 +713,43 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         if 'absorb' in opts.skip
         else _resolve_workspace_intake_plan(opts)
     )
+    if (
+        workspace_plan.status == 'register'
+        and workspace_plan.projected_authority_payload is not None
+    ):
+        import hashlib
+
+        base_payload = runtime_config.authority_payload
+        if base_payload is None:
+            flow.stage('preflight', 'Configuration authority', detail='refused')
+            term.step(
+                'fail',
+                'configuration authority preflight failed',
+                detail='approved base authority bytes are unavailable',
+                stream=sys.stderr,
+            )
+            return 1
+        projected_hash = hashlib.sha256(
+            workspace_plan.projected_authority_payload
+        ).hexdigest()
+        base_hash = hashlib.sha256(base_payload).hexdigest()
+        runtime_config = replace(
+            runtime_config,
+            approved_postimage_hashes=tuple(dict.fromkeys((
+                *runtime_config.approved_postimage_hashes,
+                base_hash,
+                projected_hash,
+            ))),
+        )
+        workspace_plan = replace(
+            workspace_plan,
+            intake_authority_existed=True,
+            intake_authority_hash=(
+                workspace_plan.authority_hash
+                if workspace_plan.authority_existed
+                else base_hash
+            ),
+        )
     refresh_plan = None
     if 'refresh' not in opts.skip:
         from daecore.workspace.identity import identify_workspace
@@ -762,7 +777,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             intake_entry = workspace_plan.entry
             if (
                 intake_entry is not None
-                and workspace_plan.status in {'register', 'deferred'}
+                and workspace_plan.status == 'register'
                 and registry.get(intake_entry.workspace_id) is None
             ):
                 registry = Registry(
@@ -820,6 +835,11 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                             registry,
                             workspace_ids,
                             embedder_model=projected_config.embedder_model,
+                            authority_payload=(
+                                workspace_plan.projected_authority_payload
+                                if workspace_plan.status == 'register'
+                                else runtime_config.authority_payload
+                            ),
                         )
                 except Exception as exc:  # noqa: BLE001 - approval must fail closed
                     flow.stage('preflight', 'Refresh source snapshot', detail='refused')
@@ -843,14 +863,14 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                 )
     resolved_opts = replace(opts, host=setup_hosts)
     selected_steps = tuple(name for name in STEP_NAMES if name not in opts.skip)
-    nodes = tuple(name for name in selected_steps if name == 'init')
+    nodes: tuple[str, ...] = ()
     if accelerator_plan.runtime_plan is not None:
         nodes += ('accelerator',)
     nodes += ('filesystem', 'native-memory', 'drift-audit')
     nodes += tuple(
         name
         for name in selected_steps
-        if name not in {'init', 'doctor'}
+        if name != 'doctor'
     )
     nodes += ('daemon+mcp',)
     if 'doctor' in selected_steps:
@@ -859,7 +879,6 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     plan = InstallPlan(
         options=resolved_opts,
         fs=fs_plan,
-        init=init_plan,
         runtime_config=runtime_config,
         accelerator=accelerator_plan,
         native_memory=native_plan,
@@ -895,10 +914,9 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
 
     # No mutation is allowed above this boundary. Interactive approval and
     # --yes both flow through the exact same frozen plan below.
-    init_stale = _validate_init_install_plan(plan.init)
     config_stale = _validate_runtime_config_plan(plan.runtime_config)
-    if init_stale or config_stale:
-        detail = init_stale or config_stale or 'unknown preimage mismatch'
+    if config_stale:
+        detail = config_stale
         term.step(
             'fail',
             'approved install plan is stale',
@@ -908,6 +926,20 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         flow.finish(
             'failed',
             detail='approved install plan no longer matches disk; nothing changed',
+        )
+        _cleanup_install_refresh_inputs(plan)
+        return 1
+    workspace_stale = _validate_workspace_intake_plan(plan.workspace_intake)
+    if workspace_stale:
+        term.step(
+            'fail',
+            'approved workspace intake is stale',
+            detail=f'{workspace_stale}; install made no changes',
+            stream=sys.stderr,
+        )
+        flow.finish(
+            'failed',
+            detail='approved workspace intake no longer matches disk; nothing changed',
         )
         _cleanup_install_refresh_inputs(plan)
         return 1
@@ -929,22 +961,12 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             _cleanup_install_refresh_inputs(plan)
             return 1
     flow.stage('apply', 'Applying approved plan', detail='unchanged intent DAG')
+    authority_rc = _apply_authority_install_plan(plan.runtime_config)
+    if authority_rc != 0:
+        flow.finish('failed', detail='configuration authority was not provisioned')
+        _cleanup_install_refresh_inputs(plan)
+        return 1
     results: list[StepResult] = []
-    if 'init' in opts.skip:
-        results.append(StepResult(name='init', status='skipped', note='--skip flag'))
-        _print_step_skipped('init')
-    else:
-        _print_step_header('init')
-        init_rc = _apply_init_install_plan(plan.init)
-        results.append(StepResult(
-            name='init',
-            status='ok' if init_rc == 0 else 'failed',
-            rc=init_rc,
-        ))
-        if init_rc != 0:
-            flow.finish('failed', detail='requested init action was not applied')
-            _cleanup_install_refresh_inputs(plan)
-            return 1
     accelerator_outcome = _apply_accelerator_install_plan(
         plan.accelerator,
         plan.options,
@@ -1002,18 +1024,6 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     def execute_step(name: str) -> StepResult:
         _print_step_header(name)
         try:
-            if name != 'init':
-                init_post_stale = _validate_init_install_plan(
-                    plan.init,
-                    after_apply=True,
-                )
-                if init_post_stale:
-                    return StepResult(
-                        name=name,
-                        status='failed',
-                        rc=1,
-                        note=init_post_stale,
-                    )
             if name == 'warm':
                 if accelerator_outcome.fresh_runtime_required:
                     rc = _run_step_in_fresh_runtime(
@@ -1024,10 +1034,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                 else:
                     rc = _apply_warm_install_plan(plan.runtime_config)
             elif name == 'absorb':
-                rc = _apply_workspace_intake_plan(
-                    plan.workspace_intake,
-                    approved_opts,
-                )
+                rc = _apply_workspace_intake_plan(plan.workspace_intake)
             elif name == 'setup':
                 rc = _apply_resolved_setup_plan(
                     plan.setup,
@@ -1045,8 +1052,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                     plan.runtime_config,
                 )
             else:
-                runner = _STEP_RUNNERS[name]
-                rc = runner(approved_opts)
+                raise ValueError(f'unknown install step {name!r}')
         except SystemExit as exc:
             rc = int(exc.code) if isinstance(exc.code, int) else 1
         except Exception as exc:  # noqa: BLE001 — surface anything as a step failure
@@ -1087,7 +1093,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
 
     # Doctor is deliberately delayed until after the daemon + MCP proof so it
     # checks the final live topology rather than a pre-start intermediate state.
-    for name in (step for step in STEP_NAMES if step not in ('init', 'doctor')):
+    for name in (step for step in STEP_NAMES if step != 'doctor'):
         if name in opts.skip:
             results.append(StepResult(name=name, status='skipped',
                                        note='--skip flag'))
@@ -1538,13 +1544,3 @@ def _print_summary(
                 persistent=True,
                 stream=sys.stdout,
             )
-
-
-_STEP_RUNNERS = {
-    'init': _run_init,
-    'warm': _run_warm,
-    'setup': _run_setup,
-    'absorb': _run_absorb,
-    'refresh': _run_refresh,
-    'doctor': _run_doctor,
-}

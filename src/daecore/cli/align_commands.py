@@ -10,15 +10,8 @@ from daecore.operations.host_align import align_hosts, default_host_config_paths
 
 
 def cmd_hosts(args) -> int:
-    # Host-config targets arrive on `--host-config` (dest `host_configs`, a
-    # repeatable path list). The spelling is deliberately distinct from the
-    # global --config (dest `config`, the daecore.toml path injected on every
-    # subcommand for position independence): when this leaf owned the
-    # `--config` spelling it shadowed the global flag in the postfix position,
-    # so `runtime hosts --config daecore.toml --apply` would rewrite host
-    # files while loading the DEFAULT daecore configuration. Never fall back
-    # to `args.config` here — that attribute is the global config path, not a
-    # host-config list.
+    # Host-config targets are a repeatable path list; they are consumer wiring,
+    # not Daecore authority inputs.
     host_configs = getattr(args, 'host_configs', None)
     paths = [Path(p) for p in host_configs] if host_configs else default_host_config_paths(Path.cwd())
     if args.format == "json":

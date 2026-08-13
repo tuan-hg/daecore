@@ -676,41 +676,8 @@ def test_remove_bundle_deletes_store_keystore_manifest(tmp_path):
     assert uninstall.read_orphaned_manifest(home) is None
 
 
-# --------------------------------------------------------------------------
-# --purge must not delete an unrelated .keystore / manifest at an EXTERNAL
-# store home. `remove_bundle` gained `store_only` for exactly that target;
-# even the default path is now gated on the ownership predicates so a
-# foreign-looking artifact at the expected path is never removed by name.
-# --------------------------------------------------------------------------
-
-def test_remove_bundle_store_only_never_touches_keystore_or_manifest(tmp_path):
-    # store_only=True is the EXTERNAL-store-home contract used for a relocated
-    # DAECORE_MEMORY_HOME parent. Build a GENUINE-shaped `.keystore` (real
-    # sealed material) and a GENUINE-shaped manifest (real schema marker) on
-    # purpose: both must still survive, proving the skip is UNCONDITIONAL —
-    # not merely a side effect of failing an ownership check.
-    target = tmp_path / 'external-parent'
-    proj = target / 'projects' / 'default'
-    proj.mkdir(parents=True)
-    (proj / 'store.enc').write_bytes(b'ENC')
-    ks = target / '.keystore'
-    ks.mkdir()
-    (ks / 'tpm-windows.sealed').write_bytes(b'SEALED')
-    uninstall.write_orphaned_manifest(
-        target, version='1.0.0', record_count=1,
-        created_at='2026-07-09T00:00:00+00:00',
-    )
-
-    uninstall.remove_bundle(target, dry_run=False, store_only=True)
-
-    assert not (proj / 'store.enc').exists()  # recognised store still removed
-    assert (ks / 'tpm-windows.sealed').exists()  # keystore survives, unconditionally
-    assert uninstall.read_orphaned_manifest(target) is not None  # manifest survives
-
-
 def test_remove_bundle_default_path_gates_foreign_shaped_keystore_and_manifest(tmp_path):
-    # Belt-and-suspenders on the default (store_only=False) path too: a
-    # foreign-looking `.keystore` directory (no sealed key material inside —
+    # A foreign-looking `.keystore` directory (no sealed key material inside —
     # some unrelated tool's cache dir that merely shares the name) and a
     # foreign `orphaned.json` (JSON with no `schema` marker) must NOT be
     # deleted just because they sit at the expected path. This is the
@@ -727,7 +694,7 @@ def test_remove_bundle_default_path_gates_foreign_shaped_keystore_and_manifest(t
     (ks / 'not-a-key.txt').write_text('unrelated', encoding='utf-8')
     (target / 'orphaned.json').write_text('{"note": "not daecore"}', encoding='utf-8')
 
-    uninstall.remove_bundle(target, dry_run=False)  # store_only defaults to False
+    uninstall.remove_bundle(target, dry_run=False)
 
     assert not (proj / 'store.enc').exists()  # store still removed
     assert (ks / 'not-a-key.txt').exists()  # foreign keystore-shaped dir survives
@@ -1252,7 +1219,6 @@ def test_cmd_uninstall_refuses_mutation_when_daemon_stop_is_not_proven(
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
-    monkeypatch.setattr('daecore.paths.effective_home', lambda: home)
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: False)
     import daecore.daemon.lock as _daemon_lock
@@ -1659,74 +1625,11 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
     assert 'refusing to delete' in out  # the skip line reaches the receipt
 
 
-# --------------------------------------------------------------------------
-# Split memory home — DAECORE_MEMORY_HOME relocates the store's parent (B)
-# away from the Daecore SYSTEM home (A, paths.home()). cmd_uninstall must
-# model the two separately: reduce/rmtree/manifest act on A only; B is used
-# to count the real store and, on --purge, to purge its bytes precisely
-# (remove_bundle — never a whole-tree rmtree of B).
-# --------------------------------------------------------------------------
-
-def _split_home(tmp_path):
-    """Build a split-home fixture: system home A (a full realistic install,
-    via `_make_home`) plus an UNRELATED external parent B holding an encrypted
-    memory store and a sibling file that has nothing to do with Daecore."""
-    system_home = _make_home(tmp_path)
-    external_parent = tmp_path / 'external-parent'
-    external_store = external_parent / 'projects' / 'default'
-    external_store.mkdir(parents=True)
-    (external_store / 'store.enc').write_bytes(b'EXTERNAL-ENC')
-    sibling = external_parent / 'sibling.txt'
-    sibling.write_text('unrelated file living next to the relocated store', encoding='utf-8')
-    return system_home, external_parent, external_store, sibling
-
-
-def test_cmd_uninstall_purge_split_home_purges_external_store_precisely(
+def test_cmd_uninstall_purge_removes_the_installation_home(
     tmp_path, monkeypatch,
 ):
-    # Full --purge with a relocated store: (a) B and its unrelated sibling
-    # must never be swept by a whole-tree rmtree, (b) the external store's
-    # bytes under B must be removed precisely, (c) A (the system home) must
-    # still be rmtree'd wholesale, exactly as an unsplit purge would.
-    from daecore.cli import setup_commands
-    system_home, external_parent, external_store, sibling = _split_home(tmp_path)
-
-    monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_parent / 'memory'))
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: {
-        'daecore.main': 'removed', 'daecore.recovery': 'absent',
-        'daecore.audit_vault': 'absent'})
-
-    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
-
-    assert rc == 0
-    # (a) B itself and its unrelated sibling survive -- never a whole-tree
-    # rmtree of the relocated store's parent.
-    assert external_parent.exists()
-    assert sibling.exists()
-    assert sibling.read_text(encoding='utf-8') == (
-        'unrelated file living next to the relocated store'
-    )
-    # (b) the external store's bytes are gone, precisely.
-    assert not external_store.exists()
-    # (c) the system home is rmtree'd wholesale, same as an unsplit purge.
-    assert not system_home.exists()
-
-
-def test_cmd_uninstall_purge_non_split_home_behaves_as_before(
-    tmp_path, monkeypatch, capsys,
-):
-    # Contrast case: no DAECORE_MEMORY_HOME override, so store_home and
-    # system_home coincide. The split-home branch must never fire and the
-    # outcome must be identical to a pre-fix, single-home purge -- the whole
-    # home wiped, no "relocated store" receipt line.
+    # Runtime, configuration, key material, and memory share DAECORE_HOME;
+    # a purge removes that installation root wholesale.
     from daecore.cli import setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
@@ -1744,120 +1647,14 @@ def test_cmd_uninstall_purge_non_split_home_behaves_as_before(
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
 
     assert rc == 0
-    assert not home.exists()  # the single home is wiped wholesale, as before
-    out = capsys.readouterr().out
-    assert 'relocated store' not in out  # split-only branch never fires
+    assert not home.exists()
 
 
-def test_cmd_uninstall_default_split_home_preserves_external_store_and_counts_it(
-    tmp_path, monkeypatch, capsys,
-):
-    # Default (non-purge) uninstall with a relocated store: A is reduced to
-    # its own bundle as usual; B must not be touched AT ALL (not even
-    # inspected for reduction); the manifest's record count must reflect B's
-    # real content instead of silently reading zero from A.
-    from daecore.cli import setup_commands
-    system_home, external_parent, external_store, sibling = _split_home(tmp_path)
-
-    monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_parent / 'memory'))
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
-    monkeypatch.setattr(uninstall, 'count_bundle_records', lambda *_args, **_kwargs: 2)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-
-    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
-
-    assert rc == 0
-    # B is completely untouched -- not even reduced or swept.
-    assert external_store.exists()
-    assert (external_store / 'store.enc').read_bytes() == b'EXTERNAL-ENC'
-    assert sibling.exists()
-    # A is reduced to its own bundle, as usual.
-    assert not (system_home / 'index.db.gen-0001').exists()
-    assert (system_home / 'projects' / 'default' / 'store.enc').exists()
-    # The manifest (written at system_home) reports B's real count, not A's.
-    manifest = uninstall.read_orphaned_manifest(system_home)
-    assert manifest is not None
-    assert manifest['record_count'] == 2
-    out = capsys.readouterr().out
-    assert 'recoverable memory bundle retained' in out
-
-
-def test_cmd_uninstall_purge_split_home_preserves_foreign_keystore_and_manifest(
+def test_cmd_uninstall_purge_removes_owned_keystore_and_manifest(
     tmp_path, monkeypatch,
 ):
-    # The external store parent (B) can carry its OWN `.keystore` dir and
-    # `orphaned.json` -- e.g. a second, unrelated Daecore home the operator
-    # once pointed DAECORE_MEMORY_HOME through, or any other artifact that
-    # happens to share the name. Both are built GENUINE-shaped here (real
-    # sealed material / a real schema marker) ON PURPOSE: this proves
-    # store_only=True skips them UNCONDITIONALLY, not merely because they
-    # fail an ownership check (that gate is separately pinned by the direct
-    # `remove_bundle` unit tests above). Do not "simplify" these to
-    # foreign-shaped stand-ins -- that would silently drop the distinguishing
-    # signal this test exists to pin.
-    from daecore.cli import setup_commands
-    system_home, external_parent, external_store, sibling = _split_home(tmp_path)
-
-    foreign_ks = external_parent / '.keystore'
-    foreign_ks.mkdir()
-    (foreign_ks / 'tpm-windows.sealed').write_bytes(b'FOREIGN-SEALED')
-    uninstall.write_orphaned_manifest(
-        external_parent, version='9.9.9', record_count=999,
-        created_at='2020-01-01T00:00:00+00:00',
-    )
-    # A genuine manifest at the SYSTEM home too (e.g. a prior default
-    # uninstall orphaned the bundle; the operator now runs --purge) so its
-    # removal is actually exercised, not vacuously true.
-    uninstall.write_orphaned_manifest(
-        system_home, version='1.0.0', record_count=5,
-        created_at='2026-01-01T00:00:00+00:00',
-    )
-
-    monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(external_parent / 'memory'))
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', lambda: True)
-    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
-    import daecore.daemon.update as _au
-    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
-    import daecore.security.keychain_common as _kc
-    monkeypatch.setattr(_kc, 'keychain_backend_available', lambda: True)
-    monkeypatch.setattr(_kc, 'delete_all_keys', lambda: {
-        'daecore.main': 'removed', 'daecore.recovery': 'absent',
-        'daecore.audit_vault': 'absent'})
-
-    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
-
-    assert rc == 0
-    # The external parent's OWN keystore + manifest survive, byte-for-byte.
-    assert (foreign_ks / 'tpm-windows.sealed').exists()
-    assert (foreign_ks / 'tpm-windows.sealed').read_bytes() == b'FOREIGN-SEALED'
-    foreign_manifest = uninstall.read_orphaned_manifest(external_parent)
-    assert foreign_manifest is not None
-    assert foreign_manifest['daecore_version'] == '9.9.9'
-    assert sibling.exists()
-    # The recognised store under the external parent is still purged precisely.
-    assert not external_store.exists()
-    # The SYSTEM home -- including its own genuinely-Daecore-owned keystore and
-    # the manifest just seeded there -- is wiped wholesale, same as an
-    # unsplit purge.
-    assert not system_home.exists()
-
-
-def test_cmd_uninstall_purge_non_relocated_home_unaffected_by_store_only(
-    tmp_path, monkeypatch,
-):
-    # Contrast case named to the letter of the fix request: a NON-relocated
-    # --purge must behave exactly as before the fix -- remove_bundle(system_home)
-    # keeps its default store_only=False and still removes the real keystore
-    # and (if present) manifest, because system_home's artifacts ARE
-    # Daecore-owned and pass the ownership gate. This is the same contract
-    # `test_cmd_uninstall_purge_non_split_home_behaves_as_before` already
-    # pins; this variant additionally seeds a real manifest to exercise the
-    # gate on that artifact too, not just the keystore.
+    # Seed a real manifest so purge proves the whole owned bundle disappears,
+    # not merely the generated-memory database.
     from daecore.cli import setup_commands
     home = _make_home(tmp_path)
     uninstall.write_orphaned_manifest(
@@ -1879,4 +1676,4 @@ def test_cmd_uninstall_purge_non_relocated_home_unaffected_by_store_only(
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
 
     assert rc == 0
-    assert not home.exists()  # wiped wholesale, exactly as an unsplit purge always has
+    assert not home.exists()

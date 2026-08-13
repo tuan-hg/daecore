@@ -10,8 +10,6 @@ _UNSTABLE_JSON_NOTICE = (
     '(shape may change).'
 )
 
-_CONFIG_HELP = 'Path to daecore.toml (default: ./daecore.toml)'
-
 _WHILE_DISABLED_FLAG = '--while-disabled'
 
 # Default-deny gate: while a lifecycle sentinel holds Daecore off, only the
@@ -85,6 +83,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # operator or developer command, and never appears in help.
     '_context-bind': VisibilityClass.INTERNAL,
     '_drift-plan': VisibilityClass.INTERNAL,
+    '_config-migrate': VisibilityClass.INTERNAL,
 }
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {

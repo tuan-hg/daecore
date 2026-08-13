@@ -247,7 +247,7 @@ _UNREGISTERED_BERT_FAMILY_TEST_ID = "daecore/test-bert-family-reranker"
 class MakeRerankerArchitectureAwareTests(unittest.TestCase):
     """Only an exact registered bundle may override the safe pair-wide floor."""
 
-    def _captured_kwargs(self, model_id, env_dir=None):
+    def _captured_kwargs(self, model_id, byo_dir=None):
         captured = {}
 
         class _FakeReranker:
@@ -260,13 +260,13 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
 
         with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
              mock.patch.object(L, "_stage_rerank_bundle", side_effect=lambda spec, d: Path(d)), \
-             mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DAECORE_LORA_RERANKER_DIR", None)
-            if env_dir is not None:
-                os.environ["DAECORE_LORA_RERANKER_DIR"] = env_dir
+             mock.patch(
+                 "daecore.config.loader.installation_lora_dir",
+                 return_value=Path(byo_dir) if byo_dir is not None else None,
+             ):
             providers = (
                 ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                if model_id == "daecore/gte-reranker-modernbert" and env_dir is None
+                if model_id == "daecore/gte-reranker-modernbert" and byo_dir is None
                 else None
             )
             L.make_reranker(providers=providers, model_id=model_id)
@@ -371,12 +371,10 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
                 )
 
     def test_byo_directory_override_never_forces_shared_budget(self):
-        # DAECORE_LORA_RERANKER_DIR can point the DEFAULT id's bytes at a
-        # bundle of any architecture -- the id string alone must never be
-        # trusted to imply ModernBERT, even when it nominally names the
-        # known ModernBERT bundle.
+        # [reranker].lora_dir can point the default id's bytes at a bundle of
+        # any architecture. The id string alone must never imply ModernBERT.
         with tempfile.TemporaryDirectory() as td:
-            kwargs = self._captured_kwargs("daecore/gte-reranker-modernbert", env_dir=td)
+            kwargs = self._captured_kwargs("daecore/gte-reranker-modernbert", byo_dir=td)
         self.assertNotIn("max_length", kwargs)
         self.assertNotIn("sequence_profile", kwargs)
 

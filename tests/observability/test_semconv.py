@@ -96,6 +96,34 @@ def test_append_reindex_event_wrapper_uses_semconv(tmp_path, monkeypatch) -> Non
     assert rows[0]['kind'] == 'watcher_failed'
 
 
+def test_config_watcher_receipts_are_registered(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+    from daecore.observability.event_log import append_reindex_event
+
+    accepted = [
+        append_reindex_event(
+            'watcher_rebuild_preempted', 'warn',
+            scope='ws-a', detail='manual maintenance', pid=7,
+        ),
+        append_reindex_event(
+            'watcher_policy_rebuild_failed', 'error',
+            scope='ws-a', detail='build failed', pid=7,
+        ),
+        append_reindex_event(
+            'watcher_rebuild_withheld', 'warn',
+            scope='ws-a', detail='revision advanced', recovery='retry scheduled',
+        ),
+    ]
+
+    assert accepted == [True, True, True]
+    assert [row['kind'] for row in _rows(tmp_path / 'reindex_events.jsonl')] == [
+        'watcher_rebuild_preempted',
+        'watcher_policy_rebuild_failed',
+        'watcher_rebuild_withheld',
+    ]
+
+
 def test_event_log_write_failure_is_best_effort(
     tmp_path, monkeypatch, capsys,
 ) -> None:

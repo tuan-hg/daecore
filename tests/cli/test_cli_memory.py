@@ -71,71 +71,6 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str) 
     assert ns.tier in {t.value for t in MemoryTier}
 
 
-@pytest.mark.parametrize('subcommand', ['setup', 'install'])
-def test_delegated_subcommands_receive_global_config_before_subcommand(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    subcommand: str,
-) -> None:
-    config = tmp_path / 'custom.toml'
-    seen: list[list[str]] = []
-
-    if subcommand == 'setup':
-        from daecore.setup import cli as setup_cli
-        monkeypatch.setattr(setup_cli, 'main', lambda argv: seen.append(list(argv)) or 0)
-    else:
-        from daecore.setup import install
-        monkeypatch.setattr(install, 'main', lambda argv: seen.append(list(argv)) or 0)
-
-    monkeypatch.setattr(
-        sys,
-        'argv',
-        ['daecore', '--config', str(config), subcommand, '--yes'],
-    )
-
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
-    assert exc.value.code == 0  # main always exits with the handler's rc
-    assert seen == [['--config', str(config), '--yes']]
-
-
-@pytest.mark.parametrize('subcommand', ['setup', 'install'])
-def test_delegated_subcommand_config_overrides_global_config(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    subcommand: str,
-) -> None:
-    global_config = tmp_path / 'global.toml'
-    local_config = tmp_path / 'local.toml'
-    seen: list[list[str]] = []
-
-    if subcommand == 'setup':
-        from daecore.setup import cli as setup_cli
-        monkeypatch.setattr(setup_cli, 'main', lambda argv: seen.append(list(argv)) or 0)
-    else:
-        from daecore.setup import install
-        monkeypatch.setattr(install, 'main', lambda argv: seen.append(list(argv)) or 0)
-
-    monkeypatch.setattr(
-        sys,
-        'argv',
-        [
-            'daecore',
-            '--config',
-            str(global_config),
-            subcommand,
-            '--config',
-            str(local_config),
-            '--yes',
-        ],
-    )
-
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
-    assert exc.value.code == 0  # main always exits with the handler's rc
-    assert seen == [['--config', str(local_config), '--yes']]
-
-
 @pytest.mark.parametrize(
     ('argv', 'handler_name', 'expected'),
     [
@@ -369,7 +304,6 @@ def test_memory_map_tier_and_attention_reject_unknown_values() -> None:
 
 
 def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
-    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     import json
@@ -380,22 +314,8 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     from daecore.memory.schema import MemoryRecord
     from daecore.memory.store import MemoryStore
 
-    cfg = tmp_path / 'daecore.toml'
-    cfg.write_text(
-        '[daecore]\n'
-        'repo_root = "."\n'
-        '[[sources]]\n'
-        'name = "docs"\n'
-        'path_glob = "docs/**/*.md"\n',
-        encoding='utf-8',
-    )
-    # Seed through `_load_config` (the same resolver `_memory_store(args)`
-    # uses inside cmd_memory_map), not a bare `SimpleNamespace(repo_root=...)`
-    # -- a bare namespace lacks the attributes that drive MemoryStore's
-    # auto-routing, so it resolves a DIFFERENT memory_dir than a real
-    # load_config()-produced config does for the same repo_root, and the
-    # seeded record would silently land somewhere cmd_memory_map never reads.
-    store = MemoryStore(_load_config(types.SimpleNamespace(config=str(cfg))))
+    # Seed through the same single-authority resolver cmd_memory_map uses.
+    store = MemoryStore(_load_config(types.SimpleNamespace()))
     store.save_record(MemoryRecord(
         id='cli_map_test_1',
         content='Mirror Daecore changes to the sibling OSS repo.',
@@ -405,7 +325,7 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
 
     def _args(**overrides):
         base = dict(
-            config=str(cfg), type=None, tier=None, attention=None, workspace=None,
+            type=None, tier=None, attention=None, workspace=None,
             flagged=False, limit=50, all=False, json=False,
         )
         base.update(overrides)

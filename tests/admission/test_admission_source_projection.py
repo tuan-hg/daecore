@@ -47,23 +47,34 @@ def test_source_projection_uses_platform_glob_case_for_excludes():
         assert "exclude_globs" not in source
 
 
-def test_declared_file_has_no_conflicting_discovery_reject(tmp_path):
+def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch):
     from daecore.retrieval.workspace_resolution import _resolve_workspace_config
-    from daecore.workspace.registry import WorkspaceEntry
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import write_authority
 
-    dump = tmp_path / "dump.txt"
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    dump = repo / "dump.txt"
     dump.write_text("\n".join(f"row-{index:04d}-xxxxxxxx" for index in range(20)))
-    (tmp_path / "daecore.toml").write_text(
-        "schema_version = 1\n\n[[sources]]\n"
-        'name = "declared_dump"\npath = "."\nglob = "dump.txt"\n',
-        encoding="utf-8",
-    )
     entry = WorkspaceEntry(
-        workspace_id="ws",
+        workspace_id="ws-a",
         display_name="workspace",
-        root_path=str(tmp_path),
-        sources_origin="declared",
+        root_path=str(repo),
         added_at="2026-08-04T00:00:00Z",
+    )
+    register_workspace(entry)
+    write_authority(
+        home,
+        workspace_ids=("ws-a",),
+        stanza_bodies={
+            "ws-a": (
+                '[[workspace."ws-a".sources]]\n'
+                'name = "declared_dump"\npath = "."\nglob = "dump.txt"'
+            ),
+        },
     )
 
     config = _resolve_workspace_config(entry, embedder_model="embedder")

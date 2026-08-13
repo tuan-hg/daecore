@@ -46,21 +46,18 @@ class ArgparseDefaultTests:
             "Expected argparse default=28800 for --idle-timeout-sec"
         )
 
-    def test_resolve_returns_argparse_default_when_no_overrides(self, monkeypatch, tmp_path):
+    def test_resolve_returns_argparse_default_when_no_overrides(self, monkeypatch):
         """_resolve_idle_timeout falls through to argparse default when nothing overrides."""
         monkeypatch.delenv('DAECORE_IDLE_TIMEOUT_SEC', raising=False)
-        # Point config at a missing file so load_config falls back gracefully.
-        monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
         from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         result = _resolve_idle_timeout(_EXPECTED_DEFAULT)
         assert result == _EXPECTED_DEFAULT
 
 
 class EnvOverrideTests:
-    def test_env_beats_argparse_default(self, monkeypatch, tmp_path):
+    def test_env_beats_argparse_default(self, monkeypatch):
         """DAECORE_IDLE_TIMEOUT_SEC overrides argparse default."""
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', '7200')
-        monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
 
         from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         result = _resolve_idle_timeout(28800)
@@ -69,8 +66,7 @@ class EnvOverrideTests:
     def test_env_beats_config_value(self, monkeypatch, tmp_path):
         """Env var wins even when the global config defines an idle timeout."""
         toml_content = (
-            'schema_version = 1\n'
-            '[[sources]]\nname = "x"\npath = "docs"\n'
+            'schema_version = 2\n'
             '[daemon]\nidle_timeout_sec = 3600\n'
         )
         daecore_home = tmp_path / 'daecore-home'
@@ -86,17 +82,15 @@ class EnvOverrideTests:
 
 
 class EnvEdgeCaseTests:
-    def test_zero_in_env_disables(self, monkeypatch, tmp_path):
+    def test_zero_in_env_disables(self, monkeypatch):
         """DAECORE_IDLE_TIMEOUT_SEC=0 disables idle shutdown."""
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', '0')
-        monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
         from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         assert _resolve_idle_timeout(28800) == 0
 
-    def test_invalid_env_warns_and_falls_through(self, monkeypatch, tmp_path, capsys):
+    def test_invalid_env_warns_and_falls_through(self, monkeypatch, capsys):
         """Non-integer env value WARNs and falls through to lower-precedence sources."""
         monkeypatch.setenv('DAECORE_IDLE_TIMEOUT_SEC', 'not-a-number')
-        monkeypatch.setenv('DAECORE_CONFIG', str(tmp_path / 'missing.toml'))
         from daecore.cli.daemon_commands.serve import _resolve_idle_timeout
         result = _resolve_idle_timeout(28800)
         # Must fall through to argparse default, not crash.

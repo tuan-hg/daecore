@@ -6,12 +6,10 @@ free, skip-dir-aware filesystem layer. The three-stage knowledge-vs-junk
 decision and synthetic-config synthesis live in
 `daecore.admission`, which consumes this walker.
 
-The legacy `init --auto` pipeline (parser-shape inference, source grouping,
-collision-safe naming, and `daecore.toml` emission) was deleted: Daecore no
-longer emits a `daecore.toml`. Indexing is driven by pure convention discovery
--- the admission cascade admits a workspace's knowledge docs and the registry
-records the workspace. A `daecore.toml` remains an optional power-user override
-(read first by the indexer when present), never machine-written.
+Indexing is driven by convention discovery: the admission cascade admits a
+workspace's knowledge documents and the registry records the workspace. An
+operator can declare sources in that workspace's stanza in the installation
+configuration authority; discovery never writes into the repository.
 """
 from __future__ import annotations
 

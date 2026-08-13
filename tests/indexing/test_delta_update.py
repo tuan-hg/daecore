@@ -84,10 +84,14 @@ def _seed(cfg: Config) -> dict:
                 workspace_id=cfg.workspace_id,
                 display_name=cfg.workspace_id,
                 root_path=str(cfg.repo_root),
-                sources_origin="toml",
                 added_at="2026-06-20T00:00:00Z",
             )
         )
+        # A registered workspace makes the home "established": the authority
+        # file must exist with the matching stanza (the resolver is patched
+        # here, so an empty stanza carries the contract).
+        from tests._authority_fixtures import sync_authority_with_registry
+        sync_authority_with_registry()
     with mock.patch.object(indexer, "_resolve_workspace_config", return_value=cfg):
         return indexer.build_global_index(cfg, load_registry())
 

@@ -25,8 +25,8 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-from daecore import envconf
 from daecore.filesystem_walk import (
+    INTRINSIC_SKIP_DIRS,
     TraversalIncompleteError,
     logical_relative_path,
     physical_path,
@@ -165,31 +165,46 @@ def relpath(filepath: Path, repo_root: Path) -> str:
 def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
     """Reject source paths that resolve outside `repo_root`.
 
-    Without this fence, a `daecore.toml` with `path = "~/.ssh"` or
+    Without this fence, a configuration with `path = "~/.ssh"` or
     `path = "/etc"` would be expanded as-is, indexed, and exposed via
-    the fixed MCP recall tools.
-
-    Escape hatch for power users: `DAECORE_ALLOW_OUTSIDE_REPO=1` disables
-    the check — NOT recommended; whatever you index becomes recallable.
+    the fixed MCP recall tools. Workspace containment is an intrinsic
+    safety boundary: declared sources never bypass it, and no override
+    exists.
     """
     resolved = resolved_logical_path(p)
-    if bool(envconf.get('DAECORE_ALLOW_OUTSIDE_REPO')):
-        return usable_path(resolved)
     rr = resolved_logical_path(repo_root)
     try:
         resolved.relative_to(rr)
     except ValueError:
         raise ValueError(
             f"source path {p!s} resolves to {resolved!s} which is outside "
-            f"repo_root {rr!s}. Daecore sources must live inside the repo. "
-            f"Set DAECORE_ALLOW_OUTSIDE_REPO=1 to override (exposes arbitrary "
-            f"files via MCP recall tools — only do this if you trust the "
-            f"daecore.toml author)."
+            f"repo_root {rr!s}. Daecore sources must live inside the "
+            f"workspace root; containment is not configurable."
         ) from None
     return usable_path(resolved)
 
 
-def _matches_path(path: str, pattern: str, *, anchored: bool) -> bool:
+def _reject_intrinsic_source_anchor(anchor: Path, repo_root: Path) -> None:
+    """A source may not point INTO an intrinsic tree (`.git`, `.daecore`, …).
+
+    VCS metadata and Daecore's own mutable state are structural boundaries
+    every intake lane shares; a declared source naming one is an operator
+    error, not a preference.
+    """
+    try:
+        rel = logical_relative_path(anchor, repo_root)
+    except (OSError, ValueError):
+        return
+    components = PurePosixPath(rel).parts
+    intrinsic = set(components) & INTRINSIC_SKIP_DIRS
+    if intrinsic:
+        raise ValueError(
+            f"source path {rel!r} enters {sorted(intrinsic)!r}: VCS metadata "
+            "and Daecore-internal state are never indexable"
+        )
+
+
+def matches_posix_glob(path: str, pattern: str, *, anchored: bool) -> bool:
     """Match POSIX path segments with ``**`` allowed to match zero levels."""
 
     normalized_path = path.replace('\\', '/')
@@ -231,13 +246,12 @@ def _walk_declared(
 ):
     """Run the shared traversal and fail closed for declared sources."""
 
-    allow_outside = bool(envconf.get('DAECORE_ALLOW_OUTSIDE_REPO'))
     result = walk_files(
         root,
         recursive=recursive,
         max_depth=max_depth,
+        skip_dirs=INTRINSIC_SKIP_DIRS,
         containment_root=repo_root,
-        allow_outside=allow_outside,
         should_descend=should_descend,
     )
     outside = next(
@@ -248,7 +262,7 @@ def _walk_declared(
         ),
         None,
     )
-    if outside is not None and not allow_outside:
+    if outside is not None:
         raise ValueError(
             f"source path resolves outside repo_root: {outside.rel_path}"
         )
@@ -331,10 +345,12 @@ def expand_paths(
         anchor, remainder = _source_glob_anchor(pattern, repo_root)
         if not remainder:
             candidate = _ensure_within_repo(anchor, repo_root)
+            _reject_intrinsic_source_anchor(candidate, repo_root)
             if os.path.isfile(os.fspath(physical_path(candidate))):
                 out.append(candidate)
         else:
             anchor = _ensure_within_repo(anchor, repo_root)
+            _reject_intrinsic_source_anchor(anchor, repo_root)
             if os.path.isdir(os.fspath(physical_path(anchor))):
                 unbounded = any(part == '**' for part in remainder)
                 max_depth = None if unbounded else max(len(remainder) - 1, 0)
@@ -357,7 +373,7 @@ def expand_paths(
                     should_descend=_could_match,
                 ):
                     rel = logical_relative_path(item.path, repo_root)
-                    if _matches_path(rel, pattern, anchored=True):
+                    if matches_posix_glob(rel, pattern, anchored=True):
                         out.append(item.path)
     if source_path:
         sp = Path(source_path).expanduser()
@@ -366,6 +382,7 @@ def expand_paths(
         # Enforce repo-root containment BEFORE any filesystem walk so a
         # malicious `path = "/etc"` can't even get a directory listing.
         sp = _ensure_within_repo(sp, repo_root)
+        _reject_intrinsic_source_anchor(sp, repo_root)
         if os.path.isfile(os.fspath(physical_path(sp))):
             out.append(sp)
         elif os.path.isdir(os.fspath(physical_path(sp))):
@@ -387,7 +404,7 @@ def expand_paths(
                 max_depth=walk_max_depth,
                 repo_root=repo_root,
             ):
-                if glob and not _matches_path(
+                if glob and not matches_posix_glob(
                     item.rel_path,
                     glob,
                     anchored=not recursive,
@@ -395,10 +412,20 @@ def expand_paths(
                     continue
                 out.append(item.path)
     # Final containment pass — covers symlinks/junctions inside repo_root
-    # that could resolve outside, plus path_glob outputs.
+    # that could resolve outside, plus path_glob outputs. Files that resolve
+    # into an intrinsic tree (a symlink into `.git/`, a glob touching
+    # `.daecore/`) drop structurally, the same way non-regular files do.
     contained_by_identity: dict[str, Path] = {}
     for path in out:
         contained = _ensure_within_repo(path, repo_root)
+        try:
+            rel_parts = PurePosixPath(
+                logical_relative_path(contained, repo_root)
+            ).parts
+        except (OSError, ValueError):
+            continue
+        if set(rel_parts[:-1]) & INTRINSIC_SKIP_DIRS:
+            continue
         identity = os.path.normcase(str(resolved_logical_path(contained)))
         contained_by_identity[identity] = contained
     contained = sorted(
@@ -414,7 +441,10 @@ def expand_paths(
             except (OSError, ValueError):
                 # Different drives — defensive only; containment already enforced.
                 continue
-            if not any(fnmatch.fnmatch(rel_posix, pat) for pat in exclude_globs):
+            if not any(
+                matches_posix_glob(rel_posix, pat, anchored=True)
+                for pat in exclude_globs
+            ):
                 kept.append(p)
         return kept
     return contained

@@ -252,8 +252,7 @@ def cmd_stats(args):
     if schema_stale:
         schema_row = f'{schema_version} (expected {required_schema})'
 
-    # Show the resolved (config-or-env) reranker, not just the env
-    # default — otherwise a daecore.toml override won't be visible here.
+    # Show the authority-resolved reranker, not just the package default.
     meta_rows = [
         ('generation', str(profile.generation) if profile.generation is not None else 'legacy'),
         ('chunks', f"{n}"),

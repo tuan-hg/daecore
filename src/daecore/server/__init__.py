@@ -1,9 +1,9 @@
 """Daecore MCP server with a fixed, hand-built recall surface.
 
-Loaded by the `daecore-mcp` console-script entry. Reads daecore.toml from the
-current directory (or `$DAECORE_CONFIG`), iterates `[[sources]]`, and registers
-one MCP tool per source. Generic tools (`brief`, `refresh_archive`,
-`health`) are always present.
+Loaded by the `daecore-mcp` console-script entry. Resolves the installation's
+configuration authority (`~/.daecore/daecore.toml`) and registers the recall
+tool surface over the shared global index. Generic tools (`brief`,
+`refresh_archive`, `health`) are always present.
 
 Pipeline: BM25 + dense -> RRF/TM2C2 fusion, with optional cross-encoder rerank.
 """
@@ -243,6 +243,28 @@ _watcher_started_lock = _state._watcher_started_lock
 # Generic MCP tools
 # ---------------------------------------------------------------------------
 
+def _configured_source_entries(
+    config: Config | None = None,
+    *,
+    workspace_selection=None,
+):
+    """Applied source inventory, optionally narrowed to a recall scope."""
+    from daecore.retrieval.workspace_resolution import configured_source_entries
+
+    entries = configured_source_entries(config or _get_config())
+    if workspace_selection is None:
+        return entries
+    state = getattr(workspace_selection, 'state', None)
+    if state == 'merged':
+        return entries
+    if state == 'unresolved':
+        return ()
+    workspace_ids = getattr(workspace_selection, 'workspace_ids', None)
+    if workspace_ids is None:
+        workspace_ids = tuple(workspace_selection)
+    allowed = set(workspace_ids)
+    return tuple(entry for entry in entries if entry.workspace_id in allowed)
+
 def _build_instructions(config: Config) -> str:
     """Render the MCP instruction contract from the versioned policy owner."""
     from daecore.agent_use.policy import RenderProfile, render_agent_use_policy
@@ -310,13 +332,17 @@ def resource_sources() -> str:
 
     assert_unlocked()
     config = _get_config()
+    entries = _configured_source_entries(config)
     payload = {
         'schema_version': 1,
         'repo_root': str(config.repo_root),
         'config_path': str(config.config_path) if config.config_path else None,
-        'source_count': len(config.sources),
+        'source_count': len(entries),
         'sources': [
             {
+                'workspace_id': entry.workspace_id,
+                'workspace_name': entry.workspace_name,
+                'workspace_root': str(entry.root_path),
                 'name': getattr(source, 'name', ''),
                 'path': str(getattr(source, 'path', '')),
                 'parser': getattr(source, 'parser', ''),
@@ -326,7 +352,8 @@ def resource_sources() -> str:
                 'exclude_globs': list(getattr(source, 'exclude_globs', None) or []),
                 'reconstitute': bool(getattr(source, 'reconstitute', False)),
             }
-            for source in config.sources
+            for entry in entries
+            for source in (entry.source,)
         ],
     }
     return _resource_json(payload)
@@ -487,7 +514,7 @@ def resource_eval_candidates() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Eager registration on import — daecore.toml drives the tool surface.
+# Eager registration on import — the fixed, hand-built tool surface.
 #
 # On first import: `from daecore.server import tools` triggers tools/__init__.py,
 # which imports recall/memory/admin in turn — their @mcp.tool() decorators fire

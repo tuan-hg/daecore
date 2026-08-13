@@ -33,7 +33,6 @@ PYTHON = sys.executable
 def _run(probe: str, *, timeout: int = 120) -> subprocess.CompletedProcess:
     """Run a ``python -c`` probe in a fresh subprocess with clean DAECORE env."""
     env = os.environ.copy()
-    env.pop('DAECORE_CONFIG', None)
     return subprocess.run(
         [PYTHON, '-c', probe],
         capture_output=True,
@@ -168,31 +167,27 @@ class RealMcpImportTests:
         """Real startup smoke: launcher auto-spawn must support MCP tool calls."""
         home = tmp_path / "home"
         home.mkdir()
-        memory_home = tmp_path / "memory"
         docs_dir = tmp_path / "docs"
         docs_dir.mkdir()
         (docs_dir / "lessons.md").write_text(
             "- PATTERN: Real MCP smoke lesson for brief.\n",
             encoding="utf-8",
         )
-        # The shared daemon deliberately owns one global config under
-        # DAECORE_HOME; a workspace-launch DAECORE_CONFIG is ignored by the
-        # server process. Put the fixture at that production-owned path so the
-        # smoke proves the real resolution contract instead of accidentally
-        # falling back to the production default model.
+        # The shared daemon owns one schema-v2 authority under DAECORE_HOME.
+        # Put the fixture at that production-owned path so the smoke proves
+        # the real resolution contract instead of accidentally falling back
+        # to the production default model. (Corpus sources live in workspace
+        # stanzas; this transport smoke registers none.)
         config_path = home / "daecore.toml"
         index_path = tmp_path / "index.db"
         config_path.write_text(
-            "schema_version = 1\n"
+            "schema_version = 2\n"
             "[index]\n"
             f"path = '{str(index_path).replace(os.sep, '/')}'\n"
             "[embedder]\n"
             "model = 'BAAI/bge-base-en-v1.5'\n"
             "[fusion]\n"
-            "mode = 'rrf'\n"
-            "[[sources]]\n"
-            "name = 'lessons'\n"
-            "path = 'docs/lessons.md'\n",
+            "mode = 'rrf'\n",
             encoding="utf-8",
         )
 
@@ -217,8 +212,6 @@ async def main():
     env = os.environ.copy()
     env.update({{
         "DAECORE_HOME": str(home),
-        "DAECORE_CONFIG": {str(config_path)!r},
-        "DAECORE_MEMORY_HOME": {str(memory_home)!r},
         "DAECORE_DAEMON_MODE": "auto",
         "DAECORE_DAEMON_PORT": {str(port)!r},
         "DAECORE_EAGER_LOAD": "0",
@@ -269,7 +262,7 @@ anyio.run(main)
             capture_output=True,
             text=True,
             timeout=90,
-            env={**{k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+            env={**os.environ,
                  # Rerank is default-on; a smoke test must not stage/download the
                  # reranker bundle in its bounded daemon subprocess.
                  "DAECORE_RERANK_MODE": "off"},
@@ -286,26 +279,16 @@ anyio.run(main)
         """Install readiness must prove initialize + tools/list + health live."""
         home = tmp_path / "install-home"
         home.mkdir()
-        memory_home = tmp_path / "install-memory"
-        docs_dir = tmp_path / "install-docs"
-        docs_dir.mkdir()
-        (docs_dir / "lessons.md").write_text(
-            "- PATTERN: Live install-readiness probe lesson.\n",
-            encoding="utf-8",
-        )
-        config_path = tmp_path / "install-daecore.toml"
+        config_path = home / "daecore.toml"
         index_path = tmp_path / "install-index.db"
         config_path.write_text(
-            "schema_version = 1\n"
+            "schema_version = 2\n"
             "[index]\n"
             f"path = '{str(index_path).replace(os.sep, '/')}'\n"
             "[embedder]\n"
             "model = 'BAAI/bge-base-en-v1.5'\n"
             "[fusion]\n"
-            "mode = 'rrf'\n"
-            "[[sources]]\n"
-            "name = 'lessons'\n"
-            f"path = '{str(docs_dir / 'lessons.md').replace(os.sep, '/')}'\n",
+            "mode = 'rrf'\n",
             encoding="utf-8",
         )
 
@@ -324,8 +307,6 @@ home = Path({str(home)!r})
 pidfile = home / "daemon.pid"
 os.environ.update({{
     "DAECORE_HOME": str(home),
-    "DAECORE_CONFIG": {str(config_path)!r},
-    "DAECORE_MEMORY_HOME": {str(memory_home)!r},
     "DAECORE_DAEMON_MODE": "auto",
     "DAECORE_DAEMON_PORT": {str(port)!r},
     "DAECORE_EAGER_LOAD": "0",
@@ -357,7 +338,7 @@ finally:
             text=True,
             timeout=90,
             env={
-                **{k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+                **os.environ,
                 "DAECORE_RERANK_MODE": "off",
             },
         )

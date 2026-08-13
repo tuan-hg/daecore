@@ -87,20 +87,6 @@ def test_update_exposes_one_direct_operator_surface():
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["update", retired])
         assert exc.value.code == 2
-    with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["update", "--config", "daecore.toml"])
-    assert exc.value.code == 2
-
-
-def test_update_rejects_prefix_config_before_running(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["daecore", "--config", "daecore.toml", "update"],
-    )
-    with pytest.raises(SystemExit) as exc:
-        _parser.main()
-    assert exc.value.code == 2
 
 
 def test_interactive_command_renders_only_a_precomputed_release_notice(monkeypatch):

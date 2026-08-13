@@ -160,12 +160,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'config': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Create or correct a `daecore.toml` source override (optional), or run `daecore refresh` to (re)index via convention discovery.',
+        description='Correct `~/.daecore/daecore.toml`; use `daecore sync --status` to inspect pending application work.',
     ),
     'environment': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Unset or rename unknown DAECORE_* environment variables, and unset or correct any that shadow daecore.toml model settings.',
+        description='Unset or rename unknown DAECORE_* environment variables; retired configuration overrides are ignored.',
     ),
     'embedder': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -281,20 +281,17 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'source-quality': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Review daecore.toml source globs/parsers, then run daecore refresh.',
+        description='Review the workspace stanza source globs in `~/.daecore/daecore.toml`, then run `daecore refresh`.',
     ),
     'source-globs': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Review daecore.toml and split or narrow overlapping source globs.',
+        description='Review and split or narrow overlapping source globs in the affected workspace stanza in `~/.daecore/daecore.toml`.',
     ),
     'discovery-cascade-notice': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Operator choice, not an automatic fix: set [discovery] cascade = false '
-                    'in daecore.toml to index only declared [[sources]], add paths to '
-                    '.daecoreignore, or set [discovery] cascade = true to accept and silence '
-                    'this notice.',
+        description='Operator choice, not an automatic fix: in the affected workspace stanza in `~/.daecore/daecore.toml`, set discovery.cascade = false to index only declared [[sources]], add ignore.patterns, or set discovery.cascade = true to accept and silence this notice.',
     ),
     'seed-drift': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -381,7 +378,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'salience-fire-unverified': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Set [salience] fire_unverified=false in daecore.toml to restore '
+        description='Set [salience] fire_unverified=false in `~/.daecore/daecore.toml` to restore '
                     'the fail-closed pedigree floor.',
     ),
     'salience-relay': RemediationEntry(

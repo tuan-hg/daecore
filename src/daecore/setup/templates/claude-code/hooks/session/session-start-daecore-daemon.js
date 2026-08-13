@@ -11,8 +11,6 @@ const http = require('node:http');
 const os = require('node:os');
 
 const RENDERED_DAECORE = '{{daecore_command}}';
-// User-scope setup renders this empty; project-scope setup may bake an explicit config path.
-const RENDERED_CONFIG = '{{config_path}}';
 const RENDERED_HOST = '{{daemon_bind_host}}';
 const RENDERED_PORT = '{{daemon_port}}';
 // 28800s = 8h, matching the CLI argparse + env defaults so the idle window is
@@ -48,10 +46,6 @@ function daecoreHome() {
 
 function projectDir() {
   return process.env.CLAUDE_PROJECT_DIR || process.cwd();
-}
-
-function configPath(root = projectDir()) {
-  return process.env.DAECORE_CONFIG || renderedValue(RENDERED_CONFIG) || path.join(root, 'daecore.toml');
 }
 
 function disabled(root = projectDir()) {
@@ -439,7 +433,6 @@ function resolveDaecoreCli(env) {
 function daemonEnv(root = projectDir()) {
   return {
     ...process.env,
-    DAECORE_CONFIG: configPath(root),
     DAECORE_DAEMON_HOST: daemonHost(),
     DAECORE_DAEMON_PORT: String(daemonPort()),
     DAECORE_MCP_RATE_LIMIT_PER_MIN: process.env.DAECORE_MCP_RATE_LIMIT_PER_MIN || MCP_RATE_LIMIT_PER_MIN,

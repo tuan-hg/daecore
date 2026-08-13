@@ -13,9 +13,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from daecore import config as daecore_config
 from daecore.parsers import induced_rules
 from daecore.retrieval import indexer
+from tests._config_factory import load_test_config
 
 
 class IndexerInductionHookTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class IndexerInductionHookTests(unittest.TestCase):
                 '[[sources]]\nname = "adr"\npath = "adr"\n',
                 encoding='utf-8',
             )
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             raw = indexer._collect_chunks(cfg)
             indexer._maybe_run_induction(cfg, raw)
             self.assertFalse((tdp / '.daecore' / 'induced-rules.json').exists())
@@ -95,7 +95,7 @@ class IndexerInductionHookTests(unittest.TestCase):
                 '[[sources]]\nname = "adr"\npath = "adr"\n',
                 encoding='utf-8',
             )
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             raw = indexer._collect_chunks(cfg)
             raw_after = indexer._maybe_run_induction(cfg, raw)
             self.assertIs(raw_after, raw)
@@ -105,7 +105,7 @@ class IndexerInductionHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             self._make_repo(tdp)
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             raw = indexer._collect_chunks(cfg)
             # Before induction: chunks have parser_trace but no induced fields.
             for c in raw:
@@ -130,7 +130,7 @@ class IndexerInductionHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             self._make_repo(tdp)
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             indexer._maybe_run_induction(cfg, indexer._collect_chunks(cfg))
             sidecar = tdp / '.daecore' / 'induced-rules.json'
             mtime_before = sidecar.stat().st_mtime_ns
@@ -144,7 +144,7 @@ class IndexerInductionHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             self._make_repo(tdp)
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             indexer._maybe_run_induction(cfg, indexer._collect_chunks(cfg))
             sidecar = tdp / '.daecore' / 'induced-rules.json'
             before = json.loads(sidecar.read_text(encoding='utf-8'))
@@ -179,7 +179,7 @@ class IndexerInductionHookTests(unittest.TestCase):
                 '[[sources]]\nname = "adr"\npath = "adr"\n',
                 encoding='utf-8',
             )
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             raw = indexer._collect_chunks(cfg)
             # auto now always stamps parser_trace; the key being present is correct.
             for c in raw:
@@ -225,7 +225,7 @@ class IndexerClassifierHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             self._make_repo(tdp, classifier_enabled=False)
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             raw = indexer._collect_chunks(cfg)
             raw_after = indexer._maybe_run_classifier(cfg, raw)
             self.assertIs(raw_after, raw)
@@ -241,7 +241,7 @@ class IndexerClassifierHookTests(unittest.TestCase):
                 tdp, classifier_enabled=True,
                 classifier_bundle='.daecore/does-not-exist',
             )
-            cfg = daecore_config.load_config(tdp / 'daecore.toml')
+            cfg = load_test_config(tdp / 'daecore.toml')
             raw = indexer._collect_chunks(cfg)
             # Should not raise, should not add induced_spans.
             indexer._maybe_run_classifier(cfg, raw)

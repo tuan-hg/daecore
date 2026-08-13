@@ -34,7 +34,7 @@ class CliParserTests:
         with pytest.raises(SystemExit):
             parser.parse_args(['--help'])
         out = capsys.readouterr().out
-        for step in ('init', 'warm', 'setup', 'refresh', 'doctor'):
+        for step in ('warm', 'setup', 'refresh', 'doctor'):
             assert step in out
 
     def test_help_documents_readiness_exit_classes(self, capsys):
@@ -141,11 +141,10 @@ class OrchestratorTests:
         (tmp_path / 'AGENTS.md').write_text('# Project\n', encoding='utf-8')
 
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=True,
@@ -163,7 +162,7 @@ class OrchestratorTests:
         assert 'APPLY summary:' not in out
         # Requested skips remain durable exceptions even though routine success
         # receipts are folded into the live row.
-        for step_name in ('init', 'warm', 'refresh', 'doctor'):
+        for step_name in ('warm', 'refresh', 'doctor'):
             # '—' on a UTF-8 stream, '--' on the ASCII tier.
             assert re.search(rf'{step_name} (—|--) --skip flag', out), step_name
         assert 'live readiness withheld by requested skip:' in out
@@ -197,11 +196,10 @@ class OrchestratorTests:
             or install.AcceleratorApplyOutcome(True),
         )
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'absorb', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'absorb', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('agents_md',),
             scope=None,
             allow_editable_runtime=True,
@@ -212,6 +210,7 @@ class OrchestratorTests:
 
         assert rc == 1
         assert applied == []
+        assert not (tmp_path / 'home' / 'daecore.toml').exists()
         assert target.read_text(encoding='utf-8') == '# Operator edit after approval\n'
 
     def test_install_refuses_selected_host_planning_error_before_approval(
@@ -233,11 +232,10 @@ class OrchestratorTests:
             lambda _plan: pytest.fail('planning failure must precede approval'),
         )
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'absorb', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'absorb', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('agents_md',),
             scope=None,
             allow_editable_runtime=True,
@@ -266,11 +264,10 @@ class OrchestratorTests:
         (codex_memory / 'memory_summary.md').write_text('Persisted Codex profile.', encoding='utf-8')
 
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'setup', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=True,
@@ -319,11 +316,10 @@ class OrchestratorTests:
         )
 
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'setup', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=True,
@@ -359,11 +355,10 @@ class OrchestratorTests:
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(mem_home))
 
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=True,
@@ -393,11 +388,10 @@ class OrchestratorTests:
         bogus = tmp_path / 'not-a-dir.txt'
         bogus.write_text('', encoding='utf-8')
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=bogus,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=True,
@@ -425,11 +419,10 @@ class OrchestratorTests:
         (tmp_path / 'AGENTS.md').write_text('# Project\n', encoding='utf-8')
 
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=True,
@@ -509,11 +502,10 @@ class OrchestratorTests:
         # Skip all five named steps — only drift-audit (which is unconditional
         # and runs before the step loop) will do any work.
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
+            skip=frozenset({'warm', 'setup', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=project,
-            config_path=None,
             host=('detected',),
             scope=None,
             force_virtualized_fs=True,
@@ -545,124 +537,114 @@ class OrchestratorTests:
         # Drift-audit does NOT re-create the hook file — scrub-only semantics.
         assert not (claude_dir / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
 
-    def test_run_init_keeps_valid_daecore_toml_as_override(self, tmp_path, capsys):
-        """A valid daecore.toml is kept as the power-user override; never rewritten."""
-        from daecore.setup import install
-
-        workspace = tmp_path / 'ws_valid_toml'
-        workspace.mkdir()
-        original = '[sources]\n[sources.foo]\npath = "x"\n'
-        (workspace / 'daecore.toml').write_text(original, encoding='utf-8')
-        opts = install.InstallOptions(
-            skip=frozenset(),
-            yes=True,
-            refresh_templates=False,
-            project_root=workspace,
-            config_path=None,
-            host=('detected',),
-            scope=None,
-        )
-        rc = install._run_init(opts)
-        out = capsys.readouterr().out
-        assert rc == 0
-        assert 'power-user override' in out
-        # The override file is left untouched -- install never rewrites it.
-        assert (workspace / 'daecore.toml').read_text(encoding='utf-8') == original
-
-    def test_run_init_no_toml_uses_convention_discovery(self, tmp_path, capsys):
-        """No daecore.toml -> nothing written; convention discovery governs."""
-        from daecore.setup import install
-
-        workspace = tmp_path / 'ws_no_toml'
-        workspace.mkdir()
-        (workspace / 'README.md').write_text('# Project\n', encoding='utf-8')
-        opts = install.InstallOptions(
-            skip=frozenset(),
-            yes=True,
-            refresh_templates=False,
-            project_root=workspace,
-            config_path=None,
-            host=('detected',),
-            scope=None,
-        )
-        rc = install._run_init(opts)
-        out = capsys.readouterr().out
-        assert rc == 0
-        assert 'convention discovery' in out
-        # No daecore.toml is ever written.
-        assert not (workspace / 'daecore.toml').exists()
-
-    def test_run_init_backs_up_malformed_toml_without_rewriting(
-        self, tmp_path, capsys,
+    def test_invalid_legacy_workspace_config_is_refused_without_mutation(
+        self, tmp_path,
     ):
-        """A malformed daecore.toml is backed up (renamed) and NOT regenerated.
-
-        Daecore no longer emits a daecore.toml: the malformed file is moved out
-        of the way so it stops shadowing convention discovery, and the operator
-        recovers the original from the backup. No replacement file is written.
-        """
+        """Install never repairs or moves repository-local intake inputs."""
         from daecore.setup import install
 
         workspace = tmp_path / 'ws_corrupt_toml'
         workspace.mkdir()
         config_path = workspace / 'daecore.toml'
-        config_path.write_text('not valid toml [[[ \n', encoding='utf-8')
-
+        original = b'not valid toml [[[ \n'
+        config_path.write_bytes(original)
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
             refresh_templates=False,
             project_root=workspace,
-            config_path=None,
             host=('detected',),
             scope=None,
         )
-        rc = install._run_init(opts)
-        out = capsys.readouterr().out
-        assert rc == 0
-        assert 'malformed' in out
-        # The malformed file is renamed to a backup; no daecore.toml is rewritten.
-        assert not config_path.exists(), 'malformed file must be moved out of the way'
-        backups = list(workspace.glob('*.malformed.*'))
-        assert len(backups) == 1, f'expected one backup file, found: {backups}'
 
-    def test_run_init_fails_closed_when_approved_backup_cannot_land(
-        self, tmp_path, capsys, monkeypatch,
+        plan = install._resolve_workspace_intake_plan(opts)
+
+        assert plan.status == 'error'
+        assert 'legacy daecore.toml import is invalid' in plan.detail
+        assert config_path.read_bytes() == original
+        assert not list(workspace.glob('*.malformed.*'))
+
+    def test_registered_workspace_never_reimports_repository_policy(
+        self, tmp_path, monkeypatch,
     ):
-        """A failed approved backup is a failed init action, not success."""
+        """After intake, repository policy files are inert even for install."""
+        from daecore.setup import install
+        from daecore.workspace.identity import identify_workspace
+        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        from tests._authority_fixtures import write_stanzas
+
+        workspace = tmp_path / 'registered'
+        workspace.mkdir()
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        identity = identify_workspace(workspace)
+        register_workspace(WorkspaceEntry(
+            workspace_id=identity.workspace_id,
+            display_name=identity.display_name,
+            root_path=identity.root_path,
+            git_remote=identity.git_remote,
+        ))
+        write_stanzas({identity.workspace_id: ''})
+        (workspace / 'daecore.toml').write_text('{ not toml', encoding='utf-8')
+        (workspace / '.daecoreignore').write_bytes(b'\xff')
+
+        plan = install._resolve_workspace_intake_plan(
+            install.InstallOptions(
+                skip=frozenset(),
+                yes=True,
+                refresh_templates=False,
+                project_root=workspace,
+                host=('detected',),
+                scope=None,
+            )
+        )
+
+        assert plan.status == 'already-registered'
+
+    def test_workspace_intake_plan_freezes_repository_preimages(
+        self, tmp_path, monkeypatch,
+    ):
+        """Approval covers the exact one-time TOML and ignore bytes."""
         from daecore.setup import install
 
-        workspace = tmp_path / 'ws_rename_fail'
-        workspace.mkdir()
+        workspace = tmp_path / 'prospective'
+        docs = workspace / 'docs'
+        docs.mkdir(parents=True)
+        (docs / 'guide.md').write_text('# Guide\n', encoding='utf-8')
         config_path = workspace / 'daecore.toml'
-        config_path.write_text('not valid toml [[[ \n', encoding='utf-8')
-
-        original_rename = Path.rename
-
-        def patched_rename(self, target):
-            if self.name == 'daecore.toml':
-                raise OSError('locked')
-            return original_rename(self, target)
-
-        monkeypatch.setattr(Path, 'rename', patched_rename)
-
+        config_payload = (
+            '[[sources]]\nname = "docs"\npath = "docs"\nglob = "*.md"\n'
+            '\n[discovery]\ncascade = false\n'
+        )
+        config_path.write_text(config_payload, encoding='utf-8')
+        ignore_path = workspace / '.daecoreignore'
+        ignore_path.write_text('*.tmp\n', encoding='utf-8')
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
             refresh_templates=False,
             project_root=workspace,
-            config_path=None,
             host=('detected',),
             scope=None,
         )
-        rc = install._run_init(opts)
-        captured = capsys.readouterr()
 
-        assert rc == 1
-        assert 'could not apply approved config backup' in captured.err
-        # Rename failed -> the malformed file stays put; no backup, no rewrite.
-        assert config_path.exists()
-        assert not list(workspace.glob('*.malformed.*'))
+        plan = install._resolve_workspace_intake_plan(opts)
+
+        assert plan.status == 'register'
+        assert [source.name for source in plan.declared_config.sources] == ['docs']
+        assert plan.ignore_patterns == ('*.tmp',)
+        assert plan.projected_authority_payload is not None
+        assert install._validate_workspace_intake_plan(plan) is None
+
+        config_path.write_text(config_payload + '# changed\n', encoding='utf-8')
+        assert 'daecore.toml changed after approval' in (
+            install._validate_workspace_intake_plan(plan) or ''
+        )
+        config_path.write_text(config_payload, encoding='utf-8')
+        ignore_path.write_text('*.cache\n', encoding='utf-8')
+        assert '.daecoreignore changed after approval' in (
+            install._validate_workspace_intake_plan(plan) or ''
+        )
 
 
 class InstallReadinessTests:
@@ -677,7 +659,6 @@ class InstallReadinessTests:
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
         )
@@ -1384,7 +1365,7 @@ def test_convention_discovery_exception_is_failure_not_empty_corpus(
 
     assert intake.status == 'error'
     assert 'discovery unavailable' in intake.detail
-    assert install._apply_workspace_intake_plan(intake, opts) == 1
+    assert install._apply_workspace_intake_plan(intake) == 1
     assert install._install_corpus_applicability(
         SimpleNamespace(workspace_intake=intake, options=opts),
     ) is None
@@ -1402,6 +1383,15 @@ def test_convention_discovery_exception_is_failure_not_empty_corpus(
     assert readiness.exit_code == 1
 
 
+def _install_docs_stanza(workspace_id: str) -> str:
+    """Stanza mirroring the legacy repo toml these tests stage (docs/. *.md)."""
+    return (
+        f'[workspace."{workspace_id}".discovery]\ncascade = false\n\n'
+        f'[[workspace."{workspace_id}".sources]]\n'
+        'name = "docs"\npath = "."\nglob = "*.md"\n'
+    )
+
+
 class InstallPlanApprovalTests:
     """The install mutation boundary consumes one unchanged resolved intent."""
 
@@ -1414,7 +1404,6 @@ class InstallPlanApprovalTests:
             yes=yes,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             force_virtualized_fs=True,
@@ -1527,7 +1516,7 @@ class InstallPlanApprovalTests:
             'drift-audit',
         )
 
-    def test_runtime_config_change_after_approval_precedes_init_and_accelerator(
+    def test_authority_change_after_approval_precedes_accelerator(
         self, tmp_path, monkeypatch, capsys,
     ):
         from daecore.setup import install
@@ -1560,8 +1549,13 @@ class InstallPlanApprovalTests:
         applied: list[str] = []
 
         def approve_then_change_config(_plan):
-            (tmp_path / 'daecore.toml').write_text(
-                '[[sources]]\nname = "changed"\npath = "."\nglob = "*.md"\n',
+            authority = tmp_path / 'home' / 'daecore.toml'
+            from daecore.config.authority import packaged_authority_template_bytes
+
+            authority.parent.mkdir(parents=True, exist_ok=True)
+            authority.write_text(
+                packaged_authority_template_bytes().decode('utf-8')
+                + '\n[fusion]\nalpha = 0.7\n',
                 encoding='utf-8',
             )
             return True, 0
@@ -1570,11 +1564,6 @@ class InstallPlanApprovalTests:
             install,
             '_approve_install_plan',
             approve_then_change_config,
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_init_install_plan',
-            lambda _plan: applied.append('init') or 0,
         )
         monkeypatch.setattr(
             install,
@@ -1587,7 +1576,6 @@ class InstallPlanApprovalTests:
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             force_virtualized_fs=True,
@@ -1626,8 +1614,9 @@ class InstallPlanApprovalTests:
             display_name=identity.display_name,
             root_path=identity.root_path,
             git_remote=identity.git_remote,
-            sources_origin='toml',
         ))
+        from tests._authority_fixtures import write_stanzas
+        write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         monkeypatch.setattr(
             install,
             '_resolve_fs_install_plan',
@@ -1670,11 +1659,10 @@ class InstallPlanApprovalTests:
 
         monkeypatch.setattr(install, '_approve_install_plan', inspect_then_decline)
         opts = install.InstallOptions(
-            skip=frozenset({'init', 'warm', 'setup', 'absorb', 'doctor'}),
+            skip=frozenset({'warm', 'setup', 'absorb', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             force_virtualized_fs=True,
@@ -1712,9 +1700,10 @@ class InstallPlanApprovalTests:
             display_name=identity.display_name,
             root_path=identity.root_path,
             git_remote=identity.git_remote,
-            sources_origin='toml',
         )
         registry = Registry(workspaces=(entry,))
+        from tests._authority_fixtures import write_stanzas
+        write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         frozen = resolve_frozen_refresh_inputs(
             registry,
             (identity.workspace_id,),
@@ -1781,8 +1770,9 @@ class InstallPlanApprovalTests:
             display_name=identity.display_name,
             root_path=identity.root_path,
             git_remote=identity.git_remote,
-            sources_origin='toml',
         ),))
+        from tests._authority_fixtures import write_stanzas
+        write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         frozen = resolve_frozen_refresh_inputs(
             registry,
             (identity.workspace_id,),
@@ -1800,7 +1790,22 @@ class InstallPlanApprovalTests:
                 frozen.validate()
 
             private_copy.write_bytes(approved_copy)
+            # Repository-local daecore.toml is inert configuration: tampering
+            # it cannot invalidate the approved plan.
             config_path.write_text(config_text + '# changed\n', encoding='utf-8')
+            frozen.validate()
+
+            # The workspace's corpus policy lives in the configuration
+            # authority; editing ITS stanza is what invalidates approval.
+            from daecore.paths import home
+
+            authority = home() / 'daecore.toml'
+            authority.write_text(
+                authority.read_text(encoding='utf-8').replace(
+                    'cascade = false', 'cascade = true',
+                ),
+                encoding='utf-8',
+            )
             with pytest.raises(ValueError, match='workspace config changed'):
                 frozen.validate()
         finally:
@@ -1829,8 +1834,9 @@ class InstallPlanApprovalTests:
             display_name=identity.display_name,
             root_path=identity.root_path,
             git_remote=identity.git_remote,
-            sources_origin='toml',
         ),))
+        from tests._authority_fixtures import write_stanzas
+        write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         frozen = resolve_frozen_refresh_inputs(
             registry,
             (identity.workspace_id,),
@@ -1863,7 +1869,7 @@ class InstallPlanApprovalTests:
         )
         monkeypatch.setattr(
             install,
-            '_resolve_init_install_plan',
+            '_resolve_runtime_config_plan',
             lambda _opts: pytest.fail('planning must stop at detector failure'),
         )
         monkeypatch.setattr(
@@ -1993,302 +1999,6 @@ class InstallPlanApprovalTests:
         assert 'noreverse' in rules['selected']
 
 
-class AbsorbStepTests:
-    """`daecore install` runs a confirm-gated absorb that registers the current
-    workspace as #1 before refresh builds its index."""
-
-    def _opts(self, project, *, yes, config_path=None):
-        from daecore.setup import install
-        return install.InstallOptions(
-            skip=frozenset(),
-            yes=yes,
-            refresh_templates=False,
-            project_root=project,
-            config_path=config_path,
-            host=('detected',),
-            scope=None,
-        )
-
-    def _seed_toml(self, root):
-        # Seed a genuinely-indexable workspace: a [[sources]] declaration AND a
-        # real doc under it, because absorb now gates on RESOLVED files (not the
-        # declared source count). exist_ok so callers that pre-create docs/ are fine.
-        docs = root / 'docs'
-        docs.mkdir(parents=True, exist_ok=True)
-        (docs / 'note.md').write_text(
-            '# Note\n\nDurable seed content so the [[sources]] resolve to a real '
-            'indexable file.\n',
-            encoding='utf-8',
-        )
-        (root / 'daecore.toml').write_text(
-            'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-            'recursive = true\nglob = "*.md"\n',
-            encoding='utf-8',
-        )
-
-    def test_absorb_step_skips_empty_dir_without_daecore_toml(self, tmp_path, capsys, monkeypatch):
-        # An empty directory has no daecore.toml and no admitted convention files.
-        # The autodetect gate must skip gracefully rather than register an empty
-        # workspace or crash.
-        from daecore.setup import install
-        from daecore.workspace.registry import load_registry
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws'
-        project.mkdir()
-
-        rc = install._run_absorb(self._opts(project, yes=True))
-        out = capsys.readouterr().out
-
-        assert rc == 0
-        assert 'skipping workspace intake' in out
-        assert load_registry().workspaces == ()
-
-    def test_absorb_step_autodetects_convention_only_workspace(self, tmp_path, capsys, monkeypatch):
-        # Core regression guard: a workspace with docs/*.md but NO daecore.toml
-        # must be admitted via convention discovery and registered with
-        # sources_origin='autodetect'. Before the fix, _run_absorb skipped these
-        # on the "no daecore.toml" early-return, so nothing got indexed.
-        from daecore.setup import install
-        from daecore.workspace.identity import identify_workspace
-        from daecore.workspace.registry import load_registry
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws_convention'
-        docs = project / 'docs'
-        docs.mkdir(parents=True)
-        (docs / 'guide.md').write_text(
-            '# Guide\n\nEnough prose for the admission cascade to admit this file '
-            'as an indexable document.\n',
-            encoding='utf-8',
-        )
-        # Deliberately no daecore.toml — pure convention-only workspace.
-
-        rc = install._run_absorb(self._opts(project, yes=True))
-        out = capsys.readouterr().out
-
-        assert rc == 0, f'expected rc=0 but got {rc}; output: {out}'
-        assert 'registered workspace' in out
-        reg = load_registry()
-        assert reg is not None and len(reg.workspaces) == 1
-        entry = reg.get(identify_workspace(project).workspace_id)
-        assert entry is not None
-        assert entry.sources_origin == 'autodetect'
-
-    def test_absorb_step_skips_when_sources_resolve_to_no_files(
-        self, tmp_path, capsys, monkeypatch
-    ):
-        # Parity with cmd_absorb: a daecore.toml declaring [[sources]] over an
-        # existing-but-empty dir resolves to zero files -> install must NOT
-        # register a dead workspace (which would build a 0-chunk global index).
-        from daecore.setup import install
-        from daecore.workspace.registry import load_registry
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws'
-        (project / 'docs').mkdir(parents=True)  # source dir exists but is EMPTY
-        (project / 'daecore.toml').write_text(
-            'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-            'recursive = true\nglob = "*.md"\n',
-            encoding='utf-8',
-        )
-
-        rc = install._run_absorb(self._opts(project, yes=True))
-        out = capsys.readouterr().out
-
-        assert rc == 0
-        assert 'no indexable files' in out
-        assert load_registry().workspaces == ()
-
-    def test_absorb_step_yes_registers_workspace(self, tmp_path, capsys, monkeypatch):
-        from daecore import term
-        from daecore.setup import install
-        from daecore.workspace.identity import identify_workspace
-        from daecore.workspace.registry import load_registry
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws'
-        project.mkdir()
-        self._seed_toml(project)
-
-        with term.lifecycle('daecore install') as flow:
-            rc = install._run_absorb(self._opts(project, yes=True))
-            flow.finish('ready', detail='workspace intake verified')
-        out = capsys.readouterr().out
-
-        assert rc == 0
-        assert 'workspace intake approved — --yes' in out
-        assert 'registered workspace' in out
-        reg = load_registry()
-        assert reg is not None and len(reg.workspaces) == 1
-        assert reg.get(identify_workspace(project).workspace_id) is not None
-
-    def test_absorb_step_non_interactive_without_yes_skips(
-        self, tmp_path, capsys, monkeypatch
-    ):
-        from daecore.setup import install
-        from daecore.workspace.registry import load_registry
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws'
-        project.mkdir()
-        self._seed_toml(project)
-
-        # Non-interactive stdin (not a TTY) + no --yes -> skip with a hint, never
-        # hang, never register.
-        class _NoTTY:
-            def isatty(self):
-                return False
-
-        monkeypatch.setattr(sys, 'stdin', _NoTTY())
-
-        rc = install._run_absorb(self._opts(project, yes=False))
-        out = capsys.readouterr().out
-
-        assert rc == 0
-        assert 'non-interactive terminal' in out
-        assert load_registry().workspaces == ()
-
-    def test_absorb_step_is_idempotent_on_already_registered(
-        self, tmp_path, capsys, monkeypatch
-    ):
-        from daecore.setup import install
-        from daecore.workspace.registry import load_registry
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws'
-        project.mkdir()
-        self._seed_toml(project)
-
-        assert install._run_absorb(self._opts(project, yes=True)) == 0
-        capsys.readouterr()
-        # Second run: already registered -> no re-prompt, no duplicate row.
-        rc = install._run_absorb(self._opts(project, yes=True))
-        out = capsys.readouterr().out
-
-        assert rc == 0
-        assert 'already registered' in out
-        reg = load_registry()
-        assert reg is not None and len(reg.workspaces) == 1
-
-    def test_refresh_step_skips_gracefully_when_absorb_declined(
-        self, tmp_path, capsys, monkeypatch
-    ):
-        # The coupling: absorb declined -> empty registry -> refresh must skip
-        # with rc 0 (not fail the install). The new cmd_refresh gate would reject
-        # an empty-registry --all rebuild, so _run_refresh must pre-check and
-        # return 0 before delegating.
-        from daecore.setup import install
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws'
-        project.mkdir()
-        self._seed_toml(project)
-
-        def _boom(_args):
-            raise AssertionError('cmd_refresh must not run with an empty registry')
-
-        from daecore.cli.retrieval_commands import refresh as refresh_commands
-        monkeypatch.setattr(refresh_commands, 'cmd_refresh', _boom)
-
-        rc = install._run_refresh(self._opts(project, yes=True))
-        out = capsys.readouterr().out
-
-        assert rc == 0
-        assert 'approved workspace is not registered' in out.lower()
-
-    def test_absorb_then_refresh_chain_registers_and_builds(
-        self, tmp_path, capsys, monkeypatch
-    ):
-        # --yes absorb registers before refresh resolves global build scope.
-        from daecore.retrieval import indexer
-        from daecore.setup import install
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws'
-        (project / 'docs').mkdir(parents=True)
-        self._seed_toml(project)
-        (project / 'docs' / 'a.md').write_text(
-            '# Alpha\n\nEnough body content for the parser to index a real chunk.\n',
-            encoding='utf-8',
-        )
-        monkeypatch.setattr(
-            'daecore.inference.accelerator.accelerator_notice', lambda: None
-        )
-        calls: list[str] = []
-        monkeypatch.setattr(
-            indexer,
-            'build_global_index',
-            lambda _cfg, _reg: calls.append('global')
-            or {'chunk_count': 1, 'cached': 0, 'embedded': 1, 'workspaces': 1},
-            raising=False,
-        )
-
-        opts = self._opts(project, yes=True)
-        assert install._run_absorb(opts) == 0
-        assert install._run_refresh(opts) == 0
-        assert calls == ['global']
-
-    def test_refresh_step_convention_only_passes_config_none(
-        self, tmp_path, capsys, monkeypatch
-    ):
-        # Regression guard for _run_refresh: when no daecore.toml exists the
-        # refresh args must carry config=None so that load_config resolves to
-        # global/registry mode. Passing str(config_path) on a missing file raises
-        # ConfigError, breaking every convention-only install.
-        from daecore.retrieval import indexer
-        from daecore.setup import install
-
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        project = tmp_path / 'ws_refresh_no_toml'
-        docs = project / 'docs'
-        docs.mkdir(parents=True)
-        (docs / 'note.md').write_text(
-            '# Note\n\nSeed content for the convention-only refresh path.\n',
-            encoding='utf-8',
-        )
-        monkeypatch.setattr(
-            'daecore.inference.accelerator.accelerator_notice', lambda: None
-        )
-
-        captured_args: list = []
-
-        def _capture_refresh(args):
-            captured_args.append(args)
-            return {'chunk_count': 1, 'cached': 0, 'embedded': 1, 'workspaces': 1}
-
-        monkeypatch.setattr(
-            indexer,
-            'build_global_index',
-            lambda _cfg, _reg: _capture_refresh(
-                type('A', (), {'config': _cfg, 'rebuild_global': True})()
-            ) or {'chunk_count': 1, 'cached': 0, 'embedded': 1, 'workspaces': 1},
-            raising=False,
-        )
-
-        from daecore.cli.retrieval_commands import refresh as refresh_commands
-
-        refresh_namespaces: list = []
-
-        def _stub_refresh(args, **_kwargs):
-            refresh_namespaces.append(args)
-            return 0
-
-        monkeypatch.setattr(refresh_commands, 'cmd_refresh', _stub_refresh)
-
-        opts = self._opts(project, yes=True)
-        assert install._run_absorb(opts) == 0
-        assert install._run_refresh(opts) == 0
-
-        assert len(refresh_namespaces) == 1, 'cmd_refresh must be called once'
-        assert refresh_namespaces[0].config is None, (
-            'config must be None for convention-only workspace so load_config '
-            'resolves to global/registry mode rather than raising ConfigError'
-        )
-        assert refresh_namespaces[0].rebuild_global is False
-        assert refresh_namespaces[0].workspace_root == project
-
-
 class AcceleratorPreflightTests:
     """`daecore install` refuses or repairs CPU-only refresh on GPU hosts."""
 
@@ -2300,7 +2010,6 @@ class AcceleratorPreflightTests:
             yes=yes,
             refresh_templates=False,
             project_root=project,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=False,
@@ -2485,7 +2194,7 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             loader,
             '_compute_registry_signature',
-            lambda observed, model, reranker: (
+            lambda observed, model, reranker, **_kwargs: (
                 'after-intake'
                 if observed is registry and model == 'embedder' and reranker == 'daecore/gte-reranker-modernbert'
                 else pytest.fail('unexpected registry-signature inputs')
@@ -2956,7 +2665,7 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             loader,
             '_compute_registry_signature',
-            lambda observed, model, reranker: (
+            lambda observed, model, reranker, **_kwargs: (
                 'after-intake'
                 if observed is registry and model == 'embedder' and reranker == 'daecore/gte-reranker-modernbert'
                 else pytest.fail('unexpected registry-signature inputs')
@@ -3089,8 +2798,6 @@ class AcceleratorPreflightTests:
                 order.append('cold:refresh' if fresh_runtime else 'refresh') or 0
             ),
         )
-        for name in ('init', 'setup', 'absorb', 'doctor'):
-            monkeypatch.setitem(install._STEP_RUNNERS, name, lambda _opts: 0)
         monkeypatch.setattr(
             install,
             '_apply_workspace_intake_plan',
@@ -3129,25 +2836,6 @@ class AcceleratorPreflightTests:
             encoding='utf-8',
         )
         fired: list[str] = []
-        for name in ('doctor',):
-            monkeypatch.setitem(
-                install._STEP_RUNNERS,
-                name,
-                lambda _opts, _n=name: fired.append(_n) or 0,
-            )
-        monkeypatch.setattr(
-            install,
-            '_apply_init_install_plan',
-            lambda _plan: fired.append('init') or 0,
-        )
-        for name in ('warm', 'refresh'):
-            monkeypatch.setitem(
-                install._STEP_RUNNERS,
-                name,
-                lambda _opts, _n=name: pytest.fail(
-                    f'{_n} must run in a fresh process after provider replacement'
-                ),
-            )
         monkeypatch.setattr(
             install,
             '_resolve_accelerator_install_plan',
@@ -3211,7 +2899,7 @@ class AcceleratorPreflightTests:
         rc = install.run_install(self._opts(tmp_path, yes=True))
 
         assert rc == 0
-        assert fired == ['init', 'cold:warm', 'absorb', 'cold:refresh', 'doctor']
+        assert fired == ['cold:warm', 'absorb', 'cold:refresh', 'doctor']
 
     def test_runtime_change_colds_refresh_but_partial_skip_blocks_doctor(
         self, tmp_path, monkeypatch,
@@ -3226,22 +2914,6 @@ class AcceleratorPreflightTests:
             encoding='utf-8',
         )
         fired: list[str] = []
-        for name in ('doctor',):
-            monkeypatch.setitem(
-                install._STEP_RUNNERS,
-                name,
-                lambda _opts, _n=name: fired.append(_n) or 0,
-            )
-        monkeypatch.setattr(
-            install,
-            '_apply_init_install_plan',
-            lambda _plan: fired.append('init') or 0,
-        )
-        monkeypatch.setitem(
-            install._STEP_RUNNERS,
-            'refresh',
-            lambda _opts: pytest.fail('refresh must not run after preflight exit'),
-        )
         monkeypatch.setattr(
             install,
             '_resolve_accelerator_install_plan',
@@ -3307,7 +2979,6 @@ class AcceleratorPreflightTests:
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=False,
@@ -3315,7 +2986,7 @@ class AcceleratorPreflightTests:
         rc = install.run_install(opts)
 
         assert rc == 4
-        assert fired == ['init', 'absorb', 'cold:refresh']
+        assert fired == ['absorb', 'cold:refresh']
 
 
 class InstallDependencyGraphTests:
@@ -3345,12 +3016,15 @@ class InstallDependencyGraphTests:
                 'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
                 lambda: recovery_result,
             )
-        runtime_config = install.RuntimeConfigPlan(config=SimpleNamespace(
-            embedder_model='embedder',
-            reranker_model='reranker',
-            sources=(),
-            index_path=tmp_path / 'index.db',
-        ))
+        runtime_config = install.RuntimeConfigPlan(
+            config=SimpleNamespace(
+                embedder_model='embedder',
+                reranker_model='reranker',
+                sources=(),
+                index_path=tmp_path / 'index.db',
+            ),
+            source_exists=True,
+        )
         setup_item = (
             SimpleNamespace(
                 target_path=tmp_path / 'host-config',
@@ -3382,16 +3056,6 @@ class InstallDependencyGraphTests:
                 lambda: None,
             )
         monkeypatch.setattr(install, '_detect_and_report_memory_store', lambda **_kw: None)
-        monkeypatch.setattr(
-            install,
-            '_resolve_init_install_plan',
-            lambda _opts: install.InitInstallPlan(
-                path=tmp_path / 'daecore.toml',
-                action='acknowledge-absent',
-                expected_exists=False,
-                expected_hash=None,
-            ),
-        )
         monkeypatch.setattr(install, '_resolve_runtime_config_plan', lambda *_args: runtime_config)
         monkeypatch.setattr(install, '_resolve_accelerator_install_plan', lambda _opts: install.AcceleratorInstallPlan())
         monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (setup_plan, None))
@@ -3411,10 +3075,8 @@ class InstallDependencyGraphTests:
             return True, 0
 
         monkeypatch.setattr(install, '_approve_install_plan', approve)
-        monkeypatch.setattr(install, '_validate_init_install_plan', lambda *_args, **_kwargs: None)
         monkeypatch.setattr(install, '_validate_runtime_config_plan', lambda _plan: None)
         monkeypatch.setattr('daecore.setup.cli.validate_setup_plan', lambda _plan: None)
-        monkeypatch.setattr(install, '_apply_init_install_plan', lambda _plan: 0)
         monkeypatch.setattr(
             install,
             '_apply_accelerator_install_plan',
@@ -3492,7 +3154,6 @@ class InstallDependencyGraphTests:
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            config_path=None,
             host=('detected',),
             scope=None,
         )
@@ -3671,7 +3332,6 @@ class FsVirtualizationInstallTests:
             yes=True,
             refresh_templates=False,
             project_root=project,
-            config_path=None,
             host=('detected',),
             scope=None,
             allow_editable_runtime=False,

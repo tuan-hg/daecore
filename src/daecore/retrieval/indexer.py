@@ -1,6 +1,7 @@
 """Daecore indexer — build/refresh the SQLite + sqlite-vec index from a Config.
 
-Reads `[[sources]]` from daecore.toml, dispatches each to its declared parser,
+Resolves workspace sources from the installation configuration authority,
+dispatches each to the universal parser,
 embeds via fastembed (or a LoRA bundle), writes to SQLite via storage.py.
 Content-hash caching: chunks whose id (sha256(content + path + section))
 already produced an embedding under the current model are reused verbatim.
@@ -47,7 +48,6 @@ from daecore.retrieval.recall_policy import (
 )
 from daecore.retrieval.workspace_resolution import (
     _autodetect_workspace_config,  # noqa: F401 — patched/called via indexer
-    _declared_lane_suppressed_by_ignore,  # noqa: F401 — resolved via indexer
     _discovery_lane_report,  # noqa: F401 — resolved via indexer
     _merge_discovery_lane,  # noqa: F401 — resolved via indexer
     _resolve_workspace_config,
@@ -91,10 +91,17 @@ def _ws_discovery_inventory_key(workspace_id: str) -> str:
 
 def _discovery_candidate_inventory(config: Config) -> dict:
     """Return a fresh content-addressed candidate inventory."""
+    from daecore.admission.ignore_policy import compiled_patterns_cached
     from daecore.auto_init.walker import capture_discovery_inventory
 
     return _discovery_inventory_payload(
-        capture_discovery_inventory(Path(config.repo_root)),
+        capture_discovery_inventory(
+            Path(config.repo_root),
+            ignore_rules=compiled_patterns_cached(
+                tuple(getattr(config, 'ignore_patterns', ()))
+            ),
+            policy_hash=getattr(config, 'policy_hash', None),
+        ),
     )
 
 
@@ -145,23 +152,34 @@ def _frozen_discovery_inventory(config: Config) -> dict:
     return _discovery_inventory_payload(frozen)
 
 
-def _persist_workspace_discovery_metadata(
+def _workspace_declared_present(config: Config) -> bool:
+    """True when the workspace's stanza declares sovereign sources.
+
+    Declared presence is a property of the resolved config (source origin),
+    never of any repository-local file: a `daecore.toml` in the workspace
+    root is inert under the single configuration authority.
+    """
+    return any(source.origin != 'discovered' for source in config.sources)
+
+
+def _workspace_discovery_eligible(config: Config) -> bool:
+    """True when the discovery lane participates in this workspace's corpus."""
+    return (not _workspace_declared_present(config)) or config.discovery.cascade
+
+
+def _persist_workspace_source_metadata(
     conn,
     *,
     workspace_id: str,
     config: Config,
-    toml_present: bool,
 ) -> None:
-    """Replace one workspace's build-pinned discovery metadata atomically."""
+    """Replace one workspace's generation-pinned source metadata atomically."""
 
     manifest_key = _ws_source_manifest_key(workspace_id)
     inventory_key = _ws_discovery_inventory_key(workspace_id)
     storage.delete_meta(conn, manifest_key)
     storage.delete_meta(conn, inventory_key)
-    discovery_eligible = not toml_present or config.discovery.cascade
     report = config.admission_report
-    if not discovery_eligible or report is None:
-        return
     storage.set_meta(
         conn,
         manifest_key,
@@ -171,6 +189,9 @@ def _persist_workspace_discovery_metadata(
             separators=(",", ":"),
         ),
     )
+    discovery_eligible = _workspace_discovery_eligible(config)
+    if not discovery_eligible or report is None:
+        return
     storage.set_meta(
         conn,
         inventory_key,
@@ -210,9 +231,16 @@ def _validated_discovery_inventory(config: Config) -> dict:
     frozen = _require_complete_discovery_snapshot(config)
     if frozen is None:
         return _frozen_discovery_inventory(config)
+    from daecore.admission.ignore_policy import compiled_patterns_cached
     from daecore.auto_init.walker import capture_discovery_inventory
 
-    current = capture_discovery_inventory(Path(config.repo_root))
+    current = capture_discovery_inventory(
+        Path(config.repo_root),
+        ignore_rules=compiled_patterns_cached(
+            tuple(getattr(config, 'ignore_patterns', ()))
+        ),
+        policy_hash=getattr(config, 'policy_hash', None),
+    )
     if current != frozen:
         raise DiscoveryInputsDriftedError(
             'workspace discovery inputs changed after admission; retry the build'
@@ -260,6 +288,132 @@ def _report_publication_drift(notes: list[str]) -> None:
         ),
         stream=sys.stderr,
     )
+
+
+def _pin_build_authority_revision(config: Config, registry) -> Config:
+    """Pin the corpus plane represented by the build's registry snapshot.
+
+    Intake may commit a registry+authority transaction after a caller loaded
+    its process config but before it enters the build core.  Re-resolving the
+    corpus plane here makes that already-committed snapshot the build preimage
+    while preserving the caller's process-stable and hard-geometry settings.
+    Synthetic configs carry no schema-v2 geometry identity and stay untouched.
+    """
+    if getattr(config, 'authority_geometry_hash', None) is None:
+        return config
+
+    from daecore.config.application import project_corpus_plane
+    from daecore.config.authority import validate_authority_document
+    from daecore.config.loader import (
+        _config_from_authority,
+        _load_authority_or_template,
+    )
+
+    doc = _load_authority_or_template()
+    validate_authority_document(doc, registry)
+    requested = _config_from_authority(doc, registry=registry)
+    return project_corpus_plane(config, requested)
+
+
+def _config_revision_gate(
+    resolved_configs,
+    *,
+    root_config=None,
+    registry=None,
+) -> str | None:
+    """Pre-flip recheck of the configuration-authority revision.
+
+    Every build pins the corpus-policy hash each workspace resolved under.
+    Immediately before the pointer flip the live authority document must
+    still be valid and still produce the same hash for every built
+    workspace; otherwise the candidate is withheld (its reusable work stays
+    on disk exactly like a pre-flip interruption) and the daemon's observer
+    converges on the newest revision. Serving continues on the prior
+    generation throughout. Returns the neutral withhold reason, or ``None``
+    to publish. A synthetic root config contributes no full authority
+    signature, but resolved workspace policy hashes and the supplied registry
+    snapshot still participate.
+    """
+    from daecore.config.authority import (
+        AuthorityConfigError,
+        validate_authority_document,
+        workspace_policy_hash,
+    )
+    from daecore.config.loader import (
+        _config_from_authority,
+        _load_authority_or_template,
+    )
+    from daecore.observability.event_log import append_reindex_event
+
+    participating = [
+        cfg for cfg in resolved_configs
+        if getattr(cfg, 'policy_hash', None) is not None
+        and getattr(cfg, 'workspace_id', None)
+    ]
+    pinned_geometry = getattr(root_config, 'authority_geometry_hash', None)
+    if not participating and pinned_geometry is None:
+        return None
+    try:
+        doc = _load_authority_or_template()
+        from daecore.workspace.registry import load_registry
+
+        current_registry = load_registry()
+        validate_authority_document(doc, current_registry)
+        current_config = _config_from_authority(doc, registry=current_registry)
+        current_geometry = current_config.authority_geometry_hash
+    except (AuthorityConfigError, OSError, ValueError):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='global-config-invalid',
+        )
+        return 'global-config-invalid'
+    if (
+        pinned_geometry is not None
+        and current_geometry != pinned_geometry
+    ):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='hard-config-revision-advanced',
+        )
+        return 'hard-config-revision-advanced'
+    if (
+        registry is not None
+        and current_registry.signature() != registry.signature()
+    ):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='config-revision-advanced',
+        )
+        return 'config-revision-advanced'
+    pinned_signature = getattr(root_config, 'registry_signature', None)
+    if (
+        pinned_geometry is not None
+        and pinned_signature is not None
+        and current_config.registry_signature != pinned_signature
+    ):
+        append_reindex_event(
+            'config_publication_withheld', 'warn',
+            scope='*',
+            reason='config-revision-advanced',
+        )
+        return 'config-revision-advanced'
+    for cfg in participating:
+        workspace_id = str(cfg.workspace_id)
+        try:
+            current = workspace_policy_hash(doc, workspace_id)
+        except AuthorityConfigError:
+            current = None
+        if current != cfg.policy_hash:
+            append_reindex_event(
+                'config_publication_withheld', 'warn',
+                scope=workspace_id,
+                reason='config-revision-advanced',
+            )
+            return 'config-revision-advanced'
+    return None
 
 
 def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
@@ -1575,8 +1729,12 @@ def _reconcile_discovered_admission(
         ))
 
     try:
+        from daecore.admission.ignore_policy import compiled_patterns_cached
         from daecore.inference.model_registry import admission_embedder_fingerprint
 
+        # Re-admission must run under the SAME carried corpus policy the
+        # build pinned; the fallback rules would stamp a different inventory
+        # identity and read as spurious policy drift.
         current_report = admission.classify_discovery_file(
             Path(config.repo_root),
             Path(config.repo_root) / source_path,
@@ -1584,6 +1742,10 @@ def _reconcile_discovered_admission(
             embedder_fingerprint=admission_embedder_fingerprint(
                 config.embedder_model
             ),
+            ignore_rules=compiled_patterns_cached(
+                tuple(getattr(config, 'ignore_patterns', ()))
+            ),
+            policy_hash=getattr(config, 'policy_hash', None),
         )
     except Exception as exc:
         raise DiscoveryInputsChangedError(
@@ -2757,7 +2919,7 @@ def _matching_source(
     source matches OR every match is excluded by `exclude_globs`.
 
     First-match semantics: when multiple sources' globs cover the same
-    file, the one declared first in `daecore.toml` wins. Documented
+    file, the one declared first in its authority workspace stanza wins. Documented
     in README; `daecore doctor` warns on overlap. Full `refresh_archive`
     walks all sources and dedupes via chunk_id, preserving today's
     behavior on the periodic-rebuild path.
@@ -4605,6 +4767,7 @@ def build_global_index(
     """
     from daecore.storage import index_generations as gens
 
+    config = _pin_build_authority_revision(config, registry)
     started = time.perf_counter()
     with gens.generation_lease(config.index_path):
         result = _build_global_index_leased(
@@ -5041,10 +5204,7 @@ def _build_global_index_leased(
                     if pcfg is not None:
                         drift_notes += _publication_drift_notes(
                             pcfg,
-                            inventory=(
-                                pcfg.discovery.cascade
-                                or not (Path(entry.root_path) / 'daecore.toml').exists()
-                            ),
+                            inventory=_workspace_discovery_eligible(pcfg),
                         )
                 _report_publication_drift(drift_notes)
                 if precommit_validator is not None:
@@ -5054,6 +5214,18 @@ def _build_global_index_leased(
                         "build semantic inputs changed after candidate admission; "
                         "retry the refresh against one stable artifact set"
                     )
+                config_withheld = _config_revision_gate(
+                    list(resolved_workspace_configs.values()),
+                    root_config=config,
+                    registry=registry,
+                )
+                if config_withheld is not None:
+                    # The candidate stays on disk exactly like a pre-flip
+                    # interruption: its committed rows and vectors are the
+                    # next build's reusable work, and that build resolves
+                    # under the advanced configuration revision.
+                    result['publication_incomplete'] = config_withheld
+                    return result
             with build_metrics.measure("commit"):
                 pointer = gens.commit_generation(
                     src_path,
@@ -5210,6 +5382,7 @@ def build_workspace_index(
             yield_to_manual_priority=yield_to_manual_priority,
         )
 
+    config = _pin_build_authority_revision(config, registry)
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
     probe = storage.open_db(str(serving))
@@ -5294,11 +5467,18 @@ def build_workspace_index(
             _validate_source_preimages(expected_source_preimages)
             _report_publication_drift(_publication_drift_notes(
                 pcfg,
-                inventory=(
-                    pcfg.discovery.cascade
-                    or not (Path(entry.root_path) / 'daecore.toml').exists()
-                ),
+                inventory=_workspace_discovery_eligible(pcfg),
             ))
+            config_withheld = _config_revision_gate(
+                [pcfg], root_config=config, registry=registry,
+            )
+            if config_withheld is not None:
+                # Withheld exactly like a pre-flip interruption: the candidate
+                # stays reusable, the enclosing finally releases the snapshot,
+                # and the next build resolves the advanced configuration
+                # revision. The prior generation keeps serving.
+                result['publication_incomplete'] = config_withheld
+                return result
             gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
         except BaseException as exc:
             # Same boundary as the full build: a failure at or after the
@@ -5639,6 +5819,19 @@ def _build_workspace_rows_into(
                 storage.set_meta(conn, 'indexed_at_micro', repr(watermark_micro))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                authority_geometry_hash = getattr(
+                    config, 'authority_geometry_hash', None,
+                )
+                if authority_geometry_hash:
+                    from daecore.config.application import (
+                        AUTHORITY_GEOMETRY_HASH_META,
+                    )
+
+                    storage.set_meta(
+                        conn,
+                        AUTHORITY_GEOMETRY_HASH_META,
+                        authority_geometry_hash,
+                    )
                 storage.set_meta(
                     conn,
                     "chunking_contract_version",
@@ -5664,13 +5857,10 @@ def _build_workspace_rows_into(
                     ),
                     classify_n=clf_total,
                 )
-                _persist_workspace_discovery_metadata(
+                _persist_workspace_source_metadata(
                     conn,
                     workspace_id=workspace_id,
                     config=pcfg,
-                    toml_present=(
-                        Path(entry.root_path) / 'daecore.toml'
-                    ).exists(),
                 )
 
                 storage.finalize_ingestion_report(conn, workspace_id)

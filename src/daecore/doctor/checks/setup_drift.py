@@ -146,22 +146,16 @@ def _template_drift_scan(project_root: Path) -> _TemplateDriftScan:
     })
 
     try:
-        setup_config = load_setup_config(None)
+        setup_config = load_setup_config()
         signals = detect_all(project_root)
         # Mirror ``setup --check`` exactly: inspect every adapter without
         # mutating, then derive host scope from frozen merge actions. Detection
         # proves only that a host is available; it is not consent or ownership.
         enabled: dict[str, bool] = dict.fromkeys(HOST_NAMES, True)
-        # Mirror the bake rule: only a real, existing daecore.toml is baked
-        # into the rendered config; a convention-only workspace has none, and an
-        # empty value is tolerated by templates + loader. This keeps the drift
-        # render consistent with what `setup` actually writes.
-        _toml = (project_root / 'daecore.toml').resolve()
         render_params = build_render_params(
             daecore_version=_version.__version__,
             daemon_port=setup_config.daemon_port,
             daemon_bind_host=setup_config.daemon_bind_host,
-            config_path=str(_toml) if _toml.exists() else '',
             codex_approval_mode=setup_config.codex_approval_mode,
         )
         plans = build_plan(

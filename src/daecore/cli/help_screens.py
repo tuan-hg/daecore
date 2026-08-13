@@ -193,7 +193,6 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
     s.write('\n' + _heading('options', stream=s) + '\n')
     options = (
         ('--version', 'print the installed version'),
-        ('--config', 'path to daecore.toml (default: ./daecore.toml)'),
         ('--debug', 'full tracebacks on unexpected errors'),
         ('-h, --help', 'show this help'),
     )

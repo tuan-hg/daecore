@@ -12,15 +12,17 @@ from daecore.doctor.checks._common import DoctorFinding
 def _check_embedder_cache(config) -> DoctorFinding:
     """Best-effort: check if the configured embedder is locally cached."""
     name = config.embedder_model
-    # `daecore/...` is a local LoRA bundle — check the ONNX dir env or default.
+    # `daecore/...` is a local LoRA bundle — check the configured dir or default.
     if name.startswith('daecore/'):
-        bundle_dir = envconf.get('DAECORE_LORA_ONNX_DIR')
+        bundle_dir = getattr(config, 'embedder_lora_dir', None)
         if not bundle_dir:
             try:
-                from daecore.inference.lora_embedder import DEFAULT_ONNX_DIR
-                bundle_dir = str(DEFAULT_ONNX_DIR)
+                from daecore.inference.lora_embedder import (
+                    _resolve_default_onnx_dir,
+                )
+                bundle_dir = str(_resolve_default_onnx_dir())
             except Exception:
-                return DoctorFinding('embedder', 'WARN', f'{name} (LoRA path unresolvable; set DAECORE_LORA_ONNX_DIR)')
+                return DoctorFinding('embedder', 'WARN', f'{name} (LoRA path unresolvable; set [embedder].lora_dir in the configuration authority)')
         bundle_path = Path(bundle_dir)
         if not bundle_path.exists():
             return DoctorFinding('embedder', 'FAIL', f'{name} bundle missing at {bundle_path}')
@@ -40,14 +42,14 @@ def _check_reranker_cache(config) -> DoctorFinding:
     name = config.reranker_model
     if name.startswith('daecore/'):
         # Explicit bring-your-own bundle path wins; trust the operator's dir.
-        bundle_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
+        bundle_dir = getattr(config, 'reranker_lora_dir', None)
         if bundle_dir:
             if not Path(bundle_dir).exists():
                 return DoctorFinding('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
             return DoctorFinding('reranker', 'OK', f'{name} at {bundle_dir}')
-        # No env override: probe the AUTO-STAGED bundle dir the runtime resolves
-        # via `make_reranker`, so a correctly download-on-demand-staged default
-        # reranker reports OK instead of a spurious "set DAECORE_LORA_RERANKER_DIR"
+        # No configured override: probe the AUTO-STAGED bundle dir the runtime
+        # resolves via `make_reranker`, so a correctly download-on-demand-staged
+        # default reranker reports OK instead of a spurious "set lora_dir"
         # WARN. Only WARN when the bundle is genuinely not staged yet.
         try:
             from daecore.inference.lora_reranker import (
@@ -61,7 +63,7 @@ def _check_reranker_cache(config) -> DoctorFinding:
             return DoctorFinding(
                 'reranker', 'WARN',
                 f'{name} (bundle path unresolvable: {type(exc).__name__}; '
-                'set DAECORE_LORA_RERANKER_DIR)',
+                'set [reranker].lora_dir in the configuration authority)',
             )
         if spec is not None and spec.required_provider is not None:
             # A provider-gated bundle on hardware without that provider can
@@ -83,11 +85,12 @@ def _check_reranker_cache(config) -> DoctorFinding:
         if spec is not None and _bundle_staged_ok(staged_dir, spec):
             return DoctorFinding('reranker', 'OK', f'{name} staged at {staged_dir}')
         if spec is None:
-            # Unknown daecore/ id with no env override: a bring-your-own bundle
-            # that hasn't been placed on disk.
+            # Unknown daecore/ id with no configured override: a
+            # bring-your-own bundle that hasn't been placed on disk.
             return DoctorFinding(
                 'reranker', 'WARN',
-                f'{name} (unknown bundle id; set DAECORE_LORA_RERANKER_DIR)',
+                f'{name} (unknown bundle id; set [reranker].lora_dir in '
+                'the configuration authority)',
             )
         return DoctorFinding(
             'reranker', 'WARN',

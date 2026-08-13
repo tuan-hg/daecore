@@ -46,16 +46,10 @@ def encrypted_artifacts_present(home: Path | None = None) -> bool:
 
 
 def encrypted_artifacts_present_for_config(config) -> bool:
-    """Probe both installation control home and effective relocated store home."""
-    from daecore.paths import effective_home
+    """Probe the installation home and configured index for encrypted state."""
     from daecore.paths import home as system_home
 
-    roots = [system_home(), effective_home(config)]
-    if any(
-        encrypted_artifacts_present(root)
-        for index, root in enumerate(roots)
-        if root not in roots[:index]
-    ):
+    if encrypted_artifacts_present(system_home()):
         return True
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
@@ -96,12 +90,8 @@ def bootstrap_master_key(config) -> bytes:
     from daecore.security import sqlcipher_keystore as _keystore
 
     required = True
-    # Probe both the system home (`paths.home()`) and the effective store
-    # home (`paths.effective_home(config)`), which differs once the store
-    # is relocated via `DAECORE_MEMORY_HOME` / `config.memory_root`.
-    # Checking only the system home would miss a relocated store, so
-    # `resolve_key` below would be called with `create=True` and mint a
-    # fresh key over a store it never saw — permanently unreadable.
+    # DAECORE_HOME owns every encrypted installation artifact. A retired
+    # split-home tree is inert and cannot be overwritten by this process.
     existing_store = encrypted_artifacts_present_for_config(config)
     try:
         if existing_store:
@@ -176,13 +166,13 @@ def validate_master_key_against_existing_artifacts(
     Fresh homes have nothing to prove and return without creating files.
     Plaintext content artifacts are invalid in the current runtime.
     """
-    from daecore.paths import effective_home
+    from daecore.paths import home
     from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
     from daecore.storage.encrypted import open_encrypted_db
     from daecore.storage.index_generations import resolve_index_path
 
     try:
-        active_home = effective_home(config)
+        active_home = home()
         projects_root = active_home / 'projects'
         store_paths: list[Path] = []
         if projects_root.exists():

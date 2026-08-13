@@ -75,8 +75,8 @@ class GlobExclusionTests(unittest.TestCase):
 
     def setUp(self):
         self.server, self.toml_path = _load_server_with_config(
-            'schema_version = 1\n'
-            '[[sources]]\n'
+            'schema_version = 2\n'
+            '[[workspace."ws-test".sources]]\n'
             'name = "docs"\n'
             'path = "docs"\n'
             'recursive = true\n'
@@ -119,10 +119,19 @@ class GlobExclusionTests(unittest.TestCase):
         )
         self.assertTrue(result)
 
-    def test_case_sensitive(self):
-        """fnmatchcase is used -- case must match exactly."""
+    def test_case_behavior_matches_declared_source_expansion(self):
         result = self.server._is_excluded_by_globs(
             'Docs/Lessons.md', ('docs/*',)
+        )
+        self.assertEqual(
+            result,
+            os.path.normcase('Docs/Lessons.md')
+            == os.path.normcase('docs/Lessons.md'),
+        )
+
+    def test_single_star_does_not_cross_a_path_separator(self):
+        result = self.server._is_excluded_by_globs(
+            'docs/drafts/deep/scratch.md', ('docs/drafts/*',)
         )
         self.assertFalse(result)
 
@@ -139,8 +148,8 @@ class ResolveWatchSpecsTests(unittest.TestCase):
         # Load a throwaway server module; the test calls _resolve_watch_specs
         # directly with hand-built Config objects.
         self.server, self.toml_path = _load_server_with_config(
-            'schema_version = 1\n'
-            '[[sources]]\nname = "s"\npath = "docs"\n'
+            'schema_version = 2\n'
+            '[[workspace."ws-test".sources]]\nname = "s"\npath = "docs"\n'
         )
 
     def tearDown(self):
@@ -236,11 +245,11 @@ class EnqueueEventDebounceTests(unittest.TestCase):
     """Integration coverage for routing into the bounded corpus queue."""
 
     _TOML = (
-        'schema_version = 1\n'
+        'schema_version = 2\n'
         '[live_reindex]\n'
         'quiet_window_ms = 60000\n'
         'max_wait_ms = 60000\n'
-        '[[sources]]\n'
+        '[[workspace."ws-test".sources]]\n'
         'name = "docs"\n'
         'path = "docs"\n'
     )
@@ -298,8 +307,8 @@ class DrainPendingEventsTests(unittest.TestCase):
     """Force-flush drains the bounded domain queues."""
 
     _TOML = (
-        'schema_version = 1\n'
-        '[[sources]]\n'
+        'schema_version = 2\n'
+        '[[workspace."ws-test".sources]]\n'
         'name = "docs"\n'
         'path = "docs"\n'
     )
@@ -368,8 +377,8 @@ class ApplyDeltaEventTests(unittest.TestCase):
     """Tests for _apply_delta_event cache-invalidation and boundary cases."""
 
     _TOML = (
-        'schema_version = 1\n'
-        '[[sources]]\n'
+        'schema_version = 2\n'
+        '[[workspace."ws-test".sources]]\n'
         'name = "docs"\n'
         'path = "docs"\n'
         'recursive = true\n'
@@ -629,7 +638,8 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 encoding='utf-8',
             )
         self.server, self.toml_path = _load_server_with_config(
-            'schema_version = 1\n[[sources]]\nname = "docs"\npath = "docs"\n'
+            'schema_version = 2\n'
+            '[[workspace."ws-test".sources]]\nname = "docs"\npath = "docs"\n'
         )
         # Reset the per-process workspace-config cache between tests.
         with self.server._state._singleton_lock:
@@ -650,6 +660,10 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
     def _register_workspaces(self):
         from daecore.workspace.identity import identify_workspace
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        from tests._authority_fixtures import (
+            docs_source_stanza,
+            sync_authority_with_registry,
+        )
         ids = {}
         for repo in (self.repo_a, self.repo_b):
             ident = identify_workspace(repo)
@@ -658,10 +672,15 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 display_name=ident.display_name,
                 root_path=ident.root_path,
                 git_remote=ident.git_remote,
-                sources_origin='toml',
                 added_at='2026-06-20T00:00:00Z',
             ))
             ids[repo] = ident.workspace_id
+        # Each workspace's declared docs source lives in its authority
+        # stanza (the repo daecore.toml written above is inert).
+        sync_authority_with_registry(
+            {wsid: docs_source_stanza(wsid) for wsid in ids.values()},
+            home=self.home,
+        )
         return ids
 
     def _global_daemon_cfg(self):
@@ -987,7 +1006,8 @@ class ProductionWatcherArchitectureTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp())
         self.server, self.toml_path = _load_server_with_config(
-            'schema_version = 1\n[[sources]]\nname = "s"\npath = "docs"\n'
+            'schema_version = 2\n'
+            '[[workspace."ws-test".sources]]\nname = "s"\npath = "docs"\n'
         )
 
     def tearDown(self):
@@ -1083,12 +1103,14 @@ class ProductionWatcherArchitectureTests(unittest.TestCase):
             self.assertFalse(native._accept('docs/guide.md'))
 
 
-def test_reconcile_workspace_availability_schedules_and_requests_rescan(
+def test_reconcile_workspace_availability_requests_rebuild(
     monkeypatch, tmp_path,
 ):
-    """`daecore enable <ws>` under a running daemon: the reconciler schedules
-    the workspace's watch on the live observer and queues one authoritative
-    scope recovery; other workspaces are untouched."""
+    """`daecore enable <ws>` requests the canonical cache-aware rebuild.
+
+    Watch coverage is extended only after that rebuild publishes, when the
+    served routing view and authority agree.
+    """
     from types import SimpleNamespace
 
     from daecore.server import _state, watcher
@@ -1098,8 +1120,12 @@ def test_reconcile_workspace_availability_schedules_and_requests_rescan(
     root_a.mkdir()
     root_b.mkdir()
 
-    entry_a = SimpleNamespace(workspace_id="ws-a", disabled=False)
-    entry_b = SimpleNamespace(workspace_id="ws-b", disabled=False)
+    entry_a = SimpleNamespace(
+        workspace_id="ws-a", root_path=str(root_a), disabled=False,
+    )
+    entry_b = SimpleNamespace(
+        workspace_id="ws-b", root_path=str(root_b), disabled=False,
+    )
     fake_registry = SimpleNamespace(
         enabled_workspaces=lambda: (entry_a, entry_b),
     )
@@ -1109,13 +1135,7 @@ def test_reconcile_workspace_availability_schedules_and_requests_rescan(
             (path, recursive)
         ),
     )
-    recoveries = []
-    queue = SimpleNamespace(
-        request_scope_recovery=lambda scope, payload: recoveries.append(
-            (scope, payload)
-        ) or True,
-    )
-    cfg_b = object()
+    rebuilds = []
 
     monkeypatch.setattr(_state, "_watcher_started", True)
     monkeypatch.setattr(_state, "_watcher_observer", observer)
@@ -1128,33 +1148,67 @@ def test_reconcile_workspace_availability_schedules_and_requests_rescan(
     )
     monkeypatch.setattr(watcher, "_cached_registry", lambda: fake_registry)
     monkeypatch.setattr(
-        watcher, "_workspace_config_map", lambda: {"ws-a": object(), "ws-b": cfg_b},
+        watcher, "_workspace_config_map", lambda: {"ws-a": object(), "ws-b": object()},
     )
     monkeypatch.setattr(
         watcher,
         "_resolve_watch_specs",
         lambda _cfg: [(root_a, True), (root_b, True)],
     )
-    # Pins the production call shape: `_corpus_change_queue(config)` — a
-    # zero-arg fake here once masked a TypeError that killed the recovery leg.
-    monkeypatch.setattr(watcher, "_corpus_change_queue", lambda _cfg: queue)
     monkeypatch.setattr(
         watcher, "_stat_identity", lambda _p: (1, 2),
     )
     monkeypatch.setattr(
         watcher,
         "_availability_memo",
-        {"identity": None, "enabled": {"ws-a"}},
+        {"identity": None, "available": {"ws-a"}},
     )
 
-    watcher.reconcile_workspace_availability()
+    watcher.reconcile_workspace_availability(
+        on_available=lambda scope: rebuilds.append(scope),
+    )
 
-    assert scheduled == [(str(root_b), True)]
-    assert recoveries == [("ws-b", cfg_b)]
+    assert scheduled == []
+    assert rebuilds == ["ws-b"]
     # A second call with the unchanged registry identity is a no-op.
-    watcher.reconcile_workspace_availability()
-    assert len(scheduled) == 1
-    assert len(recoveries) == 1
+    watcher.reconcile_workspace_availability(
+        on_available=lambda scope: rebuilds.append(scope),
+    )
+    assert scheduled == []
+    assert rebuilds == ["ws-b"]
+
+
+def test_reconcile_detects_workspace_root_return_without_a_running_file_watcher(
+    monkeypatch, tmp_path,
+):
+    from types import SimpleNamespace
+
+    from daecore.server import _state, watcher
+
+    root = tmp_path / 'workspace'
+    entry = SimpleNamespace(
+        workspace_id='ws-returned', root_path=str(root), disabled=False,
+    )
+    registry = SimpleNamespace(enabled_workspaces=lambda: (entry,))
+    monkeypatch.setattr(_state, '_watcher_started', False)
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(watcher, '_stat_identity', lambda _p: (1, 2))
+    monkeypatch.setattr(
+        watcher,
+        '_availability_memo',
+        {
+            'identity': ((1, 2), (('ws-returned', False),)),
+            'available': set(),
+        },
+    )
+    root.mkdir()
+    rebuilds = []
+
+    watcher.reconcile_workspace_availability(
+        on_available=lambda scope: rebuilds.append(scope),
+    )
+
+    assert rebuilds == ['ws-returned']
 
 
 def test_buffered_corpus_event_for_disabled_workspace_drops(monkeypatch):

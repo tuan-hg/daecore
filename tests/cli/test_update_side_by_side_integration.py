@@ -121,8 +121,8 @@ class _Harness:
             up, '_templates_current', return_value=True))
         self.reconcile_probes: list[tuple] = []
 
-        def _record_probe(new_exe, config, cwd):
-            self.reconcile_probes.append((new_exe, config, cwd))
+        def _record_probe(new_exe, cwd):
+            self.reconcile_probes.append((new_exe, cwd))
             return []
 
         self._stack.enter_context(mock.patch.object(
@@ -139,7 +139,7 @@ class _Harness:
         base = dict(
             source=str(self.source),
             no_restart=True, skip_warm=False,
-            config=None, enable=False, disable=False,
+            enable=False, disable=False,
         )
         base.update(kw)
         return up.cmd_update(Namespace(**base))

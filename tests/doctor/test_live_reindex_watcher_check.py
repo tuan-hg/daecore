@@ -134,30 +134,6 @@ def test_durable_geometry_pause_is_reported_with_the_exact_owner_command(
     assert 'daecore refresh --all' in finding.message
 
 
-def test_legacy_policy_pause_uses_sync_not_manual_refresh(
-    reindex_log, monkeypatch, tmp_path,
-):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server.watcher_state import latch_corpus_pause
-
-    latch_corpus_pause(
-        scope='ws-a',
-        reason='workspace_policy_changed',
-        detail='old runtime required a manual refresh',
-        required_action='daecore refresh',
-    )
-    _write(reindex_log, [
-        {'kind': 'watcher_started', 'pid': DAEMON_PID, 'watch_count': 2},
-    ])
-
-    finding = _check_live_reindex_watcher(_config(True))
-
-    assert finding.status == 'WARN'
-    assert 'retried automatically at daemon startup' in finding.message
-    assert 'daecore sync' in finding.message
-    assert 'daecore refresh' not in finding.message
-
-
 def test_started_by_the_serving_daemon_is_ok(reindex_log):
     _write(reindex_log, [
         {'kind': 'watcher_failed', 'error': 'old failure', 'pid': DAEMON_PID},

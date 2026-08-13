@@ -128,7 +128,9 @@ def test_codex_template_config_auto_renders_all_tool_blocks():
     assert _count_approval_mode_assignments(rendered, 'approve') == 0
 
 
-def test_codex_template_force_converge_preserves_persisted_auto_setting(tmp_path):
+def test_codex_template_force_converge_preserves_persisted_auto_setting(
+    tmp_path, monkeypatch,
+):
     """The preservation guarantee: `daecore update` internally runs `setup
     exact owned hosts with `--yes --force`, which re-renders the Codex block from scratch
     on EVERY run. Simulate two independent `daecore setup` invocations (the
@@ -140,11 +142,17 @@ def test_codex_template_force_converge_preserves_persisted_auto_setting(tmp_path
     from daecore.setup.config import load_setup_config
     from daecore.setup.render import build_render_params, render
 
-    toml_path = tmp_path / 'daecore.toml'
-    toml_path.write_text('[setup.codex]\napproval_mode = "auto"\n', encoding='utf-8')
+    system_home = tmp_path / 'home'
+    system_home.mkdir()
+    _redirect_setup_config_home(monkeypatch, system_home)
+    toml_path = system_home / 'daecore.toml'
+    toml_path.write_text(
+        'schema_version = 2\n[setup.codex]\napproval_mode = "auto"\n',
+        encoding='utf-8',
+    )
 
     for _ in range(2):  # two independent load -> render cycles, same file on disk
-        setup_config = load_setup_config(toml_path)
+        setup_config = load_setup_config()
         assert setup_config.codex_approval_mode == 'auto'
         params = build_render_params(
             daecore_version='0.0.0-test',
@@ -155,23 +163,29 @@ def test_codex_template_force_converge_preserves_persisted_auto_setting(tmp_path
         assert _count_approval_mode_assignments(rendered, 'approve') == 0
 
 
-def test_load_setup_config_rejects_invalid_codex_approval_mode(tmp_path):
+def test_load_setup_config_rejects_invalid_codex_approval_mode(
+    tmp_path, monkeypatch,
+):
     """A typo'd or invalid `[setup.codex] approval_mode` must fail the config
     load with a clear error, not silently coerce to a default or render a
     value Codex itself would reject."""
     from daecore.setup.config import load_setup_config
 
-    toml_path = tmp_path / 'daecore.toml'
-    toml_path.write_text('[setup.codex]\napproval_mode = "yolo"\n', encoding='utf-8')
+    system_home = tmp_path / 'home'
+    system_home.mkdir()
+    _redirect_setup_config_home(monkeypatch, system_home)
+    toml_path = system_home / 'daecore.toml'
+    toml_path.write_text(
+        'schema_version = 2\n[setup.codex]\napproval_mode = "yolo"\n',
+        encoding='utf-8',
+    )
 
     with pytest.raises(ValueError, match='approval_mode'):
-        load_setup_config(toml_path)
+        load_setup_config()
 
 
 def _redirect_setup_config_home(monkeypatch, system_home: Path) -> None:
-    from daecore import paths
-
-    monkeypatch.setattr(paths, 'home', lambda: system_home)
+    monkeypatch.setenv('DAECORE_HOME', str(system_home))
 
 
 def test_load_setup_config_global_only_survives_unrelated_cwd(
@@ -184,7 +198,7 @@ def test_load_setup_config_global_only_survives_unrelated_cwd(
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
     (system_home / 'daecore.toml').write_text(
-        '[setup.codex]\napproval_mode = "auto"\n',
+        'schema_version = 2\n[setup.codex]\napproval_mode = "auto"\n',
         encoding='utf-8',
     )
     unrelated = tmp_path / 'unrelated-workspace'
@@ -206,8 +220,10 @@ def test_load_setup_config_global_only_survives_unrelated_cwd(
     assert _count_approval_mode_assignments(rendered, 'approve') == 0
 
 
-def test_load_setup_config_workspace_only_behaves_as_before(monkeypatch, tmp_path):
-    from daecore.setup.config import load_setup_config
+def test_workspace_setup_leaves_are_inert(monkeypatch, tmp_path):
+    """[setup.*] lives in the configuration authority only; a launch
+    directory's daecore.toml never contributes setup leaves."""
+    from daecore.setup.config import SetupConfig, load_setup_config
 
     system_home = tmp_path / 'system-home'
     workspace = tmp_path / 'workspace'
@@ -219,25 +235,23 @@ def test_load_setup_config_workspace_only_behaves_as_before(monkeypatch, tmp_pat
     _redirect_setup_config_home(monkeypatch, system_home)
     monkeypatch.chdir(workspace)
 
-    setup_config = load_setup_config()
-
-    assert setup_config.daemon_port == 8123
-    assert setup_config.codex_approval_mode == 'auto'
+    assert load_setup_config() == SetupConfig()
 
 
-def test_load_setup_config_workspace_leaf_wins_global(monkeypatch, tmp_path):
+def test_global_setup_leaves_govern_despite_workspace_file(monkeypatch, tmp_path):
     from daecore.setup.config import load_setup_config
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
     (system_home / 'daecore.toml').write_text(
-        '[setup.daemon]\nport = 7001\n\n[setup.codex]\napproval_mode = "auto"\n',
+        'schema_version = 2\n[setup.daemon]\nport = 7001\nbind_host = "127.0.0.2"\n'
+        '\n[setup.codex]\napproval_mode = "auto"\n',
         encoding='utf-8',
     )
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
     (workspace / 'daecore.toml').write_text(
-        '[setup.codex]\napproval_mode = "approve"\n',
+        '[setup.daemon]\nport = 8124\n\n[setup.codex]\napproval_mode = "approve"\n',
         encoding='utf-8',
     )
     _redirect_setup_config_home(monkeypatch, system_home)
@@ -246,90 +260,68 @@ def test_load_setup_config_workspace_leaf_wins_global(monkeypatch, tmp_path):
     setup_config = load_setup_config()
 
     assert setup_config.daemon_port == 7001
-    assert setup_config.codex_approval_mode == 'approve'
-
-
-def test_workspace_daemon_leaf_does_not_mask_global_codex(monkeypatch, tmp_path):
-    from daecore.setup.config import load_setup_config
-
-    system_home = tmp_path / 'system-home'
-    system_home.mkdir()
-    (system_home / 'daecore.toml').write_text(
-        '[setup.daemon]\nport = 7001\nbind_host = "127.0.0.2"\n'
-        '\n[setup.codex]\napproval_mode = "auto"\n',
-        encoding='utf-8',
-    )
-    workspace = tmp_path / 'workspace'
-    workspace.mkdir()
-    (workspace / 'daecore.toml').write_text(
-        '[setup.daemon]\nport = 8124\n',
-        encoding='utf-8',
-    )
-    _redirect_setup_config_home(monkeypatch, system_home)
-    monkeypatch.chdir(workspace)
-
-    setup_config = load_setup_config()
-
-    assert setup_config.daemon_port == 8124
     assert setup_config.daemon_bind_host == '127.0.0.2'
     assert setup_config.codex_approval_mode == 'auto'
 
 
-@pytest.mark.parametrize('invalid_source', ['global', 'workspace'])
-def test_invalid_merged_approval_names_source_file(
-    monkeypatch,
-    tmp_path,
-    invalid_source,
-):
+def test_invalid_global_approval_names_source_file(monkeypatch, tmp_path):
     from daecore.setup.config import load_setup_config
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
-    workspace = tmp_path / 'workspace'
-    workspace.mkdir()
     global_path = system_home / 'daecore.toml'
-    workspace_path = workspace / 'daecore.toml'
-    global_value = 'invalid-global' if invalid_source == 'global' else 'auto'
     global_path.write_text(
-        f'[setup.codex]\napproval_mode = "{global_value}"\n',
+        'schema_version = 2\n[setup.codex]\napproval_mode = "invalid-global"\n',
         encoding='utf-8',
     )
-    if invalid_source == 'workspace':
-        workspace_path.write_text(
-            '[setup.codex]\napproval_mode = "invalid-workspace"\n',
-            encoding='utf-8',
-        )
     _redirect_setup_config_home(monkeypatch, system_home)
-    monkeypatch.chdir(workspace)
-    expected_path = global_path if invalid_source == 'global' else workspace_path
 
-    with pytest.raises(ValueError, match=re.escape(str(expected_path))):
+    with pytest.raises(ValueError, match=re.escape(str(global_path))):
         load_setup_config()
 
 
-@pytest.mark.parametrize('broken_source', ['global', 'workspace'])
-def test_parse_error_names_specific_setup_config_file(
-    monkeypatch,
-    tmp_path,
-    broken_source,
-):
+def test_invalid_workspace_setup_value_never_raises(monkeypatch, tmp_path):
+    from daecore.setup.config import SetupConfig, load_setup_config
+
+    system_home = tmp_path / 'system-home'
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'daecore.toml').write_text(
+        '[setup.codex]\napproval_mode = "invalid-workspace"\n',
+        encoding='utf-8',
+    )
+    _redirect_setup_config_home(monkeypatch, system_home)
+    monkeypatch.chdir(workspace)
+
+    assert load_setup_config() == SetupConfig()
+
+
+def test_parse_error_names_the_global_setup_config_file(monkeypatch, tmp_path):
     from daecore.setup.config import load_setup_config
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()
-    workspace = tmp_path / 'workspace'
-    workspace.mkdir()
     global_path = system_home / 'daecore.toml'
-    workspace_path = workspace / 'daecore.toml'
-    broken_path = global_path if broken_source == 'global' else workspace_path
-    broken_path.write_text('[setup.codex\n', encoding='utf-8')
+    global_path.write_text('[setup.codex\n', encoding='utf-8')
     _redirect_setup_config_home(monkeypatch, system_home)
-    monkeypatch.chdir(workspace)
 
     with pytest.raises(ValueError) as exc_info:
         load_setup_config()
 
-    assert str(broken_path) in str(exc_info.value)
+    assert str(global_path) in str(exc_info.value)
+
+
+def test_broken_workspace_toml_never_blocks_setup_config(monkeypatch, tmp_path):
+    from daecore.setup.config import SetupConfig, load_setup_config
+
+    system_home = tmp_path / 'system-home'
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'daecore.toml').write_text('[setup.codex\n', encoding='utf-8')
+    _redirect_setup_config_home(monkeypatch, system_home)
+    monkeypatch.chdir(workspace)
+
+    assert load_setup_config() == SetupConfig()
 
 
 def test_load_setup_config_missing_global_and_workspace_uses_defaults(

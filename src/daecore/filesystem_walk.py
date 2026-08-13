@@ -19,6 +19,18 @@ from pathlib import Path
 MAX_TRAVERSAL_FILES = 200_000
 MAX_TRAVERSAL_DIRECTORIES = 100_000
 
+# Intrinsic safety boundaries shared by every intake path: VCS metadata and
+# Daecore's own mutable workspace state. Never configurable, never negatable
+# by ignore policy, and declared sources cannot resolve into them.
+INTRINSIC_SKIP_DIRS: frozenset[str] = frozenset({
+    '.git',
+    '.svn',
+    '.hg',
+    '.bzr',
+    '.jj',
+    '.daecore',
+})
+
 _WINDOWS_EXTENDED_PREFIX = '\\\\?\\'
 _WINDOWS_UNC_PREFIX = '\\\\?\\UNC\\'
 
@@ -178,7 +190,6 @@ def walk_files(
     max_depth: int | None = None,
     skip_dirs: frozenset[str] = frozenset(),
     containment_root: Path | None = None,
-    allow_outside: bool = False,
     limits: TraversalLimits | None = None,
     should_descend: Callable[[str], bool] | None = None,
     directory_prune_reason: Callable[[str], str | None] | None = None,
@@ -214,7 +225,7 @@ def walk_files(
 
     while stack:
         current_physical, current_logical, current_depth = stack.pop()
-        if not allow_outside and not _is_within(current_physical, boundary):
+        if not _is_within(current_physical, boundary):
             issues.append(TraversalIssue(
                 rel_path=_rel_for_report(current_logical, root_logical),
                 reason='resolves outside traversal boundary (symlink/junction)',

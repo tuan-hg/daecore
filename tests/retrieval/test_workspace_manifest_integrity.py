@@ -8,6 +8,7 @@ from daecore import storage
 from daecore.config import loader
 from daecore.config.schema import SourceConfig
 from daecore.retrieval import indexer
+from daecore.retrieval.workspace_resolution import configured_source_entries
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests.retrieval._workspace_manifest_support import (
     persist_workspace_manifest,
@@ -96,21 +97,40 @@ def test_verified_empty_manifest_remains_authoritatively_empty(tmp_path):
     assert config.admission_report is not None
 
 
-def test_manifest_reuse_requires_the_current_ignore_policy(tmp_path):
-    docs = tmp_path / "docs"
-    docs.mkdir()
+def test_manifest_reuse_requires_the_current_policy_hash(tmp_path, monkeypatch):
+    # The persisted manifest records the policy identity it was built under
+    # (this fixture stores None); the workspace's CURRENT stanza policy hash
+    # differs, so the pinned source set must be re-derived under the current
+    # composed ignore layers — which exclude everything under docs/.
+    from daecore.workspace.registry import register_workspace
+    from tests._authority_fixtures import write_authority
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    repo = tmp_path / "repo"
+    docs = repo / "docs"
+    docs.mkdir(parents=True)
     (docs / "guide.md").write_text("# Guide\n", encoding="utf-8")
     index_path = persist_workspace_manifest(
-        tmp_path,
+        repo,
         "ws-policy",
         (SourceConfig(name="docs", path="docs", glob="*.md"),),
     )
-    (tmp_path / ".daecoreignore").write_text("docs/**\n", encoding="utf-8")
     entry = WorkspaceEntry(
         workspace_id="ws-policy",
         display_name="workspace",
-        root_path=str(tmp_path),
-        sources_origin="autodetect",
+        root_path=str(repo),
+    )
+    register_workspace(entry)
+    write_authority(
+        home,
+        workspace_ids=("ws-policy",),
+        stanza_bodies={
+            "ws-policy": (
+                '[workspace."ws-policy".ignore]\npatterns = ["docs/**"]'
+            ),
+        },
     )
 
     config = indexer._resolve_workspace_config(
@@ -122,10 +142,10 @@ def test_manifest_reuse_requires_the_current_ignore_policy(tmp_path):
     assert config is not None
     assert config.sources == ()
     assert config.discovery_inventory is not None
-    assert config.discovery_inventory.ignore_sha256 is not None
+    assert config.discovery_inventory.ignore_sha256 == config.policy_hash
 
 
-def test_publication_clears_stale_discovery_metadata_without_a_receipt(tmp_path):
+def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path):
     index_path = tmp_path / "index.db"
     conn = storage.open_db(str(index_path))
     try:
@@ -135,18 +155,104 @@ def test_publication_clears_stale_discovery_metadata_without_a_receipt(tmp_path)
         storage.set_meta(conn, manifest_key, "stale-manifest")
         storage.set_meta(conn, inventory_key, "stale-inventory")
 
-        indexer._persist_workspace_discovery_metadata(
+        source = SourceConfig(
+            name="declared",
+            path="docs",
+            glob="*.md",
+            reconstitute=True,
+        )
+        indexer._persist_workspace_source_metadata(
             conn,
             workspace_id="ws",
             config=SimpleNamespace(
-                sources=(),
+                sources=(source,),
                 admission_report=None,
-                discovery=SimpleNamespace(cascade=True),
+                discovery=SimpleNamespace(cascade=False),
             ),
-            toml_present=True,
         )
 
-        assert storage.get_meta(conn, manifest_key) is None
+        manifest = json.loads(storage.get_meta(conn, manifest_key))
+        assert manifest["config"]["sources"][0]["name"] == "declared"
+        assert manifest["config"]["sources"][0]["reconstitute"] is True
+        assert manifest["admission_report"] is None
         assert storage.get_meta(conn, inventory_key) is None
     finally:
         conn.close()
+
+
+def test_configured_sources_use_the_published_manifest_without_reading_authority(
+    tmp_path,
+    monkeypatch,
+):
+    index_path = persist_workspace_manifest(
+        tmp_path,
+        "ws-applied",
+        (
+            SourceConfig(
+                name="published",
+                path="docs",
+                glob="*.md",
+                reconstitute=True,
+            ),
+        ),
+    )
+    registry = Registry((WorkspaceEntry(
+        workspace_id="ws-applied",
+        display_name="Applied workspace",
+        root_path=str(tmp_path),
+    ),))
+    monkeypatch.setattr(
+        "daecore.retrieval.workspace_resolution._cached_authority_document",
+        lambda: (_ for _ in ()).throw(AssertionError("authority must stay unread")),
+    )
+
+    entries = configured_source_entries(
+        SimpleNamespace(
+            index_path=index_path,
+            repo_root=tmp_path,
+            sources=(),
+            is_global=True,
+        ),
+        registry=registry,
+    )
+
+    assert [(entry.workspace_id, entry.source.name) for entry in entries] == [
+        ("ws-applied", "published"),
+    ]
+    assert entries[0].source.reconstitute is True
+
+
+def test_existing_generation_never_falls_through_to_live_authority_sources(
+    tmp_path,
+    monkeypatch,
+):
+    index_path = tmp_path / 'index.db'
+    conn = storage.open_db(str(index_path))
+    try:
+        storage.init_schema(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    registry = Registry((WorkspaceEntry(
+        workspace_id='ws-missing-manifest',
+        display_name='Pending workspace',
+        root_path=str(tmp_path),
+    ),))
+    monkeypatch.setattr(
+        'daecore.retrieval.workspace_resolution._cached_authority_document',
+        lambda: (_ for _ in ()).throw(
+            AssertionError('live authority must stay unread')
+        ),
+    )
+
+    entries = configured_source_entries(
+        SimpleNamespace(
+            index_path=index_path,
+            repo_root=tmp_path,
+            sources=(),
+            is_global=True,
+        ),
+        registry=registry,
+    )
+
+    assert entries == ()

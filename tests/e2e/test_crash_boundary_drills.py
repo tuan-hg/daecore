@@ -128,13 +128,27 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
     indexer.make_embedder = lambda *_a, **_k: _ConstantEmbedder()
 
     register_workspace(WorkspaceEntry(
-        workspace_id='drill-workspace',
+        workspace_id='ws-drill',
         display_name='drill',
         root_path=str(repo),
-        sources_origin='toml',
         added_at='2026-01-01T00:00:00Z',
     ))
-    config = load_config(repo / 'daecore.toml', repo_root=repo)
+
+    # The configuration authority pairs the registration with its stanza;
+    # the drill's declared source lives there, not in a repo-local file.
+    from daecore.paths import home
+
+    (home() / 'daecore.toml').write_text(
+        'schema_version = 2\\n\\n'
+        '[workspace."ws-drill"]\\n\\n'
+        '[[workspace."ws-drill".sources]]\\n'
+        'name = "docs"\\n'
+        'path = "docs"\\n'
+        'glob = "*.md"\\n'
+        'recursive = true\\n',
+        encoding='utf-8',
+    )
+    config = load_config()
 
     # Provision the home's key material BEFORE anything opens a database,
     # mirroring the production install flow. Without this, a mid-build store
@@ -334,15 +348,6 @@ def drill_session(tmp_path_factory: pytest.TempPathFactory) -> DrillSession:
     docs.mkdir(parents=True)
     for name, body in _CORPUS.items():
         (docs / name).write_text(body, encoding='utf-8')
-    (repo / 'daecore.toml').write_text(
-        'schema_version = 1\n\n'
-        '[[sources]]\n'
-        'name = "docs"\n'
-        'path = "docs"\n'
-        'glob = "*.md"\n'
-        'recursive = true\n',
-        encoding='utf-8',
-    )
     session = DrillSession(
         repo=repo,
         models_home=root / 'models',

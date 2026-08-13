@@ -15,8 +15,9 @@ Two removal surfaces live here:
 
 - Host-wiring removal (`build_uninstall_plan` / `apply_uninstall`): Daecore
   owns its sentinel-marked payload only and unwires the same install targets
-  as `daecore setup`. The user's `daecore.toml` and consumer chain dispatchers
-  (`.claude/hooks/chains/*`) are NEVER touched.
+  as `daecore setup`. Consumer chain dispatchers (`.claude/hooks/chains/*`)
+  are never touched. The installation authority is removed by home reduction,
+  not by host-wiring cleanup.
 - Home reduction (`reduce_home_to_bundle` / `remove_bundle` /
   `remove_home_root`): preserve-by-allowlist over the home, keyed on the shared
   store-recognition set (`daecore.paths.memory_store_dirs`) so the reducer can
@@ -1127,7 +1128,6 @@ def remove_bundle(
     daecore_home: Path | None = None,
     *,
     dry_run: bool = False,
-    store_only: bool = False,
 ) -> list[UninstallReport]:
     """Delete the orphaned bundle itself — the ``--purge`` extra beyond reduce.
 
@@ -1136,18 +1136,7 @@ def remove_bundle(
     (a separate store) are removed by the caller via
     ``keychain_common.delete_all_keys``. Best-effort per path.
 
-    ``store_only=True`` restricts the sweep to the recognised memory-store
-    directories ONLY — ``.keystore`` and the manifest are never appended to
-    the delete list, full stop. Use this for an EXTERNAL store home (the
-    parent directory ``DAECORE_MEMORY_HOME`` relocated the store under):
-    Daecore's real keystore and manifest live at the system home and are
-    purged there through a separate call, so a ``.keystore`` directory or
-    ``orphaned.json`` file sitting beside an external store parent may well
-    be the operator's OWN unrelated data — deleting it by bare name would be
-    data loss, not cleanup.
-
-    Even on the default (``store_only=False``) path, the keystore/manifest
-    deletions are gated on the same ownership predicates the reducer uses
+    Keystore/manifest deletions are gated on the same ownership predicates the reducer uses
     (:func:`_is_daecore_keystore` / :func:`_is_daecore_manifest`) rather than
     trusted by bare filename alone — belt-and-suspenders so a foreign-looking
     artifact sitting at the expected path is never removed on name alone.
@@ -1166,13 +1155,12 @@ def remove_bundle(
     if not target.exists():
         return reports
     targets: list[Path] = list(memory_store_dirs(target))
-    if not store_only:
-        keystore = target / _KEYSTORE_DIRNAME
-        if keystore.exists() and _is_daecore_keystore(keystore):
-            targets.append(keystore)
-        manifest = target / BUNDLE_MANIFEST_FILENAME
-        if manifest.exists() and _is_daecore_manifest(manifest):
-            targets.append(manifest)
+    keystore = target / _KEYSTORE_DIRNAME
+    if keystore.exists() and _is_daecore_keystore(keystore):
+        targets.append(keystore)
+    manifest = target / BUNDLE_MANIFEST_FILENAME
+    if manifest.exists() and _is_daecore_manifest(manifest):
+        targets.append(manifest)
     for path in targets:
         linked_to: Path | None = None
         if _is_fs_link(path):

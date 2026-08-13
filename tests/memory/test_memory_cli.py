@@ -55,17 +55,14 @@ class _Classifier:
 
 
 def _args(tmp_path: Path, monkeypatch, *, all_workspaces: bool = False):
-    config = tmp_path / "daecore.toml"
-    config.write_text(
-        "[daecore]\nrepo_root = \".\"\n"
-        "[[sources]]\nname = \"docs\"\npath_glob = \"docs/**/*.md\"\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DAECORE_MEMORY_HOME", str(tmp_path / "memory"))
+    from tests._authority_fixtures import write_authority
+
+    authority_home = tmp_path / "home"
+    monkeypatch.setenv("DAECORE_HOME", str(authority_home))
     monkeypatch.setenv("DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK", "1")
+    authority_home.mkdir(parents=True)
+    write_authority(authority_home)
     return SimpleNamespace(
-        config=str(config),
         dry_run=False,
         all_workspaces=all_workspaces,
     )
@@ -80,12 +77,19 @@ def _config(args):
 def _register_local_workspace(tmp_path: Path) -> None:
     """Register the corpus root used by scoped reclassification tests."""
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import (
+        docs_source_stanza,
+        sync_authority_with_registry,
+    )
 
     register_workspace(WorkspaceEntry(
         workspace_id="ws-local",
         display_name="local",
         root_path=str(tmp_path),
     ))
+    sync_authority_with_registry({
+        "ws-local": docs_source_stanza("ws-local"),
+    })
 
 
 def test_scoped_reclassify_refuses_a_disabled_workspace_before_loading_config(
@@ -95,6 +99,7 @@ def test_scoped_reclassify_refuses_a_disabled_workspace_before_loading_config(
 
     args = _args(tmp_path, monkeypatch)
     _register_local_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
     set_workspace_disabled("ws-local", True)
     monkeypatch.setattr(
         "daecore.cli.memory_commands._load_config",
@@ -206,6 +211,7 @@ def test_bare_reclassify_still_updates_global_memory_across_attributions(
         _seed_unstamped(args, record_id=record_id, workspace_id=workspace_id)
     _install_classifier(monkeypatch)
     _register_local_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
 
     assert cmd_reclassify(args) == 0
 
@@ -256,6 +262,7 @@ def _seed_corpus_chunk(
     import time
 
     from daecore import storage
+    from daecore.config.schema import SourceConfig
     from daecore.retrieval.projection import CorpusProjector
     from daecore.storage.schema import PROJECTION_IDENTITY_SCHEMA
 
@@ -274,7 +281,7 @@ def _seed_corpus_chunk(
         projection_version=PROJECTION_IDENTITY_SCHEMA,
         observed_at="2026-07-22T00:00:00+00:00",
         served_from="2026-07-22T00:00:00+00:00",
-    ).project_source([chunk], config.sources[0])
+    ).project_source([chunk], SourceConfig(name="docs", path="docs"))
     conn = storage.open_db(config.index_path)
     try:
         storage.init_schema(conn, embed_dim=storage.EMBED_DIM)
@@ -296,9 +303,15 @@ def _seed_corpus_chunk(
 
 
 def _allow_current_test_workspace_configs(args, monkeypatch) -> None:
-    from daecore.cli import memory_commands
+    from dataclasses import replace
 
-    config = _config(args)
+    from daecore.cli import memory_commands
+    from daecore.config.schema import SourceConfig
+
+    config = replace(
+        _config(args),
+        sources=(SourceConfig(name="docs", path="docs"),),
+    )
     monkeypatch.setattr(
         memory_commands,
         "_resolve_corpus_reclassify_configs",
@@ -472,6 +485,7 @@ def test_scoped_reclassify_updates_only_selected_corpus_workspace(
     )
     _install_classifier(monkeypatch)
     _register_local_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
 
     assert cmd_reclassify(args) == 0
 

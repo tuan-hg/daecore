@@ -37,7 +37,7 @@ class TestLoadSave:
         assert registry_exists() is False
 
     def test_round_trip(self):
-        e = _entry(git_remote="github.com/org/a", sources_origin="toml",
+        e = _entry(git_remote="github.com/org/a",
                    added_at="2026-06-13T00:00:00Z")
         register_workspace(e)
         assert registry_exists() is True
@@ -47,7 +47,6 @@ class TestLoadSave:
         got = loaded.workspaces[0]
         assert got.workspace_id == "ws-aaa"
         assert got.git_remote == "github.com/org/a"
-        assert got.sources_origin == "toml"
         assert got.added_at == "2026-06-13T00:00:00Z"
 
     def test_windows_root_stored_forward_slashed(self):

@@ -34,6 +34,15 @@ def _catch_up(args) -> _SyncFailure | None:
     except Exception:  # noqa: BLE001 - refresh owns the detailed registry error
         has_corpus = True
     if has_corpus:
+        from daecore.config import load_config
+        from daecore.config.application import hard_refresh_required
+
+        config = load_config()
+        if hard_refresh_required(config):
+            # Sync owns cache-aware catch-up only.  A hard authority swap is a
+            # deliberate refresh boundary and must never become an implicit
+            # clean-room build under another verb.
+            return _SyncFailure('configuration', 'daecore refresh')
         refresh_args = _child_args(
             args,
             rebuild_global=True,
@@ -135,6 +144,40 @@ def _render_status() -> int:
     if updated_at := getattr(policy, 'updated_at', None):
         rows.insert(2, ('policy changed', str(updated_at)))
     guidance: list[str] = []
+    try:
+        from daecore.config.application import inspect_config_application
+
+        application = inspect_config_application(daemon_running=alive)
+    except Exception as exc:  # noqa: BLE001 - base sync state remains reportable
+        application = None
+        rows.append(('configuration', f'check failed ({type(exc).__name__})'))
+    if application is not None:
+        rows.append((
+            'configuration authority',
+            'valid' if application.valid else 'invalid',
+        ))
+        if application.valid:
+            rows.extend((
+                (
+                    'corpus configuration',
+                    'pending' if application.corpus_pending else 'current',
+                ),
+                (
+                    'refresh required',
+                    'yes' if application.hard_refresh_required else 'no',
+                ),
+                (
+                    'restart required',
+                    'yes' if application.restart_required else 'no',
+                ),
+                (
+                    'setup required',
+                    'yes' if application.setup_required else 'no',
+                ),
+            ))
+        elif application.error:
+            rows.append(('configuration error', application.error))
+        guidance.extend(application.actions)
     if isinstance(live_updates, dict):
         corpus = live_updates.get('corpus') or {}
         native = live_updates.get('native_memory') or {}
@@ -147,23 +190,16 @@ def _render_status() -> int:
         if paused_scopes:
             pauses = corpus.get('pauses')
             pause_rows = pauses if isinstance(pauses, list) else []
-            legacy_policy = any(
-                isinstance(pause, dict)
-                and pause.get('reason') == 'workspace_policy_changed'
-                for pause in pause_rows
-            )
             actions = list(dict.fromkeys(
                 str(pause.get('required_action'))
                 for pause in pause_rows
                 if isinstance(pause, dict)
-                and pause.get('reason') != 'workspace_policy_changed'
                 and pause.get('required_action')
             ))
-            if legacy_policy:
-                guidance.append('startup retries automatically; otherwise daecore sync')
             guidance.extend(actions)
             if not guidance:
                 guidance.append('daecore sync')
+    guidance = list(dict.fromkeys(guidance))
     term.panel('Synchronization', rows, stream=sys.stdout)
     for index, action in enumerate(guidance, start=1):
         term.step(

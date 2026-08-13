@@ -25,7 +25,6 @@ from daecore.cli.use_commands import cmd_use
 from daecore.config import (
     ConfigError,
     CrossWorkspaceConfig,
-    load_config,
 )
 from daecore.config.loader import _parse_cross_workspace
 from daecore.retrieval import indexer
@@ -40,6 +39,8 @@ from daecore.workspace.registry import (
     register_workspace,
     write_active_workspace,
 )
+from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
+from tests._config_factory import load_test_config as load_config
 
 _DIM = 768
 _INDEX_KEY = b"W" * 32
@@ -61,7 +62,6 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
         workspace_id=wsid,
         display_name=name,
         root_path=str(root),
-        sources_origin="toml",
         added_at="2026-06-14T00:00:00Z",
     )
 
@@ -431,6 +431,13 @@ def _build_two_workspace_index(tmp_path):
     )
     register_workspace(_entry("ws-a", a, "repo-a"))
     register_workspace(_entry("ws-b", b, "repo-b"))
+    # Registration and stanza authorship are one unit in production intake;
+    # mirror it here or the per-workspace resolve fails the exactly-one-stanza
+    # contract. The repo daecore.toml written by _make_workspace is inert.
+    sync_authority_with_registry({
+        "ws-a": docs_source_stanza("ws-a"),
+        "ws-b": docs_source_stanza("ws-b"),
+    })
     cfg = load_config(a / "daecore.toml", repo_root=a)
     with mock.patch.dict(os.environ), mock.patch.object(
         indexer, "make_embedder", return_value=_FakeEmbedder()

@@ -49,11 +49,6 @@ def _home(tmp_path, monkeypatch):
 
 def _make_workspace(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
-        encoding="utf-8",
-    )
     docs = root / "docs"
     docs.mkdir(exist_ok=True)
     (docs / "a.md").write_text("# A\n\nSome body content.\n", encoding="utf-8")
@@ -65,10 +60,14 @@ def _register(root: Path) -> None:
             workspace_id="ws-a",
             display_name="repo-a",
             root_path=str(root),
-            sources_origin="toml",
             added_at="2026-06-20T00:00:00Z",
         )
     )
+    from tests._authority_fixtures import (
+        docs_source_stanza,
+        sync_authority_with_registry,
+    )
+    sync_authority_with_registry({"ws-a": docs_source_stanza("ws-a")})
 
 
 def test_build_index_raises_when_scanner_missing_and_no_override(tmp_path):
@@ -76,7 +75,7 @@ def test_build_index_raises_when_scanner_missing_and_no_override(tmp_path):
     a = tmp_path / "repo-a"
     _make_workspace(a)
     _register(a)
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    cfg = load_config(repo_root=a)
 
     from daecore.retrieval.build import source
 
@@ -103,7 +102,7 @@ def test_build_index_proceeds_with_override(tmp_path):
     a = tmp_path / "repo-a"
     _make_workspace(a)
     _register(a)
-    cfg = load_config(a / "daecore.toml", repo_root=a)
+    cfg = load_config(repo_root=a)
 
     from daecore.retrieval.build import source
 

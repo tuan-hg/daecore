@@ -11,7 +11,7 @@ from pathlib import Path
 
 from daecore import agentic
 from daecore.agentic.evidence import EVIDENCE_SCHEMA_VERSION
-from daecore.config import load_config
+from tests._config_factory import load_test_config as load_config
 
 
 class EvidenceContractTests(unittest.TestCase):

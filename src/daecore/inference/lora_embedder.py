@@ -20,7 +20,7 @@ chunks across both BERT-style ([PAD] id=0) and RoBERTa-style (<pad>
 id=1) bundles, by reading the pad config from `tokenizer.json` itself.
 """
 # Status: DORMANT — no active LoRA bundles ship by default. Wiring is
-# retained for opt-in via ``DAECORE_EMBED_MODEL=daecore/<name>``; the
+# retained for opt-in via ``[embedder] model = "daecore/<name>"``; the
 # default install routes through fastembed (``Alibaba-NLP/gte-modernbert-base``).
 # Retrieval research did not produce a quality lift over fastembed on
 # the daecore eval corpora, so no production caller exercises this path.
@@ -29,10 +29,10 @@ from __future__ import annotations
 # Default location of the exported LoRA ONNX bundle.
 #
 # Resolution order:
-#   1. DAECORE_LORA_ONNX_DIR env var (most common — used by power users,
-#      agent-driven setup, and CI overrides).
+#   1. `[embedder].lora_dir` in the configuration authority (power users
+#      and bring-your-own bundles).
 #   2. `<repo_root>/models/bge-base-lora/` — the source-tree convention.
-#      The wheel doesn't ship a bundle, so OSS users without the env var
+#      The wheel doesn't ship a bundle, so OSS users without the setting
 #      (or without the directory) see a clear "path not found" error
 #      directing them to one of the two options.
 #
@@ -79,7 +79,9 @@ def _source_tree_models_dir() -> Path:
 def _resolve_default_onnx_dir() -> Path:
     """Bundle dir resolution. Order:
 
-    1. `DAECORE_LORA_ONNX_DIR` env var (operator override, CI overrides).
+    1. `[embedder].lora_dir` in the configuration authority (operator
+       override; the retired `DAECORE_LORA_ONNX_DIR` env no longer
+       participates).
     2. `~/.daecore/models/bge-base-lora/` — canonical runtime location
        for pipx-installed daecore (matches the runtime data dir at
        `~/.daecore/`).
@@ -89,7 +91,9 @@ def _resolve_default_onnx_dir() -> Path:
     behaviour of deferring the "path not found" error to `__init__`,
     where the missing `tokenizer.json` gives a clearer trace.
     """
-    explicit = envconf.get('DAECORE_LORA_ONNX_DIR')
+    from daecore.config.loader import installation_lora_dir
+
+    explicit = installation_lora_dir('embedder')
     if explicit:
         return Path(explicit)
     runtime = models_home() / "bge-base-lora"
@@ -97,8 +101,6 @@ def _resolve_default_onnx_dir() -> Path:
         return runtime
     return _source_tree_models_dir() / "bge-base-lora"
 
-
-DEFAULT_ONNX_DIR = _resolve_default_onnx_dir()
 
 # Logical model id used as the `storage.EMBED_MODEL` cache key. Any id
 # starting with `daecore/` routes through this module; everything else
@@ -118,8 +120,8 @@ class LoraOnnxEmbedder:
     ):
         # Trust-boundary note: `onnx_dir` is loaded as a tokenizer + ONNX
         # bundle. The directory must come from a trusted source — it's
-        # typically `DAECORE_LORA_ONNX_DIR`, set by the user in their own
-        # shell. Tokenizer files are JSON only (no unsafe deserialization),
+        # typically `[embedder].lora_dir`, set by the user in their own
+        # configuration authority. Tokenizer files are JSON only (no unsafe deserialization),
         # but a malicious `tokenizer.json` could still trigger a parser
         # bug in the Rust tokenizers library. Don't point this at
         # third-party directories you didn't produce or vet.
@@ -128,7 +130,9 @@ class LoraOnnxEmbedder:
         from tokenizers import Tokenizer
         _emit_init('imports', (_time.perf_counter() - t) * 1000)
 
-        self.onnx_dir = str(Path(onnx_dir) if onnx_dir else DEFAULT_ONNX_DIR)
+        self.onnx_dir = str(
+            Path(onnx_dir) if onnx_dir else _resolve_default_onnx_dir()
+        )
         t = _time.perf_counter()
         # Bare Rust tokenizers — no transformers dependency. Bit-identical
         # to `AutoTokenizer.from_pretrained(...).__call__(...)` on n=86

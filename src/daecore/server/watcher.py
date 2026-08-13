@@ -1,6 +1,6 @@
 """File-system event pipeline for live index updates.
 
-Watchdog monitors the source directories defined in daecore.toml. Each
+Watchdog monitors source directories resolved from the configuration authority. Each
 file-system event routes into a bounded coalescing change queue
 (``server.change_queue``) that collapses repeat edits behind a quiet window,
 retries transient failures with bounded attempts, escalates overload to an
@@ -139,15 +139,19 @@ def _append_reindex_event(event: dict) -> None:
 
 def _is_excluded_by_globs(rel_posix_path: str, exclude_globs: tuple[str, ...]) -> bool:
     """Match ``rel_posix_path`` against POSIX-style globs (per source.exclude_globs)."""
-    import fnmatch as _fnmatch
-    return any(_fnmatch.fnmatchcase(rel_posix_path, g) for g in exclude_globs)
+    from daecore.parsers import matches_posix_glob
+
+    return any(
+        matches_posix_glob(rel_posix_path, pattern, anchored=True)
+        for pattern in exclude_globs
+    )
 
 
 def _workspace_config_map() -> dict[str, Config] | None:
     """Cached ``{workspace_id: Config}`` for the global watcher, or None.
 
     In global multi-workspace mode each registered workspace's indexing Config
-    is resolved ONCE (repo ``daecore.toml`` or autodetect) and pinned to the
+    is resolved ONCE from its authority stanza and pinned to the
     SHARED global index path + tagged with its ``workspace_id`` — the same shape
     ``_resolve_workspace_config`` produces for the global build core. A live file
     event maps to its workspace by containment and runs the per-chunk delta
@@ -162,19 +166,51 @@ def _workspace_config_map() -> dict[str, Config] | None:
         cached = _state._watcher_workspace_configs
         if cached is not None:
             return cached
+
     from dataclasses import replace as _replace
 
     from daecore.retrieval.indexer import _resolve_workspace_config
     from daecore.workspace.registry import load_registry
+
     reg = load_registry()
+    routing_cfg = daemon_cfg
+
+    # At daemon boot the authority may be newer than the served generation.
+    # Until the config observer's cached global rebuild publishes, routing a
+    # file event through the live stanza would expose the new policy before
+    # the generation flip. Keep corpus watching empty instead. The successful
+    # reconcile clears this memo and starts the watcher against the published
+    # revision; native-memory synchronization is a separate service.
+    if getattr(daemon_cfg, 'is_global', False):
+        from daecore.config.application import corpus_revision_is_applied
+        from daecore.storage.index_generations import index_exists
+
+        try:
+            routing_cfg = _automatic_corpus_config(daemon_cfg, reg)
+        except Exception:  # noqa: BLE001 - invalid live policy fails closed
+            routing_cfg = None
+        if routing_cfg is None:
+            with _state._singleton_lock:
+                _state._watcher_workspace_configs = {}
+            return {}
+        served_exists = index_exists(Path(routing_cfg.index_path))
+        if served_exists and not _state._first_build_in_progress:
+            try:
+                revision_applied = corpus_revision_is_applied(routing_cfg)
+            except Exception:  # noqa: BLE001 - unreadable serving state fails closed
+                revision_applied = False
+            if not revision_applied:
+                with _state._singleton_lock:
+                    _state._watcher_workspace_configs = {}
+                return {}
     resolved: dict[str, Config] = {}
     if reg is not None:
         # A disabled workspace is excluded from the routing map, which excludes
         # it from watch-spec resolution AND per-event ownership in one place.
         for entry in reg.enabled_workspaces():
             cfg = _resolve_workspace_config(
-                entry, embedder_model=daemon_cfg.embedder_model,
-                manifest_index_path=daemon_cfg.index_path,
+                entry, embedder_model=routing_cfg.embedder_model,
+                manifest_index_path=routing_cfg.index_path,
             )
             if cfg is None:
                 continue
@@ -182,7 +218,7 @@ def _workspace_config_map() -> dict[str, Config] | None:
             # the repo-local index_path); is_global stays True so the delta
             # reads config.workspace_id and the shared rows.
             resolved[entry.workspace_id] = _replace(
-                cfg, index_path=daemon_cfg.index_path, is_global=True,
+                cfg, index_path=routing_cfg.index_path, is_global=True,
             )
     with _state._singleton_lock:
         _state._watcher_workspace_configs = resolved
@@ -243,94 +279,73 @@ def _config_for_event_path(abs_path: Path) -> Config | None:
     return ws_map.get(entry.workspace_id)
 
 
-# Registry-availability reconciliation memo: stat identity of the registry at
-# the last reconcile plus the enabled-workspace-id set observed then. Guarded
-# by the GIL-per-op dict semantics used by the other routing memos; the sole
-# writer is the daemon lifecycle poller thread.
-_availability_memo: dict = {"identity": None, "enabled": None}
+# Workspace-availability reconciliation memo: registry identity plus one
+# root-present bit per enabled workspace. The daemon lifecycle poller is its
+# sole writer; this deliberately costs one cheap directory stat per enabled
+# workspace each second so a removable/offline root returning cannot remain
+# invisible until an unrelated registry edit.
+_availability_memo: dict = {"identity": None, "available": None}
 
 
-def reconcile_workspace_availability() -> None:
-    """React to workspace enable/disable while the daemon runs.
+def reconcile_workspace_availability(*, on_available=None) -> tuple[str, ...]:
+    """React to workspace enable/disable and root return while the daemon runs.
 
-    Called from the daemon's lifecycle poller. Cheap when the registry file is
-    unchanged (stat identity). On a change: the routing config map is rebuilt
-    (so disabled workspaces stop routing immediately), a newly enabled
-    workspace's root is scheduled on the running observer, and one
-    authoritative scope recovery is queued for it — the inventory-diff engine
-    then applies every change made while the workspace sat outside watch
-    coverage, file by file. A disabled workspace's OS watch is left scheduled;
-    its events route to no config and drop, which keeps correctness without
-    depending on watchdog unschedule support.
+    On a change the routing map is invalidated, a newly available root is
+    scheduled on an existing file observer, and ``on_available`` requests the
+    canonical cache-aware workspace rebuild. A disabled or missing root's old
+    OS watch is left scheduled; events route to no config and drop, avoiding a
+    dependency on watchdog unschedule support.
     """
-    if not _state._watcher_started or _state._lifecycle_stopping.is_set():
-        return
+    if _state._lifecycle_stopping.is_set():
+        return ()
     from daecore.workspace.registry import registry_path
 
-    identity = _stat_identity(registry_path())
-    if identity is not None and identity == _availability_memo.get("identity"):
-        return
-    _availability_memo["identity"] = identity
     try:
         reg = _cached_registry()
         if reg is None:
-            return
-        enabled_now = {e.workspace_id for e in reg.enabled_workspaces()}
-        previous = _availability_memo.get("enabled")
-        _availability_memo["enabled"] = enabled_now
+            return ()
+        enabled_entries = tuple(reg.enabled_workspaces())
+        root_states: tuple[tuple[str, bool], ...] = tuple(
+            (
+                entry.workspace_id,
+                Path(entry.root_path).is_dir(),
+            )
+            for entry in sorted(enabled_entries, key=lambda item: item.workspace_id)
+        )
+        identity = (_stat_identity(registry_path()), root_states)
+        if identity == _availability_memo.get('identity'):
+            return ()
+        available_now = {
+            workspace_id for workspace_id, present in root_states if present
+        }
+        previous = _availability_memo.get("available")
         with _state._singleton_lock:
             _state._watcher_workspace_configs = None
-        if previous is None or enabled_now == previous:
-            return
-        newly_enabled = sorted(enabled_now - previous)
-        if not newly_enabled:
-            return
-        root_config = _state._watcher_root_config
-        observer = _state._watcher_observer
-        handler = _state._watcher_handler
-        if root_config is None or observer is None or handler is None:
-            return
-        ws_map = _workspace_config_map()
-        try:
-            specs = _resolve_watch_specs(root_config)
-        except Exception:  # noqa: BLE001 - spec resolution failure keeps old watches
-            specs = []
-        scheduled = _state._watcher_scheduled_paths
-        if scheduled is None:
-            scheduled = set()
-            _state._watcher_scheduled_paths = scheduled
-        for path, recursive in specs:
-            key = str(path).replace("\\", "/").lower()
-            if key in scheduled:
-                continue
-            try:
-                observer.schedule(handler, str(path), recursive=recursive)
-            except Exception as exc:  # noqa: BLE001 - one bad watch must not abort others
-                print(
-                    f"daecore live-reindex: cannot watch {path} ({exc}); skipping",
-                    file=sys.stderr,
-                )
-            else:
-                scheduled.add(key)
-                _state._watcher_watch_count += 1
-        queue = _corpus_change_queue(root_config)
-        if queue is None:
-            return
-        for workspace_id in newly_enabled:
-            cfg = ws_map.get(workspace_id)
-            if cfg is None:
-                continue
-            queue.request_scope_recovery(workspace_id, payload=cfg)
+        if previous is None:
+            _availability_memo['identity'] = identity
+            _availability_memo['available'] = available_now
+            return ()
+        newly_available = tuple(sorted(available_now - previous))
+        if not newly_available:
+            _availability_memo['identity'] = identity
+            _availability_memo['available'] = available_now
+            return ()
+        if on_available is not None:
+            for workspace_id in newly_available:
+                on_available(workspace_id)
+        _availability_memo['identity'] = identity
+        _availability_memo['available'] = available_now
+        return newly_available
     except Exception as exc:  # noqa: BLE001 - the poller swallows; surface + retry
-        # The memo already recorded this registry identity; clear it so the
-        # next lifecycle tick retries the reconcile instead of losing the
-        # toggle until an unrelated registry change.
+        # Do not consume the transition: retry scheduling/rebuild dispatch on
+        # the next lifecycle tick instead of waiting for another external edit.
         _availability_memo["identity"] = None
         print(
             "daecore live-reindex: workspace availability reconcile failed "
             f"({exc}); retrying on the next tick",
             file=sys.stderr,
         )
+        return ()
 
 
 def _report_discovery_owns_path(config: Config, rel_path: str) -> bool:
@@ -385,8 +400,24 @@ def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
     return None
 
 
+def _config_ignore_rules(config: Config) -> tuple[tuple[bool, str], ...]:
+    """The served config's composed ignore policy, compiled and memoized.
+
+    Repository-local policy files are inert; the only ignore policy is the
+    authority-composed pattern tuple carried on the resolved config.
+    """
+    from daecore.admission.ignore_policy import compiled_patterns_cached
+
+    return compiled_patterns_cached(tuple(getattr(config, 'ignore_patterns', ())))
+
+
 def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
-    """Choose declared or discovery ownership for one filesystem event."""
+    """Choose declared or discovery ownership for one filesystem event.
+
+    Declared ownership is checked before ignore policy: declared sources
+    are authoritative allowlists and index THROUGH ignore patterns; the
+    policy governs only discovery candidacy.
+    """
 
     from daecore.retrieval.indexer import _matching_source, normalize_source_path
 
@@ -394,23 +425,18 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
         rel_path = normalize_source_path(abs_path, Path(config.repo_root))
     except (OSError, ValueError):
         return None
-    if rel_path == ".daecoreignore":
-        return "policy-change"
-
-    import daecore.admission.ignore_policy as admission
-
-    try:
-        ignore_rules = admission.load_ignore_rules(Path(config.repo_root))
-    except (admission.InvalidIgnoreFileError, admission.UnreadableIgnoreFileError):
-        return "policy-invalid"
-    if ignore_rules and admission._is_ignored(rel_path, ignore_rules):
-        return None
 
     if abs_path.is_file():
         match = _matching_source(config, abs_path)
         if match is not None:
             source, _source_path = match
             return "discovered" if source.origin == "discovered" else "declared"
+
+    import daecore.admission.ignore_policy as admission
+
+    ignore_rules = _config_ignore_rules(config)
+    if ignore_rules and admission._is_ignored(rel_path, list(ignore_rules)):
+        return None
     if _report_discovery_owns_path(config, rel_path):
         return "discovered"
     stored_route = _stored_corpus_route(config, rel_path)
@@ -422,7 +448,7 @@ def _corpus_event_route(config: Config, abs_path: Path) -> str | None:
     from daecore.auto_init.walker import consider_discovery_file
 
     candidate, _exclusion = consider_discovery_file(
-        Path(config.repo_root), abs_path
+        Path(config.repo_root), abs_path, ignore_rules=ignore_rules,
     )
     return "discovered" if candidate is not None else None
 
@@ -434,15 +460,10 @@ def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
 
     try:
         rel_path = logical_relative_path(abs_path, config.repo_root)
-        ignore_rules = admission.load_ignore_rules(Path(config.repo_root))
-    except (
-        OSError,
-        ValueError,
-        admission.InvalidIgnoreFileError,
-        admission.UnreadableIgnoreFileError,
-    ):
+    except (OSError, ValueError):
         return False
-    return bool(ignore_rules and admission._is_ignored(rel_path, ignore_rules))
+    ignore_rules = _config_ignore_rules(config)
+    return bool(ignore_rules and admission._is_ignored(rel_path, list(ignore_rules)))
 
 
 def _latch_corpus_pause_guarded(
@@ -526,38 +547,6 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
     if route is None and _corpus_event_is_ignored(config, abs_path):
         return True
     if abs_path.is_file() and route is None:
-        return True
-    if route == "policy-change":
-        scope = str(config.workspace_id or Path(config.repo_root).resolve())
-        return _rebuild_workspace_for_policy_change(scope, config)
-    if route == "policy-invalid":
-        policy_path = Path(config.repo_root).resolve() / '.daecoreignore'
-        required_action = (
-            f'fix {policy_path}; saving it retries synchronization automatically'
-        )
-        message = (
-            f'workspace ignore policy is invalid or unreadable at {policy_path}; '
-            'automatic updates are paused only for this workspace'
-        )
-        pause_scope = str(config.workspace_id or Path(config.repo_root).resolve())
-        newly_latched = _latch_corpus_pause_guarded(
-            scope=pause_scope,
-            reason='workspace_policy_invalid',
-            detail=message,
-            required_action=required_action,
-        )
-        if newly_latched is None:
-            return False
-        if newly_latched:
-            print(f"daecore live-reindex: {message}", file=sys.stderr)
-            _append_reindex_event({
-                'kind': 'watcher_paused',
-                'scope': pause_scope,
-                'reason': 'workspace_policy_invalid',
-                'detail': message,
-                'required_action': required_action,
-                'pid': os.getpid(),
-            })
         return True
 
     try:
@@ -651,14 +640,55 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
     return True
 
 
-def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bool:
-    """Re-resolve and atomically republish one workspace after policy edits.
+def _automatic_corpus_config(config: Config, registry) -> Config | None:
+    """Resolve the latest corpus plane while preserving staged runtime planes.
 
-    A policy file can both add and remove files, so a per-path delta cannot be
-    authoritative. Rebuild the complete workspace through the ordinary
-    generation path, which may reuse valid cached work and never requests
-    ``--cold``. Invalid policy is a visible durable pause; saving a corrected
-    policy retries automatically.
+    The daemon singleton is intentionally process-stable.  Automatic policy
+    builds still need the newest induction/policy signature, but must never
+    adopt a hard geometry edit or unrelated process settings.  Synthetic test
+    configs carry no authority identity and retain their supplied behavior.
+    """
+    if getattr(config, 'authority_geometry_hash', None) is None:
+        return config
+
+    from daecore.config.application import hard_refresh_required
+    from daecore.config.authority import (
+        load_authority_document,
+        validate_authority_document,
+    )
+    from daecore.config.loader import _config_from_authority
+
+    doc = load_authority_document()
+    validate_authority_document(doc, registry)
+    requested = _config_from_authority(doc, registry=registry)
+    served_hard_pending = hard_refresh_required(requested)
+    daemon_reload_pending = (
+        requested.authority_geometry_hash != config.authority_geometry_hash
+    )
+    if served_hard_pending or daemon_reload_pending:
+        _append_reindex_event({
+            'kind': 'config_rebuild_staged',
+            'scope': '*',
+            'required_action': (
+                'daecore refresh' if served_hard_pending else 'daecore restart'
+            ),
+        })
+        return None
+
+    from daecore.config.application import project_corpus_plane
+
+    return project_corpus_plane(config, requested)
+
+
+def _rebuild_workspace_for_policy_change(scope: str) -> bool:
+    """Re-resolve and atomically republish one workspace after a policy edit.
+
+    A corpus-policy change (an authority-file save touching this workspace's
+    stanza or the global ignore layer) can both add and remove files, so a
+    per-path delta cannot be authoritative. Rebuild the complete workspace
+    through the ordinary generation path, which may reuse valid cached work
+    and never requests ``--cold``. ``prior_config`` is the enqueue-time
+    resolution always re-reads the current authority policy.
     """
     import dataclasses
 
@@ -672,7 +702,9 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
         entry = registry.get(scope) if registry is not None else None
         if entry is None:
             raise ValueError(f'workspace {scope!r} is no longer registered')
-        global_config = _get_config()
+        global_config = _automatic_corpus_config(_get_config(), registry)
+        if global_config is None:
+            return False
         fresh = _resolve_workspace_config(
             entry,
             embedder_model=global_config.embedder_model,
@@ -699,9 +731,8 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
             )
     except BuildCancelled as exc:
         # The build yielded to a manual refresh's priority fence at a durable
-        # batch boundary. Not a failure: it must not count toward the boot
-        # replay throttle, and the queue's retry re-runs it after the fence
-        # clears (new admissions defer at the quiescence gate meanwhile).
+        # batch boundary. The queue retries it after the fence clears (new
+        # admissions defer at the quiescence gate meanwhile).
         _append_reindex_event({
             'kind': 'watcher_rebuild_preempted',
             'scope': scope,
@@ -715,37 +746,6 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
         )
         return False
     except Exception as exc:  # noqa: BLE001 - classify below; queue stays alive
-        from daecore.admission.ignore_policy import (
-            InvalidIgnoreFileError,
-            UnreadableIgnoreFileError,
-        )
-
-        if isinstance(exc, InvalidIgnoreFileError | UnreadableIgnoreFileError):
-            policy_path = Path(prior_config.repo_root) / '.daecoreignore'
-            message = f'{type(exc).__name__}: {exc}'
-            newly_latched = _latch_corpus_pause_guarded(
-                scope=scope,
-                reason='workspace_policy_invalid',
-                detail=message,
-                required_action=(
-                    f'fix {policy_path}; saving it retries synchronization automatically'
-                ),
-            )
-            if newly_latched:
-                _append_reindex_event({
-                    'kind': 'watcher_paused',
-                    'scope': scope,
-                    'reason': 'workspace_policy_invalid',
-                    'detail': message,
-                    'required_action': (
-                        f'fix {policy_path}; saving it retries automatically'
-                    ),
-                    'pid': os.getpid(),
-                })
-            return newly_latched is not None
-        attempts = _record_policy_replay_failure_guarded(
-            scope, f'{type(exc).__name__}: {exc}',
-        )
         print(
             f'daecore live-reindex: workspace policy rebuild failed for '
             f'{scope} ({type(exc).__name__}: {exc})',
@@ -755,16 +755,12 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
             'kind': 'watcher_policy_rebuild_failed',
             'scope': scope,
             'detail': f'{type(exc).__name__}: {exc}',
-            'attempts': attempts,
             'pid': os.getpid(),
         })
         return False
 
     withheld = result.get('publication_incomplete')
     if withheld:
-        # A withheld publication reproduces on the next attempt as surely as
-        # a crash does — count it toward the boot-replay throttle.
-        _record_policy_replay_failure_guarded(scope, f'withheld: {withheld}')
         _append_reindex_event({
             'kind': 'watcher_rebuild_withheld',
             'scope': scope,
@@ -774,8 +770,10 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
         return False
 
     with _state._singleton_lock:
-        if _state._watcher_workspace_configs is not None:
-            _state._watcher_workspace_configs[scope] = fresh
+        # Rebuild the complete routing view from the published manifests. The
+        # pre-publication sentinel may be `{}`, and filling only this scope
+        # would strand every other workspace outside live routing.
+        _state._watcher_workspace_configs = None
         from daecore.server import _cache_clear  # noqa: PLC0415
 
         _cache_clear()
@@ -793,6 +791,87 @@ def _rebuild_workspace_for_policy_change(scope: str, prior_config: Config) -> bo
         'recovery': recovery,
         'path_count': int(result.get('chunk_count', 0) or 0),
     })
+    _ensure_corpus_watch_coverage()
+    return True
+
+
+def _rebuild_all_for_config_change() -> bool:
+    """One cache-aware full-generation build after a global policy change.
+
+    A save touching the global ignore layer, ``[induce]``, or several
+    workspace stanzas obsoletes every workspace's corpus at once: one
+    generation build with a single atomic pointer flip replaces N scoped
+    rebuilds and keeps the published index a consistent revision. Serving
+    continues on the prior generation throughout; the routing config map is
+    dropped afterwards so live events re-resolve under the new policy.
+    """
+    from daecore.retrieval.build.vectors import BuildCancelled
+    from daecore.retrieval.indexer import build_global_index
+    from daecore.workspace.registry import load_registry
+
+    try:
+        registry = load_registry()
+        config = _automatic_corpus_config(_get_config(), registry)
+        if config is None:
+            return False
+        with _state._rebuild_lock:
+            result = build_global_index(
+                config,
+                registry,
+                yield_to_manual_priority=True,
+            )
+    except BuildCancelled as exc:
+        _append_reindex_event({
+            'kind': 'watcher_rebuild_preempted',
+            'scope': '*',
+            'detail': str(exc),
+            'pid': os.getpid(),
+        })
+        print(
+            'daecore config-observer: global policy rebuild yielded to a '
+            'manual refresh; it retries after the manual run completes',
+            file=sys.stderr,
+        )
+        return False
+    except Exception as exc:  # noqa: BLE001 - dispatch stays alive; receipt carries the cause
+        print(
+            'daecore config-observer: global policy rebuild failed '
+            f'({type(exc).__name__}: {exc})',
+            file=sys.stderr,
+        )
+        _append_reindex_event({
+            'kind': 'watcher_policy_rebuild_failed',
+            'scope': '*',
+            'detail': f'{type(exc).__name__}: {exc}',
+            'pid': os.getpid(),
+        })
+        return False
+
+    withheld = result.get('publication_incomplete')
+    if withheld:
+        _append_reindex_event({
+            'kind': 'watcher_rebuild_withheld',
+            'scope': '*',
+            'detail': str(withheld),
+            'recovery': 'global-policy-rebuild',
+        })
+        return False
+
+    with _state._singleton_lock:
+        _state._watcher_workspace_configs = None
+        from daecore.server import _cache_clear  # noqa: PLC0415
+
+        _cache_clear()
+        server_cache.mark_index_refreshed(config.index_path)
+        if _state._searcher is not None:
+            _state._searcher.invalidate_caches()
+    _append_reindex_event({
+        'kind': 'watcher_recovered',
+        'scope': '*',
+        'recovery': 'global-policy-rebuild',
+        'path_count': int(result.get('chunk_count', 0) or 0),
+    })
+    _ensure_corpus_watch_coverage()
     return True
 
 
@@ -1151,13 +1230,10 @@ def _apply_corpus_queued_event(abs_path: str, scope: str, config: Config):
 
     if _scope_workspace_disabled(scope):
         return QueueOutcome.DROP
-    pause = read_corpus_pause(scope=scope)
-    policy_retry = (
-        Path(abs_path).name == '.daecoreignore'
-        and pause is not None
-        and pause.reason in {'workspace_policy_changed', 'workspace_policy_invalid'}
-    )
-    if pause is not None and not policy_retry:
+    # A latched pause drops corpus work for the scope until its owner
+    # clears it (a successful publication, or the daemon's config observer
+    # on the next valid authority save).
+    if read_corpus_pause(scope=scope) is not None:
         return QueueOutcome.DROP
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
 
@@ -1451,6 +1527,17 @@ def watcher_health_snapshot() -> dict[str, object]:
     # never-started watcher); they surface through `pauses`/`paused_scopes`.
     wildcard_pause = next((item for item in pauses if item.scope == '*'), None)
     queues = _change_queue_snapshot()
+    try:
+        from daecore.config.application import inspect_config_application
+
+        configuration = inspect_config_application(
+            daemon_running=True,
+        ).as_dict()
+    except Exception as exc:  # noqa: BLE001 - health must stay serializable
+        configuration = {
+            'valid': False,
+            'error': f'{type(exc).__name__}: {exc}',
+        }
 
     def _queue_fields(snapshot) -> dict[str, object]:
         if snapshot is None:
@@ -1513,6 +1600,7 @@ def watcher_health_snapshot() -> dict[str, object]:
             'requested_watch_count': _state._native_watcher_requested_watch_count,
             **_queue_fields(queues['native']),
         },
+        'configuration': configuration,
     }
 
 
@@ -1592,8 +1680,6 @@ def _is_native_memory_event_path(config: Config, path: Path) -> bool:
 def _is_corpus_event_candidate(path: Path) -> bool:
     """Cheap parser-surface filter before workspace, ignore, or index reads."""
 
-    if path.name == ".daecoreignore":
-        return True
     from daecore.parsers.auto import AUTO_PARSER_SUFFIXES
 
     return path.suffix.lower() in AUTO_PARSER_SUFFIXES
@@ -1723,7 +1809,13 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     boundary with bounded operating-system resources.
     """
     ws_map = _workspace_config_map()
-    configs = list(ws_map.values()) if ws_map else [config]
+    configs = (
+        list(ws_map.values())
+        if ws_map
+        else []
+        if getattr(config, 'is_global', False)
+        else [config]
+    )
     roots: dict[str, Path] = {}
     for workspace_config in configs:
         try:
@@ -1748,30 +1840,53 @@ def _resolve_native_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     return [(root, True) for root in roots.values()]
 
 
-def _record_policy_replay_failure_guarded(scope: str, detail: str) -> int | None:
-    """Durably count a failed policy rebuild; ``None`` when the write failed.
+def _ensure_corpus_watch_coverage() -> None:
+    """Extend corpus watching from the fully published routing view.
 
-    Same posture as `_latch_corpus_pause_guarded`: throttle bookkeeping must
-    surface as a skipped record, never as an exception escaping the drain or
-    replay path.
+    Config reconciliation may finish before the file watcher starts, or may
+    make a previously unavailable workspace routable while an observer is
+    already running. In the first case the ordinary start path owns setup; in
+    the second, schedule only roots not already covered. Calling this before
+    publication would race live policy against the served generation, so the
+    rebuild callbacks above are its only callers.
     """
-    from daecore.server.watcher_state import record_policy_replay_failure
-
+    if _state._lifecycle_stopping.is_set():
+        return
+    if not _state._watcher_started:
+        _start_file_watcher()
+        return
+    observer = _state._watcher_observer
+    handler = _state._watcher_handler
+    config = _state._watcher_root_config
+    if observer is None or handler is None or config is None:
+        return
     try:
-        return record_policy_replay_failure(scope, detail)
-    except (OSError, ValueError):
-        return None
-
-
-# Boot-time policy replays a scope may burn before it blocks. Each attempt is
-# a full workspace rebuild, and daemon replacements are routine (updates,
-# host reconnects), so an unfailing retry-per-boot turned one persistently
-# failing rebuild into hours of repeated build work. Three failures proves
-# persistence without giving up on a transient (an OOM'd neighbor process, a
-# locked file). Queue-driven retries keep their own bounded policy; this cap
-# gates only the automatic boot replay — explicit `daecore sync`/`refresh`
-# remain always allowed and clear the count on success.
-_POLICY_REPLAY_ATTEMPT_CAP = 3
+        specs = _resolve_watch_specs(config)
+    except Exception as exc:  # noqa: BLE001 - keep existing coverage alive
+        print(
+            'daecore live-reindex: refreshed watch coverage could not be '
+            f'resolved ({exc})',
+            file=sys.stderr,
+        )
+        return
+    scheduled = _state._watcher_scheduled_paths
+    if scheduled is None:
+        scheduled = set()
+        _state._watcher_scheduled_paths = scheduled
+    for path, recursive in specs:
+        key = str(path).replace('\\', '/').lower()
+        if key in scheduled:
+            continue
+        try:
+            observer.schedule(handler, str(path), recursive=recursive)
+        except Exception as exc:  # noqa: BLE001 - one root cannot stop others
+            print(
+                f'daecore live-reindex: cannot watch {path} ({exc}); skipping',
+                file=sys.stderr,
+            )
+        else:
+            scheduled.add(key)
+            _state._watcher_watch_count += 1
 
 
 def _startup_changed_paths(config: Config) -> list[Path]:
@@ -1784,29 +1899,9 @@ def _startup_changed_paths(config: Config) -> list[Path]:
     the others.
     """
     from daecore.retrieval.indexer import files_changed_since_indexed
-    from daecore.server.watcher_state import (
-        read_corpus_pauses,
-        read_policy_replay_failures,
-    )
 
     ws_map = _workspace_config_map()
     configs = list(ws_map.values()) if ws_map else [config]
-    try:
-        policy_repair_scopes = {
-            pause.scope
-            for pause in read_corpus_pauses()
-            if pause.reason in {
-                'workspace_policy_changed',
-                'workspace_policy_invalid',
-            }
-        }
-    except OSError as exc:
-        print(
-            f'daecore: watcher pause recovery skipped ({exc})',
-            file=sys.stderr,
-        )
-        policy_repair_scopes = set()
-    replay_failures = read_policy_replay_failures()
     modified: dict[str, Path] = {}
     for workspace_config in configs:
         try:
@@ -1821,37 +1916,6 @@ def _startup_changed_paths(config: Config) -> list[Path]:
         for path in paths:
             resolved = Path(path).resolve()
             modified[os.path.normcase(str(resolved))] = resolved
-        try:
-            root = Path(workspace_config.repo_root).resolve()
-            scope = str(getattr(workspace_config, 'workspace_id', '') or root)
-        except OSError:
-            continue
-        if scope in policy_repair_scopes or str(root) in policy_repair_scopes:
-            failure = replay_failures.get(scope) or replay_failures.get(str(root))
-            if (
-                failure is not None
-                and failure.count >= _POLICY_REPLAY_ATTEMPT_CAP
-            ):
-                # Persistent failure: stop re-burning a full rebuild per
-                # daemon boot. The pause stays latched and Doctor-visible;
-                # an explicit sync/refresh retries and clears on success.
-                print(
-                    f'daecore: policy replay for {scope} blocked after '
-                    f'{failure.count} failed rebuild attempts '
-                    f'({failure.detail}); fix the cause, then run '
-                    '`daecore sync` or `daecore refresh`',
-                    file=sys.stderr,
-                )
-                _append_reindex_event({
-                    'kind': 'watcher_replay_blocked',
-                    'scope': scope,
-                    'attempts': failure.count,
-                    'detail': failure.detail,
-                    'required_action': 'daecore sync',
-                })
-                continue
-            policy_path = (root / '.daecoreignore').resolve()
-            modified[os.path.normcase(str(policy_path))] = policy_path
     return sorted(modified.values(), key=lambda path: os.path.normcase(str(path)))
 
 
@@ -2140,19 +2204,10 @@ def _start_file_watcher() -> None:
         _state._watcher_root_config = config
         _state._watcher_started = True
         _state._watcher_watch_count = len(scheduled_specs)
-        # Seed the availability memo with the boot-time enabled set and force
-        # one reconcile on the first lifecycle tick (identity None): a
-        # disable/enable landing between boot and that tick is then diffed
-        # against this baseline instead of silently folded into it. A toggle
-        # inside the boot sequence itself (between spec resolution and this
-        # line) still self-heals on the next registry change.
-        try:
-            _availability_memo["enabled"] = {
-                e.workspace_id for e in _cached_registry().enabled_workspaces()
-            }
-        except Exception:  # noqa: BLE001 - the first tick re-derives from scratch
-            _availability_memo["enabled"] = None
-        _availability_memo["identity"] = None
+        # The lifecycle reconciler owns the boot-time availability baseline.
+        # Do not reseed it here: this watcher may start after a config rebuild
+        # discovered a returned root, and folding that transition into a new
+        # baseline would lose the pending workspace catch-up.
         # Recovery marker for doctor's event-log view: a successful start clears
         # any prior watcher_failed. The watcher does not self-restart after the
         # observer thread dies, so a failure latches until the daemon restarts

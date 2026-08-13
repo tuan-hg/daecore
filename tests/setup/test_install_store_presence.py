@@ -110,7 +110,8 @@ def test_project_root_presence_matches_memory_store_location(tmp_path: Path) -> 
     assert store_presence(project_root) == ("present", None)
 
 
-def test_global_presence_honors_relocated_memory_home(
+def test_global_presence_ignores_retired_memory_home_selector(
+    daecore_home: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -127,7 +128,7 @@ def test_global_presence_honors_relocated_memory_home(
     store.parent.mkdir(parents=True)
     store.touch()
 
-    assert store_presence() == ("present", None)
+    assert store_presence() == ("absent", None)
 
 
 def test_run_install_refuses_plaintext_before_step_execution(
@@ -144,23 +145,15 @@ def test_run_install_refuses_plaintext_before_step_execution(
 
     from daecore.setup import install
 
-    fired: list[str] = []
-    for name in install._STEP_RUNNERS:
-        monkeypatch.setitem(
-            install._STEP_RUNNERS,
-            name,
-            lambda _opts, _name=name: fired.append(_name) or 0,
-        )
     options = install.InstallOptions(
         skip=frozenset(install.STEP_NAMES),
         yes=True,
         refresh_templates=False,
         project_root=project,
-        config_path=None,
         host=("detected",),
         scope=None,
     )
 
     assert install.run_install(options) == 1
-    assert fired == []
+    assert not (daecore_home / "daecore.toml").exists()
     assert "memory-store detection failed" in capsys.readouterr().err

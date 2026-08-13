@@ -453,7 +453,12 @@ def _search_corpus(
     workspace_ids, local_workspace_ids, foreign_floor = _pkg._resolve_scoping(
         config, None, cwd=cwd
     )
-    needs_reconstitute = any(source.reconstitute for source in config.sources)
+    needs_reconstitute = any(
+        entry.source.reconstitute
+        for entry in _s._configured_source_entries(
+            config, workspace_selection=workspace_ids,
+        )
+    )
     inner_top_k = max(top_k * 3, top_k + 10) if needs_reconstitute else top_k
     raw = _s._get_searcher().hybrid_search(
         query_text,

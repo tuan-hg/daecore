@@ -93,12 +93,12 @@ def _serving_index_resolves(config: Any) -> bool:
 def classify_refresh_build(args: Any, config: Any) -> BuildClass | None:
     """Classify a refresh invocation as an escalation-eligible build, or None.
 
-    Only the whole-index rebuild shapes are escalation-eligible: a global
-    rebuild (``--all`` / ``--global``) and an embedder re-vector
-    (``--reembed-only``). A bare/scoped per-workspace refresh — and every
-    status-only shape — returns ``None`` and never escalates. Explicit
-    ``--all --cold`` is always COLD; an ordinary global build turns on whether
-    a serving index already resolves for the root config.
+    Whole-index rebuilds are escalation-eligible: an explicit global rebuild,
+    an embedder re-vector, and a plain refresh that must implicitly become a
+    global cold rebuild to apply hard authority geometry. An ordinary scoped
+    refresh returns ``None`` and never escalates. Explicit ``--all --cold`` is
+    always COLD; an ordinary explicit global build turns on whether a serving
+    index already resolves for the root config.
     """
     if bool(getattr(args, "reembed_only", False)):
         return BuildClass.REEMBED
@@ -106,6 +106,10 @@ def classify_refresh_build(args: Any, config: Any) -> BuildClass | None:
         if bool(getattr(args, "cold", False)):
             return BuildClass.COLD
         return BuildClass.FULL if _serving_index_resolves(config) else BuildClass.COLD
+    from daecore.config.application import hard_refresh_required
+
+    if hard_refresh_required(config):
+        return BuildClass.COLD
     return None
 
 

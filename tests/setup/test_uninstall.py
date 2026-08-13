@@ -589,44 +589,6 @@ def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
     assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
 
 
-def test_cmd_purge_relocated_store_swap_refuses_before_any_mutation(
-    fake_home, tmp_path, monkeypatch,
-):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    store_home = tmp_path / 'relocated-store'
-    store = store_home / 'projects' / 'default' / 'store.enc'
-    store.parent.mkdir(parents=True)
-    store.write_bytes(b'encrypted-store-fixture')
-    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(store_home / 'memory'))
-    original_store = tmp_path / 'relocated-store-before-approval'
-    mcp = project / '.mcp.json'
-
-    monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin',
-        SimpleNamespace(isatty=lambda: True),
-    )
-
-    def confirm(*_args, **_kwargs):
-        store_home.rename(original_store)
-        store_home.mkdir()
-        (store_home / 'operator-owned.txt').write_text('keep', encoding='utf-8')
-        return True
-
-    monkeypatch.setattr('daecore.term.typed_confirm', confirm)
-    stopped: list[bool] = []
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', lambda: (stopped.append(True), True)[1])
-
-    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
-
-    assert rc == exit_codes.FAILED
-    assert stopped == []
-    assert (store_home / 'operator-owned.txt').read_text(encoding='utf-8') == 'keep'
-    assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
-
-
 def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
     fake_home, tmp_path, monkeypatch,
 ):

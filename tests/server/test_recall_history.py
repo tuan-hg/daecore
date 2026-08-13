@@ -477,7 +477,7 @@ class RecallHistoryToolUnresolvedNoticeTests(unittest.TestCase):
         register_workspace(WorkspaceEntry(
             workspace_id='ws-a', display_name='repo-a',
             root_path=str(self._server._get_config().repo_root),
-            sources_origin='toml', added_at='2026-06-14T00:00:00Z',
+            added_at='2026-06-14T00:00:00Z',
         ))
         write_active_workspace('ws-a')
 

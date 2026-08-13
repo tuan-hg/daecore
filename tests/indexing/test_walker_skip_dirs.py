@@ -7,13 +7,19 @@ the question reaches it at all, so these are excluded BY PATH during discovery.
 
 These are discovery-walk defaults only: a declared `[[sources]]` entry bypasses
 the walker entirely, so an operator who genuinely wants one of these indexed
-declares it (or uses `extra_skip_dirs` for the reverse).
+declares it (or re-allows the subtree with a `!` ignore negation). Noise
+exclusions ship as editable ignore patterns; only VCS metadata and Daecore's
+own state remain hardcoded, non-negatable boundaries.
 """
 from __future__ import annotations
 
 import pytest
 
-from daecore.auto_init.walker import DEFAULT_SKIP_DIRS, discover_candidates
+from daecore.auto_init.walker import (
+    DEFAULT_NOISE_IGNORE_PATTERNS,
+    INTRINSIC_SKIP_DIRS,
+    discover_candidates,
+)
 
 
 @pytest.mark.parametrize('name', [
@@ -23,11 +29,16 @@ from daecore.auto_init.walker import DEFAULT_SKIP_DIRS, discover_candidates
     'node_modules', 'bower_components', '.yarn', '.terraform',
     # Build/cache outputs, including generated documentation.
     'dist', 'build', '.docusaurus', '.svelte-kit', 'storybook-static',
-    # VCS metadata.
-    '.git', '.svn', '.hg',
 ])
-def test_known_noise_directories_are_skipped(name):
-    assert name in DEFAULT_SKIP_DIRS
+def test_known_noise_directories_default_to_excluded(name):
+    assert f'{name}/' in DEFAULT_NOISE_IGNORE_PATTERNS
+
+
+@pytest.mark.parametrize('name', ['.git', '.svn', '.hg', '.daecore'])
+def test_vcs_and_internal_state_are_intrinsic(name):
+    assert name in INTRINSIC_SKIP_DIRS
+    # Intrinsic boundaries are not ignore policy — they cannot be negated.
+    assert f'{name}/' not in DEFAULT_NOISE_IGNORE_PATTERNS
 
 
 @pytest.mark.parametrize('name', [
@@ -38,13 +49,15 @@ def test_known_noise_directories_are_skipped(name):
     'building-a-parser', 'output-formats',
 ])
 def test_knowledge_directory_names_are_not_skipped(name):
-    assert name not in DEFAULT_SKIP_DIRS
+    assert name not in INTRINSIC_SKIP_DIRS
+    assert f'{name}/' not in DEFAULT_NOISE_IGNORE_PATTERNS
 
 
 @pytest.mark.parametrize('name', ['coverage', '_build', 'Pods', 'lcov-report'])
 def test_ambiguous_directory_name_is_not_assumed_to_be_generated_output(name):
     """A generic basename cannot prove that a directory is generated."""
-    assert name not in DEFAULT_SKIP_DIRS
+    assert name not in INTRINSIC_SKIP_DIRS
+    assert f'{name}/' not in DEFAULT_NOISE_IGNORE_PATTERNS
 
 
 def test_a_repo_copy_inside_a_sandbox_never_reaches_admission(tmp_path):

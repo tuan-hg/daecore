@@ -28,6 +28,7 @@ from daecore.cli.retrieval_commands.refresh import (  # noqa: F401
     _cmd_refresh,
     _cmd_refresh_offline,
     _complete_interrupted_publication,
+    _hard_refresh_required,
     _print_no_workspace_registered,
     _refresh_workspace_root,
     _refuse_live_residency_escalation,

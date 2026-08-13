@@ -25,7 +25,6 @@ tests may have mutated directly (e.g. ``server._config = cfg``).
 """
 from __future__ import annotations
 
-import atexit
 import importlib
 import os
 import sys
@@ -33,31 +32,7 @@ import tempfile
 import threading
 import types
 import weakref
-
-# Capture DAECORE_CONFIG ONCE at module load (which is the pre-test-suite value)
-# and restore it at process exit. Per-test `_load_server_with_config` calls
-# overwrite the env to a fresh tmp file; this restore covers the gap between
-# the last test's tmp-file delete and process exit so a subsequent test process
-# in the same shell doesn't inherit a stale path. The single capture (not a
-# stack of per-call values) is sufficient because every test goes through
-# this helper — intermediate values are owned by the helper, only the
-# pre-suite value belongs to the caller.
-_DAECORE_CONFIG_PRE_SUITE: tuple[bool, str | None] = (
-    'DAECORE_CONFIG' in os.environ,
-    os.environ.get('DAECORE_CONFIG'),
-)
-
-
-def _restore_daecore_config_at_exit() -> None:
-    """Restore DAECORE_CONFIG to its pre-test-suite state. Idempotent."""
-    was_set, original = _DAECORE_CONFIG_PRE_SUITE
-    if was_set:
-        os.environ['DAECORE_CONFIG'] = original or ''
-    else:
-        os.environ.pop('DAECORE_CONFIG', None)
-
-
-atexit.register(_restore_daecore_config_at_exit)
+from pathlib import Path
 
 
 class _TestEmbeddingModel:
@@ -171,7 +146,7 @@ def _stub_deps() -> None:
 # ---------------------------------------------------------------------------
 
 def _load_server_with_config(toml_text: str):
-    """Write a fresh daecore.toml, point DAECORE_CONFIG at it, reload server.
+    """Build an isolated schema-v2 authority and reload the server against it.
 
     Returns (server_module, tmp_toml_path).  Callers are responsible for
     deleting the temp file (``os.unlink(tmp_toml_path)``); many callers
@@ -207,19 +182,25 @@ def _load_server_with_config(toml_text: str):
                 f'Got: {fn!r}'
             )
 
-    tmp = tempfile.NamedTemporaryFile(
-        mode='w', suffix='.toml', delete=False, encoding='utf-8',
-    )
-    tmp.write(toml_text)
-    tmp.close()
+    test_home = Path(tempfile.mkdtemp(prefix='daecore-server-test-home-'))
+    workspace = test_home / 'workspace'
+    workspace.mkdir(parents=True)
+    os.environ['DAECORE_HOME'] = str(test_home)
 
-    prev_config_env = os.environ.get('DAECORE_CONFIG')
-    os.environ['DAECORE_CONFIG'] = tmp.name
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-test',
+        display_name='test',
+        root_path=str(workspace),
+    ))
+    authority_path = test_home / 'daecore.toml'
+    authority_path.write_text(toml_text, encoding='utf-8')
 
     try:
         # Pre-reload: clear singleton state so the module-level _get_config()
-        # call inside the reloaded __init__.py sees a clean slate and reads
-        # from DAECORE_CONFIG (set above), not a leftover from the previous test.
+        # call inside the reloaded __init__.py reads this isolated authority,
+        # not a leftover from the previous test.
         _st = sys.modules.get('daecore.server._state')
         if _st is not None:
             with _st._singleton_lock:
@@ -257,11 +238,6 @@ def _load_server_with_config(toml_text: str):
             # First import in this process — standard import is fine.
             from daecore import server  # noqa: PLC0415
     except Exception:
-        # Restore env before propagating so subsequent tests aren't poisoned.
-        if prev_config_env is None:
-            os.environ.pop('DAECORE_CONFIG', None)
-        else:
-            os.environ['DAECORE_CONFIG'] = prev_config_env
         raise
 
     # Belt-and-suspenders: explicitly reset singleton state that tests may
@@ -300,14 +276,8 @@ def _load_server_with_config(toml_text: str):
     except AttributeError:
         pass
 
-    # Warm the _config singleton from the test's DAECORE_CONFIG toml. The
-    # helper's contract is "load the server WITH this config". Under global-only
-    # mode `server._get_config()` -> `_load_daemon_config()` deliberately POPS the
-    # launch DAECORE_CONFIG and loads daecore's OWN global config, so warming via
-    # `_get_config()` would cache the global default and the passed `toml_text`
-    # would never take effect — silently breaking source-config-dependent tests
-    # (brief source profiles, banner counts). Cache `load_config()` (which honors
-    # DAECORE_CONFIG) directly so `_get_config()` returns the toml the test passed.
+    # Warm the singleton from the same production authority loader the daemon
+    # uses.  There is no environment selector or parallel test-only mechanism.
     try:
         from daecore.config import load_config as _load_config
         with server._state._singleton_lock:
@@ -325,7 +295,7 @@ def _load_server_with_config(toml_text: str):
         # error.
         raise
 
-    return server, tmp.name
+    return server, str(authority_path)
 
 
 def _cancel_debounce(server_mod) -> None:
@@ -342,11 +312,11 @@ def _cancel_debounce(server_mod) -> None:
 # ---------------------------------------------------------------------------
 
 _BASIC_TOML = (
-    'schema_version = 1\n'
-    '[[sources]]\n'
+    'schema_version = 2\n'
+    '[[workspace."ws-test".sources]]\n'
     'name = "lessons"\n'
     'path = "docs/lessons.md"\n'
-    '[[sources]]\n'
+    '[[workspace."ws-test".sources]]\n'
     'name = "errors"\n'
     'path = "docs/errors.md"\n'
     'reconstitute = true\n'

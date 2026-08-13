@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from daecore.config import load_config
+from daecore.config.application import (
+    hard_refresh_required,
+    inspect_config_application,
+    write_runtime_config_stamp,
+    write_setup_config_stamp,
+)
+from daecore.config.authority import (
+    load_authority_document,
+    semantic_group_identities,
+)
+from daecore.paths import home
+from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from tests._authority_fixtures import write_authority
+
+
+def _install(tmp_path, monkeypatch, *, top_level: str = ''):
+    install_home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(install_home))
+    root = tmp_path / 'repo'
+    root.mkdir(exist_ok=True)
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-a',
+        display_name='a',
+        root_path=str(root),
+    ))
+    write_authority(
+        install_home,
+        workspace_ids=('ws-a',),
+        top_level=top_level,
+    )
+    return install_home
+
+
+def _stamp_runtime_and_setup():
+    doc = load_authority_document()
+    assert write_runtime_config_stamp(doc)
+    assert write_setup_config_stamp(
+        semantic_group_identities(doc)['setup']
+    )
+
+
+def test_hard_change_names_refresh_not_sync(monkeypatch, tmp_path):
+    _install(tmp_path, monkeypatch)
+    _stamp_runtime_and_setup()
+    config = load_config()
+    monkeypatch.setattr(
+        'daecore.config.application._served_application_state',
+        lambda _config: ('old-config', 'old-geometry', True),
+    )
+
+    status = inspect_config_application(daemon_running=True)
+
+    assert status.valid is True
+    assert status.corpus_pending is True
+    assert status.hard_refresh_required is True
+    assert status.actions == ('daecore refresh',)
+    assert config.authority_geometry_hash != 'old-geometry'
+
+
+def test_missing_requested_index_is_a_manual_refresh_boundary(
+    monkeypatch, tmp_path,
+):
+    """An index-path swap cannot look like an ordinary corpus catch-up."""
+    _install(
+        tmp_path,
+        monkeypatch,
+        top_level="[index]\npath = 'relocated/index.db'",
+    )
+    _stamp_runtime_and_setup()
+    config = load_config()
+
+    assert not config.index_path.exists()
+    assert hard_refresh_required(config) is True
+
+    status = inspect_config_application(daemon_running=True)
+    assert status.hard_refresh_required is True
+    assert status.corpus_pending is True
+    assert status.actions == ('daecore refresh',)
+
+
+def test_process_change_requires_restart_only_while_daemon_is_running(
+    monkeypatch, tmp_path,
+):
+    install_home = _install(tmp_path, monkeypatch)
+    _stamp_runtime_and_setup()
+    write_authority(
+        install_home,
+        workspace_ids=('ws-a',),
+        top_level='[fusion]\nalpha = 0.7',
+    )
+    current = load_config()
+    monkeypatch.setattr(
+        'daecore.config.application._served_application_state',
+        lambda _config: (
+            current.registry_signature,
+            current.authority_geometry_hash,
+            True,
+        ),
+    )
+
+    running = inspect_config_application(daemon_running=True)
+    stopped = inspect_config_application(daemon_running=False)
+
+    assert running.restart_required is True
+    assert running.actions == ('daecore restart',)
+    assert stopped.restart_required is False
+    assert stopped.actions == ()
+
+
+def test_published_hard_change_still_requires_the_old_daemon_to_restart(
+    monkeypatch, tmp_path,
+):
+    install_home = _install(tmp_path, monkeypatch)
+    _stamp_runtime_and_setup()
+    write_authority(
+        install_home,
+        workspace_ids=('ws-a',),
+        top_level='[embedder]\nmodel = "daecore/other-model"',
+    )
+    current = load_config()
+    monkeypatch.setattr(
+        'daecore.config.application._served_application_state',
+        lambda _config: (
+            current.registry_signature,
+            current.authority_geometry_hash,
+            True,
+        ),
+    )
+
+    running = inspect_config_application(daemon_running=True)
+    stopped = inspect_config_application(daemon_running=False)
+
+    assert running.hard_refresh_required is False
+    assert running.restart_required is True
+    assert running.actions == ('daecore restart',)
+    assert stopped.restart_required is False
+    assert stopped.actions == ()
+
+
+def test_setup_change_uses_its_own_application_receipt(monkeypatch, tmp_path):
+    install_home = _install(tmp_path, monkeypatch)
+    _stamp_runtime_and_setup()
+    write_authority(
+        install_home,
+        workspace_ids=('ws-a',),
+        top_level='[setup.daemon]\nport = 8123',
+    )
+    current = load_config()
+    monkeypatch.setattr(
+        'daecore.config.application._served_application_state',
+        lambda _config: (
+            current.registry_signature,
+            current.authority_geometry_hash,
+            True,
+        ),
+    )
+
+    status = inspect_config_application(daemon_running=True)
+
+    assert status.setup_required is True
+    assert status.restart_required is False
+    assert status.actions == ('daecore setup',)
+
+
+def test_invalid_authority_is_reported_without_last_good_fallback(
+    monkeypatch, tmp_path,
+):
+    _install(tmp_path, monkeypatch)
+    (home() / 'daecore.toml').write_text(
+        'schema_version = 2\nthis is [not toml', encoding='utf-8',
+    )
+
+    status = inspect_config_application(daemon_running=True)
+
+    assert status.valid is False
+    assert 'AuthorityConfigError' in (status.error or '')
+    assert status.actions == ('fix ~/.daecore/daecore.toml',)
+
+
+def test_corrupt_registry_does_not_blame_the_authority(monkeypatch, tmp_path):
+    install_home = _install(tmp_path, monkeypatch)
+    (install_home / 'config.toml').write_text(
+        'registry_version = [', encoding='utf-8',
+    )
+
+    status = inspect_config_application(daemon_running=True)
+
+    assert status.valid is False
+    assert 'registry' in (status.error or '').lower()
+    assert status.actions == ('daecore doctor',)

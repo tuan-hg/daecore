@@ -41,6 +41,7 @@ def _register_cwd(root):
     """Register `root` as a workspace so the refresh intake gate passes."""
     from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import sync_authority_with_registry
 
     ident = identify_workspace(root)
     register_workspace(
@@ -49,10 +50,10 @@ def _register_cwd(root):
             display_name=ident.display_name,
             root_path=ident.root_path,
             git_remote=ident.git_remote,
-            sources_origin="autodetect",
             added_at="2026-06-19T00:00:00Z",
         )
     )
+    sync_authority_with_registry()
     return ident
 
 
@@ -256,6 +257,176 @@ def test_refresh_cold_requires_all_before_workspace_resolution(monkeypatch, caps
     assert "daecore refresh --all --cold" in err
 
 
+def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
+    monkeypatch, tmp_path,
+):
+    repo = tmp_path / 'registered-repo'
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    _register_cwd(repo)
+    config = SimpleNamespace(
+        index_path=tmp_path / 'index.db',
+        sources=(),
+        is_global=True,
+        authority_geometry_hash='new-geometry',
+    )
+    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(
+        retrieval, '_hard_refresh_required', lambda _config: True,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.accelerator.accelerator_notice', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.accelerator.detect_accelerator_status',
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
+    from daecore.retrieval import indexer
+
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        indexer,
+        'build_global_index',
+        lambda *_args, cold=False, **_kwargs: calls.append(cold) or {
+            'chunk_count': 2,
+            'cached': 0,
+            'embedded': 2,
+            'mode': 'cold',
+        },
+    )
+    monkeypatch.setattr(
+        indexer,
+        'build_workspace_index',
+        lambda *_args, **_kwargs: pytest.fail('hard swap used scoped refresh'),
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=False)
+    )
+
+    assert rc == 0
+    assert calls == [True]
+
+
+def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
+    monkeypatch, tmp_path,
+):
+    registered = tmp_path / 'registered-repo'
+    registered.mkdir()
+    _register_cwd(registered)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    config = SimpleNamespace(
+        index_path=tmp_path / 'index.db',
+        sources=(),
+        is_global=True,
+        authority_geometry_hash='new-geometry',
+    )
+    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(
+        retrieval, '_hard_refresh_required', lambda _config: True,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.accelerator.accelerator_notice', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.accelerator.detect_accelerator_status',
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
+    from daecore.retrieval import indexer
+
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        indexer,
+        'build_global_index',
+        lambda *_args, cold=False, **_kwargs: calls.append(cold) or {
+            'chunk_count': 2,
+            'cached': 0,
+            'embedded': 2,
+            'mode': 'cold',
+        },
+    )
+    monkeypatch.setattr(
+        indexer,
+        'build_workspace_index',
+        lambda *_args, **_kwargs: pytest.fail('hard swap used scoped refresh'),
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=False)
+    )
+
+    assert rc == 0
+    assert calls == [True]
+
+
+def test_reembed_only_refuses_a_pending_hard_config_swap(
+    monkeypatch, tmp_path, capsys,
+):
+    """A narrow maintenance mode must not half-apply hard configuration."""
+    from daecore.cli import exit_codes
+
+    repo = tmp_path / 'registered-repo'
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    _register_cwd(repo)
+    config = SimpleNamespace(
+        index_path=tmp_path / 'index.db',
+        sources=(),
+        is_global=True,
+        authority_geometry_hash='new-geometry',
+    )
+    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(
+        retrieval, '_hard_refresh_required', lambda _config: True,
+    )
+    from daecore.retrieval import indexer
+
+    monkeypatch.setattr(
+        indexer,
+        'reembed_index',
+        lambda *_args, **_kwargs: pytest.fail('hard swap reached re-embedding'),
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=True)
+    )
+
+    assert rc == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'cannot use --reembed-only' in err
+    assert 'daecore refresh' in err
+
+
+def test_hard_refresh_detection_uses_served_authority_geometry(
+    monkeypatch, tmp_path,
+):
+    from daecore import storage
+
+    index_path = tmp_path / 'index.db'
+    index_path.write_bytes(b'placeholder')
+    config = SimpleNamespace(
+        index_path=index_path,
+        authority_geometry_hash='new-geometry',
+    )
+    conn = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(storage, 'open_db_readonly', lambda *_a, **_k: conn)
+    monkeypatch.setattr(
+        storage,
+        'get_meta',
+        lambda _conn, key: 'old-geometry'
+        if key == 'authority_geometry_hash'
+        else None,
+    )
+    monkeypatch.setattr(
+        'daecore.storage.index_generations.resolve_index_path',
+        lambda _path: index_path,
+    )
+
+    assert retrieval._hard_refresh_required(config) is True
+
+
 def test_refresh_cold_usage_error_precedes_autonomous_housekeeping(
     monkeypatch,
     capsys,
@@ -286,29 +457,14 @@ def test_refresh_cold_usage_error_precedes_autonomous_housekeeping(
     assert "--cold requires --all" in capsys.readouterr().err
 
 
-def test_refresh_workspace_root_honors_daecore_config_env(monkeypatch, tmp_path):
-    # The gate must resolve the same root load_config will: --config > env > cwd.
-    cfg = tmp_path / "elsewhere" / "daecore.toml"
-    cfg.parent.mkdir(parents=True)
-    cfg.write_text("schema_version = 1\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("DAECORE_CONFIG", str(cfg))
-    assert retrieval._refresh_workspace_root(SimpleNamespace(config=None)) == cfg.parent.resolve()
-    # An explicit --config still wins over the env.
-    other = tmp_path / "explicit" / "daecore.toml"
-    other.parent.mkdir(parents=True)
-    assert retrieval._refresh_workspace_root(
-        SimpleNamespace(config=str(other))
-    ) == other.parent.resolve()
-
-
 def test_refresh_refuses_when_registry_exists_but_workspace_absent(
     monkeypatch, tmp_path, capsys
 ):
     # The real intake case: a populated global registry that does NOT contain
-    # cwd -> refuse, point at absorb, index nothing, and never even load the
-    # config (the gate runs first). Registering a DIFFERENT workspace makes the
-    # registry non-null without registering cwd.
+    # cwd -> refuse, point at absorb, and index nothing. Configuration loads
+    # first because a staged hard swap is installation-wide and may validly run
+    # from outside every workspace. Registering a DIFFERENT workspace makes
+    # the registry non-null without registering cwd.
     other = tmp_path / "other-repo"
     other.mkdir()
     _register_cwd(other)
@@ -316,10 +472,10 @@ def test_refresh_refuses_when_registry_exists_but_workspace_absent(
     repo.mkdir()
     monkeypatch.chdir(repo)
 
-    def _boom(*_a, **_k):
-        raise AssertionError("_load_config reached past the intake gate")
-
-    monkeypatch.setattr(retrieval, "_load_config", _boom)
+    monkeypatch.setattr(
+        retrieval, "_load_config", lambda _args: _make_full_cfg(tmp_path),
+    )
+    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
 
@@ -346,10 +502,10 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
         lambda: SimpleNamespace(gpu_hardware_detail=None),
     )
 
-    def _boom(*_a, **_k):
-        raise AssertionError("_load_config reached past the intake gate")
-
-    monkeypatch.setattr(retrieval, "_load_config", _boom)
+    monkeypatch.setattr(
+        retrieval, "_load_config", lambda _args: _make_full_cfg(tmp_path),
+    )
+    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
 
@@ -790,10 +946,10 @@ def test_refresh_rebuild_global_refuses_when_registry_empty(
     repo.mkdir()
     monkeypatch.chdir(repo)
 
-    def _boom(*_a, **_k):
-        raise AssertionError("_load_config reached past the empty-registry gate")
-
-    monkeypatch.setattr(retrieval, "_load_config", _boom)
+    monkeypatch.setattr(
+        retrieval, "_load_config", lambda _args: _make_full_cfg(tmp_path),
+    )
+    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
 
     rc = retrieval.cmd_refresh(
         SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
@@ -862,12 +1018,15 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
 
 def _register_extra(tmp_path, ws_id):
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    from tests._authority_fixtures import sync_authority_with_registry
+
     register_workspace(
         WorkspaceEntry(
             workspace_id=ws_id, display_name=ws_id, root_path=str(tmp_path / ws_id),
-            git_remote=None, sources_origin="autodetect", added_at="2026-06-19T00:00:00Z",
+            git_remote=None, added_at="2026-06-19T00:00:00Z",
         )
     )
+    sync_authority_with_registry()
 
 
 def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, tmp_path):
@@ -878,6 +1037,7 @@ def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, t
     monkeypatch.chdir(repo)
     ident = _register_cwd(repo)
     _register_extra(tmp_path, "ws-other")  # >1 so scoped != global fallback
+    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[tuple] = []
     from daecore.retrieval import indexer
@@ -902,6 +1062,7 @@ def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
     monkeypatch.chdir(repo)
     _register_cwd(repo)
     _register_extra(tmp_path, "ws-other2")
+    monkeypatch.setattr(retrieval, "_hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     calls: list[str] = []
     from daecore.retrieval import indexer
@@ -946,10 +1107,11 @@ def test_refresh_refuses_registered_workspace_with_missing_root(
             display_name="ghost",
             root_path=str(ghost_root),
             git_remote=None,
-            sources_origin="autodetect",
             added_at="2026-06-19T00:00:00Z",
         )
     )
+    from tests._authority_fixtures import sync_authority_with_registry
+    sync_authority_with_registry()
     assert not ghost_root.exists()
 
     monkeypatch.setattr(
@@ -1054,9 +1216,8 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
     )
 
 
-def test_cmd_refresh_warns_but_still_succeeds_when_restart_fails(monkeypatch, tmp_path, capsys):
-    """A failed automatic restart must not fail the refresh — it already
-    succeeded — but must warn visibly so the operator knows to restart by hand."""
+def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, capsys):
+    """Publication succeeded, but readiness is partial until restart applies."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: None)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
@@ -1074,7 +1235,9 @@ def test_cmd_refresh_warns_but_still_succeeds_when_restart_fails(monkeypatch, tm
     monkeypatch.setattr(restart_commands, "cmd_restart", _boom)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
-    assert rc == 0, "refresh must still report success when the auto-restart fails"
+    from daecore.cli import exit_codes
+
+    assert rc == exit_codes.PARTIAL
 
     out = capsys.readouterr().out
     assert "automatic restart failed" in out

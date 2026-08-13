@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.admission.ignore_policy as admission
 from daecore.admission.cascade import classify_workspace
 from daecore.auto_init.walker import (
     DiscoveryContentSnapshotStore,
@@ -90,12 +89,20 @@ def test_incomplete_admission_inventory_blocks_authoritative_publication(
         indexer._require_complete_discovery_snapshot(config)
 
 
-def test_invalid_utf8_ignore_file_aborts_admission(tmp_path):
+def test_invalid_utf8_repo_ignore_file_is_inert(tmp_path):
+    # Repository-local `.daecoreignore` is never read under the single
+    # configuration authority: invalid bytes there no longer abort
+    # admission. (The authority-side invalid-document analog is pinned in
+    # tests/admission/test_ignore_policy_io.py.)
     (tmp_path / ".daecoreignore").write_bytes(b"docs/**\n\xff")
-    (tmp_path / "guide.md").write_text("# Guide", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text(
+        "# Guide\n\nProse body with enough sentences to admit normally.\n",
+        encoding="utf-8",
+    )
 
-    with pytest.raises(admission.InvalidIgnoreFileError, match="valid UTF-8"):
-        classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(tmp_path, embed_fn=None)
+    assert "docs/guide.md" in {v.rel_path for v in report.admitted}
 
 
 def test_declared_recursive_limit_raises_instead_of_returning_partial_files(

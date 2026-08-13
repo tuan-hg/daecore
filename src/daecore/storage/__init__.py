@@ -2,7 +2,7 @@
 Daecore storage layer — SQLite + sqlite-vec + FTS5.
 
 The logical global-index base defaults to ``~/.daecore/index.db`` (override
-via ``[index].path`` or ``DAECORE_INDEX``). Serving resolves that base to an
+via ``[index].path`` in the configuration authority). Serving resolves that base to an
 immutable generation through the active pointer. Schema is the durable
 contract; indexer/searcher/server all go through this module.
 

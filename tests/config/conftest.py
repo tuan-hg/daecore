@@ -1,12 +1,8 @@
 """Isolation for config-loader tests.
 
-``load_config`` reads ``DAECORE_HOME`` (for the scope-detect records path
-and the memory root) and several ``DAECORE_*`` config overrides directly
-from the environment. A test running on a developer machine that happens
-to export ``DAECORE_EMBED_MODEL`` (or any sibling) would otherwise get
-non-deterministic results. This autouse fixture pins the home to a tmp dir
-and clears the config-affecting env vars so each test starts from a known
-default state.
+``load_config`` reads ``DAECORE_HOME`` and a small set of runtime controls.
+This fixture selects a fresh installation and clears current or retired names
+that individual negative tests may set so cases stay independent.
 """
 from __future__ import annotations
 

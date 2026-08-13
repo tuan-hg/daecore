@@ -1,0 +1,101 @@
+# daecore configuration authority.
+#
+# This file is the single configuration authority for the installation:
+# installation-wide settings at top level, plus one [workspace."ws-<id>"]
+# stanza per registered workspace (created by `daecore absorb`). The machine
+# keeps an exact recovery copy at daecore.toml.last-valid after every valid
+# save. Runtime tuning defaults are omitted on purpose — upgrades can improve
+# defaults without rewriting this file.
+
+schema_version = 2
+
+# Applies to automatic discovery in every workspace. Ordered, last-match-wins,
+# gitignore-subset patterns; a workspace stanza may re-allow a subtree with a
+# `!` negation (e.g. "!tests/knowledge-fixtures/"). VCS metadata and Daecore's
+# own state are intrinsic boundaries and need no entries here.
+[ignore]
+patterns = [
+    # Vendored dependency payloads.
+    "node_modules/",
+    "vendor/",
+    "site-packages/",
+    "bower_components/",
+    "jspm_packages/",
+    ".yarn/",
+    ".pnpm-store/",
+    "Carthage/",
+    ".bundle/",
+    ".terraform/",
+    ".terragrunt-cache/",
+    # Virtualenvs.
+    ".venv/",
+    "venv/",
+    "env/",
+    # Build/dist and framework outputs.
+    "dist/",
+    "build/",
+    "target/",
+    "out/",
+    ".next/",
+    ".nuxt/",
+    ".turbo/",
+    ".parcel-cache/",
+    ".svelte-kit/",
+    ".angular/",
+    ".astro/",
+    ".docusaurus/",
+    ".vitepress/",
+    ".output/",
+    ".vercel/",
+    ".netlify/",
+    ".expo/",
+    ".serverless/",
+    ".gradle/",
+    ".dart_tool/",
+    ".stack-work/",
+    ".eggs/",
+    ".nox/",
+    "storybook-static/",
+    # Tool caches and working copies.
+    "__pycache__/",
+    ".pytest_cache/",
+    ".tox/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    ".cache/",
+    ".stryker-tmp/",
+    ".mutmut-cache/",
+    ".hypothesis/",
+    ".ipynb_checkpoints/",
+    ".history/",
+    ".nyc_output/",
+    "htmlcov/",
+    # Editors.
+    ".idea/",
+    ".vscode/",
+    ".vs/",
+    # Scaffolding and test inputs.
+    "templates/",
+    "fixtures/",
+    "tests/",
+    "test/",
+]
+
+# Workspace stanzas are appended by `daecore absorb`. Example shape:
+#
+# # my-project — C:/repos/my-project
+# # Evidence: daecore reports ingestion --workspace ws-example
+# [workspace."ws-example"]
+#
+# [workspace."ws-example".discovery]
+# cascade = true                       # false = declared sources only
+#
+# [workspace."ws-example".ignore]
+# patterns = ["docs/archive/", "!docs/archive/INDEX.md"]
+#
+# [[workspace."ws-example".sources]]
+# name = "operator_notes"
+# path = "docs/notes"
+# recursive = true
+# glob = "*.md"
+# exclude_globs = ["docs/notes/private/*"]

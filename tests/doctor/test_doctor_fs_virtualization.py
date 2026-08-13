@@ -1,9 +1,6 @@
 """Doctor coverage for filesystem virtualization risk."""
 from __future__ import annotations
 
-from pathlib import Path
-from types import SimpleNamespace
-
 from daecore.doctor.checks import runtime as checks  # noqa: E402
 from daecore.doctor.signals import DoctorFinding  # noqa: E402
 from daecore.storage.fs_safety import FsSafetyVerdict  # noqa: E402
@@ -115,62 +112,27 @@ def test_fs_virtualization_retired_marker_has_restore_hint(monkeypatch, tmp_path
     assert 'restore or adopt' in finding.message
 
 
-def test_fs_virtualization_probes_effective_relocated_store_home(monkeypatch, tmp_path):
-    system_home = tmp_path / 'system-home'
-    relocated_home = tmp_path / 'relocated-store'
-    config = SimpleNamespace(memory_root=relocated_home / 'memory')
-    probed: list[Path] = []
-    verdict = FsSafetyVerdict(
-        'unsafe',
-        'drive-remote',
-        'remote drive',
-        relocated_home,
-        False,
-    )
-
-    safe = FsSafetyVerdict('safe', 'ok', 'local', system_home, False)
-
-    def probe(path):
-        probed.append(path)
-        return verdict if path == relocated_home else safe
-
-    monkeypatch.setattr(checks, 'probe_path_safety', probe)
-    monkeypatch.setattr(checks, 'read_virtualization_ack', lambda: None)
-    monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-
-    finding = checks._check_fs_virtualization(config)
-
-    assert probed == [system_home, relocated_home]
-    assert finding.status == 'FAIL'
-    assert 'rule=drive-remote' in finding.message
-
-
-def test_fs_virtualization_fails_when_system_home_is_unsafe_after_relocation(
+def test_fs_virtualization_checks_only_the_installation_home(
     monkeypatch,
     tmp_path,
 ):
     system_home = tmp_path / 'unsafe-system'
-    relocated_home = tmp_path / 'safe-store'
-    config = SimpleNamespace(memory_root=relocated_home / 'memory')
     probed = []
 
     def probe(path):
         probed.append(path)
-        if path == system_home:
-            return FsSafetyVerdict(
-                'unsafe', 'cloud-tag', 'cloud-backed system home', path, False,
-            )
-        return FsSafetyVerdict('safe', 'ok', 'local store home', path, False)
+        return FsSafetyVerdict(
+            'unsafe', 'cloud-tag', 'cloud-backed system home', path, False,
+        )
 
     monkeypatch.setattr(checks, 'probe_path_safety', probe)
     monkeypatch.setattr(checks, 'read_virtualization_ack', lambda: None)
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
 
-    finding = checks._check_fs_virtualization(config)
+    finding = checks._check_fs_virtualization(None)
 
-    assert probed == [system_home, relocated_home]
+    assert probed == [system_home]
     assert finding.status == 'FAIL'
-    assert 'system_home' in finding.message
     assert 'rule=cloud-tag' in finding.message
 
 

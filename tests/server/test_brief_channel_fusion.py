@@ -29,18 +29,18 @@ from daecore.server.scoping import CorpusWorkspaceSelection  # noqa: E402
 # Two sources, neither reconstituting, so the end-to-end tests exercise the
 # fused pass rather than entry reassembly (which has its own coverage).
 _TWO_SOURCE_TOML = (
-    'schema_version = 1\n'
-    '[[sources]]\n'
+    'schema_version = 2\n'
+    '[[workspace."ws-test".sources]]\n'
     'name = "docs"\n'
     'path = "docs/guide.md"\n'
-    '[[sources]]\n'
+    '[[workspace."ws-test".sources]]\n'
     'name = "lessons"\n'
     'path = "docs/lessons.md"\n'
 )
 
 _RECONSTITUTING_TOML = (
-    'schema_version = 1\n'
-    '[[sources]]\n'
+    'schema_version = 2\n'
+    '[[workspace."ws-test".sources]]\n'
     'name = "errors"\n'
     'path = "docs/errors.md"\n'
     'reconstitute = true\n'
@@ -92,6 +92,14 @@ def channel_boundary(monkeypatch):
             sources=sources,
         )
         monkeypatch.setattr(server, '_get_config', lambda: config)
+        monkeypatch.setattr(
+            server,
+            '_configured_source_entries',
+            lambda *_a, **_kw: tuple(
+                SimpleNamespace(workspace_id='', source=source)
+                for source in sources
+            ),
+        )
         monkeypatch.setattr(
             server_search, '_resolve_scoping',
             lambda *_a, **_kw: (

@@ -495,18 +495,13 @@ def ensure_active_store_fs(home: Path, *, ack_present: bool = False) -> None:
     )
 
 
-def ensure_active_config_filesystems(config) -> None:
-    """Revalidate the system and effective store homes for active use."""
-    from daecore.paths import effective_home, home
+def ensure_active_config_filesystems(_config) -> None:
+    """Revalidate the installation home for active use."""
+    from daecore.paths import home
     from daecore.setup.fs_probe import read_virtualization_ack
 
     acknowledgement = read_virtualization_ack() is not None
-    checked: list[Path] = []
-    for candidate in (home(), effective_home(config)):
-        if candidate in checked:
-            continue
-        checked.append(candidate)
-        ensure_active_store_fs(candidate, ack_present=acknowledgement)
+    ensure_active_store_fs(home(), ack_present=acknowledgement)
 
 
 __all__ = [

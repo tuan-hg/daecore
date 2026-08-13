@@ -14,11 +14,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
+from daecore.config.authority import packaged_default_ignore_patterns
 from daecore.document_formats import (
     CONVENTION_DOCUMENT_SUFFIXES,
     EVALUATION_REPORT_SUFFIXES,
 )
 from daecore.filesystem_walk import (
+    INTRINSIC_SKIP_DIRS,
     TraversalLimits,
     TraversalReport,
     logical_path,
@@ -37,115 +39,38 @@ def _sha256_file(path: Path | str) -> str:
     return sha256_file(path)
 
 
-# Directories that should never be walked. Most are vendored deps or
-# build artifacts; `.git` is special. Names match exact basenames, not
-# globs — a project called `node-modules-tutorial` (with the hyphen) is
-# safe.
-DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
-    '.git',
-    'node_modules',
-    '.venv',
-    'venv',
-    'env',
-    'dist',
-    'build',
-    '__pycache__',
-    '.pytest_cache',
-    '.tox',
-    '.mypy_cache',
-    '.ruff_cache',
-    '.next',
-    '.nuxt',
-    'target',
-    'out',
-    'vendor',
-    'site-packages',
-    '.cache',
-    '.idea',
-    '.vscode',
-    # NOTE: `archive` / `_archive` are deliberately NOT skipped. Archived
-    # knowledge (compacted-out log entries, superseded-but-historical docs) is
-    # valuable temporal corpus memory, and the admission cascade already gates
-    # it per-content through the deterministic and semantic admission gates —
-    # real prose is admitted, junk is rejected — so a blunt dir-name skip here
-    # would pre-empt admission and silently drop recallable history. Archive
-    # dirs under a build root (`build/archive/`, `dist/…`) are still skipped
-    # via their parent's entry above.
-    # `templates` and `fixtures` hold scaffolding/test inputs that look
-    # docs-like but aren't load-bearing for retrieval.
-    'templates',
-    'fixtures',
-    # Test inputs can be byte-identical to real documents, so a content
-    # classifier cannot distinguish them. Evaluation trees use the narrower
-    # policy below: reports remain eligible while inputs and copies are pruned.
-    'tests',
-    'test',
-    # Remaining VCS metadata dirs, siblings of `.git` above.
-    '.svn',
-    '.hg',
-    '.bzr',
-    '.jj',
-    # Tool-generated working copies of the tree are equally undecidable for a
-    # content gate. A mutation
-    # sandbox (`.stryker-tmp/sandbox-*/`) holds a full copy of the repository,
-    # editor local-history keeps a timestamped copy of every edited file, and
-    # coverage HTML embeds whole annotated sources. Their markdown IS the real
-    # markdown, so no content classifier can separate `docs/README.md` from a
-    # byte-identical copy: admitting the copy is the correct semantic answer to
-    # the question it was asked, and the defect is that the question reaches it
-    # at all. Left unskipped they also MULTIPLY — one document reappears once
-    # per surviving sandbox or saved revision, competing with its own original.
-    '.stryker-tmp',
-    '.mutmut-cache',
-    '.hypothesis',
-    '.ipynb_checkpoints',
-    '.history',
-    '.vs',
-    '.nyc_output',
-    'htmlcov',
-    # Vendored third-party payloads. Packages ship their own READMEs and
-    # guides: real prose, but another project's knowledge, and it drowns a
-    # small corpus. Same intent as `node_modules` / `vendor` / `site-packages`
-    # above, extended to the other ecosystems' equivalents. `.terraform` and
-    # `.yarn` are the sharpest cases — both materialize entire upstream
-    # repositories, documentation included.
-    'bower_components',
-    'jspm_packages',
-    '.yarn',
-    '.pnpm-store',
-    'Carthage',
-    '.bundle',
-    '.terraform',
-    '.terragrunt-cache',
-    # Framework build/cache outputs, alongside `dist` / `build` / `.next` /
-    # `.nuxt` / `target` / `out` above. Ambiguous generic names such as
-    # `_build`, `Pods`, `coverage`, and `lcov-report` are deliberately absent:
-    # the basename alone cannot distinguish generated output from a real
-    # content directory, and a global prune would silently bypass admission.
-    '.turbo',
-    '.parcel-cache',
-    '.svelte-kit',
-    '.angular',
-    '.astro',
-    '.docusaurus',
-    '.vitepress',
-    '.output',
-    '.vercel',
-    '.netlify',
-    '.expo',
-    '.serverless',
-    '.gradle',
-    '.dart_tool',
-    '.stack-work',
-    '.eggs',
-    '.nox',
-    'storybook-static',
-})
+# Intrinsic safety boundaries (`filesystem_walk.INTRINSIC_SKIP_DIRS`, imported
+# above): never walked, never configurable, and a `!` negation in ignore
+# policy cannot re-allow them. VCS metadata plus Daecore's own mutable
+# workspace state, shared with the declared-source lane. Everything that is
+# merely NOISE (dependencies, build output, caches, test scaffolding) lives
+# in editable ignore policy instead — see DEFAULT_NOISE_IGNORE_PATTERNS.
+
+# Configurable noise defaults have one authoring surface: the packaged
+# authority template. Direct walker callers use that exact parsed pattern set;
+# there is no shadow Python list for upgrades to drift against.
+DEFAULT_NOISE_IGNORE_PATTERNS: tuple[str, ...] = (
+    packaged_default_ignore_patterns()
+)
+
+
+def _fallback_ignore_rules(repo_root: Path) -> list[tuple[bool, str]]:
+    """Composed rules when no resolved policy was passed in.
+
+    Workspace resolution passes the composed authority policy explicitly;
+    a direct caller (an intake probe, a test) gets the packaged noise
+    defaults. Repository-local ignore files are inert — the configuration
+    authority is the only policy source.
+    """
+    del repo_root
+    from daecore.admission.ignore_policy import compile_pattern_layers
+
+    return compile_pattern_layers(DEFAULT_NOISE_IGNORE_PATTERNS)
 
 # CHANGELOG files larger than this are treated as rotation artifacts —
 # their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
-# and they're rarely the docs an agent recalls. User can re-include one
-# manually in a hand-authored daecore.toml override.
+# and they're rarely the docs an agent recalls. An operator can declare one
+# explicitly in the workspace's authority stanza.
 LARGE_CHANGELOG_BYTES: int = 100_000
 
 # Base extensions the walker considers indexable. The universal `auto` parser
@@ -583,14 +508,18 @@ class DiscoveryContentSnapshotStore:
 def fingerprint_discovery_candidates(
     repo_root: Path,
     candidates: Iterable[Candidate],
+    *,
+    policy_hash: str | None = None,
 ) -> DiscoveryInventory:
     """Fingerprint the exact candidate list supplied by one walker pass.
 
-    Admission and publication use this snapshot as a unit.  An unreadable
-    candidate or ignore file makes the snapshot incomplete rather than
-    silently omitting an input.
+    Admission and publication use this snapshot as a unit. ``policy_hash``
+    is the canonical corpus-policy identity that selected the walk's ignore
+    rules (the ``ignore_sha256`` column of the inventory); the repository
+    holds no policy files of its own. An unreadable candidate makes the
+    snapshot incomplete rather than silently omitting an input.
     """
-    root = resolved_logical_path(repo_root)
+    del repo_root
     fingerprints: list[CandidateFingerprint] = []
     try:
         for candidate in candidates:
@@ -598,15 +527,6 @@ def fingerprint_discovery_candidates(
                 rel_path=str(candidate.rel_path).replace('\\', '/'),
                 sha256=_sha256_file(candidate.path),
             ))
-        ignore_path = usable_path(root / '.daecoreignore')
-        if ignore_path.exists():
-            if not ignore_path.is_file():
-                raise IsADirectoryError(
-                    ".daecoreignore is not a regular file"
-                )
-            ignore_sha256 = _sha256_file(ignore_path)
-        else:
-            ignore_sha256 = None
     except OSError as exc:
         return DiscoveryInventory(
             candidates=tuple(fingerprints),
@@ -616,14 +536,28 @@ def fingerprint_discovery_candidates(
         )
     return DiscoveryInventory(
         candidates=tuple(sorted(fingerprints, key=lambda item: item.rel_path)),
-        ignore_sha256=ignore_sha256,
+        ignore_sha256=policy_hash,
     )
 
 
-def capture_discovery_inventory(repo_root: Path) -> DiscoveryInventory:
-    """Run a fresh walker pass and fingerprint every resulting candidate."""
-    candidates, _excluded, traversal = discover_candidates_with_report(repo_root)
-    inventory = fingerprint_discovery_candidates(repo_root, candidates)
+def capture_discovery_inventory(
+    repo_root: Path,
+    *,
+    ignore_rules: Iterable[tuple[bool, str]] | None = None,
+    policy_hash: str | None = None,
+) -> DiscoveryInventory:
+    """Run a fresh walker pass and fingerprint every resulting candidate.
+
+    ``ignore_rules``/``policy_hash`` must be the same composed policy the
+    original admission pass ran under, so a revalidation walk reproduces
+    the frozen snapshot byte-for-byte.
+    """
+    candidates, _excluded, traversal = discover_candidates_with_report(
+        repo_root, ignore_rules=ignore_rules,
+    )
+    inventory = fingerprint_discovery_candidates(
+        repo_root, candidates, policy_hash=policy_hash,
+    )
     return replace(
         inventory,
         complete=inventory.complete and traversal.complete,
@@ -655,13 +589,20 @@ def consider_discovery_file(
     path: Path,
     *,
     extra_skip_dirs: Iterable[str] = (),
+    ignore_rules: Iterable[tuple[bool, str]] | None = None,
 ) -> tuple[Candidate | None, ExcludedPath | None]:
     """Apply the walker's path policy to one live filesystem event.
 
     This is the incremental counterpart to the full discovery walk. It does no
-    directory enumeration, but applies the same containment, skip-directory,
-    protected-evaluation, suffix, size, and empty-file rules.
+    directory enumeration, but applies the same containment, intrinsic
+    skip-directory, ignore-policy pruning, protected-evaluation, suffix,
+    size, and empty-file rules.
     """
+
+    from daecore.admission.ignore_policy import (
+        dir_is_pruned,
+        negation_descend_prefixes,
+    )
 
     root = resolved_logical_path(repo_root)
     candidate_path = Path(path)
@@ -675,13 +616,26 @@ def consider_discovery_file(
     parts = PurePosixPath(rel_path).parts
     normalized_skips = {
         os.path.normcase(name)
-        for name in DEFAULT_SKIP_DIRS | frozenset(extra_skip_dirs)
+        for name in INTRINSIC_SKIP_DIRS | frozenset(extra_skip_dirs)
     }
     for part in parts[:-1]:
         if os.path.normcase(part) in normalized_skips:
             return None, ExcludedPath(
                 rel_path=rel_path,
                 reason=f"matched skip-dir {part!r}",
+            )
+    rules = (
+        list(ignore_rules)
+        if ignore_rules is not None
+        else _fallback_ignore_rules(root)
+    )
+    neg_prefixes = negation_descend_prefixes(rules)
+    for depth in range(1, len(parts)):
+        ancestor = '/'.join(parts[:depth])
+        if dir_is_pruned(ancestor, rules, neg_prefixes):
+            return None, ExcludedPath(
+                rel_path=rel_path,
+                reason=f"ignore policy excludes directory {ancestor!r}",
             )
     root_is_evaluation = root.name.casefold() in EVALUATION_ROOT_NAMES
     evaluation_reason = _evaluation_directory_prune_reason(
@@ -716,21 +670,47 @@ def discover_candidates_with_report(
     *,
     extra_skip_dirs: Iterable[str] = (),
     limits: TraversalLimits | None = None,
+    ignore_rules: Iterable[tuple[bool, str]] | None = None,
 ) -> tuple[list[Candidate], list[ExcludedPath], TraversalReport]:
-    """Discover candidates and retain the traversal completeness receipt."""
+    """Discover candidates and retain the traversal completeness receipt.
+
+    ``ignore_rules`` is the composed, compiled ignore policy (installation
+    layer plus workspace layer). Directory pruning is negation-aware: an
+    ignored directory still descends when a later ``!`` rule could re-allow
+    content beneath it. Intrinsic boundaries prune regardless of policy.
+    """
+
+    from daecore.admission.ignore_policy import (
+        dir_is_pruned,
+        negation_descend_prefixes,
+    )
 
     repo_root = resolved_logical_path(repo_root)
     root_is_evaluation = repo_root.name.casefold() in EVALUATION_ROOT_NAMES
+    rules = (
+        list(ignore_rules)
+        if ignore_rules is not None
+        else _fallback_ignore_rules(repo_root)
+    )
+    neg_prefixes = negation_descend_prefixes(rules)
+
+    def _prune_reason(rel_path: str) -> str | None:
+        reason = _evaluation_directory_prune_reason(
+            rel_path, root_is_evaluation=root_is_evaluation,
+        )
+        if reason is not None:
+            return reason
+        if dir_is_pruned(rel_path, rules, neg_prefixes):
+            return 'ignore policy excludes this directory'
+        return None
+
     traversal = walk_files(
         repo_root,
         recursive=True,
-        skip_dirs=DEFAULT_SKIP_DIRS | frozenset(extra_skip_dirs),
+        skip_dirs=INTRINSIC_SKIP_DIRS | frozenset(extra_skip_dirs),
         containment_root=repo_root,
         limits=limits,
-        directory_prune_reason=lambda rel_path: _evaluation_directory_prune_reason(
-            rel_path,
-            root_is_evaluation=root_is_evaluation,
-        ),
+        directory_prune_reason=_prune_reason,
     )
     candidates: list[Candidate] = []
     excluded = [

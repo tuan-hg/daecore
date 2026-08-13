@@ -84,6 +84,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Host-internal, never advertised.
         '_context-bind': lazy('context_binding_commands', 'cmd_context_bind'),
         '_drift-plan': lazy('drift_commands', 'cmd_drift_plan'),
+        '_config-migrate': lazy('config_migrate', 'cmd_config_migrate'),
         # Hidden (DEV_ONLY)
         'serve': lazy('daemon_commands.serve', 'cmd_serve'),
         'verify': _cmd_verify,
@@ -106,7 +107,10 @@ def _maybe_release_notice(args) -> None:
     """
     command = getattr(args, 'cmd', None)
     if (
-        command in {None, 'update', 'serve', '_context-bind', '_drift-plan'}
+        command in {
+            None, 'update', 'serve', '_context-bind', '_drift-plan',
+            '_config-migrate',
+        }
         or _machine_output_requested(args)
         or not sys.stdout.isatty()
     ):
@@ -279,27 +283,10 @@ def _refuse_disabled_command(args, *, override: bool) -> int | None:
     return exit_codes.DISABLED
 
 
-def _delegated_subcommand_from_argv(
-    argv: list[str],
-) -> tuple[str, str | None] | None:
+def _delegated_subcommand_from_argv(argv: list[str]) -> str | None:
     """Find setup/install before their dedicated parser consumes argv."""
-    config_path: str | None = None
-    index = 0
-    while index < len(argv):
-        token = argv[index]
-        if token in {'setup', 'install'}:
-            return token, config_path
-        if token == '--config':
-            if index + 1 >= len(argv):
-                return None
-            config_path = argv[index + 1]
-            index += 2
-            continue
-        if token.startswith('--config='):
-            config_path = token.split('=', 1)[1]
-            index += 1
-            continue
-        return None
+    if argv and argv[0] in {'setup', 'install'}:
+        return argv[0]
     return None
 
 
@@ -328,10 +315,9 @@ def _dispatch() -> int:
     # `setup` and `install` own their own argparse surface (in
     # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
     # top-level parser so their flags can't be eaten as unknown args.
-    delegated = _delegated_subcommand_from_argv(sys.argv[1:])
-    if delegated is not None:
-        command, config_path = delegated
-        delegated_args = argparse.Namespace(cmd=command, config=config_path)
+    command = _delegated_subcommand_from_argv(sys.argv[1:])
+    if command is not None:
+        delegated_args = argparse.Namespace(cmd=command)
         refusal = _refuse_disabled_command(delegated_args, override=while_disabled)
         if refusal is not None:
             return refusal
@@ -350,16 +336,6 @@ def _dispatch() -> int:
     if bare_rc is not None:
         return bare_rc
     args = parser.parse_args()
-    if args.cmd == 'absorb' and getattr(args, 'config', None):
-        parser.error(
-            'absorb does not accept --config; place source configuration at '
-            '<workspace>/daecore.toml so future refreshes use the same plan'
-        )
-    if args.cmd == 'update' and getattr(args, 'config', None):
-        parser.error(
-            'update does not accept --config; use --source <local-tree> to '
-            'install local code, or run bare `daecore update` for PyPI'
-        )
     if (
         args.cmd == 'refresh'
         and bool(getattr(args, 'cold', False))
@@ -407,29 +383,26 @@ def _resolve_dispatch_residency(args, operation_type: str) -> str:
     """Resolve automatic offline escalation for a resource-heavy refresh.
 
     Returns the operation type the command must be admitted under, and stashes
-    the residency decision on ``args`` (private attr) so ``cmd_refresh`` binds
-    the SAME decision it was admitted under. Only a build-shaped refresh
-    (``--all`` / ``--reembed-only``) is considered; a bare/scoped refresh and
-    every other command pass through WITHOUT loading config, so their behaviour
-    (including the pre-config intake refusal) is byte-for-byte unchanged. Any
-    failure — a config-load or probe hiccup — falls back to the live type so a
-    residency problem can neither crash dispatch nor swallow a clean refusal.
+    both the resolved config and residency decision on ``args`` so
+    ``cmd_refresh`` executes the SAME authority revision and decision it was
+    admitted under. Every refresh is considered because a plain command can
+    implicitly become a global cold rebuild when hard geometry is pending.
+    Other commands pass through without loading config. Any config-load or
+    probe failure falls back to the live type so preflight cannot swallow the
+    handler's authoritative error or crash dispatch.
     """
     from daecore.operations.registry import REFRESH_OPERATION_TYPE
 
     if operation_type != REFRESH_OPERATION_TYPE:
         return operation_type
-    if not (
-        bool(getattr(args, 'rebuild_global', False))
-        or bool(getattr(args, 'reembed_only', False))
-    ):
-        return operation_type
     try:
         from daecore.cli.common import _load_config
         from daecore.operations.resource_posture import resolve_cli_residency
 
+        config = _load_config(args)
+        args._daecore_resolved_config = config
         rewritten, decision = resolve_cli_residency(
-            operation_type, args, _load_config(args)
+            operation_type, args, config,
         )
     except Exception:  # noqa: BLE001 - a residency hiccup must never crash dispatch
         return operation_type

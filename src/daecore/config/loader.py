@@ -1,24 +1,27 @@
-"""daecore.toml loader.
+"""Configuration loader.
 
-The single source of truth for "what does the corpus look like and how
-should it be indexed". Reads `daecore.toml` from the current repo root (or
-a path supplied via CLI / env), falls back to the package-data default
-when no user config exists.
+``load_config()`` reads the installation's single
+configuration authority ``~/.daecore/daecore.toml`` (schema_version = 2,
+parsed and validated by ``config.authority``): corpus sources and ignore
+policy live in per-workspace stanzas there, never in repository-local
+files. A fresh home (no registry, no index, no memory store) falls back to
+the packaged v2 template; an established installation with a missing
+authority file fails closed. Schema-v1 parsing exists only in the bounded
+migration/intake paths.
 
-Schema (all sections optional unless marked required):
+Legacy schema-v1 shape (explicit-path loads only; sections optional unless
+marked required):
 
-    schema_version = 1                          # MUST equal CONFIG_SCHEMA_VERSION
+    schema_version = 1                    # SOURCE_CONFIG_SCHEMA_VERSION
 
     [index]
-    path = "~/.daecore/index.db"                  # default; override here or via DAECORE_INDEX
+    path = "~/.daecore/index.db"                  # default; override here
 
     [embedder]
     model = "Alibaba-NLP/gte-modernbert-base"   # default
-    # DAECORE_EMBED_MODEL env var overrides at runtime
 
     [reranker]
     model = "daecore/gte-reranker-modernbert"   # default
-    # DAECORE_RERANKER env var overrides at runtime
 
     [fusion]
     mode = "rrf"                                # "rrf" | "tm2c2"
@@ -37,21 +40,20 @@ Schema (all sections optional unless marked required):
 """
 from __future__ import annotations
 
-import contextvars
 import json
+import math
 import os
-import sys
 import tomllib
 from pathlib import Path
 
 from daecore import envconf
 from daecore.config.schema import (
-    CONFIG_SCHEMA_VERSION,
     DEFAULT_EMBED_MODEL,
     DEFAULT_FUSION_ALPHA,
     DEFAULT_FUSION_MODE,
     DEFAULT_RERANKER_MODEL,
     DEFAULT_RRF_K,
+    SOURCE_CONFIG_SCHEMA_VERSION,
     VALID_CROSS_WORKSPACE_DEFAULTS,
     VALID_FUSION_MODES,
     Config,
@@ -75,30 +77,6 @@ from daecore.config.schema import (
 )
 from daecore.paths import home
 
-_COMPANION_SCHEMA_VERSION = 1
-
-_COMPANION_PATH_DEFAULTS = {
-    "decisions": {
-        "platform": "docs/decisions",
-        "tooling": ".agent/decisions",
-    },
-    "compliance": {
-        "diligence": "docs/compliance/diligence",
-        "security": "docs/compliance/security",
-    },
-    "architecture": "docs/architecture",
-    "runbooks": "docs/runbooks",
-    "agents": {
-        "rules": "docs/agents/RULES.md",
-        "start": "docs/agents/START.md",
-        "logs": "docs/agents/logs",
-        "lessons": "docs/agents/logs/lessons.md",
-        "errors_resolved": "docs/agents/logs/errors-resolved.md",
-    },
-    "handoffs": ".claude/handoffs",
-}
-
-
 
 def _expand(path: str, repo_root: Path) -> Path:
     """Expand ~ and resolve relative paths against repo_root."""
@@ -115,6 +93,12 @@ def _require(d: dict, key: str, where: str):
 
 
 _SOURCE_NAME_RE = __import__("re").compile(r'^[a-z][a-z0-9_]{0,31}$')
+_SOURCE_ALLOWED_KEYS = frozenset({
+    'name', 'path', 'path_glob', 'glob', 'recursive', 'parser',
+    'reconstitute', 'parser_options', 'exclude_globs', 'purpose', 'examples',
+    'embedding_eligible', 'sealed', 'sealed_globs', 'origin',
+    'origin_subtype',
+})
 
 
 def _parse_source(
@@ -124,6 +108,11 @@ def _parse_source(
     allow_internal_provenance: bool = False,
 ) -> SourceConfig:
     where = f"sources[{idx}]"
+    unknown = sorted(set(d) - _SOURCE_ALLOWED_KEYS)
+    if unknown:
+        raise ConfigError(
+            f"{where}: unsupported key(s) {', '.join(unknown)}"
+        )
     name = _require(d, "name", where)
     # `source.name` is a durable provenance and diagnostics identifier. Reject
     # spaces, punctuation, and mixed case so serialized source labels remain
@@ -134,8 +123,19 @@ def _parse_source(
             f"(starts with a lowercase letter, then letters/digits/underscores; "
             "used in provenance, diagnostics, and cache keys)"
         )
-    if "path" not in d and "path_glob" not in d:
+    has_path = "path" in d
+    has_path_glob = "path_glob" in d
+    if not has_path and not has_path_glob:
         raise ConfigError(f"{where}: must declare either 'path' or 'path_glob'")
+    if has_path and has_path_glob:
+        raise ConfigError(
+            f"{where}: declare 'path' or 'path_glob', not both"
+        )
+    for key in ('path', 'path_glob', 'glob'):
+        if d.get(key) is not None and not isinstance(d[key], str):
+            raise ConfigError(f"{where}.{key} must be a string")
+        if isinstance(d.get(key), str) and not d[key].strip():
+            raise ConfigError(f"{where}.{key} must not be empty")
     # `parser` is internal and fixed: every source is chunked by the universal
     # `auto` parser, which detects each file's shape and dispatches to the
     # matching extractor. Reject the retired TOML field so the file cannot
@@ -145,16 +145,46 @@ def _parse_source(
             f"{where}.parser is not configurable; remove the field"
         )
     parser = "auto"
-    raw_excludes = d.get("exclude_globs") or []
-    if not isinstance(raw_excludes, list) or not all(isinstance(g, str) for g in raw_excludes):
-        raise ConfigError(f"{where}.exclude_globs must be a list of strings (got {raw_excludes!r})")
+    raw_parser_options = d.get('parser_options', {})
+    if not isinstance(raw_parser_options, dict):
+        raise ConfigError(f"{where}.parser_options must be a table")
+    try:
+        json.dumps(raw_parser_options, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(
+            f"{where}.parser_options values must be JSON-compatible and finite"
+        ) from exc
+
+    def _bool(key: str, default: bool) -> bool:
+        value = d.get(key, default)
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where}.{key} must be a boolean (got {value!r})")
+        return value
+
+    raw_excludes = d.get("exclude_globs", [])
+    if not isinstance(raw_excludes, list) or not all(
+        isinstance(pattern, str) and pattern.strip()
+        for pattern in raw_excludes
+    ):
+        raise ConfigError(
+            f"{where}.exclude_globs must be a list of non-empty strings "
+            f"(got {raw_excludes!r})"
+        )
     raw_purpose = d.get("purpose", "")
     if not isinstance(raw_purpose, str):
         raise ConfigError(f"{where}.purpose must be a string (got {raw_purpose!r})")
-    raw_examples = d.get("examples") or []
-    if not isinstance(raw_examples, list) or not all(isinstance(e, str) for e in raw_examples):
-        raise ConfigError(f"{where}.examples must be a list of strings (got {raw_examples!r})")
-    raw_sealed_globs = d.get("sealed_globs") or []
+    if "purpose" in d and not raw_purpose.strip():
+        raise ConfigError(f"{where}.purpose must not be empty")
+    raw_examples = d.get("examples", [])
+    if not isinstance(raw_examples, list) or not all(
+        isinstance(example, str) and example.strip()
+        for example in raw_examples
+    ):
+        raise ConfigError(
+            f"{where}.examples must be a list of non-empty strings "
+            f"(got {raw_examples!r})"
+        )
+    raw_sealed_globs = d.get("sealed_globs", [])
     if not isinstance(raw_sealed_globs, list) or not all(
         isinstance(pattern, str) and pattern.strip()
         for pattern in raw_sealed_globs
@@ -175,19 +205,47 @@ def _parse_source(
         path=d.get("path"),
         path_glob=d.get("path_glob"),
         glob=d.get("glob"),
-        recursive=bool(d.get("recursive", False)),
+        recursive=_bool("recursive", False),
         parser=parser,
-        reconstitute=bool(d.get("reconstitute", False)),
-        parser_options=dict(d.get("parser_options") or {}),
+        reconstitute=_bool("reconstitute", False),
+        parser_options=dict(raw_parser_options),
         exclude_globs=tuple(raw_excludes),
         purpose=raw_purpose,
         examples=tuple(raw_examples),
-        embedding_eligible=bool(d.get("embedding_eligible", True)),
-        sealed=bool(d.get("sealed", False)),
+        embedding_eligible=_bool("embedding_eligible", True),
+        sealed=_bool("sealed", False),
         sealed_globs=tuple(raw_sealed_globs),
         origin=str(d.get("origin") or "declared"),
         origin_subtype=d.get("origin_subtype"),
     )
+
+
+def _parse_sources(
+    raw_sources,
+    *,
+    allow_internal_provenance: bool = False,
+) -> tuple[SourceConfig, ...]:
+    """Parse one source-table array through the canonical source validator."""
+    if not isinstance(raw_sources, list):
+        raise ConfigError("daecore.toml: [[sources]] must be an array of tables")
+    parsed: list[SourceConfig] = []
+    for index, source in enumerate(raw_sources):
+        if not isinstance(source, dict):
+            raise ConfigError(f"sources[{index}] must be a table")
+        parsed.append(
+            _parse_source(
+                source,
+                index,
+                allow_internal_provenance=allow_internal_provenance,
+            )
+        )
+    sources = tuple(parsed)
+    seen_names: set[str] = set()
+    for source in sources:
+        if source.name in seen_names:
+            raise ConfigError(f"duplicate source name: {source.name!r}")
+        seen_names.add(source.name)
+    return sources
 
 
 def _parse_fusion(d: dict) -> FusionConfig:
@@ -198,11 +256,13 @@ def _parse_fusion(d: dict) -> FusionConfig:
         raise ConfigError(
             f"fusion.mode must be one of {sorted(VALID_FUSION_MODES)} (got {mode!r})"
         )
-    return FusionConfig(
-        mode=mode,
-        alpha=float(d.get("alpha", DEFAULT_FUSION_ALPHA)),
-        rrf_k=int(d.get("rrf_k", DEFAULT_RRF_K)),
-    )
+    alpha = float(d.get("alpha", DEFAULT_FUSION_ALPHA))
+    rrf_k = int(d.get("rrf_k", DEFAULT_RRF_K))
+    if not math.isfinite(alpha) or not 0.0 <= alpha <= 1.0:
+        raise ConfigError(f"fusion.alpha must be between 0 and 1 (got {alpha!r})")
+    if rrf_k < 1:
+        raise ConfigError(f"fusion.rrf_k must be >= 1 (got {rrf_k})")
+    return FusionConfig(mode=mode, alpha=alpha, rrf_k=rrf_k)
 
 
 def _parse_spatial_bias(d: dict) -> SpatialBiasConfig:
@@ -386,12 +446,68 @@ def _parse_memory(d: dict) -> MemoryConfig:
     return MemoryConfig(near_dup_dedup=dedup, near_dup_threshold=threshold)
 
 
+def _parse_induce(d: dict) -> InduceConfig:
+    """Parse ``[induce]`` once for runtime config and policy identity."""
+    default = InduceConfig()
+    classifier_default = InduceClassifierConfig()
+    threshold = float(d.get('confidence_threshold', default.confidence_threshold))
+    if not (0.0 <= threshold <= 1.0):
+        raise ConfigError(
+            f'induce.confidence_threshold must be in [0,1] (got {threshold})'
+        )
+    min_corpus_size = int(d.get('min_corpus_size', default.min_corpus_size))
+    if min_corpus_size < 1:
+        raise ConfigError(
+            f'induce.min_corpus_size must be >= 1 (got {min_corpus_size})'
+        )
+    classifier = d.get('classifier') or {}
+    score_threshold = float(
+        classifier.get('score_threshold', classifier_default.score_threshold)
+    )
+    if not (0.0 <= score_threshold <= 1.0):
+        raise ConfigError(
+            'induce.classifier.score_threshold must be in [0,1] '
+            f'(got {score_threshold})'
+        )
+
+    def _bool(mapping: dict, key: str, default_value: bool, where: str) -> bool:
+        value = mapping.get(key, default_value)
+        if not isinstance(value, bool):
+            raise ConfigError(f'{where}.{key} must be a boolean (got {value!r})')
+        return value
+
+    classifier_cfg = InduceClassifierConfig(
+        enabled=_bool(
+            classifier,
+            'enabled',
+            classifier_default.enabled,
+            'induce.classifier',
+        ),
+        bundle_path=str(
+            classifier.get('bundle_path', classifier_default.bundle_path)
+        ),
+        score_threshold=score_threshold,
+    )
+    return InduceConfig(
+        enabled=_bool(d, 'enabled', default.enabled, 'induce'),
+        confidence_threshold=threshold,
+        min_corpus_size=min_corpus_size,
+        reinduce_on_index=_bool(
+            d,
+            'reinduce_on_index',
+            default.reinduce_on_index,
+            'induce',
+        ),
+        classifier=classifier_cfg,
+    )
+
+
 def _parse_discovery(d: dict) -> DiscoveryConfig:
     """Parse `[discovery]` -- the two-lane hybrid admission kill switch.
 
-    ``cascade`` is DEFAULT-ON (install-everything: a daecore.toml author
-    still gets full-repo admission-cascade coverage over paths their
-    declared ``[[sources]]`` don't reach; see `DiscoveryConfig`). A
+    ``cascade`` is DEFAULT-ON: a workspace-stanza author still gets
+    full-repo admission-cascade coverage over paths their declared
+    ``[[sources]]`` do not reach; see `DiscoveryConfig`. A
     quoted-string TOML value (e.g. ``cascade = "false"``) coerces truthy
     under ``bool(...)`` and would silently leave the cascade running when
     the operator meant to kill it -- reject any non-boolean rather than
@@ -431,352 +547,264 @@ def _resolve_repo_root(config_path: Path | None, explicit_root: Path | None) -> 
     return Path.cwd().resolve()
 
 
-def _find_repo_root(start: Path) -> Path | None:
-    """Walk up looking for a repo root. Returns None if no marker exists."""
-    cur = start.resolve()
-    while True:
-        if (cur / ".git").exists() or (cur / "package.json").exists():
-            return cur
-        if cur == cur.parent:
-            return None
-        cur = cur.parent
+def load_config(*, repo_root: str | Path | None = None) -> Config:
+    """Load the effective configuration.
 
-
-def _companion_paths_probe(start: Path | None = None) -> dict | None:
-    """Soft-discover `<repo>/.companion/settings.json` for path defaults.
-
-    Daecore is a guest in the Companion config contract: malformed JSON,
-    unsupported schema versions, and missing files return None so Daecore
-    keeps using its own TOML/default config.
-    """
-    root = _find_repo_root(start or Path.cwd())
-    if root is None:
-        return None
-    settings = root / ".companion" / "settings.json"
-    if not settings.exists():
-        return None
-    try:
-        data = json.loads(settings.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        from daecore.term import emit_line
-        emit_line(
-            f"daecore: ignoring malformed .companion/settings.json: {exc}",
-            stream=sys.stderr,
-        )
-        return None
-    if data.get("version") != _COMPANION_SCHEMA_VERSION:
-        from daecore.term import emit_line
-        emit_line(
-            "daecore: ignoring .companion/settings.json with unsupported version "
-            f"{data.get('version')!r} (expected {_COMPANION_SCHEMA_VERSION})",
-            stream=sys.stderr,
-        )
-        return None
-    paths = data.get("paths") or {}
-    return paths if isinstance(paths, dict) else {}
-
-
-def _deep_merge_dict(base: dict, override: dict | None) -> dict:
-    merged = dict(base)
-    for key, value in (override or {}).items():
-        if isinstance(merged.get(key), dict) and isinstance(value, dict):
-            merged[key] = _deep_merge_dict(merged[key], value)
-        else:
-            merged[key] = value
-    return merged
-
-
-def _default_config_from_companion_paths(paths: dict) -> dict:
-    """Build a zero-config corpus from Companion path declarations."""
-    merged = _deep_merge_dict(_COMPANION_PATH_DEFAULTS, paths)
-    agents = merged["agents"]
-    decisions = merged["decisions"]
-    docs_root = str(Path(agents["start"]).parent).replace("\\", "/")
-    return {
-        "schema_version": CONFIG_SCHEMA_VERSION,
-        "sources": [
-            {
-                "name": "lessons",
-                "path": agents["lessons"],
-                "purpose": "Past failures (TRAPs) and reusable approaches (PATTERNs).",
-            },
-            {
-                "name": "errors",
-                "path": agents["errors_resolved"],
-                "reconstitute": True,
-                "purpose": "Resolved errors with root cause and fix.",
-            },
-            {
-                "name": "decisions",
-                "path": decisions["platform"],
-                "glob": "*.md",
-                "purpose": "ADRs and design rationale.",
-            },
-            {
-                "name": "handoffs",
-                "path": merged["handoffs"],
-                "glob": "*.md",
-                "purpose": "Session continuity notes.",
-            },
-            {
-                "name": "docs_general",
-                "path": docs_root,
-                "glob": "*.md",
-                "recursive": True,
-                "purpose": "Catch-all AI documentation not covered by narrower sources.",
-                "exclude_globs": [
-                    agents["lessons"],
-                    agents["errors_resolved"],
-                    f"{agents['logs']}/archive/lessons-*.md",
-                    f"{agents['logs']}/archive/errors-resolved-*.md",
-                    f"{decisions['platform']}/*.md",
-                ],
-            },
-        ],
-    }
-
-
-def _default_config_dict(companion_paths: dict | None = None) -> dict:
-    """Built-in fallback when no daecore.toml exists in the repo.
-
-    Targets a generic `docs/` markdown corpus with the universal parser.
-    Zero-config experience for "just a docs folder" adopters.
-    """
-    if companion_paths:
-        return _default_config_from_companion_paths(companion_paths)
-    return {
-        "schema_version": CONFIG_SCHEMA_VERSION,
-        "sources": [
-            {
-                "name": "docs",
-                "path": "docs",
-                "recursive": True,
-                "glob": "*.md",
-            }
-        ],
-    }
-
-
-def _load_default_from_package(companion_paths: dict | None = None) -> dict:
-    """Load the shipped `templates/default.toml` from package data.
-
-    Falls back to the in-code `_default_config_dict()` if the file is
-    missing — keeps `import daecore.config` working in unusual install layouts
-    (editable installs, source checkouts, partial package data).
-    """
-    if companion_paths:
-        return _default_config_dict(companion_paths)
-    here = Path(__file__).parent.parent  # src/daecore/config/ → src/daecore/
-    default_path = here / "templates" / "default.toml"
-    if not default_path.exists():
-        return _default_config_dict()
-    try:
-        with open(default_path, "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return _default_config_dict()
-
-
-def load_config(
-    config_path: str | Path | None = None,
-    *,
-    repo_root: str | Path | None = None,
-) -> Config:
-    """Load daecore.toml. Falls back to the package default when no file exists.
-
-    Resolution order:
-      1. `config_path` if given (must exist -- an explicit arg names a file)
-      2. `$DAECORE_CONFIG` env var (ignored WITH A WARNING if it points at a
-         missing file -- daecore.toml is an optional override, never required, so
-         a dangling ambient pointer falls through, it does not raise)
-      3. `<repo_root>/daecore.toml`
-      4. Package default
+    The installation's configuration authority
+    (``~/.daecore/daecore.toml``, schema v2) is the only file consulted —
+    repository-local ``daecore.toml`` files are inert and the retired
+    ``$DAECORE_CONFIG``/``--config`` selectors no longer exist. A missing
+    authority file falls back to the packaged v2 template on a fresh home
+    and fails closed (``AuthorityMissingError``) on an established
+    installation.
 
     Repo root resolution (used for resolving relative source paths):
-      1. `repo_root` arg if given
-      2. `config_path.parent` if config was found
-      3. `cwd()`
+      1. ``repo_root`` arg if given
+      2. the Daecore home
     """
     explicit_root = Path(repo_root) if repo_root is not None else None
 
-    found_path: Path | None = None
-    if config_path is not None:
-        found_path = Path(config_path).expanduser().resolve()
-        if not found_path.exists():
-            raise ConfigError(f"daecore.toml not found at {found_path}")
-    else:
-        env_path = envconf.get('DAECORE_CONFIG')
-        env_resolved = Path(env_path).expanduser().resolve() if env_path else None
-        if env_resolved is not None and env_resolved.exists():
-            found_path = env_resolved
-        else:
-            # A dangling $DAECORE_CONFIG (set, but pointing at a now-deleted file)
-            # must NOT be a hard error: daecore.toml is an OPTIONAL power-user
-            # override, never a requirement, so nothing may depend on its presence.
-            # Warn and resolve as if it were unset -- the repo-root daecore.toml if
-            # present, else the built-in default. (An explicit `config_path` ARG
-            # above stays strict: naming a missing file is a caller error, not an
-            # ambient stale pointer.)
-            if env_resolved is not None:
-                print(
-                    f"daecore: $DAECORE_CONFIG points at a missing file "
-                    f"({env_resolved}); ignoring it (daecore.toml is an optional "
-                    f"override) and resolving from the repo root / built-in default.",
-                    file=sys.stderr,
-                )
-            search_root = explicit_root or Path.cwd()
-            candidate = (search_root / "daecore.toml").resolve()
-            if candidate.exists():
-                found_path = candidate
+    doc = _load_authority_or_template()
+    return _build_config(doc.raw, doc.path, explicit_root, authority_doc=doc)
 
-    if found_path is not None:
-        with open(found_path, "rb") as f:
-            data = tomllib.load(f)
-    else:
-        # daecore.toml is an optional power-user override; in the global-registry
-        # model its absence is the normal case, so resolve defaults SILENTLY rather
-        # than print a "no daecore.toml found" line on every command (it fired twice
-        # per invocation — once per load_config call).
-        companion_paths = _companion_paths_probe(explicit_root or Path.cwd())
-        data = _load_default_from_package(companion_paths)
 
+def load_legacy_workspace_policy(
+    config_path: str | Path,
+    *,
+    repo_root: str | Path | None = None,
+) -> Config:
+    """Load only the repository fields that may enter a workspace stanza.
+
+    Installation-wide tables in a legacy repository file cannot silently
+    govern the intake build and then disappear after registration. They must
+    be moved to the schema-v2 authority (or handled by ``daecore update``).
+    """
+    found_path = Path(config_path).expanduser().resolve()
+    try:
+        data = tomllib.loads(found_path.read_text(encoding='utf-8'))
+    except FileNotFoundError as exc:
+        raise ConfigError(f"legacy daecore.toml not found at {found_path}") from exc
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f'{found_path}: invalid legacy configuration ({exc})') from exc
+    unsupported = sorted(set(data) - {'schema_version', 'sources', 'discovery'})
+    if unsupported:
+        raise ConfigError(
+            f'{found_path}: installation-wide table(s) '
+            f'{", ".join(unsupported)} cannot live in a workspace import; '
+            'move them to ~/.daecore/daecore.toml or run daecore update'
+        )
+    explicit_root = Path(repo_root) if repo_root is not None else None
     return _build_config(data, found_path, explicit_root)
 
 
-# Re-entrancy guard for the global-mode registry_signature computation.
-# Folding each workspace's full `index_signature()` into the signature means
-# resolving each workspace's Config via `load_config` -> `_build_config`, which
-# itself enters the `is_global` branch. Without a guard that nested call would
-# re-resolve the whole registry per workspace (unbounded recursion / O(N^2)).
-# A ContextVar (not a module global) keeps concurrent daemon top-level loads
-# correct: only the synchronous descendants of the active fold see True, so a
-# concurrent thread still computes its own legitimate top-level signature.
-_computing_registry_signature: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "daecore_computing_registry_signature", default=False
-)
+def _installation_is_established() -> bool:
+    """True when this home has state a silent default must never orphan.
+
+    A registry, an index (base file or generation pointer), a memory store,
+    or the byte-exact last-valid authority means an operator configured this
+    installation; a missing active file then fails closed instead of silently
+    regaining broad defaults. A genuinely fresh home has none of these.
+
+    The generation-pointer name is spelled inline (mirroring
+    ``index_generations.POINTER_SUFFIX``, pinned by tests) because this
+    probe runs on the cold config path: importing the storage package here
+    would load its native extensions into processes that only fold
+    configuration identity.
+    """
+    h = home()
+    return (
+        (h / 'config.toml').exists()
+        or (h / 'index.db').exists()
+        or (h / 'index.db.pointer.json').exists()
+        or (h / 'memory').exists()
+        or (h / 'daecore.toml.last-valid').exists()
+    )
+
+
+def _packaged_authority_template():
+    """Parse the packaged schema-v2 template as an in-memory document.
+
+    Fresh installations (and DAECORE_HOME-isolated tests) get the shipped
+    defaults — including the noise ``[ignore]`` layer — without a file on
+    disk. ``source=None`` keeps ``config_path`` None so nothing mistakes
+    the template for an authored authority file.
+    """
+    from daecore.config.authority import (
+        packaged_authority_template_bytes,
+        parse_authority_document,
+    )
+
+    return parse_authority_document(packaged_authority_template_bytes(), source=None)
+
+
+def _load_authority_or_template():
+    from daecore.config.authority import (
+        AuthorityMissingError,
+        load_authority_document,
+    )
+
+    try:
+        return load_authority_document()
+    except AuthorityMissingError:
+        if _installation_is_established():
+            raise
+        return _packaged_authority_template()
+
+
+def _load_authority_for_install():
+    """Resolve install's read-only authority candidate without provisioning.
+
+    Ordinary commands fail closed when any established state exists without
+    its authority. ``daecore install`` is the explicit exception: with an
+    empty registry it may approve the packaged template in memory, then write
+    it only after the top-level install approval. Registered workspaces still
+    make a missing authority fatal.
+    """
+    from daecore.config.authority import (
+        AuthorityMissingError,
+        load_authority_document,
+    )
+    from daecore.workspace.registry import load_registry
+
+    try:
+        return load_authority_document()
+    except AuthorityMissingError:
+        if load_registry().workspaces:
+            raise
+        return _packaged_authority_template()
+
+
+def installation_lora_dir(kind: str) -> Path | None:
+    """Configured LoRA bundle directory for ``'embedder'`` or ``'reranker'``.
+
+    Outside the daemon, reads ``[<kind>].lora_dir`` from the configuration
+    authority; the daemon uses its boot-pinned config so a hard edit remains
+    staged until refresh/restart. The retired ``DAECORE_LORA_*_DIR`` env
+    overrides no longer participate. Authority reads are tolerant by design:
+    invalid input is handled by config loading and this inference helper falls
+    through to packaged locations.
+    """
+    if kind not in ('embedder', 'reranker'):
+        raise ValueError(f'unknown LoRA bundle kind: {kind!r}')
+    # A daemon pins one exact Config at boot. Lazy model construction may occur
+    # long after that, so rereading the authority here would hot-apply a staged
+    # LoRA edit before refresh/restart. Non-daemon commands have no pin and
+    # continue to resolve the current authority normally.
+    if _PINNED_DAEMON_CONFIG is not None:
+        return (
+            _PINNED_DAEMON_CONFIG.embedder_lora_dir
+            if kind == 'embedder'
+            else _PINNED_DAEMON_CONFIG.reranker_lora_dir
+        )
+    try:
+        doc = _load_authority_or_template()
+        cfg = _config_from_authority(doc, validate_registry=False)
+    except Exception:  # noqa: BLE001 — inference fallback surfaces stay alive
+        return None
+    return (
+        cfg.embedder_lora_dir
+        if kind == 'embedder'
+        else cfg.reranker_lora_dir
+    )
+
+
+def _config_from_authority(
+    doc,
+    repo_root: str | Path | None = None,
+    *,
+    validate_registry: bool = True,
+    registry=None,
+) -> Config:
+    """Build the installation Config from an already-parsed authority document.
+
+    ``validate_registry=False`` is the per-workspace resolution seam: the
+    resolver only needs the installation-wide tables plus one stanza (whose
+    presence `resolve_workspace_policy` enforces itself), and the full
+    registry↔stanza bijection is the top-level load's gate — re-running it
+    per workspace would double-validate on hot paths.
+    """
+    explicit_root = Path(repo_root) if repo_root is not None else None
+    return _build_config(
+        doc.raw,
+        doc.path,
+        explicit_root,
+        authority_doc=doc,
+        validate_registry=validate_registry,
+        registry=registry,
+    )
 
 
 def _compute_registry_signature(
     registry,
     embedder_model: str,
     reranker_model: str,
+    *,
+    authority_doc=None,
+    authority_geometry_hash: str | None = None,
 ) -> str:
-    """Global-mode staleness signature folding EACH workspace's index_signature().
+    """Global-mode staleness signature derived from the configuration authority.
 
-    Single-repo mode uses `Config.index_signature()` for stale detection; global
-    mode must be equally sensitive. Membership alone (`registry.signature()`) is
-    not enough: editing a registered workspace's `[[sources]]`/parser/sidecar
-    settings leaves membership
-    unchanged but changes what the build core indexes for that workspace, so the
-    shared index would be served stale. Each existing workspace also contributes
-    the exact `.daecoreignore` content hash. This remains a cheap byte read for
-    convention workspaces and makes an offline policy edit visible at the first
-    cold-start staleness check without running admission.
+    The shared index must detect per-workspace policy drift without paying for
+    source resolution on the `load_config` hot path. The authority document
+    already carries every corpus-policy input, so the fold is pure hashing:
 
-    Folds each registered workspace into the signature in `workspace_id` order.
-    A toml-PRESENT workspace is resolved through the same helper the build core
-    uses (`indexer._resolve_workspace_config`, a pure parse on this path) and
-    folds its `index_signature()`. A toml-LESS or root-gone workspace contributes
-    a cheap sentinel INSTEAD of resolving: resolving a toml-less workspace runs
-    the admission embedding gate (autodetect), and this fold is on the
-    `load_config` hot path (see the loop below), so embedding here would hang
-    every CLI call and the daemon startup. The sentinel still flips when a toml
-    (re)appears or the ignore policy changes, so those states are detected
-    without embedding. An invalid or unreadable ignore policy propagates because
-    silently serving through an unknown exclusion policy is not a fail-soft
-    state.
-    `index_signature()` excludes `index_path`, so per-workspace index_path
-    differences in global mode do not perturb the fold.
+      * registry membership (`registry.signature()`),
+      * embedder + reranker passage geometry + index schema version,
+      * the installation-wide corpus tables (`[induce]`, `[ignore]`) —
+        `[induce]` rewrites persisted chunk metadata for every
+        workspace at once, and the global ignore layer feeds every composed
+        policy,
+      * one canonical `workspace_policy_hash` per registered workspace in
+        `workspace_id` order: stanza sources + both ignore layers + cascade.
 
-    The `_computing_registry_signature` ContextVar guards the nested
-    `_resolve_workspace_config` -> `load_config` -> `_build_config` calls so they
-    do not recurse back into this fold.
-
-    Two-lane hybrid discovery: a toml-PRESENT workspace may declare
-    `[discovery] cascade = true` (the
-    default), which normally sweeps the repo remainder through the SAME
-    admission cascade a toml-less workspace uses. That is exactly as
-    expensive here as the toml-less autodetect walk this fold already
-    avoids via the "NOTOML" sentinel below, so the per-workspace resolve call
-    passes `skip_discovery_lane=True` -- the fold's signature reflects ONLY
-    the declared `[[sources]]` contribution for a toml-present workspace.
-    Per-doc freshness for the discovery-lane REMAINDER is therefore the file
-    watcher's and an explicit `refresh`'s job, same as it already is for a
-    toml-less workspace's convention-discovered docs (KNOWN GAP, not a bug:
-    a new file the discovery lane would admit does not, by itself,
-    invalidate this signature).
+    Disabled workspaces fold like enabled ones — availability is not a
+    policy change and must not perturb identity. A root-gone workspace
+    contributes a `MISSING` sentinel; a workspace without a stanza
+    contributes `NOSTANZA` (the bare `load_config` path already fails loud
+    on that state — the sentinel keeps direct callers such as install-time
+    recompute deterministic). The fold never resolves a workspace and never
+    reads repository files, so an offline policy edit is visible at the
+    first cold-start staleness check without running admission or
+    embedding. Per-doc freshness stays the file watcher's and an explicit
+    `refresh`'s job — a new file that discovery would admit does not, by
+    itself, change this signature.
     """
     import hashlib as _hashlib
 
-    import daecore.admission.ignore_policy as _ignore_policy
+    from daecore.config import authority as _authority
     from daecore.config.schema import _reranker_passage_geometry_identity
     from daecore.schema_versions import INDEX_SCHEMA_VERSION as _schema_version
+
+    doc = authority_doc
+    if doc is None:
+        try:
+            doc = _authority.load_authority_document()
+        except _authority.AuthorityMissingError:
+            # Identity fold only: fail-closed enforcement for an established
+            # install lives in `load_config`. Direct callers still get a
+            # deterministic signature from the packaged defaults.
+            doc = _packaged_authority_template()
 
     parts: list[str] = [
         registry.signature(),
         embedder_model,
         _reranker_passage_geometry_identity(reranker_model) or "",
+        authority_geometry_hash or "",
         str(_schema_version),
     ]
-    token = _computing_registry_signature.set(True)
-    try:
-        for entry in sorted(registry.workspaces, key=lambda e: e.workspace_id):
-            # This fold runs on the load_config hot path -- every CLI call and
-            # the daemon startup -- so each per-workspace contribution MUST stay
-            # cheap. The trap: `_resolve_workspace_config` for a toml-LESS
-            # workspace falls through to convention autodetect, which loads a
-            # fresh embedder and embeds the repo's head-samples through
-            # onnxruntime (the admission centroid gate). That is the correct work
-            # at build/refresh time, but HERE it turns config-load into a
-            # seconds-to-minutes hang -- and on a live daemon, a relay
-            # spawn-timeout crash-loop. So only a toml-PRESENT workspace is
-            # resolved (a pure parse, no model); a toml-less or root-gone
-            # workspace contributes a cheap sentinel plus its ignore-policy
-            # hash. The sentinel still flips when a toml (re)appears or that
-            # policy changes, so the workspace is marked stale without ever
-            # embedding here. Per-doc freshness for a convention workspace is
-            # the file watcher's and an explicit `refresh`'s job, never this
-            # fingerprint's. Fail-soft: ordinary errors map to MISSING so one
-            # bad sibling cannot abort recall. Ignore-policy errors propagate
-            # because that file is an explicit exclusion boundary.
+    for entry in sorted(registry.workspaces, key=lambda e: e.workspace_id):
+        try:
+            root_present = Path(entry.root_path).is_dir()
+        except OSError:
+            root_present = False
+        if not root_present:
+            sig = "MISSING"
+        else:
             try:
-                root = Path(entry.root_path)
-                if not root.is_dir():
-                    sig = "MISSING"
-                else:
-                    _rules, ignore_sha256 = _ignore_policy.load_ignore_policy(root)
-                    ignore_identity = ignore_sha256 or "ABSENT"
-                    if (root / 'daecore.toml').exists():
-                        # Only a toml-present workspace needs the indexer to
-                        # resolve its effective configuration.
-                        from daecore.retrieval.indexer import (
-                            _resolve_workspace_config,
-                        )
-                        # skip_discovery_lane=True: see the docstring above --
-                        # this fold must not pay a full-repo discovery walk per
-                        # toml-present workspace on every CLI call / daemon boot.
-                        pcfg = _resolve_workspace_config(
-                            entry, embedder_model=embedder_model,
-                            skip_discovery_lane=True,
-                        )
-                        config_identity = (
-                            pcfg.index_signature()
-                            if pcfg is not None
-                            else "MISSING"
-                        )
-                    else:
-                        config_identity = "NOTOML"
-                    sig = f"{config_identity}:IGNORE={ignore_identity}"
-            except (
-                _ignore_policy.InvalidIgnoreFileError,
-                _ignore_policy.UnreadableIgnoreFileError,
-            ):
-                raise
-            except Exception:  # noqa: BLE001
-                sig = "MISSING"
-            parts.append(f"{entry.workspace_id}={sig}")
-    finally:
-        _computing_registry_signature.reset(token)
+                sig = _authority.workspace_policy_hash(doc, entry.workspace_id)
+            except _authority.AuthorityConfigError:
+                sig = "NOSTANZA"
+        parts.append(f"{entry.workspace_id}={sig}")
 
     return _hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
@@ -787,79 +815,90 @@ def _build_config(
     explicit_root: Path | None,
     *,
     trusted_source_provenance: bool = False,
+    authority_doc=None,
+    validate_registry: bool = True,
+    registry=None,
 ) -> Config:
     validate_current_config_data(data)
-    schema_version = data.get("schema_version", CONFIG_SCHEMA_VERSION)
-    if schema_version != CONFIG_SCHEMA_VERSION:
-        raise ConfigError(
-            f"daecore.toml schema_version={schema_version} but this daecore expects "
-            f"{CONFIG_SCHEMA_VERSION}. Update the file or pin an older daecore."
+    if authority_doc is None:
+        schema_version = data.get(
+            "schema_version", SOURCE_CONFIG_SCHEMA_VERSION,
         )
-
-    repo_root = _resolve_repo_root(config_path, explicit_root)
+        if schema_version != SOURCE_CONFIG_SCHEMA_VERSION:
+            raise ConfigError(
+                f"workspace source input schema_version={schema_version} but "
+                f"version {SOURCE_CONFIG_SCHEMA_VERSION} is required; the live "
+                "installation authority uses schema_version = 2"
+            )
+        repo_root = _resolve_repo_root(config_path, explicit_root)
+    else:
+        # An authority document is schema-gated at parse (schema_version = 2).
+        # Relative expansion anchors at the home: the authority file is
+        # installation-scoped, never repo-scoped.
+        repo_root = explicit_root or home()
 
     index_section = data.get("index") or {}
-    # Precedence: env > toml > global default. The global default is
-    # ~/.daecore/index.db (one shared index tagged by workspace_id).
-    # An explicit DAECORE_INDEX / [index].path override is still honored so
-    # operators can relocate the index; the override is expanded against
-    # repo_root so relative paths work.
-    index_path_raw = envconf.get('DAECORE_INDEX') or index_section.get("path")
+    # Precedence: toml > global default. The global default is
+    # ~/.daecore/index.db (one shared index tagged by workspace_id). The
+    # retired env overrides (DAECORE_INDEX / DAECORE_EMBED_MODEL /
+    # DAECORE_RERANKER) no longer participate: geometry lives in the
+    # configuration authority only.
+    index_path_raw = index_section.get("path")
 
     embedder_section = data.get("embedder") or {}
-    env_embed = envconf.get('DAECORE_EMBED_MODEL')
-    toml_embed = embedder_section.get("model")
-    embedder_model = env_embed or toml_embed or DEFAULT_EMBED_MODEL
+    embedder_model = embedder_section.get("model") or DEFAULT_EMBED_MODEL
+    embedder_lora_dir = (
+        _expand(embedder_section['lora_dir'], repo_root)
+        if embedder_section.get('lora_dir')
+        else None
+    )
 
     reranker_section = data.get("reranker") or {}
-    env_rerank = envconf.get('DAECORE_RERANKER')
-    toml_rerank = reranker_section.get("model")
-    reranker_model = env_rerank or toml_rerank or DEFAULT_RERANKER_MODEL
-
-    # When env is set AND TOML has a different value, env wins. Tell
-    # the user so they don't silently get the wrong model. Surfacing
-    # this once at config-load is the cheapest fix for what's otherwise
-    # the most common silent-misconfig UX trap.
-    if env_embed and toml_embed and env_embed != toml_embed:
-        print(
-            f"daecore: DAECORE_EMBED_MODEL={env_embed!r} (env) overrides "
-            f"[embedder] model={toml_embed!r} (daecore.toml)",
-            file=sys.stderr,
-        )
-    if env_rerank and toml_rerank and env_rerank != toml_rerank:
-        print(
-            f"daecore: DAECORE_RERANKER={env_rerank!r} (env) overrides "
-            f"[reranker] model={toml_rerank!r} (daecore.toml)",
-            file=sys.stderr,
-        )
+    reranker_model = reranker_section.get("model") or DEFAULT_RERANKER_MODEL
+    reranker_lora_dir = (
+        _expand(reranker_section['lora_dir'], repo_root)
+        if reranker_section.get('lora_dir')
+        else None
+    )
 
     # Global-only mode: daecore always uses the shared ~/.daecore/index.db tagged
     # by workspace_id. Security is workspace_id tagging in one shared index, not
-    # path separation. An explicit DAECORE_INDEX / [index].path override is still
-    # honored so operators can relocate the index.
+    # path separation. An explicit [index].path override is still honored so
+    # operators can relocate the index.
     from daecore.workspace import registry as _registry
-    _reg = _registry.load_registry()
+    _reg = registry if registry is not None else _registry.load_registry()
     is_global = True
+    if authority_doc is not None and validate_registry:
+        # Every registered workspace must have exactly one stanza (and no
+        # stanza may name an unregistered workspace) — fail loud here so
+        # every consumer of a bare load sees the same validation.
+        from daecore.config.authority import validate_against_registry
+
+        validate_against_registry(authority_doc, _reg)
     if index_path_raw is None:
         index_path = home() / 'index.db'
     else:
-        # Explicit DAECORE_INDEX / [index].path override -- honored so an operator
-        # can relocate the shared index away from the ~/.daecore/index.db default.
+        # Explicit [index].path override -- honored so an operator can
+        # relocate the shared index away from the ~/.daecore/index.db default.
         index_path = _expand(index_path_raw, repo_root)
-    registry_signature: str | None = None
-    # Re-entrancy: when THIS _build_config is itself a per-workspace
-    # resolution nested inside an outer registry_signature fold, leave
-    # registry_signature None and skip the per-workspace loop. The outer
-    # fold reads only the nested config's `index_signature()`, which does
-    # not depend on registry_signature, so None here is harmless and breaks
-    # the unbounded recursion. _compute_registry_signature no-ops over zero
-    # workspaces (returns a stable hash of the empty registry + embedder).
-    if not _computing_registry_signature.get():
-        registry_signature = _compute_registry_signature(
-            _reg,
-            embedder_model,
-            reranker_model,
+    authority_geometry_hash = None
+    if authority_doc is not None:
+        from daecore.config.authority import geometry_identity
+
+        authority_geometry_hash = geometry_identity(
+            index_path=index_path,
+            embedder_model=embedder_model,
+            reranker_model=reranker_model,
+            embedder_lora_dir=embedder_lora_dir,
+            reranker_lora_dir=reranker_lora_dir,
         )
+    registry_signature = _compute_registry_signature(
+        _reg,
+        embedder_model,
+        reranker_model,
+        authority_doc=authority_doc,
+        authority_geometry_hash=authority_geometry_hash,
+    )
 
     fusion = _parse_fusion(data.get("fusion") or {})
     spatial_bias = _parse_spatial_bias(
@@ -868,22 +907,12 @@ def _build_config(
     salience = _parse_salience(data.get("salience") or {})
 
     raw_sources = data.get("sources") or []
-    if not raw_sources:
+    if not raw_sources and authority_doc is None:
         raise ConfigError("daecore.toml: at least one [[sources]] entry is required")
-    sources = tuple(
-        _parse_source(
-            source,
-            index,
-            allow_internal_provenance=trusted_source_provenance,
-        )
-        for index, source in enumerate(raw_sources)
+    sources = _parse_sources(
+        raw_sources,
+        allow_internal_provenance=trusted_source_provenance,
     )
-
-    seen_names: set[str] = set()
-    for s in sources:
-        if s.name in seen_names:
-            raise ConfigError(f"duplicate source name: {s.name!r}")
-        seen_names.add(s.name)
 
     lr_section = data.get("live_reindex") or {}
     if "enabled" in lr_section:
@@ -893,79 +922,41 @@ def _build_config(
             "sync is installation-wide and is controlled with "
             "`daecore sync --auto` or `daecore sync --off`"
         )
+    quiet_window_ms = int(lr_section.get("quiet_window_ms", 10000))
+    max_wait_ms = int(lr_section.get("max_wait_ms", 60000))
+    if quiet_window_ms < 0:
+        raise ConfigError(
+            "live_reindex.quiet_window_ms must be >= 0 "
+            f"(got {quiet_window_ms})"
+        )
+    if max_wait_ms < 0:
+        raise ConfigError(
+            f"live_reindex.max_wait_ms must be >= 0 (got {max_wait_ms})"
+        )
     live_reindex = LiveReindexConfig(
-        quiet_window_ms=int(lr_section.get("quiet_window_ms", 10000)),
-        max_wait_ms=int(lr_section.get("max_wait_ms", 60000)),
+        quiet_window_ms=quiet_window_ms,
+        max_wait_ms=max_wait_ms,
     )
 
-    # Loader fallbacks MUST match the dataclass defaults — otherwise a user
-    # who writes `[induce]` with no threshold gets a different effective
-    # value than a user who omits the section entirely. The dataclass
-    # defaults are the single source of truth.
-    _default_induce = InduceConfig()
-    _default_classifier = InduceClassifierConfig()
-    induce_section = data.get("induce") or {}
-    induce_threshold = float(
-        induce_section.get(
-            "confidence_threshold", _default_induce.confidence_threshold,
-        )
-    )
-    if not (0.0 <= induce_threshold <= 1.0):
-        raise ConfigError(
-            f"induce.confidence_threshold must be in [0,1] (got {induce_threshold})"
-        )
-    induce_min = int(
-        induce_section.get("min_corpus_size", _default_induce.min_corpus_size)
-    )
-    if induce_min < 1:
-        raise ConfigError(
-            f"induce.min_corpus_size must be >= 1 (got {induce_min})"
-        )
-    classifier_section = induce_section.get("classifier") or {}
-    classifier_threshold = float(
-        classifier_section.get(
-            "score_threshold", _default_classifier.score_threshold,
-        )
-    )
-    if not (0.0 <= classifier_threshold <= 1.0):
-        raise ConfigError(
-            f"induce.classifier.score_threshold must be in [0,1] "
-            f"(got {classifier_threshold})"
-        )
-    classifier_cfg = InduceClassifierConfig(
-        enabled=bool(classifier_section.get("enabled", _default_classifier.enabled)),
-        bundle_path=str(
-            classifier_section.get("bundle_path", _default_classifier.bundle_path)
-        ),
-        score_threshold=classifier_threshold,
-    )
-    induce_cfg = InduceConfig(
-        enabled=bool(induce_section.get("enabled", _default_induce.enabled)),
-        confidence_threshold=induce_threshold,
-        min_corpus_size=induce_min,
-        reinduce_on_index=bool(
-            induce_section.get(
-                "reinduce_on_index", _default_induce.reinduce_on_index,
-            )
-        ),
-        classifier=classifier_cfg,
-    )
+    induce_cfg = _parse_induce(data.get('induce') or {})
 
-    # Memory home: env override wins over the user-home default. Generated
-    # memory is portable across workspaces, so the default lives under the
-    # user home rather than per-repo. The environment override
-    # exists for power users running multiple isolated Daecore instances.
-    memory_home_env = envconf.get('DAECORE_MEMORY_HOME')
-    memory_root = (
-        Path(memory_home_env).expanduser()
-        if memory_home_env
-        else home() / 'memory'
-    )
+    # Memory home: generated memory is portable across workspaces, so it
+    # lives under the user home. Isolated installations select a different
+    # home wholesale via DAECORE_HOME; the retired per-plane
+    # DAECORE_MEMORY_HOME override no longer participates.
+    memory_root = home() / 'memory'
 
     daemon_section = data.get("daemon") or {}
     raw_daemon_timeout = daemon_section.get("idle_timeout_sec")
+    idle_timeout_sec = (
+        int(raw_daemon_timeout) if raw_daemon_timeout is not None else None
+    )
+    if idle_timeout_sec is not None and idle_timeout_sec < 0:
+        raise ConfigError(
+            f"daemon.idle_timeout_sec must be >= 0 (got {idle_timeout_sec})"
+        )
     daemon_cfg = DaemonConfig(
-        idle_timeout_sec=int(raw_daemon_timeout) if raw_daemon_timeout is not None else None,
+        idle_timeout_sec=idle_timeout_sec,
     )
 
     update_section = data.get("update") or {}
@@ -1034,6 +1025,8 @@ def _build_config(
         reranker_model=reranker_model,
         fusion=fusion,
         sources=sources,
+        embedder_lora_dir=embedder_lora_dir,
+        reranker_lora_dir=reranker_lora_dir,
         discovery=discovery_cfg,
         live_reindex=live_reindex,
         induce=induce_cfg,
@@ -1048,69 +1041,56 @@ def _build_config(
         memory_root=memory_root,
         is_global=is_global,
         registry_signature=registry_signature,
+        authority_geometry_hash=authority_geometry_hash,
+        ignore_patterns=(
+            tuple(authority_doc.global_ignore_patterns)
+            if authority_doc is not None
+            else ()
+        ),
     )
 
 
-def _read_index_embedder(index_path) -> str | None:
-    """The embedder model the index at `index_path` was built with, or None when
-    the index does not exist yet / predates the meta stamp / cannot be read.
+_PINNED_DAEMON_CONFIG: Config | None = None
 
-    Pins the daemon's query embedder to the one the global index was built with
-    so a workspace-launched query never trips `EmbedderMismatchError`. Fail-soft:
-    any read error (missing / locked / encrypted-at-rest index) returns None so
-    the caller keeps its configured/default embedder rather than crashing.
+
+def _resolve_daemon_authority() -> tuple[Config, object]:
+    """Resolve one exact authority revision without applying staged state."""
+    doc = _load_authority_or_template()
+    cfg = _config_from_authority(doc, repo_root=home())
+    return cfg, doc
+
+
+def _load_daemon_boot_state() -> tuple[Config, object]:
+    """Resolve one exact authority revision for daemon boot.
+
+    Geometry validation happens after key bootstrap in ``cmd_serve``: an
+    encrypted generation cannot be inspected honestly before then.
     """
-    from daecore.storage.index_generations import resolve_index_path
+    return _resolve_daemon_authority()
 
-    p = resolve_index_path(Path(index_path))
-    if not p.exists():
-        return None
-    try:
-        from daecore import storage
-        conn = storage.open_db(str(p))
-        try:
-            return storage.get_meta(conn, 'embedder_model')
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001 — a read-only meta probe must never break serve
-        return None
+
+def _pin_daemon_config(config: Config | None) -> None:
+    """Pin the process-stable config shared by every daemon component."""
+    global _PINNED_DAEMON_CONFIG
+    _PINNED_DAEMON_CONFIG = config
 
 
 def _load_daemon_config() -> Config:
     """Config for the SERVER PROCESS — daecore's own config, not the workspace
     that happened to launch it.
 
-    Load daecore's own config (`~/.daecore/daecore.toml` if present, else the
-    package default) resolved against the shared `~/.daecore/index.db`, IGNORING
-    the workspace-launch `DAECORE_CONFIG`/`DAECORE_INDEX` env, and pin the
-    embedder to whatever the global index was actually built with. The server's
-    `_get_config()` uses this so the served corpus, the registered recall tools,
-    and the intent instructions all reflect the GLOBAL config regardless of which
+    Load the installation's configuration authority resolved against the
+    shared `~/.daecore/index.db` and pin the embedder to whatever the
+    global index was actually built with. The server's `_get_config()`
+    uses this so the served corpus, the registered recall tools, and the
+    intent instructions all reflect the GLOBAL config regardless of which
     workspace's MCP launch spawned the daemon.
     """
-    # Pop the workspace-launch env so load_config falls through to
-    # the global ~/.daecore topology (envconf reads os.environ live). Restore in
-    # finally — the pidfile + singleton-attach checks still read the launch env.
-    saved = {
-        k: os.environ.pop(k)
-        for k in ('DAECORE_CONFIG', 'DAECORE_INDEX')
-        if k in os.environ
-    }
-    try:
-        global_toml = home() / 'daecore.toml'
-        # repo_root=home() forces resolution away from the daemon's cwd (which
-        # may be a workspace dir).
-        cfg = (
-            load_config(global_toml)
-            if global_toml.exists()
-            else load_config(repo_root=home())
-        )
-    finally:
-        for k, v in saved.items():
-            os.environ[k] = v
-
-    stored = _read_index_embedder(cfg.index_path)
-    if stored and stored != cfg.embedder_model:
-        import dataclasses
-        cfg = dataclasses.replace(cfg, embedder_model=stored)
-    return cfg
+    # Bare load_config resolves the configuration authority regardless of
+    # cwd; repo_root=home() anchors any relative expansion at the home
+    # rather than the daemon's cwd (which may be a workspace dir). The
+    # retired workspace-launch env selectors no longer exist, so no
+    # environment scrubbing is needed here.
+    if _PINNED_DAEMON_CONFIG is not None:
+        return _PINNED_DAEMON_CONFIG
+    return _resolve_daemon_authority()[0]

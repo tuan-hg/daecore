@@ -204,6 +204,12 @@ _DAEMON_EVENTS = {
     }, {
         'prior_dir': NULLABLE_STR,
     }),
+    'update.config_migrated': _schema({
+        'workspaces': INT,
+        'content_sha256': STR,
+    }, {
+        'stanzas_added': INT,
+    }),
     'reconcile.drift_detected': _schema({
         'source': STR,
         'drifted_rules': LIST,
@@ -397,6 +403,19 @@ _REINDEX_EVENTS = {
         'scope': STR,
         'recovery': STR,
     }),
+    'watcher_rebuild_preempted': _schema(
+        {'scope': STR},
+        optional={'detail': STR, 'pid': INT},
+    ),
+    'watcher_policy_rebuild_failed': _schema(
+        {'scope': STR},
+        optional={'detail': STR, 'pid': INT},
+    ),
+    'watcher_rebuild_withheld': _schema({
+        'scope': STR,
+        'detail': STR,
+        'recovery': STR,
+    }),
     'watcher_paused': _schema({
         # Pauses are per-workspace (watcher-state schema 2); without the
         # scope the audit log cannot tell two workspaces' pauses apart.
@@ -405,6 +424,38 @@ _REINDEX_EVENTS = {
         'detail': STR,
         'required_action': STR,
         'pid': INT,
+    }),
+    # Configuration-authority observer receipts. Content-free by contract:
+    # revisions are content hashes, errors are class names, and no record
+    # carries configuration text or ignore paths.
+    'config_semantic_change': _schema({
+        'revision': STR,
+        'changed_workspaces': INT,
+        'global_corpus': BOOL,
+        'staged_refresh': BOOL,
+        'staged_restart': BOOL,
+        'staged_setup': BOOL,
+    }),
+    'config_noop': _schema({
+        'revision': STR,
+    }),
+    'config_invalid': _schema({
+        'error_class': STR,
+    }),
+    'config_restored': _schema({
+        'revision': STR,
+    }),
+    'config_rebuild_queued': _schema(
+        {'scope': STR},
+        optional={'trigger': STR},
+    ),
+    'config_rebuild_staged': _schema({
+        'scope': STR,
+        'required_action': STR,
+    }),
+    'config_publication_withheld': _schema({
+        'scope': STR,
+        'reason': STR,
     }),
     'native_watcher_overflow': _schema({
         'scope': STR,

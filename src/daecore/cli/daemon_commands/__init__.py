@@ -30,7 +30,11 @@ import sys  # noqa: F401
 # Collaborator bindings owned by this namespace: tests patch them here and
 # the domain modules call them back through the package at call time.
 # ``derive_project_key`` is re-exported for test imports, never patched.
-from daecore.cli.common import _load_config, _load_daemon_config  # noqa: F401
+from daecore.cli.common import (  # noqa: F401
+    _load_config,
+    _load_daemon_boot_state,
+    _load_daemon_config,
+)
 from daecore.cli.daemon_commands.doctor import (  # noqa: F401
     _DOCTOR_JSON_SCHEMA,
     _doctor_global_config,

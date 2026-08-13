@@ -447,7 +447,7 @@ class SemanticSearcher:
         # Explicit `embedder_model` / `reranker_model` thread the
         # `Config.*` values through. `None` falls back to the env-time
         # `storage.EMBED_MODEL` / `storage.RERANKER_MODEL` for callers
-        # that don't load a daecore.toml.
+        # that construct a searcher without a resolved Config.
         self.db_path = str(db_path)
         self._embedder_model = embedder_model
         self._reranker_model = reranker_model
@@ -524,7 +524,7 @@ class SemanticSearcher:
         # truly unreadable index (no chunks table) refuses construction; every
         # other drift degrades to the surviving lane(s) rather than blacking out
         # retrieval a working lane could still answer. The dim + model come from
-        # the effective (config-or-env) embedder so the check matches the table.
+        # the configured embedder so the check matches the table.
         report = storage.check_version_drift(
             self.conn,
             embed_dim=storage.infer_embed_dim(self._effective_embedder_model()),
@@ -3041,7 +3041,7 @@ class SemanticSearcher:
 
         Returns the distinct `source` values from the `chunks` table.
         These are the zone-equivalent tokens for canonical-corpus
-        retrieval (one row per [[sources]] entry in daecore.toml). The
+        retrieval (normally one token per resolved authority source). The
         adaptive policy uses this set to evaluate the
         `insufficient_zone_coverage` trigger against the user's query.
 

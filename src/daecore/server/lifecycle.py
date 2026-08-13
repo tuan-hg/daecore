@@ -402,8 +402,8 @@ def _get_model():
         with _state._singleton_lock:
             if _state._model is not None:
                 return _state._model
-        # The query-time embedder must use the same resolved (config-or-env)
-        # model as the indexer; otherwise queries vectorize with bge-base
+        # The query-time embedder must use the same authority-resolved model
+        # as the indexer; otherwise queries vectorize with bge-base
         # while the index was built with a LoRA (or vice-versa) and recall
         # collapses.
         model = make_embedder(
@@ -1029,7 +1029,7 @@ def _run_automatic_index_build() -> bool:
         return bool(_background_rebuild_and_swap())
 
 
-def _background_rebuild_and_swap() -> bool:
+def _background_rebuild_and_swap(config_override=None) -> bool:
     """Gate every automatic build on the cross-process generation lease.
 
     A daemon never self-fences. Before taking the lease, resolve the build
@@ -1052,7 +1052,7 @@ def _background_rebuild_and_swap() -> bool:
     from daecore.retrieval.build.vectors import BuildCancelled
     from daecore.storage import index_generations as gens
 
-    config = _get_config()
+    config = config_override if config_override is not None else _get_config()
     decision = decide_daemon_build_residency(config)
     if decision.mode is ResidencyMode.OFFLINE_REQUIRED:
         # A daemon never self-fences: record the deferral and wait for an
@@ -1072,7 +1072,11 @@ def _background_rebuild_and_swap() -> bool:
         return False
     try:
         with gens.generation_lease(config.index_path):
-            swapped = _background_rebuild_and_swap_leased()
+            swapped = (
+                _background_rebuild_and_swap_leased()
+                if config_override is None
+                else _background_rebuild_and_swap_leased(config)
+            )
     except gens.GenerationLeaseHeldError as exc:
         print(f'daecore: background rebuild skipped ({exc})', file=sys.stderr)
         return False
@@ -1111,12 +1115,12 @@ def _background_rebuild_and_swap() -> bool:
     return swapped
 
 
-def _background_rebuild_and_swap_leased() -> bool:
+def _background_rebuild_and_swap_leased(config_override=None) -> bool:
     """Run the same resumable generation kernel used by operator refreshes."""
     from daecore.retrieval.indexer import _build_global_index_leased
     from daecore.workspace.registry import load_registry
 
-    config = _get_config()
+    config = config_override if config_override is not None else _get_config()
     try:
         from daecore.inference.model_registry import register_embed_model
 

@@ -33,7 +33,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from daecore import envconf
 from daecore.memory.coordinates import Origin
 from daecore.memory.native_import.consent import (  # noqa: F401
     _append_import_tombstones,
@@ -558,10 +557,9 @@ def _memory_store_config(config_or_root: Any) -> Any:
     if memory_root is not None or repo_root is not None:
         return config_or_root
     root = Path(config_or_root)
-    memory_home = envconf.get('DAECORE_MEMORY_HOME')
     return SimpleNamespace(
         repo_root=root,
-        memory_root=Path(memory_home).expanduser() if memory_home else home() / 'memory',
+        memory_root=home() / 'memory',
     )
 
 

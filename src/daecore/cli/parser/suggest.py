@@ -1,4 +1,4 @@
-"""Suggestion-aware argparse subclass and the global --config propagation."""
+"""Suggestion-aware argparse subclass for the CLI parser tree."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +6,6 @@ import sys
 
 from daecore.cli import exit_codes
 from daecore.cli.parser.visibility import (
-    _CONFIG_HELP,
     _is_visible,
     _show_dev_commands,
 )
@@ -88,36 +87,3 @@ def _render_unknown_choice(prog: str, bad: str, choices: list[str]) -> None:
     s.write('    ' + term.style(f'{prog} --help', 'cyan', stream=s)
             + term.style(' lists all commands', 'dim', stream=s) + '\n')
     s.flush()
-
-
-def _accept_config_after_subcommand(parser: argparse.ArgumentParser) -> None:
-    """Accept the global ``--config`` (daecore.toml path) after the subcommand.
-
-    argparse does not inherit a top-level optional into its subparsers, so
-    ``daecore <cmd> --config X`` is otherwise rejected while the prefix form
-    ``daecore --config X <cmd>`` works. Recursively add ``--config`` to every
-    subparser that does not already define it, with a ``SUPPRESS`` default so a
-    value parsed from the prefix position is never clobbered — a non-SUPPRESS
-    default would resurface as a value when nested subparser namespaces merge
-    back up the chain and overwrite one set at a shallower level. The help
-    text is real (not suppressed), so the now-position-independent flag stays
-    documented on every subcommand it lands on. `absorb` and `update` are the
-    exceptions: absorb reads only `<workspace>/daecore.toml` for reproducible
-    source resolution, while update has no configuration input. No subcommand may define its
-    own ``--config``: a leaf owning the spelling would shadow this global flag
-    in the postfix position, silently routing an intended daecore.toml path
-    onto the leaf's dest (``runtime hosts`` did exactly that before its flag
-    was renamed to ``--host-config``). The already-defined guard below stays
-    as crash-safety, and the no-owner invariant is pinned by
-    ``test_runtime_hosts_config_scoping.py``.
-    """
-    for action in parser._actions:  # noqa: SLF001 — walk the argparse subparser tree
-        if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
-            for sub_parser in action.choices.values():
-                if sub_parser.prog in {'daecore absorb', 'daecore update'}:
-                    continue
-                if '--config' not in sub_parser._option_string_actions:  # noqa: SLF001
-                    sub_parser.add_argument(
-                        '--config', default=argparse.SUPPRESS, help=_CONFIG_HELP,
-                    )
-                _accept_config_after_subcommand(sub_parser)

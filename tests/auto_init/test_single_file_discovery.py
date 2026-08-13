@@ -29,7 +29,7 @@ def test_single_file_policy_matches_supported_and_skipped_paths(tmp_path):
 
     candidate, exclusion = consider_discovery_file(tmp_path, dependency)
     assert candidate is None
-    assert "skip-dir" in exclusion.reason
+    assert "ignore policy" in exclusion.reason
 
 
 def test_single_file_evaluation_suffix_policy_applies_at_evaluation_root(tmp_path):

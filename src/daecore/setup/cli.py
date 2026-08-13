@@ -80,7 +80,6 @@ class CliOptions:
     emit_plan: bool
     scope: str | None
     project_root: Path
-    config_path: Path | None
     interactive: bool
     prompt_on_tty: bool = False
     migrate: bool = False
@@ -114,6 +113,10 @@ class ResolvedSetupPlan:
     relay_dependent_items: tuple[tuple[HostPlan, PlanItem], ...] = ()
     has_migration: bool = False
     has_actions: bool = False
+    # Identity of the setup values used to render this exact plan.  The
+    # success stamp records the plan, not a later reread of a concurrently
+    # edited authority file.
+    setup_hash: str | None = None
 
     @property
     def selected_hosts(self) -> tuple[str, ...]:
@@ -178,7 +181,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path.cwd(),
         help='Project root (defaults to CWD).',
     )
-    p.add_argument('--config', type=Path, help='Path to daecore.toml (defaults to ./daecore.toml).')
     p.add_argument(
         '--migrate',
         action='store_true',
@@ -217,7 +219,6 @@ def main(argv: list[str] | None = None) -> int:
         emit_plan=False,
         scope=args.scope,
         project_root=args.project_root.resolve(),
-        config_path=args.config,
         interactive=interactive,
         prompt_on_tty=prompt_on_tty,
         migrate=bool(args.migrate),
@@ -246,6 +247,7 @@ def resolve_setup_plan(
     *,
     flow=None,
     connected: bool = False,
+    setup_config=None,
 ) -> ResolvedSetupPlan | int:
     """Resolve and preflight the complete setup plan without applying it.
 
@@ -253,7 +255,11 @@ def resolve_setup_plan(
     cancellation, or failed preflight). A returned ``ResolvedSetupPlan`` is
     the only object accepted by the approval and apply phases.
     """
-    setup_config = load_setup_config(opts.config_path)
+    if setup_config is None:
+        setup_config = load_setup_config()
+    from daecore.config.authority import setup_identity
+
+    setup_hash = setup_identity(setup_config)
     # Host detection walks the project tree (recursive CLAUDE.md DFS) plus
     # several home-dir probes — perceptible on a large repo, so it gets a
     # spinner. Captured/prompt-free, so the task region can never block.
@@ -270,16 +276,6 @@ def resolve_setup_plan(
             _t.stop(
                 detail=f'{sum(1 for s in signals.values() if s.detected)} detected'
             )
-    # Only bake a real, existing daecore.toml into host configs' DAECORE_CONFIG.
-    # A convention-only workspace has none; baking its nonexistent path makes the
-    # loader warn to stderr on every machine-readable command. Templates and the
-    # loader both tolerate an empty value. An explicit --config is the user's
-    # responsibility and is baked as given.
-    if opts.config_path is not None:
-        config_path = str(opts.config_path.resolve())
-    else:
-        _derived = (opts.project_root / 'daecore.toml').resolve()
-        config_path = str(_derived) if _derived.exists() else ''
     plan_file_scopes: dict[str, str] | None = None
     ownership_derived = False
     if opts.plan_file is not None:
@@ -336,7 +332,6 @@ def resolve_setup_plan(
         daecore_version=_version.__version__,
         daemon_port=setup_config.daemon_port,
         daemon_bind_host=setup_config.daemon_bind_host,
-        config_path=config_path,
         codex_approval_mode=setup_config.codex_approval_mode,
     )
 
@@ -424,7 +419,11 @@ def resolve_setup_plan(
         return 1
 
     if opts.check:
-        return ResolvedSetupPlan(options=opts, host_plans=tuple(plans))
+        return ResolvedSetupPlan(
+            options=opts,
+            host_plans=tuple(plans),
+            setup_hash=setup_hash,
+        )
 
     # Resolve every remaining action without mutation. Stable-relay publication
     # and legacy project-artifact migration used to run before the setup
@@ -557,6 +556,7 @@ def resolve_setup_plan(
         relay_dependent_items=tuple(relay_dependent_items),
         has_migration=has_migration,
         has_actions=has_actions,
+        setup_hash=setup_hash,
     )
 
 
@@ -857,6 +857,16 @@ def _apply_setup_plan_locked(
         render_verdict=not connected,
     )
     rc = 0 if report.all_ok and not relay_failed else 1
+    if rc == 0 and plan.setup_hash is not None:
+        from daecore.config.application import write_setup_config_stamp
+
+        if not write_setup_config_stamp(plan.setup_hash):
+            term.step(
+                'warn',
+                'setup application receipt was not saved',
+                detail='host changes succeeded; rerun setup after restoring ~/.daecore writes',
+                stream=sys.stderr,
+            )
     if flow is not None:
         flow.stage(
             'verify',

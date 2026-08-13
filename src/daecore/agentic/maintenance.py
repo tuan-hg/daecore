@@ -238,6 +238,7 @@ def maintenance_report(
 ) -> dict[str, Any]:
     """Build the report-only agentic maintenance snapshot."""
     from daecore.retrieval.indexer import _index_is_stale
+    from daecore.retrieval.workspace_resolution import configured_source_entries
 
     index = _read_index_summary(config)
     queries = _query_log_summary(limit=query_limit)
@@ -249,7 +250,8 @@ def maintenance_report(
     )
     golden_path = config.repo_root / 'eval' / 'golden_set.jsonl'
     candidate_path = config.repo_root / 'eval' / 'golden_set.candidates.jsonl'
-    source_names = [s.name for s in config.sources]
+    source_entries = configured_source_entries(config)
+    source_names = [entry.source.name for entry in source_entries]
     indexed_sources = set(index['source_counts'])
 
     issues: list[dict[str, str]] = []
@@ -272,14 +274,19 @@ def maintenance_report(
             'severity': 'error',
             'code': 'zero_chunks',
             'message': 'The index exists but contains zero chunks.',
-            'action': 'Inspect daecore.toml source paths and globs.',
+            'action': 'Inspect the workspace stanza source paths and globs in '
+                      '~/.daecore/daecore.toml.',
         })
-    for source in source_names:
+    for entry in source_entries:
+        source = entry.source.name
         if index['exists'] and source not in indexed_sources:
             issues.append({
                 'severity': 'warning',
                 'code': 'source_not_indexed',
-                'message': f'Source {source!r} has no indexed chunks.',
+                'message': (
+                    f'Source {source!r} in workspace '
+                    f'{entry.workspace_name!r} has no indexed chunks.'
+                ),
                 'action': 'Check source path, parser, glob, and exclude_globs.',
             })
     if not golden_path.exists():

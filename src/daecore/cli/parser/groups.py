@@ -492,9 +492,8 @@ def _wire_runtime(runtime_sub):
         '--host-config', action='append', default=[], dest='host_configs',
         help=(
             'MCP host config file to check or align (.mcp.json, Codex '
-            'config.toml, ...); repeatable. The global --config '
-            '(daecore.toml) is a separate flag and keeps its usual meaning '
-            'here.'
+            'config.toml, ...); repeatable. This is a host-wiring path, not '
+            'the Daecore configuration authority.'
         ),
     )
     hosts_p.add_argument('--apply', action='store_true', help='Rewrite supported drifted host configs')

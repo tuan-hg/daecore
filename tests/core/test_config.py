@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from daecore import config
+from tests._config_factory import load_test_config
 
 
 class LoadConfigTests(unittest.TestCase):
@@ -41,7 +42,7 @@ class LoadConfigTests(unittest.TestCase):
             'name = "docs"\n'
             'path = "docs"\n'
         )
-        cfg = config.load_config(f)
+        cfg = load_test_config(f)
         self.assertEqual(len(cfg.sources), 1)
         self.assertEqual(cfg.sources[0].name, 'docs')
         self.assertEqual(cfg.sources[0].parser, 'auto')
@@ -59,17 +60,17 @@ class LoadConfigTests(unittest.TestCase):
             config.ConfigError,
             r"sources\[0\]\.parser is not configurable",
         ):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_schema_version_mismatch_raises(self):
         f = self._write('schema_version = 999\n[[sources]]\nname = "x"\npath = "x"\n')
         with self.assertRaises(config.ConfigError):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_missing_sources_raises(self):
         f = self._write('schema_version = 1\n')
         with self.assertRaises(config.ConfigError):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_duplicate_source_names_raise(self):
         f = self._write(
@@ -78,7 +79,7 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "b"\n'
         )
         with self.assertRaises(config.ConfigError):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_invalid_fusion_mode_raises(self):
         f = self._write(
@@ -87,14 +88,14 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaises(config.ConfigError):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_induce_defaults_when_section_missing(self):
         f = self._write(
             'schema_version = 1\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = config.load_config(f)
+        cfg = load_test_config(f)
         # Defaults must come from `InduceConfig()` — pinning literal
         # values here would force a doc/test edit every time the
         # dataclass default moves (e.g. 2026-05-13 dirty-corpus measure
@@ -117,7 +118,7 @@ class LoadConfigTests(unittest.TestCase):
             'reinduce_on_index = true\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = config.load_config(f)
+        cfg = load_test_config(f)
         self.assertTrue(cfg.induce.enabled)
         self.assertEqual(cfg.induce.confidence_threshold, 0.85)
         self.assertEqual(cfg.induce.min_corpus_size, 5)
@@ -132,7 +133,7 @@ class LoadConfigTests(unittest.TestCase):
             )
             with self.subTest(threshold=bad):
                 with self.assertRaises(config.ConfigError):
-                    config.load_config(f)
+                    load_test_config(f)
 
     def test_induce_min_corpus_zero_raises(self):
         f = self._write(
@@ -141,9 +142,11 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaises(config.ConfigError):
-            config.load_config(f)
+            load_test_config(f)
 
-    def test_env_overrides_apply(self):
+    def test_retired_model_env_overrides_are_inert(self):
+        # DAECORE_EMBED_MODEL / DAECORE_RERANKER retired with the selector
+        # sweep: the configured values are the only model authority.
         f = self._write(
             'schema_version = 1\n'
             '[embedder]\nmodel = "from-toml-embedder"\n'
@@ -152,9 +155,13 @@ class LoadConfigTests(unittest.TestCase):
         )
         os.environ['DAECORE_EMBED_MODEL'] = 'env-embedder'
         os.environ['DAECORE_RERANKER'] = 'env-reranker'
-        cfg = config.load_config(f)
-        self.assertEqual(cfg.embedder_model, 'env-embedder')
-        self.assertEqual(cfg.reranker_model, 'env-reranker')
+        try:
+            cfg = load_test_config(f)
+        finally:
+            os.environ.pop('DAECORE_EMBED_MODEL', None)
+            os.environ.pop('DAECORE_RERANKER', None)
+        self.assertEqual(cfg.embedder_model, 'from-toml-embedder')
+        self.assertEqual(cfg.reranker_model, 'from-toml-reranker')
 
     def test_explicit_repo_root_resolves_relative_index_path(self):
         f = self._write(
@@ -163,7 +170,7 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = config.load_config(f, repo_root=tmp)
+            cfg = load_test_config(f, repo_root=tmp)
             self.assertEqual(cfg.index_path, (Path(tmp) / 'daecore' / 'index.db').resolve())
 
     def test_retired_graph_table_is_rejected_with_guidance(self):
@@ -175,18 +182,19 @@ class LoadConfigTests(unittest.TestCase):
             '[graph]\nenabled = true\n'
         )
         with self.assertRaises(config.ConfigError) as caught:
-            config.load_config(f)
+            load_test_config(f)
         self.assertIn('retired configuration table', str(caught.exception))
         self.assertIn('graph', str(caught.exception))
         self.assertIn('delete the table', str(caught.exception))
 
     def test_default_fallback_when_no_user_config(self):
-        # cwd has no daecore.toml AND no DAECORE_CONFIG env. Should fall back to package default.
+        # A fresh home falls back to the packaged authority template — no
+        # corpus sources (those live in workspace
+        # stanzas), noise ignore defaults carried on the config.
         with tempfile.TemporaryDirectory() as tmp:
             cfg = config.load_config(repo_root=tmp)
-            self.assertEqual(len(cfg.sources), 1)
-            self.assertEqual(cfg.sources[0].name, 'docs')
-            self.assertEqual(cfg.sources[0].parser, 'auto')
+            self.assertEqual(cfg.sources, ())
+            self.assertIn('node_modules/', cfg.ignore_patterns)
             self.assertIsNone(cfg.config_path)
 
     # `cfg.embedder_model` / `cfg.reranker_model` must reflect the TOML
@@ -202,7 +210,7 @@ class LoadConfigTests(unittest.TestCase):
             '[reranker]\nmodel = "jinaai/jina-reranker-v1-turbo-en"\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = config.load_config(f)
+        cfg = load_test_config(f)
         self.assertEqual(cfg.embedder_model, 'BAAI/bge-base-en-v1.5')
         self.assertEqual(cfg.reranker_model, 'jinaai/jina-reranker-v1-turbo-en')
 
@@ -215,7 +223,7 @@ class LoadConfigTests(unittest.TestCase):
             'max_wait_ms = 45000\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = config.load_config(f)
+        cfg = load_test_config(f)
         self.assertEqual(cfg.live_reindex.quiet_window_ms, 8000)
         self.assertEqual(cfg.live_reindex.max_wait_ms, 45000)
 
@@ -227,7 +235,7 @@ class LoadConfigTests(unittest.TestCase):
             'idle_timeout_sec = 3600\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = config.load_config(f)
+        cfg = load_test_config(f)
         self.assertEqual(cfg.daemon.idle_timeout_sec, 3600)
         self.assertIsInstance(cfg.daemon.idle_timeout_sec, int)
 
@@ -241,7 +249,7 @@ class LoadConfigTests(unittest.TestCase):
             'tool_timeout_sec = 12.5\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = config.load_config(f)
+        cfg = load_test_config(f)
         self.assertIs(cfg.update.auto_reconcile, False)
         self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
         self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
@@ -254,7 +262,7 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaisesRegex(config.ConfigError, r'update\.auto is retired'):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_retired_security_table_is_rejected(self):
         # Encryption is mandatory; the [security] opt-in table is retired and
@@ -266,7 +274,7 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaisesRegex(config.ConfigError, r'\[security\] is retired'):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_mcp_rate_limit_per_min_must_be_positive(self):
         f = self._write(
@@ -276,7 +284,7 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaises(config.ConfigError):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_mcp_tool_timeout_sec_must_be_non_negative(self):
         f = self._write(
@@ -286,7 +294,7 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaises(config.ConfigError):
-            config.load_config(f)
+            load_test_config(f)
 
     def test_retired_scope_table_is_rejected(self):
         for mode in ('strict', 'relaxed', 'all'):
@@ -298,11 +306,14 @@ class LoadConfigTests(unittest.TestCase):
                     '[[sources]]\nname = "x"\npath = "x"\n'
                 )
                 with self.assertRaisesRegex(config.ConfigError, r'\[scope\] is retired'):
-                    config.load_config(f)
+                    load_test_config(f)
 
-    def test_daecore_memory_home_env_overrides_memory_root(self):
-        # DAECORE_MEMORY_HOME env var must steer config.memory_root.
+    def test_retired_memory_home_env_is_inert(self):
+        # DAECORE_MEMORY_HOME retired with the selector sweep: memory lives
+        # under the installation home; DAECORE_HOME isolates installations.
         import tempfile
+
+        from daecore.paths import home as _home
         saved = os.environ.pop('DAECORE_MEMORY_HOME', None)
         try:
             with tempfile.TemporaryDirectory() as custom_home:
@@ -311,10 +322,10 @@ class LoadConfigTests(unittest.TestCase):
                     'schema_version = 1\n'
                     '[[sources]]\nname = "x"\npath = "x"\n'
                 )
-                cfg = config.load_config(f)
+                cfg = load_test_config(f)
                 self.assertEqual(
                     cfg.memory_root.resolve(),
-                    Path(custom_home).expanduser().resolve(),
+                    (_home() / 'memory').resolve(),
                 )
         finally:
             os.environ.pop('DAECORE_MEMORY_HOME', None)
@@ -339,7 +350,7 @@ class SourceNameValidationTests(unittest.TestCase):
             encoding='utf-8',
         )
         try:
-            return config.load_config(fname)
+            return load_test_config(fname)
         finally:
             Path(fname).unlink(missing_ok=True)
 
@@ -398,7 +409,7 @@ class IndexSignatureTests(unittest.TestCase):
         # legitimately invalidate the signature).
         effective_root = repo_root or str(Path(tempfile.gettempdir()).resolve())
         try:
-            return config.load_config(fname, repo_root=effective_root)
+            return load_test_config(fname, repo_root=effective_root)
         finally:
             Path(fname).unlink(missing_ok=True)
 
@@ -464,7 +475,7 @@ class IndexSignatureInduceTests(unittest.TestCase):
         os.close(fd)
         Path(fname).write_text(toml, encoding='utf-8')
         try:
-            return config.load_config(fname, repo_root=repo_root)
+            return load_test_config(fname, repo_root=repo_root)
         finally:
             Path(fname).unlink(missing_ok=True)
 
@@ -605,7 +616,7 @@ class DefaultIndexPathTests(unittest.TestCase):
     per-repo path. Cross-repo isolation is now provided by per-row
     ``workspace_id`` tagging on one shared index, not by separate files.
 
-    Explicit ``[index].path`` and ``DAECORE_INDEX`` still win.
+    An explicit legacy ``[index].path`` remains parseable for migration.
     """
 
     def setUp(self):
@@ -631,7 +642,7 @@ class DefaultIndexPathTests(unittest.TestCase):
                 '[[sources]]\nname = "x"\npath = "x"\n'
             )
             try:
-                cfg = config.load_config(fname, repo_root=repo)
+                cfg = load_test_config(fname, repo_root=repo)
             finally:
                 Path(fname).unlink(missing_ok=True)
             expected = home() / 'index.db'
@@ -649,8 +660,8 @@ class DefaultIndexPathTests(unittest.TestCase):
                 'schema_version = 1\n[[sources]]\nname = "x"\npath = "x"\n'
             )
             try:
-                a = config.load_config(fname1, repo_root=r1)
-                b = config.load_config(fname2, repo_root=r2)
+                a = load_test_config(fname1, repo_root=r1)
+                b = load_test_config(fname2, repo_root=r2)
             finally:
                 Path(fname1).unlink(missing_ok=True)
                 Path(fname2).unlink(missing_ok=True)
@@ -666,14 +677,15 @@ class DefaultIndexPathTests(unittest.TestCase):
                 '[[sources]]\nname = "x"\npath = "x"\n'
             )
             try:
-                cfg = config.load_config(fname, repo_root=repo)
+                cfg = load_test_config(fname, repo_root=repo)
             finally:
                 Path(fname).unlink(missing_ok=True)
             self.assertNotIn('.daecore', str(cfg.index_path))
             self.assertIn('.claude', str(cfg.index_path))
 
-    def test_env_var_overrides_default_and_toml(self):
-        # Env-supplied path must beat both TOML and the per-repo default.
+    def test_retired_index_env_override_is_inert(self):
+        # DAECORE_INDEX retired with the selector sweep: only the configured
+        # [index].path relocates the index.
         with tempfile.TemporaryDirectory() as repo, tempfile.TemporaryDirectory() as env_dir:
             fname = self._make_toml(
                 'schema_version = 1\n'
@@ -683,11 +695,14 @@ class DefaultIndexPathTests(unittest.TestCase):
             env_target = str(Path(env_dir) / 'from-env.db')
             os.environ['DAECORE_INDEX'] = env_target
             try:
-                cfg = config.load_config(fname, repo_root=repo)
+                cfg = load_test_config(fname, repo_root=repo)
             finally:
                 Path(fname).unlink(missing_ok=True)
                 os.environ.pop('DAECORE_INDEX', None)
-            self.assertEqual(cfg.index_path, Path(env_target))
+            self.assertEqual(
+                Path(cfg.index_path).resolve(),
+                (Path(repo) / 'from-toml.db').resolve(),
+            )
 
 
 if __name__ == '__main__':

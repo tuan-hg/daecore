@@ -71,7 +71,7 @@ class ClassifierCacheCheckTests:
 
 class RerankerNoFalseWarnTests:
     """The fix: a correctly auto-staged default reranker reports OK instead of
-    a spurious 'set DAECORE_LORA_RERANKER_DIR' WARN."""
+    a spurious 'set [reranker].lora_dir' warning."""
 
     @staticmethod
     def _providers(monkeypatch, *providers):
@@ -82,7 +82,6 @@ class RerankerNoFalseWarnTests:
         )
 
     def test_ok_when_auto_staged_bundle_present(self, monkeypatch, tmp_path):
-        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
         from daecore.inference import lora_reranker as lr
 
         name = 'daecore/gte-reranker-modernbert'
@@ -97,7 +96,6 @@ class RerankerNoFalseWarnTests:
         assert str(staged_dir) in finding.message
 
     def test_warn_when_auto_bundle_not_staged(self, monkeypatch, tmp_path):
-        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
         from daecore.inference import lora_reranker as lr
 
         name = 'daecore/gte-reranker-modernbert'
@@ -115,7 +113,6 @@ class RerankerNoFalseWarnTests:
         # A CUDA-gated bundle on a DirectML/CPU machine can never stage or
         # serve: warm refuses before download, so a `runtime warm` hint would
         # loop forever. The check steps aside and defers to the gpu check.
-        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
         from daecore.inference import lora_reranker as lr
 
         name = 'daecore/gte-reranker-modernbert'
@@ -131,7 +128,6 @@ class RerankerNoFalseWarnTests:
         assert 'daecore runtime warm' not in finding.message
 
     def test_probe_failure_keeps_the_staging_report(self, monkeypatch, tmp_path):
-        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
         from daecore.inference import lora_reranker as lr
 
         name = 'daecore/gte-reranker-modernbert'
@@ -149,17 +145,18 @@ class RerankerNoFalseWarnTests:
         assert finding.status == 'WARN'
         assert 'daecore runtime warm' in finding.message
 
-    def test_explicit_env_dir_still_honored(self, monkeypatch, tmp_path):
+    def test_explicit_authority_dir_is_honored(self, tmp_path):
         bundle = tmp_path / 'byo-bundle'
         bundle.mkdir()
-        monkeypatch.setenv('DAECORE_LORA_RERANKER_DIR', str(bundle))
-        cfg = SimpleNamespace(reranker_model='daecore/gte-reranker-modernbert')
+        cfg = SimpleNamespace(
+            reranker_model='daecore/gte-reranker-modernbert',
+            reranker_lora_dir=bundle,
+        )
         finding = _check_reranker_cache(cfg)
         assert finding.status == 'OK'
         assert str(bundle) in finding.message
 
-    def test_unknown_daecore_id_without_env_warns(self, monkeypatch):
-        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
+    def test_unknown_daecore_id_without_configured_dir_warns(self):
         cfg = SimpleNamespace(reranker_model='daecore/not-a-known-bundle')
         finding = _check_reranker_cache(cfg)
         assert finding.status == 'WARN'

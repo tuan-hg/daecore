@@ -525,7 +525,7 @@ def test_session_daemon_autostart_template_uses_rendered_runtime():
         f"const text = fs.readFileSync({json.dumps(str(DAEMON_AUTOSTART_HOOK))}, 'utf8');"
         "const env = hook.daemonEnv('C:/work/project');"
         "assert.equal(env.DAECORE_DAEMON_PORT, '7424');"
-        "assert.match(env.DAECORE_CONFIG, /daecore\\.toml$/);"
+        "assert.equal('DAECORE_CONFIG' in env, false);"
         "assert.doesNotMatch(text, /legacy[\\\\/]runtime|legacy-model|internal-harness|internal-platform/);"
     )
     proc = subprocess.run(

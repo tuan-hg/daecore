@@ -192,8 +192,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
     system_home = tmp_path / 'system'
-    store_home = tmp_path / 'store'
-    config = SimpleNamespace(memory_root=store_home / 'memory')
+    config = SimpleNamespace()
     probes = []
     calls = []
 
@@ -204,7 +203,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
 
     def guard(path, *, ack_present=False):
         probes.append(path)
-        if len(probes) > 2:
+        if len(probes) > 1:
             raise StoreFsUnsafeError('rule=drive-remote; relocate first')
 
     monkeypatch.setattr('daecore.storage.fs_safety.ensure_active_store_fs', guard)
@@ -217,7 +216,7 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
         wrapped()
 
     assert calls == ['called']
-    assert probes[:2] == [system_home, store_home]
+    assert probes == [system_home, system_home]
     assert 'drive-remote' in exc_info.value.error.message
 
 

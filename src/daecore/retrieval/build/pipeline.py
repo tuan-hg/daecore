@@ -13,10 +13,54 @@ from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
 from daecore.retrieval.build.cancellation import defer_first_sigint
+from daecore.retrieval.build.candidate import CandidateCompatibility
+from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
+from daecore.retrieval.build.facets import (
+    classify_missing_facets,
+    prepare_missing_facets,
+)
+from daecore.retrieval.build.memory import (
+    MemoryProjectionCleanupError,
+    MemoryProjectionMetrics,
+    clear_projected_memory_rows,
+    project_memory_records,
+)
+from daecore.retrieval.build.metrics import (
+    LAST_CANDIDATE_BUILD_METRICS_META,
+    BuildMetrics,
+)
+from daecore.retrieval.build.rows import (
+    begin_row_staging,
+    finalize_row_staging,
+    stage_chunk_batch,
+    stage_ingestion_entry_batch,
+)
+from daecore.retrieval.build.source import (
+    count_planned_source_files,
+    iter_workspace_chunk_windows,
+    plan_workspace_source_files,
+)
+from daecore.retrieval.build.state import (
+    WalCheckpointCadence,
+    finalize_build_state,
+    initialize_build_state,
+    rebase_source_revision,
+    restore_finalized_build_state,
+)
+from daecore.retrieval.build.vectors import (
+    BuildCancelled,
+    embed_missing_vectors,
+    reuse_serving_vectors,
+)
+from daecore.retrieval.projection import (
+    CorpusProjector,
+    read_previous_source_revisions,
+)
 from daecore.storage.index_generations import (
     manual_build_priority_requested_by_other,
 )
-
+from daecore.storage.schema import PROJECTION_VERSION
+from daecore.term import Progress, task
 
 # Cooperative cancellation is observed roughly per source file / per batch;
 # the fence probe behind it is a file read (plus a process probe while the
@@ -62,51 +106,6 @@ def _compose_preemption(sigint_requested, *, yield_to_manual_priority: bool):
         return state["preempted"]
 
     return _cancel_requested
-from daecore.retrieval.build.candidate import CandidateCompatibility
-from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
-from daecore.retrieval.build.facets import (
-    classify_missing_facets,
-    prepare_missing_facets,
-)
-from daecore.retrieval.build.memory import (
-    MemoryProjectionCleanupError,
-    MemoryProjectionMetrics,
-    clear_projected_memory_rows,
-    project_memory_records,
-)
-from daecore.retrieval.build.metrics import (
-    LAST_CANDIDATE_BUILD_METRICS_META,
-    BuildMetrics,
-)
-from daecore.retrieval.build.rows import (
-    begin_row_staging,
-    finalize_row_staging,
-    stage_chunk_batch,
-    stage_ingestion_entry_batch,
-)
-from daecore.retrieval.build.source import (
-    count_planned_source_files,
-    iter_workspace_chunk_windows,
-    plan_workspace_source_files,
-)
-from daecore.retrieval.build.state import (
-    WalCheckpointCadence,
-    finalize_build_state,
-    initialize_build_state,
-    rebase_source_revision,
-    restore_finalized_build_state,
-)
-from daecore.retrieval.build.vectors import (
-    BuildCancelled,
-    embed_missing_vectors,
-    reuse_serving_vectors,
-)
-from daecore.retrieval.projection import (
-    CorpusProjector,
-    read_previous_source_revisions,
-)
-from daecore.storage.schema import PROJECTION_VERSION
-from daecore.term import Progress, task
 
 FACET_WINDOW_GROUPS = 480
 _INGESTION_ENTRY_BATCH = 512
@@ -922,6 +921,19 @@ def run_candidate_pipeline(
             if not freshness_signature:
                 raise ValueError("build config has no serving freshness signature")
             storage.set_meta(conn, "config_hash", freshness_signature)
+            authority_geometry_hash = getattr(
+                root_config, 'authority_geometry_hash', None,
+            )
+            if authority_geometry_hash:
+                from daecore.config.application import (
+                    AUTHORITY_GEOMETRY_HASH_META,
+                )
+
+                storage.set_meta(
+                    conn,
+                    AUTHORITY_GEOMETRY_HASH_META,
+                    authority_geometry_hash,
+                )
             storage.set_meta(
                 conn,
                 "embedding_semantic_sha256",
@@ -1001,12 +1013,10 @@ def run_candidate_pipeline(
             for prepared in workspaces:
                 entry = prepared.entry
                 pcfg = prepared.config
-                toml_present = (Path(entry.root_path) / "daecore.toml").exists()
-                ix._persist_workspace_discovery_metadata(
+                ix._persist_workspace_source_metadata(
                     conn,
                     workspace_id=entry.workspace_id,
                     config=pcfg,
-                    toml_present=toml_present,
                 )
             # Finalization is the point of no return for the checkpoint tables:
             # it drops `build_sources`/`build_manifest`/`build_stages` and seals

@@ -42,14 +42,12 @@ from daecore.cli.parser.entry import (  # noqa: F401
     main,
 )
 from daecore.cli.parser.suggest import (  # noqa: F401
-    _accept_config_after_subcommand,
     _parse_invalid_choice,
     _render_unknown_choice,
     _SuggestiveParser,
 )
 from daecore.cli.parser.visibility import (  # noqa: F401
     _ARCHON_COMMAND_VISIBILITY,
-    _CONFIG_HELP,
     _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
     _REPORTS_COMMAND_VISIBILITY,

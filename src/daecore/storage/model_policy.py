@@ -12,17 +12,16 @@ from daecore import envconf
 # any local bundle: `Alibaba-NLP/gte-modernbert-base` (768-dim, Apache-2.0,
 # prefix-free CLS encoder; registered + staged by `inference.model_registry`).
 #
-# To opt-in to a custom LoRA fine-tune produced outside the shipped CLI:
-#   DAECORE_EMBED_MODEL=daecore/<your-bundle-name>
-# The bundle must be present at `<repo_root>/models/<your-bundle-name>/`
-# or at the path in `DAECORE_LORA_ONNX_DIR`. Any model id starting with
-# `daecore/` routes through `lora_embedder.LoraOnnxEmbedder`; everything
-# else through fastembed.
+# To opt-in to a custom LoRA fine-tune produced outside the shipped CLI, set
+# `[embedder] model = "daecore/<your-bundle-name>"` in the configuration
+# authority. The bundle must be present at `<repo_root>/models/<name>/` or
+# at the `[embedder].lora_dir` path. Any model id starting with `daecore/`
+# routes through `lora_embedder.LoraOnnxEmbedder`; everything else through
+# fastembed. Corpus-facing consumers resolve the CONFIGURED model from
+# `Config.embedder_model`; this constant is the packaged default for
+# config-free surfaces (the retired env overrides no longer participate).
 DEFAULT_EMBED_MODEL = 'Alibaba-NLP/gte-modernbert-base'
-# Env override > package default. envconf returns None for unset env so the
-# env-overrides-toml chain in :func:`config.loader._build_config` works; the
-# module-level constant here needs a concrete fallback for ``infer_embed_dim``.
-EMBED_MODEL = envconf.get('DAECORE_EMBED_MODEL') or DEFAULT_EMBED_MODEL
+EMBED_MODEL = DEFAULT_EMBED_MODEL
 
 
 # The default (gte-modernbert-base) and the bge-base family are 768d. bge-large
@@ -60,25 +59,25 @@ EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix
 # Default ships the gte-reranker-modernbert base (FP16 ONNX, torch-free),
 # staged on first use from a pinned, checksum-verified HF revision and served
 # on CUDA. Search retains fused order when CUDA is unavailable. A fine-tuned
-# bundle hot-swaps in via
-# DAECORE_LORA_RERANKER_DIR (or a `daecore/<name>` id) with no code change.
+# bundle hot-swaps in via `[reranker].lora_dir` (or a `daecore/<name>` id)
+# with no code change.
 #
-# Override with your own reranker:
-#   DAECORE_RERANKER=daecore/<your-bundle-name>
-# The bundle must live at `<repo_root>/models/<your-bundle-name>/` or at
-# the path in `DAECORE_LORA_RERANKER_DIR`. `daecore/`-prefixed ids route
-# through `LoraOnnxReranker`; everything else through
-# `fastembed.TextCrossEncoder`.
+# Override with your own reranker by setting `[reranker] model =
+# "daecore/<your-bundle-name>"` in the configuration authority. The bundle
+# must live at `<repo_root>/models/<name>/` or at the `[reranker].lora_dir`
+# path. `daecore/`-prefixed ids route through `LoraOnnxReranker`; everything
+# else through `fastembed.TextCrossEncoder`.
 DEFAULT_RERANKER_MODEL = 'daecore/gte-reranker-modernbert'
-RERANKER_MODEL = envconf.get('DAECORE_RERANKER') or DEFAULT_RERANKER_MODEL
+RERANKER_MODEL = DEFAULT_RERANKER_MODEL
 
 # Vetted-by-default model id allow-list. Anything outside this list
 # requires `DAECORE_ALLOW_ARBITRARY_MODELS=1`. A typo'd or typo-squatted
 # HF repo id would otherwise silently download a malicious ONNX bundle
 # and run it. `daecore/*` ids are always allowed because they route
 # through `LoraOnnxEmbedder` / `LoraOnnxReranker`: either a local
-# `DAECORE_LORA_*_DIR` bundle, or an off-the-shelf bundle staged on first
-# use from a pinned, checksum-verified HF revision (see lora_reranker).
+# `[embedder].lora_dir`/`[reranker].lora_dir` bundle, or an off-the-shelf
+# bundle staged on first use from a pinned, checksum-verified HF revision
+# (see lora_reranker).
 ALLOWED_EMBEDDER_MODELS = frozenset({
     'Alibaba-NLP/gte-modernbert-base',
     'BAAI/bge-base-en-v1.5',

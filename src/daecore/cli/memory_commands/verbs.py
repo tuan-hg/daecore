@@ -66,15 +66,9 @@ def cmd_maintain(args):
 
         workspace_root = Path(workspace.root_path).resolve()
         if Path(config.repo_root).resolve() != workspace_root:
-            explicit_config = getattr(args, 'config', None)
-            if explicit_config:
-                import dataclasses
+            from daecore.config import load_config
 
-                config = dataclasses.replace(config, repo_root=workspace_root)
-            else:
-                from daecore.config import load_config
-
-                config = load_config(repo_root=workspace_root)
+            config = load_config(repo_root=workspace_root)
 
     report = maintenance_report(
         config,

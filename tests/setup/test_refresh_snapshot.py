@@ -115,18 +115,25 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         workspace_id="ws-a",
         display_name="workspace",
         root_path=str(workspace),
-        sources_origin="autodetect",
     ),))
+    # Schema 3 pins the authority policy hash instead of a repo-toml preimage.
+    from daecore.config.authority import (
+        load_authority_document,
+        workspace_policy_hash,
+    )
+    from tests._authority_fixtures import write_stanzas
+
+    authority_path = write_stanzas({"ws-a": ""})
+    policy_hash = workspace_policy_hash(load_authority_document(), "ws-a")
     manifest = {
         "schema_version": refresh_snapshot._SCHEMA_VERSION,
         "embedder_model": "test-embedder",
+        "authority": authority_path.read_text(encoding="utf-8"),
         "registry": refresh_snapshot._registry_payload(registry),
         "workspaces": [{
             "workspace_id": "ws-a",
             "root_path": str(workspace),
-            "config_path": str(workspace / "daecore.toml"),
-            "config_exists": False,
-            "config_sha256": None,
+            "policy_hash": policy_hash,
             "sources": _sources_to_manifest_data((source,)),
             "discovery_inventory": refresh_snapshot._admission_payload(report)[
                 "discovery_inventory"
@@ -170,5 +177,55 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         assert summary.complete is True
         assert summary.admitted_files == 1
         assert summary.parser_files == 1
+    finally:
+        frozen.cleanup()
+
+
+def test_fresh_workspace_snapshot_uses_projected_authority_without_writing_it(
+    tmp_path, monkeypatch,
+):
+    """A pre-approval refresh can freeze a stanza that intake has not written."""
+    from daecore.setup import install
+
+    workspace = tmp_path / 'fresh-workspace'
+    docs = workspace / 'docs'
+    docs.mkdir(parents=True)
+    document = docs / 'guide.md'
+    document.write_text('# Guide\n\nApproved source bytes.\n', encoding='utf-8')
+    (workspace / 'daecore.toml').write_text(
+        '[[sources]]\n'
+        'name = "docs"\n'
+        'path = "docs"\n'
+        'glob = "*.md"\n'
+        '\n[discovery]\n'
+        'cascade = false\n',
+        encoding='utf-8',
+    )
+    install_home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(install_home))
+    plan = install._resolve_workspace_intake_plan(install.InstallOptions(
+        skip=frozenset(),
+        yes=True,
+        refresh_templates=False,
+        project_root=workspace,
+        host=('detected',),
+        scope=None,
+    ))
+    assert plan.status == 'register'
+    assert plan.entry is not None
+    registry = Registry(workspaces=(plan.entry,))
+
+    frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
+        registry,
+        (plan.entry.workspace_id,),
+        embedder_model='test-embedder',
+        authority_payload=plan.projected_authority_payload,
+    )
+    try:
+        config = frozen.workspace_configs[plan.entry.workspace_id]
+        assert [source.name for source in config.sources] == ['docs']
+        store = config.discovery_content_snapshot_store
+        assert store.snapshot_for(workspace, document) is not None
+        assert not (install_home / 'daecore.toml').exists()
     finally:
         frozen.cleanup()

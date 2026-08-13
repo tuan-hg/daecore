@@ -40,7 +40,6 @@ def _resolve_setup_plan(
         emit_plan=False,
         scope=None,
         project_root=ctx.project_root.resolve(),
-        config_path=None,
         interactive=False,
         prompt_on_tty=False,
         migrate=True,

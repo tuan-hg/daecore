@@ -43,12 +43,6 @@ def _make_bundle_dir(tmp: Path, *, include_int8: bool) -> Path:
 class EmbedderInt8PreferenceTests(unittest.TestCase):
     """LoraOnnxEmbedder must pick model_int8.onnx when it exists."""
 
-    def _load_embedder(self, bundle: Path):
-        """Reload the module cleanly and return the class."""
-        # Fresh reload so module-level DEFAULT_ONNX_DIR doesn't interfere.
-        from daecore.inference import lora_embedder
-        return importlib.reload(lora_embedder).LoraOnnxEmbedder
-
     def test_picks_int8_when_both_present(self):
         with tempfile.TemporaryDirectory(prefix="emb-int8-") as tmp_str:
             tmp = Path(tmp_str)

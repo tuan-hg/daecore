@@ -110,6 +110,9 @@ ALLOWED: dict[str, set[str]] = {
         "storage",
     },
     "salience": {"config", "memory", "retrieval"},
+    # The discovery walker sources default noise patterns from the one
+    # packaged configuration authority.
+    "auto_init": {"config"},
     "server": {
         "agentic",
         "config",
@@ -127,7 +130,6 @@ ALLOWED: dict[str, set[str]] = {
     "setup": {"agent_use", "config", "observability", "operations", "sentinel"},
     # operations: canonical-store and recovery-artifact guards on writers.
     "storage": {"operations"},
-    "ui": {"config", "observability", "storage"},
 }
 
 

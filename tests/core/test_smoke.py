@@ -41,14 +41,10 @@ def _run(*args, timeout: int = 30, env_extra: dict | None = None) -> subprocess.
     daecore.cli:main); this smoke path deliberately bypasses the stub to
     exercise the CLI in-tree.
 
-    DAECORE_CONFIG is unset on the subprocess: unit tests in the same session
-    may have set it to a now-deleted tmp file via _server_test_helpers; passing
-    that stale value to a fresh subprocess would crash with a confusing
-    "$DAECORE_CONFIG points at missing file" error unrelated to what the
-    smoke test is verifying.
+    Per-test ``DAECORE_HOME`` isolation selects the authority. There is no
+    config-path selector to scrub from the child environment.
     """
     env = os.environ.copy()
-    env.pop("DAECORE_CONFIG", None)
     if env_extra:
         env.update(env_extra)
     # The CLI reconfigures its stdout/stderr to UTF-8 (cli/__init__.py), so the
@@ -118,15 +114,6 @@ class DoctorSmokeTests(unittest.TestCase):
     _check_runtime_current → runtime.health() → lifecycle imports.
     """
 
-    _DAECORE_TOML = (
-        "schema_version = 1\n\n"
-        "[[sources]]\n"
-        'name = "docs"\n'
-        'path = "docs"\n'
-        "recursive = true\n"
-        'glob = "*.md"\n'
-    )
-
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp(prefix="daecore-smoke-doctor-"))
         docs = self.tmpdir / "docs"
@@ -134,26 +121,9 @@ class DoctorSmokeTests(unittest.TestCase):
         (docs / "lessons.md").write_text(
             "# Lessons\n\n- example lesson for smoke test\n", encoding="utf-8"
         )
-        # The `init` verb was removed; configs are hand-written or autodetected
-        # by `daecore install`. Write a minimal zero-config toml directly.
-        (self.tmpdir / "daecore.toml").write_text(self._DAECORE_TOML, encoding="utf-8")
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def test_zero_config_toml_round_trips(self):
-        """A minimal zero-config daecore.toml parses + loads.
-
-        Pins that the hand-written/autodetected config shape still
-        round-trips through tomllib now that the `init` scaffold is gone.
-        """
-        content = (self.tmpdir / "daecore.toml").read_text(encoding="utf-8")
-        try:
-            import tomllib
-            tomllib.loads(content)
-        except ImportError:
-            import tomli  # type: ignore[import]
-            tomli.loads(content)
 
     def test_doctor_no_attribute_error(self):
         """doctor must not crash with AttributeError or ImportError.
@@ -165,9 +135,10 @@ class DoctorSmokeTests(unittest.TestCase):
         called .lower() on it. Fixing this required removing the .lower() call
         and using the bool return directly.
         """
-        toml_path = self.tmpdir / "daecore.toml"
+        # The retired --config selector is gone: doctor resolves the
+        # isolated DAECORE_HOME's configuration authority (fresh home →
+        # packaged template).
         result = _run(
-            "--config", str(toml_path),
             "doctor",
             timeout=30,
             env_extra={"DAECORE_HOME": str(self.tmpdir / ".daecore-smoke")},
@@ -366,7 +337,7 @@ class McpStdioSmokeTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=30,
-            env={k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+            env=os.environ.copy(),
         )
         self.assertEqual(
             probe.returncode, 0,
@@ -400,7 +371,7 @@ class McpStdioSmokeTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=30,
-            env={k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+            env=os.environ.copy(),
         )
         self.assertEqual(
             probe.returncode, 0,

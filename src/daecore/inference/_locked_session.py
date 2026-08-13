@@ -6,7 +6,7 @@ and the hazard is DEVICE-level, not session-level. Two DML ``Run()`` calls that
 overlap corrupt the native heap (Windows access violation / 0xc0000374) even
 when they are on DIFFERENT ``InferenceSession`` objects, because the DML EP
 shares device/allocator state across sessions in one process. daecore runs the
-embedder, the comprehension classifier, AND the reranker on DML from several
+embedder, the classifier, AND the reranker on DML from several
 threads at once (the WAL drainer embeds + classifies, recall worker threads
 rerank, a background rebuild bulk-embeds), so any two of those overlapping on
 the GPU is a crash.

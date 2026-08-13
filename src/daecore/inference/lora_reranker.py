@@ -21,16 +21,16 @@ bundles retain the conservative 512-token pair-wide behavior.
 # FP16 and DirectML FP32 realizations. When neither provider is available the
 # searcher serves fusion order. The same
 # path also backs private LoRA bundles (bring-your-own via
-# ``DAECORE_LORA_RERANKER_DIR`` or any ``daecore/<name>`` id). Adaptive
+# ``[reranker].lora_dir`` or any ``daecore/<name>`` id). Adaptive
 # GPU-to-CPU routing remains available for unregistered/custom rerankers; the
 # registered default never routes to an unqualified CPU artifact. A fastembed
 # cross-encoder (e.g. ``jinaai/jina-reranker-v1-turbo-en``) remains selectable
-# from the allow-list via ``DAECORE_RERANKER=<id>``.
+# from the allow-list via ``[reranker].model``.
 from __future__ import annotations
 
 # Default location of the exported reranker ONNX bundle. Same resolution
-# rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then the
-# runtime model dir, then the source checkout's `<repo_root>/models/`.
+# rules as lora_embedder._resolve_default_onnx_dir: configured lora_dir first, then
+# the runtime model dir, then the source checkout's `<repo_root>/models/`.
 import hashlib as _hashlib
 import json as _json
 import os as _os
@@ -101,21 +101,21 @@ def _resolve_default_onnx_dir() -> Path:
     resolves an explicit `onnx_dir` itself first (a BYO dir, or
     `_bundle_dir_for_model_id()` for a staged bundle) before constructing
     `LoraOnnxReranker`. Mirrors `lora_embedder._resolve_default_onnx_dir`:
-    env var → `~/.daecore/models/gte-reranker-modernbert/` runtime dir →
-    source-tree default -- named after the current default reranker bundle
-    (`storage.DEFAULT_RERANKER_MODEL`) so a bare construction resolves real,
-    currently-staged bytes rather than a stale bundle name.
+    `[reranker].lora_dir` → `~/.daecore/models/gte-reranker-modernbert/`
+    runtime dir → source-tree default -- named after the current default
+    reranker bundle (`storage.DEFAULT_RERANKER_MODEL`) so a bare
+    construction resolves real, currently-staged bytes rather than a stale
+    bundle name.
     """
-    explicit = envconf.get('DAECORE_LORA_RERANKER_DIR')
+    from daecore.config.loader import installation_lora_dir
+
+    explicit = installation_lora_dir('reranker')
     if explicit:
         return Path(explicit)
     runtime = models_home() / "gte-reranker-modernbert"
     if runtime.is_dir():
         return runtime
     return _source_tree_models_dir() / "gte-reranker-modernbert"
-
-
-DEFAULT_ONNX_DIR = _resolve_default_onnx_dir()
 
 
 class RerankerProviderUnavailable(RuntimeError):
@@ -145,9 +145,9 @@ class LoraOnnxReranker:
         length_sort: bool = False,
     ):
         # Trust-boundary note: same as `lora_embedder`. `onnx_dir` must
-        # come from a trusted source — typically `DAECORE_LORA_RERANKER_DIR`
-        # set by the user in their own shell. Don't point this at
-        # third-party bundles you didn't produce or vet.
+        # come from a trusted source — typically `[reranker].lora_dir` set
+        # by the user in their own configuration authority. Don't point
+        # this at third-party bundles you didn't produce or vet.
         requested_providers = list(providers or ["CPUExecutionProvider"])
         if required_provider is not None and required_provider not in requested_providers:
             raise RerankerProviderUnavailable(
@@ -162,7 +162,9 @@ class LoraOnnxReranker:
         from tokenizers import Tokenizer
         _emit_init('lora.imports', (_time.perf_counter() - t) * 1000)
 
-        self.onnx_dir = str(Path(onnx_dir) if onnx_dir else DEFAULT_ONNX_DIR)
+        self.onnx_dir = str(
+            Path(onnx_dir) if onnx_dir else _resolve_default_onnx_dir()
+        )
         t = _time.perf_counter()
         # Padding ids remain bundle-owned. Registered profiles disable the
         # tokenizer.json's pair-wide truncation and perform both input bounds
@@ -694,7 +696,7 @@ class RerankBundleSpec:
 
 # Reranker bundles daecore stages on first use (download-on-demand keeps the
 # wheel small). A `daecore/<name>` id NOT listed here must be supplied on disk
-# (e.g. a private LoRA bundle via DAECORE_LORA_RERANKER_DIR). The default
+# (e.g. a private LoRA bundle via `[reranker].lora_dir`). The default
 # off-the-shelf cross-encoder is served torch-free through the same
 # LoraOnnxReranker path the LoRA bundles use.
 #
@@ -1277,7 +1279,7 @@ def make_reranker(providers=None, model_id: str | None = None):
     `DAECORE_RERANK_GPU_THRESHOLD=0` disables the adaptive layer; the call
     routes straight to the GPU session every time.
 
-    `DAECORE_LORA_RERANKER_DIR` overrides bundle resolution wholesale
+    `[reranker].lora_dir` overrides bundle resolution wholesale
     (for putting bundles outside the repo).
 
     Cold-start instrumentation: per-stage `_emit_init` calls capture
@@ -1296,7 +1298,9 @@ def make_reranker(providers=None, model_id: str | None = None):
     branch = 'lora' if effective.startswith("daecore/") else 'fastembed'
     bundle_spec = None
     if effective.startswith("daecore/"):
-        env_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
+        from daecore.config.loader import installation_lora_dir
+
+        env_dir = installation_lora_dir('reranker')
         if env_dir:
             # User-provided bundle path — trust it, don't stage over it.
             # `effective`'s id string does NOT describe the bytes at this

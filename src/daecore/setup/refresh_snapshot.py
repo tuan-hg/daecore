@@ -16,15 +16,9 @@ from typing import Any
 
 from daecore._atomic_file import atomic_write_bytes
 
-_SCHEMA_VERSION = 2
-
-
-def _sha256_file(path: Path | str) -> str:
-    """Canonical file hash. Lazy: setup -> storage is not a module-level
-    layering edge."""
-    from daecore.storage.schema import sha256_file
-
-    return sha256_file(path)
+# 3: workspace items pin the authority policy hash; the retired repo-toml
+# preimage fields (config_path/config_exists/config_sha256) are gone.
+_SCHEMA_VERSION = 3
 
 
 def _sha256_bytes(payload: bytes) -> str:
@@ -37,7 +31,6 @@ def _entry_payload(entry: Any) -> dict[str, Any]:
         'display_name': entry.display_name,
         'root_path': entry.root_path,
         'git_remote': entry.git_remote,
-        'sources_origin': entry.sources_origin,
         'added_at': entry.added_at,
         'disabled': bool(entry.disabled),
     }
@@ -55,7 +48,10 @@ def _registry_from_payload(payload: dict[str, Any]):
 
     return Registry(
         registry_version=int(payload['registry_version']),
-        workspaces=tuple(WorkspaceEntry(**entry) for entry in payload['workspaces']),
+        workspaces=tuple(
+            WorkspaceEntry(**entry)
+            for entry in payload['workspaces']
+        ),
     )
 
 
@@ -94,6 +90,14 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
     registry = _registry_from_payload(request['registry'])
     requested = set(str(value) for value in request['workspace_ids'])
     embedder_model = str(request['embedder_model'])
+    from daecore.config.authority import parse_authority_document
+
+    authority_text = request.get('authority')
+    if not isinstance(authority_text, str):
+        raise ValueError('approved refresh request has no configuration authority')
+    authority_doc = parse_authority_document(
+        authority_text.encode('utf-8'), source=None,
+    )
     workspaces = []
     for entry in registry.workspaces:
         if entry.workspace_id not in requested:
@@ -103,6 +107,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
             embedder_model=embedder_model,
             embed_for_admission=True,
             persistent_admission_cache=False,
+            authority_doc=authority_doc,
         )
         if config is None:
             raise RuntimeError(
@@ -117,14 +122,13 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
             entry.workspace_id.encode('utf-8')
         ).hexdigest()[:24]
         exported = store.export_to(output_root / workspace_dir)
-        config_path = Path(entry.root_path) / 'daecore.toml'
-        config_exists = config_path.is_file()
         workspaces.append({
             'workspace_id': entry.workspace_id,
             'root_path': entry.root_path,
-            'config_path': str(config_path.resolve(strict=False)),
-            'config_exists': config_exists,
-            'config_sha256': _sha256_file(config_path) if config_exists else None,
+            # The workspace's corpus policy lives in the configuration
+            # authority; its canonical hash is the approved-config preimage
+            # (repository-local daecore.toml files are inert).
+            'policy_hash': getattr(config, 'policy_hash', None),
             'sources': _sources_to_manifest_data(config.sources),
             'discovery_inventory': _discovery_payload(config.discovery_inventory),
             'admission_report': _admission_payload(config.admission_report),
@@ -138,6 +142,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
     manifest = {
         'schema_version': _SCHEMA_VERSION,
         'embedder_model': embedder_model,
+        'authority': authority_text,
         'registry': _registry_payload(registry),
         'workspaces': workspaces,
     }
@@ -192,21 +197,23 @@ class FrozenRefreshInputs:
             workspaces = manifest.get('workspaces')
             if not isinstance(workspaces, list):
                 raise ValueError('approved refresh workspace manifest is invalid')
+            from daecore.config.authority import (
+                load_authority_document,
+                workspace_policy_hash,
+            )
+
+            authority_doc = load_authority_document()
             manifest_ids: set[str] = set()
             for item in workspaces:
                 if not isinstance(item, dict):
                     raise ValueError('approved refresh workspace manifest is invalid')
                 workspace_id = str(item['workspace_id'])
                 manifest_ids.add(workspace_id)
-                config_path = Path(str(item['config_path']))
-                expected_exists = bool(item['config_exists'])
-                actual_exists = config_path.is_file()
-                if actual_exists != expected_exists:
+                current_policy = workspace_policy_hash(authority_doc, workspace_id)
+                if current_policy != item.get('policy_hash'):
                     raise ValueError(
-                        f'{config_path}: workspace config existence changed'
+                        f'{workspace_id}: workspace config changed'
                     )
-                if actual_exists and _sha256_file(config_path) != item['config_sha256']:
-                    raise ValueError(f'{config_path}: workspace config changed')
                 config = self.workspace_configs.get(workspace_id)
                 if config is None:
                     raise ValueError(
@@ -244,34 +251,31 @@ def load_frozen_refresh_inputs(
     embedder_model = str(manifest['embedder_model'])
     root = manifest_path.parent
     configs: dict[str, Any] = {}
+    from daecore.config.authority import (
+        parse_authority_document,
+        resolve_workspace_policy,
+    )
+    from daecore.config.loader import _config_from_authority
+
+    authority_text = manifest.get('authority')
+    if not isinstance(authority_text, str):
+        raise ValueError('approved refresh manifest has no configuration authority')
+    authority_doc = parse_authority_document(
+        authority_text.encode('utf-8'), source=None,
+    )
     for item in manifest['workspaces']:
         workspace_id = str(item['workspace_id'])
         repo_root = Path(str(item['root_path'])).resolve()
-        config_path = Path(str(item['config_path']))
-        expected_exists = bool(item['config_exists'])
-        actual_exists = config_path.is_file()
-        if actual_exists != expected_exists:
+        policy = resolve_workspace_policy(authority_doc, workspace_id)
+        if policy.policy_hash != item.get('policy_hash'):
             raise ValueError(
-                f'{config_path}: workspace config existence changed after approval'
+                f'{workspace_id}: workspace corpus policy changed after approval'
             )
-        if actual_exists and _sha256_file(config_path) != item['config_sha256']:
-            raise ValueError(f'{config_path}: workspace config changed after approval')
-        if actual_exists:
-            from daecore.config import load_config
-
-            base = load_config(config_path, repo_root=repo_root)
-        else:
-            from daecore.config.loader import (
-                _companion_paths_probe,
-                _build_config,
-                _load_default_from_package,
-            )
-
-            base = _build_config(
-                _load_default_from_package(_companion_paths_probe(repo_root)),
-                None,
-                repo_root,
-            )
+        # The manifest's registry is the approval-time context; the top-level
+        # bijection gate belongs to bare installation loads, not here.
+        base = _config_from_authority(
+            authority_doc, repo_root, validate_registry=False,
+        )
         from daecore.config.loader import _build_config
 
         # The frozen manifest is the internal trusted path: it carries the
@@ -294,6 +298,8 @@ def load_frozen_refresh_inputs(
             workspace_id=workspace_id,
             embedder_model=embedder_model,
             is_global=False,
+            ignore_patterns=policy.ignore_patterns,
+            policy_hash=policy.policy_hash,
             discovery_inventory=_discovery_from_payload(
                 item.get('discovery_inventory')
             ),
@@ -317,13 +323,23 @@ def resolve_frozen_refresh_inputs(
     workspace_ids: tuple[str, ...],
     *,
     embedder_model: str,
+    authority_payload: bytes | None = None,
 ) -> FrozenRefreshInputs:
     """Resolve snapshots in a cold child so provider DLLs stay replaceable."""
+    if authority_payload is None:
+        from daecore.config.authority import authority_config_path
+
+        authority_payload = authority_config_path().read_bytes()
+    try:
+        authority_text = authority_payload.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ValueError('configuration authority is not valid UTF-8') from exc
     root = Path(tempfile.mkdtemp(prefix='daecore-install-refresh-'))
     request = {
         'registry': _registry_payload(registry),
         'workspace_ids': list(workspace_ids),
         'embedder_model': embedder_model,
+        'authority': authority_text,
     }
     request_path = root / 'request.json'
     if not atomic_write_bytes(

@@ -2,9 +2,10 @@
 
 Absorb is the cross-repo ingestion verb: point it at any workspace (an
 explicit path, or the current directory) and daecore derives a stable
-`workspace_id` for it, resolves its sources (the workspace's `daecore.toml` if
-present, otherwise convention discovery), shows the exact plan, and on approval
-registers the workspace in `~/.daecore/config.toml` and rebuilds the shared
+`workspace_id` for it, performs a one-time import of a legacy repository
+`daecore.toml` when present (otherwise using convention discovery), shows the
+exact plan, and on approval appends the stable workspace stanza, registers the
+workspace in `~/.daecore/config.toml`, and rebuilds the shared
 `~/.daecore/index.db` tagged by `workspace_id`. Recall then spans every
 absorbed workspace (merged) until per-workspace scoping lands.
 """
@@ -36,7 +37,20 @@ class AbsorbPlan:
     config_path: Path
     config_exists: bool
     config_hash: str | None
+    ignore_path: Path | None
+    ignore_hash: str | None
     registry: Any
+
+
+@dataclass(frozen=True)
+class WorkspaceIntakePostimage:
+    """Exact authority result of one read-only workspace-intake preview."""
+
+    payload: bytes
+    authority_existed: bool
+    authority_sha256: str | None
+    policy_hash: str
+    changed: bool
 
 
 def _close_config_snapshot(config: Any) -> None:
@@ -44,6 +58,300 @@ def _close_config_snapshot(config: Any) -> None:
     snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
     if snapshot_store is not None:
         snapshot_store.close()
+
+
+def _prospective_workspace_policy(
+    doc, workspace_id: str, sources, discovery, ignore_patterns=(),
+):
+    """Effective corpus policy this workspace has once its stanza exists.
+
+    When the authority document already carries a stanza for the workspace
+    that stanza governs. Otherwise the policy is computed against the stanza
+    intake is about to author: the plan's declared sources (discovered
+    sources are runtime facts, never configuration), the workspace's explicit
+    cascade choice, and any imported legacy ignore lines, under the
+    installation's global ignore layer.
+    """
+    import dataclasses
+
+    from daecore.config.authority import WorkspaceStanza, resolve_workspace_policy
+
+    if workspace_id in doc.stanzas:
+        return resolve_workspace_policy(doc, workspace_id)
+    stanza = WorkspaceStanza(
+        workspace_id=workspace_id,
+        sources=tuple(s for s in sources if s.origin != 'discovered'),
+        ignore_patterns=tuple(ignore_patterns),
+        cascade=bool(getattr(discovery, 'cascade', True)),
+        cascade_explicit=bool(getattr(discovery, 'cascade_explicit', False)),
+    )
+    prospective = dataclasses.replace(
+        doc, stanzas={**doc.stanzas, workspace_id: stanza},
+    )
+    return resolve_workspace_policy(prospective, workspace_id)
+
+
+def _stamp_intake_policy(
+    cfg: Any, workspace_id: str, *, ignore_patterns: tuple[str, ...],
+) -> Any:
+    """Carry the workspace's prospective authority policy on the intake config.
+
+    The stamped ``ignore_patterns``/``policy_hash`` govern the discovery lane
+    during resolution and are pinned into the build's inventory and ingestion
+    receipts, so the absorbed index carries the same corpus-policy identity
+    steady-state resolution computes from the written stanza.
+    """
+    import dataclasses
+
+    from daecore.config.loader import _load_authority_or_template
+
+    doc = _load_authority_or_template()
+    policy = _prospective_workspace_policy(
+        doc,
+        workspace_id,
+        cfg.sources,
+        cfg.discovery,
+        ignore_patterns=ignore_patterns,
+    )
+    return dataclasses.replace(
+        cfg,
+        ignore_patterns=policy.ignore_patterns,
+        policy_hash=policy.policy_hash,
+    )
+
+
+def _toml_value(value: Any) -> str:
+    import json
+
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, list | tuple):
+        return '[' + ', '.join(_toml_value(item) for item in value) + ']'
+    if isinstance(value, dict):
+        import json as _json
+
+        entries = ', '.join(
+            f'{_json.dumps(str(key), ensure_ascii=False)} = {_toml_value(item)}'
+            for key, item in value.items()
+        )
+        return '{ ' + entries + ' }'
+    raise ValueError(f'unsupported workspace stanza value: {value!r}')
+
+
+def _render_workspace_stanza(
+    entry, sources, *, cascade, cascade_explicit, ignore_patterns=(),
+) -> str:
+    """Render one workspace stanza block, comment-labeled for the operator."""
+    workspace_id = entry.workspace_id
+    label = f'{entry.display_name} — {entry.root_path}'.replace('\n', ' ')
+    lines = [
+        '',
+        f'# {label}',
+        f'# Evidence: daecore reports ingestion --workspace {workspace_id}',
+        f'[workspace."{workspace_id}"]',
+    ]
+    if ignore_patterns:
+        lines += [
+            '',
+            f'[workspace."{workspace_id}".ignore]',
+            f'patterns = {_toml_value(list(ignore_patterns))}',
+        ]
+    if cascade_explicit:
+        lines += [
+            '',
+            f'[workspace."{workspace_id}".discovery]',
+            f'cascade = {"true" if cascade else "false"}',
+        ]
+    for source in sources:
+        lines += ['', f'[[workspace."{workspace_id}".sources]]']
+        lines.append(f'name = {_toml_value(source.name)}')
+        if source.path is not None:
+            lines.append(f'path = {_toml_value(source.path)}')
+        if source.path_glob is not None:
+            lines.append(f'path_glob = {_toml_value(source.path_glob)}')
+        if source.glob is not None:
+            lines.append(f'glob = {_toml_value(source.glob)}')
+        if source.recursive:
+            lines.append('recursive = true')
+        if source.reconstitute:
+            lines.append('reconstitute = true')
+        if source.parser_options:
+            lines.append(f'parser_options = {_toml_value(source.parser_options)}')
+        if source.exclude_globs:
+            lines.append(f'exclude_globs = {_toml_value(list(source.exclude_globs))}')
+        if source.purpose:
+            lines.append(f'purpose = {_toml_value(source.purpose)}')
+        if source.examples:
+            lines.append(f'examples = {_toml_value(list(source.examples))}')
+        if not source.embedding_eligible:
+            lines.append('embedding_eligible = false')
+        if source.sealed:
+            lines.append('sealed = true')
+        if source.sealed_globs:
+            lines.append(f'sealed_globs = {_toml_value(list(source.sealed_globs))}')
+    return '\n'.join(lines) + '\n'
+
+
+def preview_workspace_intake(
+    entry,
+    *,
+    declared_config,
+    registry,
+    ignore_patterns: tuple[str, ...],
+) -> WorkspaceIntakePostimage:
+    """Compose and fully validate intake without writing either authority.
+
+    Install uses this exact postimage for approval and refresh snapshotting;
+    the transactional apply path calls the same function again under the
+    registry/authority writer locks.  There is therefore one stanza renderer,
+    one overlap rule, and one policy-identity check for both verbs.
+    """
+    from daecore.config.authority import (
+        authority_config_path,
+        packaged_authority_template_bytes,
+        parse_authority_document,
+        validate_authority_document,
+        workspace_policy_hash,
+    )
+    from daecore.config.legacy_intake import refuse_declared_ignore_widening
+
+    sources = tuple(getattr(declared_config, 'sources', ()) or ())
+    declared_sources = tuple(
+        source
+        for source in sources
+        if getattr(source, 'origin', 'declared') == 'declared'
+    )
+    ignore_patterns = tuple(ignore_patterns)
+    refuse_declared_ignore_widening(
+        Path(entry.root_path), declared_sources, ignore_patterns,
+    )
+
+    active_path = authority_config_path()
+    try:
+        payload = active_path.read_bytes()
+        authority_existed = True
+    except FileNotFoundError:
+        payload = packaged_authority_template_bytes()
+        authority_existed = False
+    current = parse_authority_document(payload, source=active_path)
+    policy = _prospective_workspace_policy(
+        current,
+        entry.workspace_id,
+        sources,
+        getattr(declared_config, 'discovery', None),
+        ignore_patterns=ignore_patterns,
+    )
+    authority_sha256 = (
+        hashlib.sha256(payload).hexdigest() if authority_existed else None
+    )
+
+    if entry.workspace_id in current.stanzas:
+        validate_authority_document(current, registry)
+        return WorkspaceIntakePostimage(
+            payload=payload,
+            authority_existed=authority_existed,
+            authority_sha256=authority_sha256,
+            policy_hash=policy.policy_hash,
+            changed=False,
+        )
+
+    discovery = getattr(declared_config, 'discovery', None)
+    block = _render_workspace_stanza(
+        entry,
+        declared_sources,
+        cascade=bool(getattr(discovery, 'cascade', True)),
+        cascade_explicit=bool(
+            getattr(discovery, 'cascade_explicit', False)
+        ),
+        ignore_patterns=ignore_patterns,
+    )
+    if payload and not payload.endswith(b'\n'):
+        payload += b'\n'
+    postimage = payload + block.encode('utf-8')
+    new_doc = parse_authority_document(postimage, source=active_path)
+    validate_authority_document(new_doc, registry)
+    if workspace_policy_hash(new_doc, entry.workspace_id) != policy.policy_hash:
+        raise ValueError(
+            'workspace intake postimage does not reproduce its approved '
+            'corpus-policy identity'
+        )
+    return WorkspaceIntakePostimage(
+        payload=postimage,
+        authority_existed=authority_existed,
+        authority_sha256=authority_sha256,
+        policy_hash=policy.policy_hash,
+        changed=True,
+    )
+
+
+def perform_workspace_intake(
+    entry,
+    *,
+    declared_config=None,
+    expected_registry=None,
+    ignore_patterns: tuple[str, ...] | None = None,
+    expected_authority_existed: bool | None = None,
+    expected_authority_sha256: str | None = None,
+    expected_policy_hash: str | None = None,
+):
+    """Register one workspace and author its stanza as one recoverable unit.
+
+    The shared intake boundary for every registering verb: absorb calls it
+    with its resolved plan config, install with a legacy repository-toml
+    load (or ``None`` for a discovery-only workspace). Returns the updated
+    registry.
+    """
+    from daecore.config.legacy_intake import load_legacy_ignore
+    from daecore.workspace.config_transaction import run_intake_transaction
+
+    if ignore_patterns is None:
+        ignore_patterns = load_legacy_ignore(
+            Path(entry.root_path) / '.daecoreignore'
+        ).patterns
+    else:
+        ignore_patterns = tuple(ignore_patterns)
+
+    def compose(updated_registry):
+        preview = preview_workspace_intake(
+            entry,
+            declared_config=declared_config,
+            registry=updated_registry,
+            ignore_patterns=ignore_patterns,
+        )
+        if (
+            expected_authority_existed is not None
+            and preview.authority_existed != expected_authority_existed
+        ):
+            raise ValueError(
+                'configuration authority existence changed after approval'
+            )
+        if (
+            expected_authority_existed is not None
+            and preview.authority_sha256 != expected_authority_sha256
+        ):
+            raise ValueError(
+                'configuration authority changed after approval'
+            )
+        if (
+            expected_policy_hash is not None
+            and preview.policy_hash != expected_policy_hash
+        ):
+            raise ValueError(
+                'workspace corpus policy changed after approval'
+            )
+        return preview.payload if preview.changed else None
+
+    return run_intake_transaction(
+        entry,
+        expected_registry=expected_registry,
+        compose_authority=compose,
+    )
 
 
 def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
@@ -66,6 +374,20 @@ def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
     actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
     if actual_hash != plan.config_hash:
         return 'workspace configuration changed after absorb plan resolution'
+    if plan.ignore_path is not None:
+        try:
+            ignore_payload = plan.ignore_path.read_bytes()
+        except FileNotFoundError:
+            ignore_payload = None
+        except OSError as exc:
+            return f'could not validate workspace ignore input: {exc}'
+        ignore_hash = (
+            hashlib.sha256(ignore_payload).hexdigest()
+            if ignore_payload is not None
+            else None
+        )
+        if ignore_hash != plan.ignore_hash:
+            return 'workspace ignore input changed after absorb plan resolution'
     try:
         current_files = tuple(sorted(_collect_source_files(plan.workspace_config)))
     except Exception as exc:  # noqa: BLE001 - source preflight fails closed
@@ -108,7 +430,6 @@ def _cmd_absorb(args, *, flow) -> int:
     from daecore.workspace.registry import (
         WorkspaceEntry,
         load_registry,
-        register_workspace,
         write_active_workspace,
     )
 
@@ -125,6 +446,28 @@ def _cmd_absorb(args, *, flow) -> int:
         return exit_codes.FAILED
 
     ident = identify_workspace(root)
+
+    # A crashed prior intake must converge before this one plans against
+    # the registry/authority pair it may still be holding apart.
+    from daecore.workspace.config_transaction import recover_config_transaction
+
+    recovery = recover_config_transaction()
+    if recovery.status == 'corrupt':
+        term.step(
+            'fail',
+            'a prior workspace intake journal is unreadable',
+            detail=recovery.detail,
+            stream=sys.stderr,
+        )
+        flow.finish('failed', detail='intake journal requires manual resolution')
+        return exit_codes.FAILED
+    if recovery.status in ('completed', 'reverted'):
+        term.step(
+            'info',
+            'prior workspace intake recovered',
+            detail=recovery.detail,
+            stream=sys.stderr,
+        )
 
     existing = load_registry()
     registered = existing.get(ident.workspace_id)
@@ -144,44 +487,130 @@ def _cmd_absorb(args, *, flow) -> int:
         )
         return exit_codes.DISABLED
 
-    # Resolving sources walks the repo tree (autodetect) or parses+validates the
-    # repo's daecore.toml, and counts its docs — perceptible, captured, blocking
-    # work that emits no output of its own, so it gets a live spinner. The result
-    # line carries the resolved counts the context panel then displays.
-    # `indexable` is the deliberate emptiness signal: a `daecore.toml` with zero
-    # `[[sources]]` resolving to no files, or a convention-discovery run that
-    # ADMITTED zero docs (a repo of only junk / no knowledge files). Emptiness
-    # keys on the ADMITTED count, not the raw walker-candidate count -- a repo
-    # whose only markdown is a telemetry dump has nothing worth registering.
+    # New intake may read repository files once. Repeat absorb is different:
+    # the authority stanza is already sovereign, so repository-local config and
+    # ignore files are not even opened. This prevents an inert legacy file from
+    # rebuilding a corpus that contradicts the stanza's pinned policy hash.
     indexable = False
     toml_path = root / 'daecore.toml'
-    try:
-        toml_payload = toml_path.read_bytes()
-    except FileNotFoundError:
-        toml_payload = None
-    except OSError as exc:
-        term.step(
-            'fail', 'workspace configuration is unreadable',
-            detail=f'{toml_path}: {exc}', stream=sys.stderr,
+    ignore_input: tuple[str, ...] = ()
+    if is_update:
+        from daecore.config.authority import authority_config_path
+
+        config_path = authority_config_path()
+        try:
+            config_payload = config_path.read_bytes()
+        except OSError as exc:
+            term.step(
+                'fail', 'configuration authority is unreadable',
+                detail=f'{config_path}: {exc}', stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        config_exists = True
+        ignore_path = None
+        ignore_hash = None
+    else:
+        config_path = toml_path
+        try:
+            config_payload = toml_path.read_bytes()
+        except FileNotFoundError:
+            config_payload = None
+        except OSError as exc:
+            term.step(
+                'fail', 'workspace configuration is unreadable',
+                detail=f'{toml_path}: {exc}', stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        config_exists = config_payload is not None
+        ignore_path = root / '.daecoreignore'
+        try:
+            from daecore.config.legacy_intake import load_legacy_ignore
+
+            legacy_ignore = load_legacy_ignore(ignore_path)
+            ignore_input = legacy_ignore.patterns
+            ignore_payload = legacy_ignore.payload
+        except (OSError, ValueError) as exc:
+            term.step(
+                'fail', 'workspace ignore input is invalid',
+                detail=str(exc), stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        ignore_hash = (
+            hashlib.sha256(ignore_payload).hexdigest()
+            if ignore_payload is not None
+            else None
         )
-        return exit_codes.FAILED
-    config_exists = toml_payload is not None
     config_hash = (
-        hashlib.sha256(toml_payload).hexdigest()
-        if toml_payload is not None
+        hashlib.sha256(config_payload).hexdigest()
+        if config_payload is not None
         else None
     )
     cfg = None
     with term.task('resolving sources', stream=sys.stderr) as t:
-        if config_exists:
-            sources_origin = 'toml'
-            from daecore.config import load_config
+        if is_update:
+            source_mode = 'authority'
+            try:
+                import dataclasses as _dataclasses
+
+                from daecore.config import load_config
+                from daecore.retrieval import indexer as _indexer
+                from daecore.retrieval.indexer import _collect_source_files
+
+                root_config = load_config()
+                current_entry = _dataclasses.replace(
+                    registered,
+                    display_name=ident.display_name,
+                    root_path=str(root),
+                    git_remote=ident.git_remote,
+                )
+                with term.suspend_live_output(stream=sys.stderr):
+                    cfg = _indexer._resolve_workspace_config(
+                        current_entry,
+                        embedder_model=root_config.embedder_model,
+                        embed_for_admission=True,
+                        scope_label=root.name,
+                    )
+                if cfg is None:
+                    raise RuntimeError('workspace authority resolution returned no config')
+                cfg = _dataclasses.replace(
+                    cfg,
+                    index_path=root_config.index_path,
+                )
+                resolved_files = tuple(sorted(_collect_source_files(cfg)))
+                n_sources = len(cfg.sources)
+                indexable = n_sources > 0 and bool(resolved_files)
+            except Exception as exc:  # noqa: BLE001
+                _close_config_snapshot(cfg)
+                t.stop('fail', detail='authority stanza invalid')
+                term.step(
+                    'fail', 'workspace authority resolution failed',
+                    detail=f'{config_path}: {exc}', stream=sys.stderr,
+                )
+                return exit_codes.FAILED
+        elif config_exists:
+            source_mode = 'toml'
             from daecore.retrieval import indexer as _indexer
             from daecore.retrieval.indexer import _collect_source_files
             from daecore.retrieval.workspace_resolution import _merge_discovery_lane
             try:
                 with term.suspend_live_output(stream=sys.stderr):
-                    cfg = load_config(toml_path, repo_root=root)
+                    import dataclasses as _dataclasses
+
+                    from daecore.config import load_config
+                    from daecore.config.loader import load_legacy_workspace_policy
+
+                    legacy_cfg = load_legacy_workspace_policy(
+                        toml_path, repo_root=root,
+                    )
+                    cfg = _dataclasses.replace(
+                        load_config(),
+                        repo_root=root,
+                        sources=legacy_cfg.sources,
+                        discovery=legacy_cfg.discovery,
+                    )
+                    cfg = _stamp_intake_policy(
+                        cfg, ident.workspace_id, ignore_patterns=ignore_input,
+                    )
                     cfg = _merge_discovery_lane(
                         cfg,
                         embedder_model=cfg.embedder_model,
@@ -214,24 +643,43 @@ def _cmd_absorb(args, *, flow) -> int:
                 return exit_codes.FAILED
             indexable = n_sources > 0 and n_resolved > 0
         else:
-            sources_origin = 'autodetect'
+            source_mode = 'autodetect'
             # Resolve the same embed-gated convention plan the build will use.
             # Its disk-backed source snapshot remains attached through approval
             # and is consumed by the scoped build without a second resolve.
-            from daecore import storage
             from daecore.retrieval import indexer as _indexer
             from daecore.retrieval.indexer import _collect_source_files
 
             try:
                 with term.suspend_live_output(stream=sys.stderr):
+                    from daecore.config import load_config
+                    from daecore.config.loader import _load_authority_or_template
+
+                    root_config = load_config()
+                    intake_policy = _prospective_workspace_policy(
+                        _load_authority_or_template(),
+                        ident.workspace_id,
+                        (),
+                        None,
+                        ignore_patterns=ignore_input,
+                    )
                     cfg = _indexer._autodetect_workspace_config(
                         root,
-                        embedder_model=storage.EMBED_MODEL,
+                        embedder_model=root_config.embedder_model,
                         embed_for_admission=True,
                         scope_label=root.name,
+                        ignore_rules=intake_policy.ignore_rules,
+                        policy_hash=intake_policy.policy_hash,
                     )
                 if cfg is None:
                     raise RuntimeError('workspace source resolution returned no config')
+                import dataclasses as _dataclasses
+
+                cfg = _dataclasses.replace(
+                    cfg,
+                    ignore_patterns=intake_policy.ignore_patterns,
+                    policy_hash=intake_policy.policy_hash,
+                )
                 report = cfg.admission_report
                 indexable = bool(report is not None and report.admitted)
                 if indexable:
@@ -283,7 +731,7 @@ def _cmd_absorb(args, *, flow) -> int:
                 detail=f'{type(e).__name__}: {e}', stream=sys.stderr,
             )
             return exit_codes.FAILED
-        t.stop(detail=f'{n_sources} source(s) ({sources_origin}) · {n_docs} docs')
+        t.stop(detail=f'{n_sources} source(s) ({source_mode}) · {n_docs} docs')
 
     target_index = Path(cfg.index_path)
 
@@ -297,7 +745,6 @@ def _cmd_absorb(args, *, flow) -> int:
             display_name=ident.display_name,
             root_path=str(root),
             git_remote=ident.git_remote,
-            sources_origin=sources_origin,
             added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
         ),
         target_index=target_index,
@@ -307,9 +754,11 @@ def _cmd_absorb(args, *, flow) -> int:
         workspace_config=cfg,
         resolved_files=resolved_files,
         source_preimages=source_preimages,
-        config_path=toml_path,
+        config_path=config_path,
         config_exists=config_exists,
         config_hash=config_hash,
+        ignore_path=ignore_path,
+        ignore_hash=ignore_hash,
         registry=existing,
     )
     flow.stage(
@@ -330,7 +779,7 @@ def _cmd_absorb(args, *, flow) -> int:
                 'configuration',
                 str(plan.config_path) if plan.config_exists else 'convention discovery',
             ),
-            ('sources', f'{plan.source_count} ({sources_origin})'),
+            ('sources', f'{plan.source_count} ({source_mode})'),
             ('docs', str(plan.document_count)),
             ('target index', str(plan.target_index)),
         ],
@@ -352,6 +801,24 @@ def _cmd_absorb(args, *, flow) -> int:
 
     from daecore.cli.approval import approve_binary
 
+    declared_sources = tuple(
+        source
+        for source in plan.workspace_config.sources
+        if getattr(source, 'origin', 'declared') == 'declared'
+    )
+    try:
+        from daecore.config.legacy_intake import refuse_declared_ignore_widening
+
+        refuse_declared_ignore_widening(
+            root, declared_sources, ignore_input,
+        )
+    except Exception as exc:  # ConfigError / filesystem resolution failure
+        _close_config_snapshot(plan.workspace_config)
+        term.step(
+            'fail', 'workspace intake overlap check failed',
+            detail=str(exc), stream=sys.stderr,
+        )
+        return exit_codes.FAILED
     verb = 'Update' if plan.is_update else 'Register'
     flow.stage(
         'approval',
@@ -405,13 +872,22 @@ def _cmd_absorb(args, *, flow) -> int:
     entry = plan.entry
     flow.stage('apply', 'Registering workspace', detail=entry.display_name)
     try:
-        registry = register_workspace(entry, expected_registry=plan.registry)
-    except (OSError, ValueError) as exc:
+        # One recoverable unit: the stanza append and the registry entry
+        # land together or not at all (journaled; recovery converges any
+        # crash between the two writes).
+        registry = perform_workspace_intake(
+            entry,
+            declared_config=plan.workspace_config,
+            expected_registry=plan.registry,
+            ignore_patterns=ignore_input,
+            expected_policy_hash=plan.workspace_config.policy_hash,
+        )
+    except (OSError, ValueError, TimeoutError) as exc:
         _close_config_snapshot(plan.workspace_config)
         term.step(
             'fail', 'workspace registration failed', detail=str(exc), stream=sys.stderr,
         )
-        flow.finish('failed', detail='workspace registry changed or could not be written')
+        flow.finish('failed', detail='workspace intake could not be persisted')
         return exit_codes.FAILED
     term.step(
         'ok',
@@ -419,6 +895,17 @@ def _cmd_absorb(args, *, flow) -> int:
         detail=f'{ident.workspace_id} ({ident.display_name})',
         stream=sys.stderr,
     )
+    imported_ignore = ignore_input if not plan.is_update else ()
+    if imported_ignore:
+        term.step(
+            'info',
+            'imported repository ignore patterns',
+            detail=(
+                f'{len(imported_ignore)} pattern(s) from .daecoreignore now '
+                'live in the configuration authority; the file is inert'
+            ),
+            stream=sys.stderr,
+        )
 
     if not plan.registry.workspaces:
         # `plan.registry` is the registry snapshot from BEFORE this absorb
@@ -456,12 +943,18 @@ def _cmd_absorb(args, *, flow) -> int:
         stream=sys.stderr,
     )
     try:
+        # Registration changes the canonical registry signature. Reload the
+        # root config after the transaction so the published generation is
+        # stamped with the post-intake membership, never the plan's preimage.
+        from daecore.config import load_config
+
+        root_config = load_config()
         # The indexer still owns legacy direct stderr diagnostics. Clear the
         # active lifecycle row around that foreign output so progress can
         # never concatenate onto the rail's live verification stage.
         with term.suspend_live_output(stream=sys.stderr):
             stats = build_workspace_index(
-                plan.workspace_config,
+                root_config,
                 registry,
                 ident.workspace_id,
                 workspace_config_override=plan.workspace_config,
@@ -546,8 +1039,14 @@ def _cmd_absorb(args, *, flow) -> int:
             f"{stats['chunk_count']} chunks across {n_ws} workspace(s) -> {target_index}"
         )
     term.step('ok', 'index updated', detail=detail, stream=sys.stderr)
+    term.step(
+        'info',
+        'ingestion evidence',
+        detail=f'daecore reports ingestion --workspace {ident.workspace_id}',
+        stream=sys.stderr,
+    )
     flow.finish('ready', detail=detail)
     return exit_codes.OK
 
 
-__all__ = ['cmd_absorb']
+__all__ = ['cmd_absorb', 'perform_workspace_intake']

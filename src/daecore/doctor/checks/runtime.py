@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from daecore.doctor.checks._common import DoctorFinding
-from daecore.paths import effective_home
 from daecore.setup.fs_probe import read_virtualization_ack
 from daecore.storage.fs_safety import probe_path_safety
 
@@ -75,8 +74,8 @@ def _check_environment() -> DoctorFinding:
     Two facts share the row because both are process-global env hygiene: a
     typo'd variable (``DAECORE_RERANK_MOD=cross-encoder``) would otherwise
     be silently ignored (retired names are unknown rather than silently
-    accepted), and a forgotten model override changes retrieval behavior
-    with nothing in daecore.toml to show for it.
+    accepted). This makes a retired selector visible instead of letting the
+    shell suggest that an ignored value still controls runtime behavior.
     """
     try:
         from daecore import envconf
@@ -86,18 +85,17 @@ def _check_environment() -> DoctorFinding:
     problems: list[str] = []
     unknown = envconf.unknown_env_vars()
     if unknown:
-        problems.append(f'unknown DAECORE_* var(s): {", ".join(unknown)}')
-    shadows = [
-        f'{name}={envconf.get(name)}'
-        for name in ('DAECORE_EMBED_MODEL', 'DAECORE_RERANKER')
-        if envconf.get(name)
-    ]
-    if shadows:
-        problems.append('; '.join(shadows) + ' (env overrides toml)')
+        # Retired selector/override vars (DAECORE_CONFIG, DAECORE_INDEX,
+        # DAECORE_EMBED_MODEL, ...) land here too: they are no longer
+        # registered, so a shell still exporting one is warned about the
+        # ignored setting instead of silently believing it applies.
+        problems.append(
+            f'unregistered DAECORE_* var(s) (ignored): {", ".join(unknown)}'
+        )
     if not problems:
         return DoctorFinding(
             'environment', 'OK',
-            'all DAECORE_* env vars registered; none overriding toml models',
+            'all DAECORE_* env vars registered',
         )
     return DoctorFinding('environment', 'WARN', '; '.join(problems))
 
@@ -214,35 +212,13 @@ def _check_gpu() -> DoctorFinding:
     )
 
 
-def _check_fs_virtualization(config) -> DoctorFinding:
-    """Render the active-store filesystem verdict and acknowledgement scope."""
+def _check_fs_virtualization(_config) -> DoctorFinding:
+    """Render the installation-home filesystem verdict."""
     from daecore.paths import home
     acknowledgement = read_virtualization_ack()
-    targets = [('system_home', home())]
-    store_home = effective_home(config)
-    if store_home != targets[0][1]:
-        targets.append(('effective_store_home', store_home))
-    verdicts = [
-        (scope, probe_path_safety(path))
-        for scope, path in targets
-    ]
-
-    def _priority(item) -> int:
-        _scope, candidate = item
-        if candidate.rule == 'retired-marker':
-            return 5
-        if candidate.status == 'indeterminate':
-            return 4
-        if candidate.status == 'unsafe' and not candidate.overridable:
-            return 3
-        if candidate.status == 'unsafe':
-            return 2
-        return 1
-
-    scope, verdict = max(verdicts, key=_priority)
-    scope_text = f'scope={scope}; ' if len(targets) > 1 else ''
+    verdict = probe_path_safety(home())
     prefix = (
-        f'Filesystem safety {scope_text}rule={verdict.rule}; '
+        f'Filesystem safety rule={verdict.rule}; '
         f'final_path={verdict.final_path}; '
     )
 

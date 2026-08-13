@@ -471,7 +471,11 @@ def cmd_export(args) -> None:
 
     print(f"exported bundle to {ONNX_DIR_OUT}", file=sys.stderr)
     print("  bundle id: daecore/gte-reranker-modernbert-lora", file=sys.stderr)
-    print(f"  serve via: DAECORE_LORA_RERANKER_DIR={ONNX_DIR_OUT}", file=sys.stderr)
+    lora_dir = ONNX_DIR_OUT.resolve().as_posix()
+    print("  add to the active daecore.toml:", file=sys.stderr)
+    print("    [reranker]", file=sys.stderr)
+    print(f'    lora_dir = "{lora_dir}"', file=sys.stderr)
+    print("  then run: daecore refresh", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------

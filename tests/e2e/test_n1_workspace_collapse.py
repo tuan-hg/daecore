@@ -79,12 +79,10 @@ def _absorb_args(root: Path) -> Namespace:
 
 
 def _refresh_args(root: Path) -> Namespace:
-    # `cmd_refresh` resolves the workspace root via `_refresh_workspace_root`,
-    # which honors `--config` (the daecore.toml's parent), else $DAECORE_CONFIG,
-    # else cwd -- it does NOT read a `path`/`root` arg. Point it at the repo's
-    # toml so the intake gate validates THIS fixture workspace, not the real cwd.
+    # `cmd_refresh` scopes to the selected workspace root rather than reading
+    # a repository-local configuration file.
     return Namespace(
-        config=str(root / "daecore.toml"),
+        workspace_root=str(root),
         rebuild_global=False,
         reembed_only=False,
     )

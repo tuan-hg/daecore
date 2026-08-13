@@ -8,13 +8,12 @@ Path resolution:
     `daecore.scripts.mcp_launcher:main` from the installed package.
   - Source checkout: `<repo>/src/daecore/scripts/mcp_launcher.py` or
     the repo-root convenience copy `<repo>/scripts/mcp_launcher.py`
-    may be invoked directly with any Python interpreter; `daecore.toml` is
-    resolved by walking upward from DAECORE_ROOT.
+    may be invoked directly with any Python interpreter.
 
 Strategy: anchor DAECORE_ROOT on the directory that contains the
-`src/daecore/` package. Walk upward from DAECORE_ROOT to find `daecore.toml`;
-first hit wins. The package import path and chdir target both follow
-from DAECORE_ROOT, so the launcher works regardless of checkout depth.
+`src/daecore/` package. The package import path and chdir target both follow
+from DAECORE_ROOT, so the launcher works regardless of checkout depth. Runtime
+configuration resolves independently from `<home>/daecore.toml`.
 
 Daemon-or-stdio routing
 -----------------------
@@ -103,19 +102,17 @@ def _print_launcher_failure(message: str, host: str, port: int) -> None:
 
 
 def _bootstrap_source_checkout(script: Path) -> None:
-    """Apply source-checkout path/config setup for direct-script invocation."""
+    """Apply source-checkout path setup for direct-script invocation.
+
+    Configuration is the installation authority's job — the launcher never
+    locates or bakes a config path; it only anchors the working directory.
+    """
     daecore_root = _find_daecore_root(script)
     src_root = daecore_root / "src"
     globals()["DAECORE_ROOT"] = daecore_root
     globals()["SRC_ROOT"] = src_root
     _prepend_pythonpath(src_root)
-
-    config = _find_config(daecore_root=daecore_root)
-    if config is not None:
-        os.environ.setdefault("DAECORE_CONFIG", str(config))
-        os.chdir(config.parent)
-    else:
-        os.chdir(daecore_root)
+    os.chdir(daecore_root)
 
 
 def _remove_pythonpath_entry(env: dict[str, str], path: Path) -> None:
@@ -129,33 +126,6 @@ def _remove_pythonpath_entry(env: dict[str, str], path: Path) -> None:
         env["PYTHONPATH"] = os.pathsep.join(kept)
     else:
         env.pop("PYTHONPATH", None)
-
-
-def _find_config(daecore_root: Path | None = None) -> Path | None:
-    """Locate `daecore.toml`. Resolution order:
-
-    1. Explicit `DAECORE_CONFIG` env var (operator override).
-    2. cwd parents (operator's workspace — works for pipx-installed
-       launchers called from a workspace dir).
-    3. DAECORE_ROOT parents (source-checkout layout); only consulted
-       when `daecore_root` is provided (script-mode invocation).
-    """
-    explicit = _env_get('DAECORE_CONFIG')
-    if explicit:
-        path = Path(explicit).expanduser()
-        if path.is_file():
-            return path
-    cwd = Path.cwd().resolve()
-    for parent in (cwd, *cwd.parents):
-        candidate = parent / "daecore.toml"
-        if candidate.is_file():
-            return candidate
-    if daecore_root is not None:
-        for parent in (daecore_root, *daecore_root.parents):
-            candidate = parent / "daecore.toml"
-            if candidate.is_file():
-                return candidate
-    return None
 
 
 def _daecore_home() -> Path:
@@ -552,18 +522,17 @@ def _pidfile_claims_daemon(host: str, port: int, *, adopt_compatible: bool = Fal
         return False
 
     claimed_config = pidfile.get("config")
-    # Global multi-workspace daemon: the singleton serves ONE shared global index
-    # for every workspace, so its config identity is the global registry, not the
-    # per-workspace DAECORE_CONFIG. Normalize both sides to it (cheap is_file probe
-    # only — no config loader on the adoption hot path) so workspace B adopts the
-    # daemon workspace A spawned instead of treating it as untrusted and replacing
-    # it. Single-repo (no registry) keeps the DAECORE_CONFIG guard.
+    # Global multi-workspace daemon: the singleton serves ONE shared global
+    # index for every workspace, and its config identity is the global
+    # registry (cheap is_file probe only — no config loader on the adoption
+    # hot path). Adoption keys on registry presence alone: the retired
+    # per-workspace DAECORE_CONFIG launch env no longer exists, so an
+    # unregistered installation has no path-shaped identity to compare and
+    # the daemon's own authority-hash identity governs via serve's
+    # singleton-attach check.
     _global_registry = _daecore_home() / 'config.toml'
-    expected_config = (
-        str(_global_registry) if _global_registry.is_file()
-        else _env_get('DAECORE_CONFIG')
-    )
-    if expected_config:
+    if _global_registry.is_file():
+        expected_config = str(_global_registry)
         if not claimed_config or not _paths_match(str(claimed_config), expected_config):
             return False
     if not adopt_compatible and not _runtime_fingerprint_matches(
@@ -1194,9 +1163,9 @@ def _spawn_daemon_detached(
     Windows uses DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP so the
     daemon survives the launcher's exit and Ctrl+C doesn't propagate;
     POSIX uses `start_new_session` for the same effect. The launcher's
-    full env is forwarded so DAECORE_CONFIG / DAECORE_LORA_* / PYTHONPATH
-    propagate — otherwise a custom-pathed launcher would spawn a
-    daemon reading stale defaults.
+    full env is forwarded so DAECORE_HOME / PYTHONPATH propagate —
+    otherwise a custom-pathed launcher would spawn a daemon reading
+    stale defaults.
     Returns ``None`` after creating the child. When lifecycle maintenance or a
     peer startup owns the external lease, returns its structured decision and
     does not create a process. ``daecore serve`` independently acquires the
@@ -2162,15 +2131,10 @@ def _run_proxy_hard(url: str, explicit_url: bool = False) -> None:
 def main() -> None:
     """Console-script entry point for `daecore-mcp`.
 
-    Resolves `daecore.toml` via the cwd-walk path only (the package is
-    already importable in console-script mode, so the source-checkout
-    sys.path tampering isn't needed). Then chdirs into config.parent and
-    dispatches by `DAECORE_DAEMON_MODE` (auto / off / force).
+    Configuration resolves through the installation authority, so no
+    config discovery happens here; dispatch is by `DAECORE_DAEMON_MODE`
+    (auto / off / force).
     """
-    config = _find_config()
-    if config is not None:
-        os.environ.setdefault("DAECORE_CONFIG", str(config))
-        os.chdir(config.parent)
     _route_and_run()
 
 

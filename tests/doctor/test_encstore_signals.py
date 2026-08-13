@@ -24,9 +24,8 @@ Checks covered:
     ``create=False`` and never mint/seal a fresh key as a side effect of
     the read-only diagnostic; a store-less home still gets the same read-only
     tier probe so MACHINE_DERIVED can be refused before first use.
-  - ``_encrypted_store_presence`` must honor ``config.memory_root`` so a
-    store routed via ``DAECORE_MEMORY_HOME`` outside ``DAECORE_HOME`` is
-    still read as present.
+  - ``_encrypted_store_presence`` reads the sole ``DAECORE_HOME`` authority;
+    an injected legacy ``memory_root`` cannot redirect diagnostics.
 
 The TPM-opt-in check rides on the same monkeypatch surface as the
 keychain check and is exercised implicitly via the no-findings test
@@ -718,68 +717,23 @@ class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
 
 
 
-class EncryptedStorePresenceHonorsConfigTests(_EncstoreSignalsBase):
-    """``_encrypted_store_presence`` must honor ``config.memory_root``.
-
-    Without this, a store routed via ``DAECORE_MEMORY_HOME`` (config.memory_root
-    pointing outside DAECORE_HOME) is invisible to the presence probe, and the
-    keychain/machine-derived checks wrongly SKIP a store that is actually there.
-    """
-
-    def test_presence_honors_memory_root_outside_daecore_home(self) -> None:
-        import tempfile
-        import types as _types
-
-        # A store routed OUTSIDE the plain DAECORE_HOME via config.memory_root.
-        # No DAECORE_MEMORY_HOME env is set here: the point is that an explicit
-        # config.memory_root alone routes the probe, independent of the env.
+class EncryptedStorePresenceAuthorityTests(_EncstoreSignalsBase):
+    def test_presence_ignores_an_injected_legacy_memory_root(self) -> None:
         other_root = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-memroot-'))
-        try:
-            project_dir = other_root / 'projects' / 'proj-elsewhere'
-            project_dir.mkdir(parents=True, exist_ok=True)
-            (project_dir / 'store.enc').write_bytes(b'')
+        self.addCleanup(shutil.rmtree, other_root, True)
+        project_dir = other_root / 'projects' / 'proj-elsewhere'
+        project_dir.mkdir(parents=True)
+        (project_dir / 'store.enc').write_bytes(b'')
+        config = types.SimpleNamespace(memory_root=other_root / 'memory')
 
-            config = _types.SimpleNamespace(memory_root=other_root / 'memory')
+        from daecore.doctor.checks.encryption import _encrypted_store_presence
 
-            from daecore.doctor.checks.encryption import _encrypted_store_presence
-            # A home()-only probe (config=None, no env override) must NOT see the
-            # store -- proves the fixture is genuinely elsewhere.
-            self.assertEqual(_encrypted_store_presence()[0], 'absent')
-            self.assertEqual(
-                _encrypted_store_presence(config), ('present', None),
-                'presence probe must honor config.memory_root instead of '
-                'always reading home()',
-            )
-        finally:
-            shutil.rmtree(other_root, ignore_errors=True)
+        self.assertEqual(_encrypted_store_presence(config), ('absent', None))
 
-    def test_keychain_check_does_not_skip_when_store_routed_elsewhere(self) -> None:
-        """End-to-end: the caller must thread config through to the presence
-        probe -- the exact regression the ARG_CONFIG registry flip fixes."""
-        import tempfile
-        import types as _types
-
-        other_root = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-memroot-'))
-        try:
-            project_dir = other_root / 'projects' / 'proj-elsewhere'
-            project_dir.mkdir(parents=True, exist_ok=True)
-            (project_dir / 'store.enc').write_bytes(b'')
-            config = _types.SimpleNamespace(memory_root=other_root / 'memory')
-
-            from daecore.doctor.checks.encryption import (
-                _capture_keystore_snapshot,
-                _keychain_unreachable_finding,
-            )
-            finding = _keychain_unreachable_finding(
-                _capture_keystore_snapshot(config),
-            )
-            self.assertNotEqual(
-                finding.status, 'SKIP',
-                'a store routed via config.memory_root must not read as '
-                'absent just because DAECORE_HOME points elsewhere',
-            )
-        finally:
-            shutil.rmtree(other_root, ignore_errors=True)
+        canonical = self._home / 'projects' / 'default' / 'store.enc'
+        canonical.parent.mkdir(parents=True)
+        canonical.write_bytes(b'')
+        self.assertEqual(_encrypted_store_presence(config), ('present', None))
 
 
 class NoFindingsOnHealthyStoreTests(_EncstoreSignalsBase):
@@ -910,9 +864,11 @@ class PlaintextWalResiduesDeadletterPathTests(unittest.TestCase):
             'fixture sanity check: pin the known with_suffix() behavior',
         )
 
-        config = types.SimpleNamespace(memory_root=home / 'memory')
-        from daecore.doctor.checks.encryption import _plaintext_wal_residues
-        residues = _plaintext_wal_residues(config)
+        from unittest.mock import patch
+
+        from daecore.doctor.checks import encryption as enc
+        with patch.object(enc, 'home', return_value=home):
+            residues = enc._plaintext_wal_residues(None)
 
         self.assertIn(
             real_dlq_path, residues,
@@ -936,10 +892,10 @@ class PlaintextWalResiduesDeadletterPathTests(unittest.TestCase):
         from unittest.mock import patch
 
         from daecore.doctor.checks import encryption as enc
-        config = types.SimpleNamespace(memory_root=home / 'memory')
         with patch.object(enc, '_encrypted_store_presence', return_value=('present', None)), \
-             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)):
-            finding = enc._check_plaintext_at_rest(config)
+             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)), \
+             patch.object(enc, 'home', return_value=home):
+            finding = enc._check_plaintext_at_rest(None)
 
         self.assertEqual(finding.status, 'ACTIVATION')
         self.assertIn(str(real_dlq_path), finding.message)
@@ -1063,7 +1019,6 @@ class PlaintextAtRestTests(unittest.TestCase):
         memory_dir parent — `<home>/projects/` under ECS routing — so a
         content-bearing WAL there must surface, not just the legacy
         home-level location."""
-        import types as _types
         from unittest.mock import patch
 
         from daecore.doctor.checks import encryption as enc
@@ -1074,10 +1029,10 @@ class PlaintextAtRestTests(unittest.TestCase):
         live_wal = projects / 'write_queue.wal.jsonl'
         live_wal.write_text(json.dumps({'content': 'body'}) + '\n', encoding='utf-8')
 
-        config = _types.SimpleNamespace(memory_root=home / 'memory')
         with patch.object(enc, '_encrypted_store_presence', return_value=('present', None)), \
-             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)):
-            finding = enc._check_plaintext_at_rest(config)
+             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)), \
+             patch.object(enc, 'home', return_value=home):
+            finding = enc._check_plaintext_at_rest(None)
 
         self.assertEqual(finding.status, 'ACTIVATION')
         self.assertIn(str(live_wal), finding.message)
@@ -1099,7 +1054,8 @@ class PlaintextAtRestTests(unittest.TestCase):
             memory_root=home / 'memory', index_path=home / 'index.db',
         )
         with patch.object(enc, '_encrypted_store_presence', return_value=('present', None)), \
-             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)):
+             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)), \
+             patch.object(enc, 'home', return_value=home):
             finding = enc._check_plaintext_at_rest(config)
         self.assertEqual(finding.status, 'ACTIVATION')
         self.assertIn(str(ledger), finding.message)
@@ -1120,7 +1076,8 @@ class PlaintextAtRestTests(unittest.TestCase):
             memory_root=home / 'memory', index_path=home / 'index.db',
         )
         with patch.object(enc, '_encrypted_store_presence', return_value=('present', None)), \
-             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)):
+             patch.object(enc, '_serving_index_memory_probe', return_value=('clean', None)), \
+             patch.object(enc, 'home', return_value=home):
             finding = enc._check_plaintext_at_rest(config)
         self.assertEqual(finding.status, 'ACTIVATION')
         self.assertIn(str(records), finding.message)

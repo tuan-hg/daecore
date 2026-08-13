@@ -37,9 +37,11 @@ def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
     """
     specs: list[tuple[Path, bool]] = []
     for cfg in configs:
-        # `.daecoreignore` is a workspace-wide policy file. Watching the root
-        # non-recursively lets the event layer surface its required full
-        # reconciliation even when every declared source lives below it.
+        # Watch the workspace root non-recursively so root-level document
+        # events surface even when every declared source lives below it.
+        # (Corpus policy lives in the installation's configuration
+        # authority, observed by the daemon's own config observer — never
+        # via repository files.)
         specs.append((Path(cfg.repo_root).resolve(), False))
         if getattr(cfg, "admission_report", None) is not None:
             # Discovery owns a workspace surface, not only the directories

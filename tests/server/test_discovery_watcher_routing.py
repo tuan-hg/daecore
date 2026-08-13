@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import pytest
 
-import daecore.admission.ignore_policy as admission
 from daecore.retrieval import indexer
 from daecore.retrieval.watch_specs import derive_watch_specs
 from daecore.server import watcher
@@ -55,26 +54,56 @@ def test_new_supported_file_uses_discovery_in_hybrid_workspace(
     assert watcher._corpus_event_route(config, document) == "discovered"
 
 
-def test_ignore_policy_precedes_declared_live_route(tmp_path, monkeypatch):
+def test_declared_match_precedes_ignore_policy_live_route(tmp_path, monkeypatch):
+    # Source-wins: a declared source is an authoritative allowlist, so a
+    # live event on a declared file routes "declared" even when the carried
+    # ignore policy matches it (ignore governs discovery candidacy only).
     document = tmp_path / "docs" / "private.md"
     document.parent.mkdir()
     document.write_text("# Private", encoding="utf-8")
-    (tmp_path / ".daecoreignore").write_text("docs/**\n", encoding="utf-8")
-    config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
+    config = SimpleNamespace(
+        repo_root=tmp_path, sources=(), admission_report=None,
+        ignore_patterns=("docs/**",),
+    )
     monkeypatch.setattr(
         "daecore.retrieval.indexer._matching_source",
         lambda _config, _path: (SimpleNamespace(origin="declared"), "docs/private.md"),
     )
 
+    assert watcher._corpus_event_route(config, document) == "declared"
+
+
+def test_carried_ignore_policy_suppresses_discovery_live_route(tmp_path, monkeypatch):
+    # The same event with NO declared owner is filtered by the carried
+    # policy before any discovery candidacy check.
+    document = tmp_path / "docs" / "private.md"
+    document.parent.mkdir()
+    document.write_text("# Private", encoding="utf-8")
+    config = SimpleNamespace(
+        repo_root=tmp_path, sources=(), admission_report=None,
+        ignore_patterns=("docs/**",),
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer._matching_source",
+        lambda _config, _path: None,
+    )
+
     assert watcher._corpus_event_route(config, document) is None
 
 
-def test_ignore_file_edit_routes_to_automatic_workspace_rebuild(tmp_path):
+def test_repo_ignore_file_edit_is_inert(tmp_path, monkeypatch):
+    # A repository `.daecoreignore` edit is an ordinary (non-corpus) event:
+    # policy reactivity belongs to the configuration authority observer.
     policy = tmp_path / ".daecoreignore"
     policy.write_text("docs/**\n", encoding="utf-8")
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
+    monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer._matching_source",
+        lambda _config, _path: None,
+    )
 
-    assert watcher._corpus_event_route(config, policy) == "policy-change"
+    assert watcher._corpus_event_route(config, policy) is None
 
 
 def test_ignore_policy_change_rebuilds_workspace_atomically(tmp_path, monkeypatch):
@@ -93,13 +122,6 @@ def test_ignore_policy_change_rebuilds_workspace_atomically(tmp_path, monkeypatc
         index_path=tmp_path / 'index.db',
         is_global=True,
     )
-    prior = _Config(
-        repo_root=tmp_path,
-        workspace_id='ws-a',
-        embedder_model='model',
-        index_path=global_config.index_path,
-        is_global=True,
-    )
     fresh = _Config(
         repo_root=tmp_path,
         workspace_id='ws-a',
@@ -111,6 +133,7 @@ def test_ignore_policy_change_rebuilds_workspace_atomically(tmp_path, monkeypatc
         get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
     )
     events: list[dict] = []
+    monkeypatch.setattr(watcher._state, '_watcher_started', True)
     monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
     monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
     monkeypatch.setattr(
@@ -124,7 +147,7 @@ def test_ignore_policy_change_rebuilds_workspace_atomically(tmp_path, monkeypatc
         ) as build,
         patch.object(watcher, '_append_reindex_event', side_effect=events.append),
     ):
-        assert watcher._rebuild_workspace_for_policy_change('ws-a', prior) is True
+        assert watcher._rebuild_workspace_for_policy_change('ws-a') is True
 
     override = build.call_args.kwargs['workspace_config_override']
     assert override.index_path == global_config.index_path
@@ -156,6 +179,7 @@ def test_ignore_policy_withheld_publication_stays_paused(tmp_path, monkeypatch):
         get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
     )
     events: list[dict] = []
+    monkeypatch.setattr(watcher._state, '_watcher_started', True)
     monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
     monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
     monkeypatch.setattr(
@@ -175,11 +199,44 @@ def test_ignore_policy_withheld_publication_stays_paused(tmp_path, monkeypatch):
         ) as clear_pause,
         patch.object(watcher, '_append_reindex_event', side_effect=events.append),
     ):
-        assert watcher._rebuild_workspace_for_policy_change('ws-a', prior) is False
+        assert watcher._rebuild_workspace_for_policy_change('ws-a') is False
 
     clear_pause.assert_not_called()
     assert events[-1]['kind'] == 'watcher_rebuild_withheld'
     assert events[-1]['detail'] == 'sources changed during publication'
+
+
+def test_global_policy_withheld_publication_uses_watcher_receipt(
+    tmp_path, monkeypatch,
+):
+    config = SimpleNamespace(index_path=tmp_path / 'index.db')
+    registry = SimpleNamespace()
+    events: list[dict] = []
+    monkeypatch.setattr(watcher, '_get_config', lambda: config)
+    monkeypatch.setattr(
+        watcher, '_automatic_corpus_config', lambda current, _registry: current,
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry', lambda: registry,
+    )
+    with (
+        patch(
+            'daecore.retrieval.indexer.build_global_index',
+            return_value={
+                'chunk_count': 7,
+                'publication_incomplete': 'config-revision-advanced',
+            },
+        ),
+        patch.object(watcher, '_append_reindex_event', side_effect=events.append),
+    ):
+        assert watcher._rebuild_all_for_config_change() is False
+
+    assert events == [{
+        'kind': 'watcher_rebuild_withheld',
+        'scope': '*',
+        'detail': 'config-revision-advanced',
+        'recovery': 'global-policy-rebuild',
+    }]
 
 
 def test_ignore_policy_recovery_reports_a_global_fallback(tmp_path, monkeypatch):
@@ -199,6 +256,7 @@ def test_ignore_policy_recovery_reports_a_global_fallback(tmp_path, monkeypatch)
         get=lambda workspace_id: entry if workspace_id == 'ws-a' else None,
     )
     events: list[dict] = []
+    monkeypatch.setattr(watcher._state, '_watcher_started', True)
     monkeypatch.setattr(watcher, '_get_config', lambda: global_config)
     monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
     monkeypatch.setattr(
@@ -212,51 +270,36 @@ def test_ignore_policy_recovery_reports_a_global_fallback(tmp_path, monkeypatch)
         ),
         patch.object(watcher, '_append_reindex_event', side_effect=events.append),
     ):
-        assert watcher._rebuild_workspace_for_policy_change('ws-a', prior) is True
+        assert watcher._rebuild_workspace_for_policy_change('ws-a') is True
 
     assert events[-1]['recovery'] == 'global-policy-rebuild'
 
 
-def test_unreadable_ignore_policy_routes_to_self_healing_pause(tmp_path, monkeypatch):
+def test_routing_never_reads_repository_ignore_files(tmp_path, monkeypatch):
+    # The route consults only the carried config policy: even a repository
+    # ignore file that would fail to read cannot influence (or abort) event
+    # routing. (Invalid AUTHORITY handling is the config observer's durable
+    # pause, covered with the observer's own tests.)
     document = tmp_path / "docs" / "guide.md"
     document.parent.mkdir()
     document.write_text("# Guide", encoding="utf-8")
     config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
-
-    def _denied(_root):
-        raise admission.UnreadableIgnoreFileError("denied")
-
-    monkeypatch.setattr(admission, "load_ignore_rules", _denied)
-
-    assert watcher._corpus_event_route(config, document) == "policy-invalid"
-
-
-def test_invalid_policy_pause_names_the_file_and_automatic_retry(
-    tmp_path, monkeypatch,
-):
-    document = tmp_path / "docs" / "guide.md"
-    document.parent.mkdir()
-    document.write_text("# Guide", encoding="utf-8")
-    config = SimpleNamespace(
-        repo_root=tmp_path,
-        workspace_id="ws-a",
-        sources=(),
-        admission_report=None,
-    )
-    monkeypatch.setattr(watcher, "_config_for_event_path", lambda _path: config)
+    monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
     monkeypatch.setattr(
-        watcher, "_corpus_event_route", lambda _config, _path: "policy-invalid",
+        "daecore.retrieval.indexer._matching_source",
+        lambda _config, _path: None,
     )
-    monkeypatch.setattr(watcher, "_append_reindex_event", lambda _event: None)
-    with patch.object(
-        watcher, "_latch_corpus_pause_guarded", return_value=True,
-    ) as latch:
-        assert watcher._apply_delta_event(document) is True
 
-    assert latch.call_args.kwargs["reason"] == "workspace_policy_invalid"
-    action = latch.call_args.kwargs["required_action"]
-    assert str(tmp_path / ".daecoreignore") in action
-    assert "saving it retries synchronization automatically" in action
+    real_read_bytes = Path.read_bytes
+
+    def _read_bytes(path, *args, **kwargs):
+        if path.name == '.daecoreignore':
+            raise AssertionError('repository ignore file was read')
+        return real_read_bytes(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_bytes', _read_bytes)
+
+    assert watcher._corpus_event_route(config, document) is None
 
 
 def test_deleted_declared_non_admission_format_uses_sealed_report_route(
@@ -385,8 +428,10 @@ def test_watcher_prunes_unsupported_events_before_workspace_resolution(
 
 def test_watcher_does_not_requeue_deleted_ignored_document(tmp_path, monkeypatch):
     ignored = tmp_path / "docs" / "private.md"
-    (tmp_path / ".daecoreignore").write_text("docs/**\n", encoding="utf-8")
-    config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
+    config = SimpleNamespace(
+        repo_root=tmp_path, sources=(), admission_report=None,
+        ignore_patterns=("docs/**",),
+    )
     monkeypatch.setattr(watcher, "_get_config", lambda: config)
     monkeypatch.setattr(watcher, "_config_for_event_path", lambda _path: config)
     monkeypatch.setattr(watcher, "_stored_corpus_route", lambda *_args: None)
@@ -398,8 +443,10 @@ def test_watcher_does_not_requeue_deleted_ignored_document(tmp_path, monkeypatch
 
 def test_apply_deleted_ignored_document_is_a_noop(tmp_path):
     ignored = tmp_path / "docs" / "private.md"
-    (tmp_path / ".daecoreignore").write_text("docs/**\n", encoding="utf-8")
-    config = SimpleNamespace(repo_root=tmp_path, sources=(), admission_report=None)
+    config = SimpleNamespace(
+        repo_root=tmp_path, sources=(), admission_report=None,
+        ignore_patterns=("docs/**",),
+    )
 
     with (
         patch.object(watcher, "_config_for_event_path", return_value=config),
@@ -415,6 +462,12 @@ def test_apply_deleted_ignored_document_is_a_noop(tmp_path):
     append_event.assert_not_called()
 
 
-@pytest.mark.parametrize("name", ["data.csv", "records.ndjson", ".daecoreignore"])
-def test_watcher_keeps_supported_and_policy_events(name):
+@pytest.mark.parametrize("name", ["data.csv", "records.ndjson"])
+def test_watcher_keeps_supported_events(name):
     assert watcher._is_corpus_event_candidate(Path(name)) is True
+
+
+def test_repo_policy_file_is_not_a_corpus_event_candidate():
+    # Repository `.daecoreignore` files are inert: the daemon's config
+    # observer watches the configuration authority instead.
+    assert watcher._is_corpus_event_candidate(Path(".daecoreignore")) is False

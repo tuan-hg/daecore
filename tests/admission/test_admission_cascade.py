@@ -269,11 +269,12 @@ def test_ignore_matching_is_case_sensitive_across_os():
     )
 
 
-def test_daecoreignore_rejects_matching_file_under_knowledge_root(tmp_path):
+def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
     # An operator can ignore a path even under docs/ (the ignore check runs
     # BEFORE the knowledge-root ADMIT shortcut). The ignored file routes through
     # a Stage-1 reject -> it lands in the synthetic source's exclude_globs.
-    _write(tmp_path, ".daecoreignore", "docs/scratch/\n")
+    from daecore.admission.ignore_policy import compile_pattern_layers
+
     _write(
         tmp_path, "docs/real.md",
         "# Real\n\nGenuine knowledge prose that should be admitted with several\n"
@@ -281,25 +282,60 @@ def test_daecoreignore_rejects_matching_file_under_knowledge_root(tmp_path):
     )
     _write(
         tmp_path, "docs/scratch/wip.md",
-        "# WIP\n\nScratch content the operator explicitly ignored via\n"
-        ".daecoreignore even though it sits under docs/.\n",
+        "# WIP\n\nScratch content the operator explicitly ignored via the\n"
+        "composed ignore policy even though it sits under docs/.\n",
     )
-    report = classify_workspace(tmp_path, embed_fn=None)
+    report = classify_workspace(
+        tmp_path, embed_fn=None,
+        ignore_rules=compile_pattern_layers(("docs/scratch/wip.md",)),
+    )
     assert "docs/real.md" in {v.rel_path for v in report.admitted}
     rejected = {v.rel_path: v for v in report.rejected}
     assert "docs/scratch/wip.md" in rejected
-    assert ".daecoreignore" in rejected["docs/scratch/wip.md"].reason
+    assert "ignore policy" in rejected["docs/scratch/wip.md"].reason
 
 
-def test_absent_daecoreignore_is_noop(tmp_path):
+def test_ignored_directory_is_pruned_before_admission(tmp_path):
+    # A DIRECTORY ignore excludes the whole subtree at enumeration time: the
+    # walk prunes it (walker-excluded evidence), so its files never reach the
+    # content gates at all. Non-recursive synthetic sources cannot re-reach a
+    # pruned subtree, so the coverage identity holds without per-file rejects.
+    from daecore.admission.ignore_policy import compile_pattern_layers
+
+    _write(
+        tmp_path, "docs/real.md",
+        "# Real\n\nGenuine knowledge prose that should be admitted with several\n"
+        "sentences of real content for the sniff to pass.\n",
+    )
+    _write(
+        tmp_path, "docs/scratch/wip.md",
+        "# WIP\n\nScratch content under an ignored directory.\n",
+    )
+    report = classify_workspace(
+        tmp_path, embed_fn=None,
+        ignore_rules=compile_pattern_layers(("docs/scratch/",)),
+    )
+    assert "docs/real.md" in {v.rel_path for v in report.admitted}
+    seen = {v.rel_path for v in report.admitted} | {v.rel_path for v in report.rejected}
+    assert "docs/scratch/wip.md" not in seen
+    assert any(
+        ex.rel_path == "docs/scratch" and "ignore policy" in ex.reason
+        for ex in report.walker_excluded
+    )
+
+
+def test_repo_daecoreignore_is_inert(tmp_path):
+    # A repository-local .daecoreignore is never read: the configuration
+    # authority composes the only ignore policy, so a repo file that would
+    # exclude docs/a.md has no effect on admission.
+    _write(tmp_path, ".daecoreignore", "docs/a.md\n")
     _write(
         tmp_path, "docs/a.md",
-        "# A\n\nKnowledge prose admitted normally; no .daecoreignore present so\n"
-        "nothing extra is excluded.\n",
+        "# A\n\nKnowledge prose admitted normally; the repo-local ignore file\n"
+        "is inert so nothing extra is excluded.\n",
     )
     report = classify_workspace(tmp_path, embed_fn=None)
     assert "docs/a.md" in {v.rel_path for v in report.admitted}
-    assert not (tmp_path / ".daecoreignore").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -646,7 +682,7 @@ def test_format_report_surfaces_flagged_count_and_section():
         root=Path("."),
         admitted=(flagged_verdict, plain_admit),
         rejected=(FileVerdict(
-            "docs/junk.jsonl", "reject", "stage1", "matched .daecoreignore",
+            "docs/junk.jsonl", "reject", "stage1", "matched configured ignore policy",
         ),),
         unsure=(flagged_verdict,),
         walker_excluded=(),
@@ -723,11 +759,12 @@ def test_admission_evaluates_the_same_bytes_recorded_in_its_inventory(
     original_hash = hashlib.sha256(guide.read_bytes()).hexdigest()
     real_snapshot = cascade._snapshot_admission_inputs
 
-    def snapshot_then_rewrite(root, candidates, *, capture_content_snapshot):
+    def snapshot_then_rewrite(root, candidates, *, capture_content_snapshot, **kwargs):
         captured = real_snapshot(
             root,
             candidates,
             capture_content_snapshot=capture_content_snapshot,
+            **kwargs,
         )
         guide.write_text(machine_dump, encoding='utf-8')
         return captured
@@ -755,7 +792,7 @@ def test_build_config_groups_by_dir_and_ext_and_pins_excludes():
             FileVerdict("README.md", "admit", "stage1", "x"),
         ),
         rejected=(FileVerdict(
-            "docs/junk.jsonl", "reject", "stage1", "matched .daecoreignore",
+            "docs/junk.jsonl", "reject", "stage1", "matched configured ignore policy",
         ),),
         unsure=(),
         walker_excluded=(),
@@ -945,7 +982,6 @@ def _entry(wsid: str, root: Path, name: str):
         workspace_id=wsid,
         display_name=name,
         root_path=str(root),
-        sources_origin="autodetect",
         added_at="2026-06-20T00:00:00Z",
     )
 
@@ -970,13 +1006,10 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
         encoding="utf-8",
     )
     # Valid JSONL syntax is not itself junk evidence. Pin this known telemetry
-    # path with the operator-authoritative exclusion mechanism.
+    # path with the operator-authoritative exclusion mechanism (the workspace
+    # stanza's ignore layer).
     (docs / "telemetry.jsonl").write_text(
         "\n".join(f'{{"ts": {i}, "event": "x"}}' for i in range(40)),
-        encoding="utf-8",
-    )
-    (repo / ".daecoreignore").write_text(
-        "docs/telemetry.jsonl\n",
         encoding="utf-8",
     )
     # Knowledge-shaped evaluation fixture -- path-rejected at the walker.
@@ -987,13 +1020,27 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
         "so it never reaches the index.\n",
         encoding="utf-8",
     )
-    # NO daecore.toml written.
-    assert not (repo / "daecore.toml").exists()
+    # NO stanza sources declared — pure convention discovery.
 
     register_workspace(_entry("ws-a", repo, "repo-a"))
-    # In global mode the active config is resolved from the registry; build it
-    # by loading the (absent) toml with the repo root, which flips to global via
-    # the registry presence.
+    from daecore.auto_init.walker import DEFAULT_NOISE_IGNORE_PATTERNS
+    from daecore.paths import home
+    from tests._authority_fixtures import write_authority
+    # The packaged template ships the noise defaults as the installation
+    # [ignore] layer; mirror that here so `fixtures/` is policy-excluded.
+    write_authority(
+        home(),
+        workspace_ids=("ws-a",),
+        global_ignore=tuple(DEFAULT_NOISE_IGNORE_PATTERNS),
+        stanza_bodies={
+            "ws-a": (
+                '[workspace."ws-a".ignore]\n'
+                'patterns = ["docs/telemetry.jsonl"]'
+            ),
+        },
+    )
+    # In global mode the active config is resolved from the registry; the
+    # bare load reads the configuration authority.
     cfg = load_config(repo_root=repo)
     assert cfg.is_global is True
 
@@ -1019,8 +1066,8 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
     assert "fixture.md" not in joined
 
 
-def test_present_toml_still_wins_over_admission(tmp_path):
-    """daecore.toml read-support retained: a present toml bypasses admission."""
+def test_declared_stanza_sources_win_over_admission(tmp_path):
+    """Declared stanza sources are sovereign: they index without admission."""
     from daecore.config import load_config
     from daecore.workspace.registry import load_registry, register_workspace
 
@@ -1032,12 +1079,19 @@ def test_present_toml_still_wins_over_admission(tmp_path):
         "the section parser to index here.\n",
         encoding="utf-8",
     )
-    (repo / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
-        encoding="utf-8",
-    )
     register_workspace(_entry("ws-b", repo, "repo-b"))
+    from daecore.paths import home
+    from tests._authority_fixtures import write_authority
+    write_authority(
+        home(),
+        workspace_ids=("ws-b",),
+        stanza_bodies={
+            "ws-b": (
+                '[[workspace."ws-b".sources]]\n'
+                'name = "docs"\npath = "docs"\nrecursive = true\nglob = "*.md"'
+            ),
+        },
+    )
     cfg = load_config(repo_root=repo)
     _build_global(cfg, load_registry())
     assert _chunks_by_workspace(cfg.index_path).get("ws-b", 0) >= 1
