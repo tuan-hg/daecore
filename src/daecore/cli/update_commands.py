@@ -648,6 +648,64 @@ def _update_receipt(
         )
 
 
+def _note_embed_graph_posture(plan, candidate_python: str) -> None:
+    """Say at accelerator-switch time how the registered embedder will serve.
+
+    A provider can pass its execution check while the registered embedder
+    graph has no realization on it — the registry then demotes bulk
+    embedding at build time. The switch is the moment the operator chooses,
+    so the demotion belongs here, not only in a later build's warning. The
+    declaration is authoritative; the strict-placement probe runs only to
+    check the declaration for staleness (native placement on a declared-
+    unsupported provider means the runtime gained kernels and the spec
+    deserves a fresh look). Advisory only: never fails the switch.
+    """
+    try:
+        from daecore import storage
+        from daecore.inference.accelerator import probe_graph_native_placement
+        from daecore.inference.model_registry import (
+            get_embed_spec,
+            staged_embed_onnx_path,
+        )
+
+        spec = get_embed_spec(storage.EMBED_MODEL)
+        if spec is None or plan.provider not in spec.unsupported_providers:
+            return
+        hint = (
+            " — `daecore update --accelerator dml` serves it on GPU"
+            if sys.platform == "win32" and plan.provider_mode != "dml"
+            else ""
+        )
+        term.step(
+            "warn",
+            f"{plan.label} does not serve the registered embedder",
+            detail=(
+                f"{spec.model_id} has no {plan.label} realization; bulk "
+                f"embedding will run on CPU under {plan.label}{hint}"
+            ),
+            stream=sys.stderr,
+        )
+        staged = staged_embed_onnx_path(storage.EMBED_MODEL)
+        if staged is None:
+            return
+        native, _detail = probe_graph_native_placement(
+            staged, plan.provider, python_executable=candidate_python,
+        )
+        if native is True:
+            term.step(
+                "info",
+                "declared exclusion may be stale",
+                detail=(
+                    f"{spec.model_id} now places natively on {plan.label}; "
+                    "the registered spec's provider exclusion deserves a "
+                    "fresh measurement"
+                ),
+                stream=sys.stderr,
+            )
+    except Exception:  # noqa: BLE001 - advisory must never break the switch
+        pass
+
+
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore.cli import exit_codes
@@ -1071,6 +1129,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 python_executable=candidate_python,
                 install=_install,
             )
+            _note_embed_graph_posture(target_runtime_plan, candidate_python)
             update.validate_runtime_candidate(candidate)
 
         outcome = update.install_side_by_side(

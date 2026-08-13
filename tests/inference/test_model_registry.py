@@ -546,5 +546,56 @@ class WarmEmbedderWiringTests(unittest.TestCase):
             lora.assert_called_once()
 
 
+class ProviderFilterTests(unittest.TestCase):
+    """`filter_embed_providers` — the registered graph's provider exclusions."""
+
+    def test_registered_int8_graph_drops_cuda_keeps_cpu(self):
+        filtered = mr.filter_embed_providers(
+            GTE, ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        )
+        self.assertEqual(filtered, ["CPUExecutionProvider"])
+
+    def test_registered_graph_keeps_directml(self):
+        filtered = mr.filter_embed_providers(
+            GTE, ["DmlExecutionProvider", "CPUExecutionProvider"],
+        )
+        self.assertEqual(
+            filtered, ["DmlExecutionProvider", "CPUExecutionProvider"],
+        )
+
+    def test_unknown_model_passes_through_unchanged(self):
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        self.assertEqual(
+            mr.filter_embed_providers("BAAI/bge-small-en-v1.5", providers),
+            providers,
+        )
+
+    def test_filtering_never_returns_empty(self):
+        # Every provider excluded -> CPU floor, never an empty list (an
+        # empty providers list would make ORT pick its own default).
+        self.assertEqual(
+            mr.filter_embed_providers(GTE, ["CUDAExecutionProvider"]),
+            ["CPUExecutionProvider"],
+        )
+
+    def test_gte_spec_declares_cuda_exclusion(self):
+        # The int8 QDQ graph has no CUDA kernels: ONNX Runtime partitions it
+        # into hundreds of CPU<->GPU fragments and one full-batch boundary
+        # tensor can exhaust the CUDA arena (observed fatal on 8 GB). This
+        # pin keeps the exclusion from being dropped without a measurement.
+        spec = mr.get_embed_spec(GTE)
+        self.assertIn("CUDAExecutionProvider", spec.unsupported_providers)
+
+    def test_staged_path_none_for_unknown_model(self):
+        self.assertIsNone(mr.staged_embed_onnx_path("no/such-model"))
+
+    def test_staged_path_none_when_bundle_not_staged(self):
+        with tempfile.TemporaryDirectory() as home:
+            with mock.patch.object(
+                mr, "models_home", return_value=Path(home),
+            ):
+                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
+
+
 if __name__ == "__main__":
     unittest.main()

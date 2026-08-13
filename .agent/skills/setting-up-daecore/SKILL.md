@@ -45,7 +45,7 @@ to customise `[[sources]]`.
 If the user already has a `daecore.toml`, `daecore install` respects it.
 If they want to customise which directories are indexed, create or edit
 `daecore.toml` directly using the `[[sources]]` format in
-[`docs/configuring.md`](../docs/configuring.md).
+[`docs/configuring.md`](../../../docs/configuring.md).
 
 ## Step 3: verify models + index
 
@@ -53,8 +53,8 @@ If they want to customise which directories are indexed, create or edit
 `--skip warm` or `--skip refresh`), run them individually:
 
 ```bash
-daecore setup     # gte-modernbert embedder + gte reranker (CPU, torch-free)
-daecore refresh   # build the SQLite index
+daecore runtime warm   # cache the gte-modernbert embedder + gte reranker bundles
+daecore refresh        # build the SQLite index
 ```
 
 If `daecore refresh` reports `chunks: 0`, the source paths in `daecore.toml` don't match anything. The CLI prints the resolved paths + globs — review them with the user, fix the config, re-run.
@@ -120,7 +120,7 @@ is available.
 ## Failure modes you should catch
 
 - **User on Python < 3.12:** Daecore requires 3.12+. Tell them and stop.
-- **No GPU + huge corpus (>10K markdown files):** cold rebuild is CPU-bound and slow. Suggest the GPU extras.
+- **No GPU + huge corpus (>10K markdown files):** cold rebuild is CPU-bound and slow. Suggest a GPU runtime: `daecore update --accelerator dml` (Windows DirectML) or `--accelerator cuda` (NVIDIA).
 - **`daecore install` wrote a config but source paths match nothing:** `daecore reports stats` shows `chunks: 0`. The CLI prints resolved paths — review them with the user, add a `[[sources]]` block to `daecore.toml` with the correct path + glob, re-run `daecore refresh`.
 - **Cross-encoder reranker fails to load mid-query:** Daecore logs a warning once and falls back to fusion-only ranking. Quality drop is small. Surface the warning to the user, suggest `daecore setup` to re-cache.
 

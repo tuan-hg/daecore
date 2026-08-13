@@ -124,6 +124,15 @@ def _decide_for_build_class(build_class: BuildClass, config: Any) -> ResidencyDe
         getattr(config, "embedder_model", None),
     )
     override = envconf.get("DAECORE_RESIDENCY")
+    # Registry-filtered: a provider the registered graph excludes must not
+    # plan VRAM residency for an embedder that will actually run on CPU.
+    from daecore import storage
+    from daecore.inference.model_registry import filter_embed_providers
+
+    embed_providers = filter_embed_providers(
+        getattr(config, "embedder_model", None) or storage.EMBED_MODEL,
+        _embedder_providers(),
+    )
     return decide(
         build_class,
         snapshot,
@@ -131,7 +140,7 @@ def _decide_for_build_class(build_class: BuildClass, config: Any) -> ResidencyDe
         ram_reserve_mb=ram_reserve_mb,
         profile=profile,
         override=override,
-        embedder_target=embedder_target_for_providers(_embedder_providers()),
+        embedder_target=embedder_target_for_providers(embed_providers),
     )
 
 

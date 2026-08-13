@@ -712,6 +712,71 @@ def verify_runtime_provider(
     return False, (verified.stderr or verified.stdout).strip()[:500]
 
 
+def probe_graph_native_placement(
+    onnx_path,
+    provider: str,
+    *,
+    python_executable: str | None = None,
+) -> tuple[bool | None, str]:
+    """Can every node of ``onnx_path`` place natively on ``provider``?
+
+    ONNX Runtime never refuses a graph its provider cannot fully execute —
+    it silently partitions execution across CPU with a boundary copy per
+    split. Strict placement (target provider only, CPU fallback disabled)
+    turns that silence into a checkable verdict: session creation is refused
+    when any node cannot place. Runs in a fresh subprocess so the probe sees
+    the on-disk runtime, mirroring :func:`verify_runtime_provider`.
+
+    Returns ``(True, '')`` for native placement, ``(False, detail)`` when
+    strict creation was refused, and ``(None, detail)`` when the probe could
+    not answer (missing file, import failure, timeout) — an unknown, never a
+    verdict. Interpretation note: native placement is unambiguous proof of
+    support, but a refusal is NOT proof of a bad serving pairing — a graph
+    can run well with a few boundary ops on CPU (the DirectML profile does),
+    so callers must not warn on ``False`` alone.
+    """
+    if provider == _CPU_PROVIDER:
+        return True, ""
+    script = "\n".join((
+        "import contextlib",
+        "import sys",
+        "import onnxruntime as ort",
+        f"provider = {provider!r}",
+        f"model_path = {str(onnx_path)!r}",
+        "preload = getattr(ort, 'preload_dlls', None)",
+        "if provider == 'CUDAExecutionProvider' and callable(preload):",
+        "    with contextlib.redirect_stdout(sys.stderr):",
+        "        preload(directory='')",
+        "options = ort.SessionOptions()",
+        "options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')",
+        "ort.InferenceSession(",
+        "    model_path, sess_options=options, providers=[provider],",
+        ")",
+        "print('NATIVE-PLACEMENT-OK')",
+    ))
+    try:
+        probe = subprocess.run(
+            [python_executable or sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=180.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    if probe.returncode == 0 and "NATIVE-PLACEMENT-OK" in probe.stdout:
+        return True, ""
+    detail = (probe.stderr or probe.stdout).strip()[-500:]
+    lowered = detail.lower()
+    refused = (
+        "could not find an implementation" in lowered
+        or ("cpu" in lowered and ("fallback" in lowered or "assigned" in lowered))
+    )
+    if refused:
+        return False, detail
+    return None, detail
+
+
 def ensure_runtime_provider(
     plan: RuntimeInstallPlan,
     *,
@@ -796,7 +861,32 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
             _ACCEL_PROVIDER_LABELS.get(provider, provider)
             for provider in status.accelerated_providers
         ]
-        return f"GPU acceleration ready ({', '.join(labels)})"
+        ready = f"GPU acceleration ready ({', '.join(labels)})"
+        # The lead provider can be loaded and healthy while the registered
+        # embedder graph has no realization on it (the registry excludes the
+        # pairing and bulk embedding demotes to the next provider). Say so
+        # here — this notice is exactly where "GPU ready" would otherwise
+        # promise GPU embedding that will not happen.
+        try:
+            from daecore import storage
+            from daecore.inference.model_registry import get_embed_spec
+
+            lead = status.accelerated_providers[0]
+            spec = get_embed_spec(storage.EMBED_MODEL)
+            if spec is not None and lead in spec.unsupported_providers:
+                label = _ACCEL_PROVIDER_LABELS.get(lead, lead)
+                hint = (
+                    " — `daecore update --accelerator dml` serves it on GPU"
+                    if status.platform == "win32" and lead != "DmlExecutionProvider"
+                    else ""
+                )
+                return (
+                    f"{ready}; the registered embedder has no {label} "
+                    f"realization, so bulk embedding runs on CPU{hint}"
+                )
+        except Exception:  # noqa: BLE001 - the base notice must always render
+            pass
+        return ready
     if status.import_error:
         return (
             f"ONNX Runtime not importable ({status.import_error}); refresh will fail. "
@@ -821,6 +911,7 @@ __all__ = [
     "detect_runtime_mode",
     "ensure_runtime_provider",
     "format_runtime_install_hint",
+    "probe_graph_native_placement",
     "probe_memory_snapshot",
     "runtime_install_plan",
     "verify_runtime_provider",

@@ -65,6 +65,14 @@ class EmbedModelSpec:
     max_seq_len: int = 512
     query_prefix: str = ""
     license: str = ""
+    # Execution providers this exact ONNX realization must never be served
+    # on. The registered graph is the serving contract, and a provider that
+    # cannot execute its operators natively partitions the graph instead of
+    # refusing it — ONNX Runtime silently splits execution across CPU and
+    # the accelerator with a boundary copy per split. The provider selectors
+    # cannot know this (they see hardware, not the graph), so the spec that
+    # pins the graph also pins its provider exclusions.
+    unsupported_providers: tuple[str, ...] = ()
 
 
 # Custom ONNX encoders daecore can serve as the configured embedder. A model
@@ -94,6 +102,13 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         max_seq_len=DENSE_SEQUENCE_BUDGET,
         query_prefix="",
         license="Apache-2.0",
+        # The int8 QDQ operators have no CUDA kernels: ONNX Runtime
+        # partitions this graph into hundreds of CPU<->GPU fragments (264
+        # Memcpy nodes observed), most compute lands on the CPU anyway, and
+        # one full-batch boundary tensor can exhaust the CUDA arena outright
+        # (an unrecoverable build failure on 8 GB cards). CPU and DirectML
+        # are the measured serving realizations for this file.
+        unsupported_providers=("CUDAExecutionProvider",),
     ),
 }
 
@@ -155,6 +170,41 @@ def staging_in_progress() -> bool:
 
 def get_embed_spec(model_id: str) -> EmbedModelSpec | None:
     return EMBED_MODEL_SPECS.get(model_id)
+
+
+def staged_embed_onnx_path(model_id: str) -> Path | None:
+    """The staged registered graph for ``model_id`` when present on disk.
+
+    Read-only: never stages or downloads. Returns the spec's ``onnx_file``
+    inside the verified staged bundle, or ``None`` when there is no spec or
+    the bundle has not passed staging verification (unverified bytes are not
+    trustworthy enough to probe against).
+    """
+    spec = get_embed_spec(model_id)
+    if spec is None:
+        return None
+    dest = _staged_dir(spec.model_id)
+    if not _staged_ok(dest, spec):
+        return None
+    path = dest / spec.onnx_file
+    return path if path.is_file() else None
+
+
+def filter_embed_providers(model_id: str, providers) -> list[str]:
+    """Remove providers the registered spec for ``model_id`` excludes.
+
+    Pure data policy — no I/O and no operator messaging (callers own the
+    demotion notice). Models without a spec (fastembed-native ids and
+    ``daecore/``-prefixed bundles) pass through unchanged. Filtering can
+    never return an empty list: CPU is every graph's floor realization.
+    """
+    resolved = list(providers)
+    spec = get_embed_spec(model_id)
+    unsupported = set(spec.unsupported_providers) if spec is not None else set()
+    if not unsupported:
+        return resolved
+    filtered = [p for p in resolved if p not in unsupported]
+    return filtered or ["CPUExecutionProvider"]
 
 
 def embed_model_fingerprint(model_id: str) -> str:
