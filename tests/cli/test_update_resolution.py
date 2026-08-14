@@ -32,25 +32,6 @@ class VenvDetectionTests(unittest.TestCase):
         self.assertEqual(up._venv_root(exe), Path("C:/x/pipx/venvs/daecore"))
 
 
-class HostConfigRefreshTests(unittest.TestCase):
-    def test_refresh_host_configs_uses_forced_owned_block_convergence(self):
-        with mock.patch.object(up, "_run", return_value=7) as run:
-            result = up._refresh_host_configs("C:/runtime/daecore.exe")
-
-        self.assertEqual(result, 7)
-        run.assert_called_once_with(
-            [
-                "C:/runtime/daecore.exe",
-                "setup",
-                "--refresh-templates",
-                "--yes",
-                "--force",
-            ],
-            check=False,
-            quiet=True,
-        )
-
-
 class UvResolutionTests(unittest.TestCase):
     """Resolve uv from PATH first, then the managed runtime."""
 

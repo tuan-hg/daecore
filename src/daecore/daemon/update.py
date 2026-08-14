@@ -765,7 +765,9 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     suffix = '.exe' if sys.platform == 'win32' else ''
     python = venv_dir / sub / f'python{suffix}'
     import_probe = (
+        'from daecore.config import _load_daemon_config\n'
         'from mcp.server.mcpserver import MCPServer\n'
+        '_load_daemon_config()\n'
         'import daecore.server as server\n'
         'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
     )

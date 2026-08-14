@@ -11,6 +11,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.paths import paths_equal
+
 # AGENTS.md detection is case-insensitive AND singular/plural-aware.
 # Matches: AGENT.md, AGENTS.md, Agent.md, Agents.md, agent.md, agents.md.
 AGENTS_MD_RE = re.compile(r'^[Aa][Gg][Ee][Nn][Tt][Ss]?\.md$')
@@ -336,11 +338,17 @@ def _detect_claude_md(root: Path) -> HostSignal:
     uninstall are idempotent). Detection includes the project-root CLAUDE.md
     and every scoped CLAUDE.md under subdirectories, except common build /
     cache / IDE-state dirs that never carry authored instruction files.
+    The user-level ``~/.claude/CLAUDE.md`` belongs to the Claude host adapter
+    and is excluded even when the selected project root contains the home.
     The host stays disabled when no CLAUDE.md exists anywhere — Daecore
     never sprinkles new CLAUDE.md files; it only joins ones the workspace
     already authors.
     """
-    matches = iter_claude_md_paths(root)
+    user_instructions = Path.home() / '.claude' / 'CLAUDE.md'
+    matches = [
+        path for path in iter_claude_md_paths(root)
+        if not paths_equal(path, user_instructions)
+    ]
     if not matches:
         return HostSignal(
             host='claude_md',
@@ -410,7 +418,11 @@ def _detect_codex(root: Path) -> HostSignal:
     codex_dir = codex_config_home()
     config_path = codex_dir / 'config.toml'
     project_config = root / '.codex' / 'config.toml'
-    project_paths = (project_config,) if project_config.exists() else ()
+    project_paths = (
+        (project_config,)
+        if project_config.exists() and not paths_equal(project_config, config_path)
+        else ()
+    )
 
     if codex_dir.is_dir() or config_path.exists():
         return HostSignal(

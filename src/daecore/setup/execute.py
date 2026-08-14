@@ -7,6 +7,7 @@ per-item status so the CLI can print a final summary.
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -152,11 +153,20 @@ def validate_plan_preimages(
     *,
     include_customized: bool,
 ) -> str | None:
-    """Validate every target that the approved setup plan may mutate."""
+    """Validate target uniqueness and every approved setup preimage."""
+    seen_targets: dict[str, Path] = {}
     for host_plan in plans:
         if not host_plan.enabled:
             continue
         for item in host_plan.items:
+            target_key = os.path.normcase(str(item.target_path.resolve(strict=False)))
+            prior = seen_targets.get(target_key)
+            if prior is not None:
+                return (
+                    f'{item.target_path}: setup plan targets the same file more than once '
+                    f'(also {prior}); refusing ambiguous writes'
+                )
+            seen_targets[target_key] = item.target_path
             action = item.merge_plan.action
             if action == MergeAction.ORPHAN_FILE_NO_MARKER:
                 continue

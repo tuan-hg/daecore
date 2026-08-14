@@ -488,13 +488,20 @@ def _refresh_host_configs(exe: str) -> int:
     ``--force`` is safe here because setup rewrites only sentinel-owned blocks
     and preserves surrounding user content; files without a Daecore marker are
     not overwritten. Both no-install healing and post-install refresh use this
-    exact command so their ownership semantics cannot drift.
+    exact command so their ownership semantics cannot drift. Managed update is
+    installation-wide, not project-scoped, so resolve the ownership-backed
+    host plan from an empty temporary directory instead of inheriting the
+    operator's cwd.
     """
-    return _run(
-        [exe, 'setup', '--refresh-templates', '--yes', '--force'],
-        check=False,
-        quiet=True,
-    )
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix='daecore-update-setup-') as project_root:
+        return _run(
+            [exe, 'setup', '--refresh-templates', '--yes', '--force'],
+            check=False,
+            quiet=True,
+            cwd=project_root,
+        )
 
 
 def _uv_exe(venv_root: Path | None = None) -> str | None:

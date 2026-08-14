@@ -35,9 +35,12 @@ Notable changes to Daecore are recorded here. The format follows
   work and native-memory mirroring continue without changing the host files.
   Corpus edits remain queued while policy work is paused, and repeated
   automatic rebuild failures stop at a durable manual-retry boundary instead
-  of retrying without limit. Candidate runtime checks use isolated bootstrap
-  state so an established pre-v2 installation can reach its configuration
-  migration instead of rejecting the update first.
+  of retrying without limit. Candidate server imports remain configuration-pure
+  for older updaters, while current candidate checks load isolated bootstrap
+  state explicitly, so an established pre-v2 installation can reach its
+  configuration migration instead of rejecting the update first. Managed host
+  refresh no longer inherits the directory where `daecore update` was launched,
+  and setup rejects duplicate planned targets before its first write.
 
 - **Added: the five-facet classifier successor completed qualification
   (2026-08-13).** The Standard GLiClass Base v3.0 fine-tune uses 59,886

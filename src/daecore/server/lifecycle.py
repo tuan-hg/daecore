@@ -136,11 +136,11 @@ def _get_config() -> Config:
         if _state._config is None:
             # Resolve the SERVER's config: in global multi-workspace mode this is
             # daecore's own global config + index + index-matched embedder, not
-            # the workspace that launched the daemon. Because this runs at server
-            # import time (it backs `_INSTRUCTIONS` + `_register_facet_recall_tools`),
-            # the registered recall tools and the intent instructions reflect the
-            # GLOBAL config — not just the lazily-built searcher. Single-repo mode
-            # (no registry) is identical to `load_config()`.
+            # the workspace that launched the daemon. Resolution is lazy so a
+            # side-by-side candidate can be imported before an old updater runs
+            # the authority migration; actual boot and every config consumer still
+            # fail closed. Single-repo mode (no registry) is identical to
+            # `load_config()`.
             from daecore.config import _load_daemon_config
             _state._config = _load_daemon_config()
         return _state._config

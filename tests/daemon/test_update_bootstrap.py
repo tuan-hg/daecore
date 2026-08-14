@@ -1,0 +1,49 @@
+"""Cross-version update bootstrap regressions."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+
+
+def _probe(code: str, *, env: dict[str, str]) -> subprocess.CompletedProcess:
+    child_env = os.environ.copy()
+    child_env.update(env)
+    return subprocess.run(
+        [sys.executable, '-c', code],
+        capture_output=True,
+        text=True,
+        env=child_env,
+        timeout=120,
+    )
+
+
+@pytest.mark.smoke
+def test_legacy_candidate_import_is_config_pure_but_boot_fails_closed(tmp_path):
+    """An old updater can import a candidate before config migration."""
+    established_home = tmp_path / 'established-home'
+    established_home.mkdir()
+    (established_home / 'config.toml').write_text(
+        'registry_version = 1\n', encoding='utf-8',
+    )
+    env = {'DAECORE_HOME': str(established_home), 'PYTHONPATH': str(SRC)}
+
+    imported = _probe(
+        'import daecore.server as server; print(type(server.mcp).__name__)',
+        env=env,
+    )
+    assert imported.returncode == 0, imported.stderr
+    assert imported.stdout.strip() == 'MCPServer'
+
+    booted = _probe(
+        'import daecore.server as server; server._get_config()', env=env,
+    )
+    assert booted.returncode != 0
+    assert 'AuthorityMissingError' in booted.stderr
+    assert str(established_home / 'daecore.toml') in booted.stderr

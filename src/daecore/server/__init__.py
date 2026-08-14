@@ -265,7 +265,7 @@ def _configured_source_entries(
     allowed = set(workspace_ids)
     return tuple(entry for entry in entries if entry.workspace_id in allowed)
 
-def _build_instructions(config: Config) -> str:
+def _build_instructions() -> str:
     """Render the MCP instruction contract from the versioned policy owner."""
     from daecore.agent_use.policy import RenderProfile, render_agent_use_policy
 
@@ -277,9 +277,10 @@ def _build_instructions(config: Config) -> str:
 
 
 # Build instructions before MCPServer construction: `instructions` is a
-# read-only property post-init. `_get_config` is already callable at
-# module-load (it initialises the server's search config).
-_INSTRUCTIONS = _build_instructions(_get_config())
+# read-only property post-init. The policy is package-owned and does not read
+# installation configuration, so importing the candidate server remains a
+# pure readiness probe; actual daemon boot resolves configuration fail-closed.
+_INSTRUCTIONS = _build_instructions()
 
 # Freshness hints for the static list surfaces (2026-07-28 CacheableResult).
 # The tool/prompt/resource surfaces change only on a daemon swap; the relay

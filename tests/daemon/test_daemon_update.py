@@ -668,7 +668,7 @@ class InstallPrimitiveTests:
 
         assert len(calls) == 2
         assert calls[0][0][1] == '-c'
-        assert 'mcp.server.mcpserver' in calls[0][0][2]
+        assert all(part in calls[0][0][2] for part in ('_load_daemon_config()', 'mcp.server.mcpserver'))
         assert calls[1][0][-3:] == ['-m', 'pip', 'check']
 
     def test_runtime_candidate_probe_isolates_the_live_installation_home(

@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from daecore.paths import paths_equal
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 
 from . import template_root
@@ -537,6 +538,8 @@ def _plan_codex(
         (signal.user_paths[0], 'user', None)
     ]
     for project_path in signal.project_paths:
+        if paths_equal(project_path, signal.user_paths[0]):
+            continue
         project_snapshot = _read_target_snapshot(project_path)
         if (
             project_snapshot.text is not None
@@ -682,12 +685,13 @@ def _plan_cursor(
     project_mcp = project_root / '.cursor' / 'mcp.json'
     if scope == 'user':
         mcp_targets.append((user_mcp, 'user', None))
-        project_mcp_snapshot = _read_target_snapshot(project_mcp)
-        if (
-            project_mcp_snapshot.text is not None
-            and _cursor_mcp_mentions_daecore(project_mcp_snapshot.text)
-        ):
-            mcp_targets.append((project_mcp, 'project', project_mcp_snapshot))
+        if not paths_equal(project_mcp, user_mcp):
+            project_mcp_snapshot = _read_target_snapshot(project_mcp)
+            if (
+                project_mcp_snapshot.text is not None
+                and _cursor_mcp_mentions_daecore(project_mcp_snapshot.text)
+            ):
+                mcp_targets.append((project_mcp, 'project', project_mcp_snapshot))
     else:
         mcp_targets.append((project_mcp, 'project', None))
 
