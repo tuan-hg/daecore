@@ -2,7 +2,7 @@
 
 Composes the whole activation sequence that otherwise takes manual steps:
 install a new runtime, flip the pointer, stop the running daemon, re-render
-the workspace's host templates, and converge any package-data fingerprints
+installation-owned host templates, and converge any package-data fingerprints
 the freshly installed code changed. Schema and embedder changes run the normal
 cache-aware ``refresh --all`` path; classifier changes run ``memory reclassify
 --all``. ``update`` never chooses ``refresh --all --cold`` because only the operator
@@ -30,6 +30,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -230,19 +231,29 @@ def _installed_version(venv_root: Path) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def _templates_current(daecore_exe: str, workspace: Path) -> bool:
-    """True when ``daecore setup --check`` reports no stale host templates.
+@contextmanager
+def _isolated_setup_project():
+    """Give managed update one empty project context for setup probes/applies."""
+    import tempfile
 
-    Runs the CURRENTLY installed executable — sound for the no-op probe, which
-    only consults it when the source hash already proved the code unchanged.
-    Host configs are global (not workspace-scoped), so any valid cwd works;
-    callers pass the workspace when present and cwd() otherwise.
+    with tempfile.TemporaryDirectory(prefix='daecore-update-setup-') as project_root:
+        yield project_root
+
+
+def _templates_current(daecore_exe: str) -> bool:
+    """True when installation-owned host templates need no refresh.
+
+    Check the exact same empty project context that managed refresh applies.
+    Inheriting the launch directory made the probe see project instruction
+    files that update deliberately does not own, so every no-change update
+    repeated a no-op host refresh and never reached its true no-op result.
     """
-    proc = subprocess.run(
-        [daecore_exe, 'setup', '--check'],
-        cwd=str(workspace), capture_output=True, text=True,
-        encoding='utf-8', errors='replace',  # daecore emits UTF-8 glyphs; never cp1252-decode
-    )
+    with _isolated_setup_project() as project_root:
+        proc = subprocess.run(
+            [daecore_exe, 'setup', '--check'],
+            cwd=project_root, capture_output=True, text=True,
+            encoding='utf-8', errors='replace',
+        )
     return proc.returncode == 0
 
 
@@ -493,9 +504,7 @@ def _refresh_host_configs(exe: str) -> int:
     host plan from an empty temporary directory instead of inheriting the
     operator's cwd.
     """
-    import tempfile
-
-    with tempfile.TemporaryDirectory(prefix='daecore-update-setup-') as project_root:
+    with _isolated_setup_project() as project_root:
         return _run(
             [exe, 'setup', '--refresh-templates', '--yes', '--force'],
             check=False,
@@ -903,8 +912,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     config_pending = False
     reconcile_rules: list[str] | None = []
     if code_current:
-        probe_cwd = plan.workspace if plan.workspace is not None else Path.cwd()
-        templates_stale = not _templates_current(daecore_exe_pre, probe_cwd)
+        templates_stale = not _templates_current(daecore_exe_pre)
         config_pending = _config_migration_needed(daecore_exe_pre)
         reconcile_rules = _remaining_reconcile_rules(
             daecore_exe_pre,
@@ -921,7 +929,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         and not runtime_repair_pending
         and not launcher_pending
     ):
-        term.summary('all up to date — nothing to install', stream=sys.stdout)
+        term.summary('Daecore is already up to date', stream=sys.stdout)
         return exit_codes.OK
 
     if activate_flow is not None:

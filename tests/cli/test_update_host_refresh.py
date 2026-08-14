@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -9,6 +10,26 @@ import pytest
 from daecore.cli import update_commands as up
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
+
+
+def test_template_probe_uses_the_same_empty_project_context_as_refresh() -> None:
+    observed_cwd: Path | None = None
+
+    def capture_run(command, **kwargs):
+        nonlocal observed_cwd
+        observed_cwd = Path(kwargs['cwd'])
+        assert command == ['C:/runtime/daecore.exe', 'setup', '--check']
+        assert observed_cwd.is_dir()
+        assert list(observed_cwd.iterdir()) == []
+        assert observed_cwd.resolve() != Path.cwd().resolve()
+        return SimpleNamespace(returncode=0)
+
+    with mock.patch.object(up.subprocess, 'run', side_effect=capture_run):
+        current = up._templates_current('C:/runtime/daecore.exe')
+
+    assert current is True
+    assert observed_cwd is not None
+    assert not observed_cwd.exists()
 
 
 def test_refresh_host_configs_uses_an_empty_project_context() -> None:

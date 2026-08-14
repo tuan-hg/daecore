@@ -1004,7 +1004,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
             rc = up.cmd_update(self._args())
 
         self.assertEqual(rc, 0)
-        self.assertIn('all up to date', out.getvalue())
+        self.assertIn('Daecore is already up to date', out.getvalue())
+        self.assertNotIn('Success!', out.getvalue())
         poll.assert_called_once_with()
         update_lock.assert_not_called()
         install.assert_not_called()
@@ -1043,13 +1044,13 @@ class CmdUpdateFlowTests(unittest.TestCase):
             rc = up.cmd_update(self._args())
         self.assertNotEqual(rc, 0)
 
-    def test_template_probe_uses_cwd_fallback_without_workspace(self):
-        # Host templates are global — with no workspace toml the probe still
-        # runs, with cwd as its working directory (`setup --check` needs none).
+    def test_template_probe_runs_without_a_workspace(self):
+        # Installation-owned host templates are checked even when update was
+        # launched outside a registered workspace.
         probed = []
 
-        def capture(exe, cwd):
-            probed.append(cwd)
+        def capture(exe):
+            probed.append(exe)
             return True
 
         with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
@@ -1062,7 +1063,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         run.assert_not_called()
         self.assertEqual(len(probed), 1)
-        self.assertIsNotNone(probed[0])
 
     def test_empty_reconcile_plan_exits_ok_without_warning(self):
         # Post-install: when the NEW runtime's plan-only probe reports nothing
