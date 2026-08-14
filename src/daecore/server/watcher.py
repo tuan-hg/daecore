@@ -40,6 +40,17 @@ CORPUS_CHANGE_QUEUE_LIMIT = 2048
 NATIVE_CHANGE_QUEUE_LIMIT = 256
 
 
+def _pause_retains_corpus_work(pause) -> bool:
+    """Retain events only when repairing policy will not rescan the corpus.
+
+    Configuration pauses can clear after a byte-only repair, so events seen
+    while they hold must remain queued. Other pause owners require an
+    authoritative sync or refresh that inventories the workspace and already
+    covers those paths; retaining them would create a pointless retry loop.
+    """
+    return str(getattr(pause, 'reason', '')).startswith('global_config_')
+
+
 def _automatic_sync_state() -> tuple[bool | None, str | None]:
     """Resolve the installation policy without hiding an unreadable state."""
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
@@ -139,10 +150,10 @@ def _append_reindex_event(event: dict) -> None:
 
 def _is_excluded_by_globs(rel_posix_path: str, exclude_globs: tuple[str, ...]) -> bool:
     """Match ``rel_posix_path`` against POSIX-style globs (per source.exclude_globs)."""
-    from daecore.parsers import matches_posix_glob
+    from daecore.parsers import matches_exclude_glob
 
     return any(
-        matches_posix_glob(rel_posix_path, pattern, anchored=True)
+        matches_exclude_glob(rel_posix_path, pattern)
         for pattern in exclude_globs
     )
 
@@ -190,8 +201,6 @@ def _workspace_config_map() -> dict[str, Config] | None:
         except Exception:  # noqa: BLE001 - invalid live policy fails closed
             routing_cfg = None
         if routing_cfg is None:
-            with _state._singleton_lock:
-                _state._watcher_workspace_configs = {}
             return {}
         served_exists = index_exists(Path(routing_cfg.index_path))
         if served_exists and not _state._first_build_in_progress:
@@ -200,8 +209,6 @@ def _workspace_config_map() -> dict[str, Config] | None:
             except Exception:  # noqa: BLE001 - unreadable serving state fails closed
                 revision_applied = False
             if not revision_applied:
-                with _state._singleton_lock:
-                    _state._watcher_workspace_configs = {}
                 return {}
     resolved: dict[str, Config] = {}
     if reg is not None:
@@ -287,14 +294,29 @@ def _config_for_event_path(abs_path: Path) -> Config | None:
 _availability_memo: dict = {"identity": None, "available": None}
 
 
+def _retry_corpus_watcher_start() -> None:
+    """Start corpus watching once a previously pending routing view publishes."""
+    if (
+        _state._watcher_started
+        or _state._first_build_in_progress
+        or _state._lifecycle_stopping.is_set()
+    ):
+        return
+    # A transient pending routing view returns an empty map without memoizing
+    # it. Once publication catches up, resolution fills the memo and watching
+    # can start on this otherwise unchanged lifecycle tick.
+    if _workspace_config_map():
+        _ensure_corpus_watch_coverage()
+
+
 def reconcile_workspace_availability(*, on_available=None) -> tuple[str, ...]:
     """React to workspace enable/disable and root return while the daemon runs.
 
-    On a change the routing map is invalidated, a newly available root is
-    scheduled on an existing file observer, and ``on_available`` requests the
-    canonical cache-aware workspace rebuild. A disabled or missing root's old
-    OS watch is left scheduled; events route to no config and drop, avoiding a
-    dependency on watchdog unschedule support.
+    On a change the routing map is invalidated and ``on_available`` requests
+    the canonical cache-aware workspace rebuild. Watch coverage extends only
+    after publication makes that workspace routable. A disabled or missing
+    root's old OS watch is left scheduled; events route to no config and drop,
+    avoiding a dependency on watchdog unschedule support.
     """
     if _state._lifecycle_stopping.is_set():
         return ()
@@ -314,6 +336,7 @@ def reconcile_workspace_availability(*, on_available=None) -> tuple[str, ...]:
         )
         identity = (_stat_identity(registry_path()), root_states)
         if identity == _availability_memo.get('identity'):
+            _retry_corpus_watcher_start()
             return ()
         available_now = {
             workspace_id for workspace_id, present in root_states if present
@@ -330,9 +353,12 @@ def reconcile_workspace_availability(*, on_available=None) -> tuple[str, ...]:
             _availability_memo['identity'] = identity
             _availability_memo['available'] = available_now
             return ()
-        if on_available is not None:
-            for workspace_id in newly_available:
-                on_available(workspace_id)
+        if on_available is None:
+            # Serve can tick before the config observer is constructed. Do
+            # not consume the one transition that owns the rebuild request.
+            return ()
+        for workspace_id in newly_available:
+            on_available(workspace_id)
         _availability_memo['identity'] = identity
         _availability_memo['available'] = available_now
         return newly_available
@@ -1230,11 +1256,15 @@ def _apply_corpus_queued_event(abs_path: str, scope: str, config: Config):
 
     if _scope_workspace_disabled(scope):
         return QueueOutcome.DROP
-    # A latched pause drops corpus work for the scope until its owner
-    # clears it (a successful publication, or the daemon's config observer
-    # on the next valid authority save).
-    if read_corpus_pause(scope=scope) is not None:
-        return QueueOutcome.DROP
+    # A pause is a temporary admission fence. Retain the event so a repaired
+    # configuration applies every edit observed while convergence was paused.
+    pause = read_corpus_pause(scope=scope)
+    if pause is not None:
+        return (
+            QueueOutcome.DEFER
+            if _pause_retains_corpus_work(pause)
+            else QueueOutcome.DROP
+        )
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
 
     with background_mutation_unit('live-reindex-watcher') as admitted:
@@ -1309,6 +1339,13 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
 
     if _scope_workspace_disabled(scope):
         return QueueOutcome.DROP
+    pause = read_corpus_pause(scope=scope)
+    if pause is not None:
+        return (
+            QueueOutcome.DEFER
+            if _pause_retains_corpus_work(pause)
+            else QueueOutcome.DROP
+        )
     if isinstance(payload, _CorpusRecoveryRequest):
         config = payload.config
         paths = list(payload.paths)
@@ -1325,11 +1362,16 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
         for path in paths:
             if not _apply_delta_event(path, config):
                 failed.append(path)
-            if read_corpus_pause(scope=scope) is not None:
-                # A semantic mismatch is a durable, deliberate stop. Consume
-                # the dirty scope so the bounded queue does not retry forever,
-                # but never publish a false "recovered" receipt.
-                return QueueOutcome.DROP
+            pause = read_corpus_pause(scope=scope)
+            if pause is not None:
+                # A config pause that lands during the pass retains the whole
+                # dirty scope. A hard-refresh pause consumes it because its
+                # required authoritative inventory covers every path.
+                return (
+                    QueueOutcome.DEFER
+                    if _pause_retains_corpus_work(pause)
+                    else QueueOutcome.DROP
+                )
     if failed:
         # Paths that failed in TWO consecutive authoritative passes are
         # persistently failing. Give up on exactly THOSE, loudly — one

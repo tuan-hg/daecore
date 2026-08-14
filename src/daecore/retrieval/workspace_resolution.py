@@ -205,6 +205,7 @@ def _autodetect_workspace_config(
     embed_lease=None,
     ignore_rules=None,
     policy_hash: str | None = None,
+    base_config=None,
 ):
     """Build a Config for a source-less authority workspace stanza.
 
@@ -258,8 +259,13 @@ def _autodetect_workspace_config(
         # Discovery contributes only source rows. Every installation-wide
         # value still comes from the schema-v2 authority; synthesizing a
         # complete v1 Config here used to resurrect a second default stack.
+        installation = (
+            base_config
+            if base_config is not None
+            else _loader.load_config(repo_root=root)
+        )
         base = dataclasses.replace(
-            _loader.load_config(repo_root=root),
+            installation,
             sources=_sources_from_admission_report(root, report),
         )
         resolved = dataclasses.replace(
@@ -871,6 +877,7 @@ def _resolve_workspace_config(
             embed_lease=embed_lease,
             ignore_rules=policy.ignore_rules,
             policy_hash=policy.policy_hash,
+            base_config=installation,
         )
 
     if policy.sources:

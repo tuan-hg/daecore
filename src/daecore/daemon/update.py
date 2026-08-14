@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -755,7 +756,10 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
 
     The probe runs in the candidate interpreter. The updater itself is still
     executing old in-memory code, so importing in-process would validate the
-    wrong runtime.
+    wrong runtime. Candidate import also uses an empty temporary home: the
+    live installation may still need the configuration migration that runs
+    only after activation, and must not make a healthy candidate reject
+    itself before that bridge can run.
     """
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
@@ -771,26 +775,30 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     )
     import subprocess as _sp
 
-    for command, label in checks:
-        try:
-            proc = _sp.run(
-                command,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                timeout=120,
-            )
-        except (OSError, _sp.TimeoutExpired) as exc:
-            raise RuntimeError(f'{label} could not run: {exc}') from exc
-        if proc.returncode != 0:
-            detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
-            if len(detail) > 2000:
-                detail = detail[-2000:]
-            raise RuntimeError(
-                f'{label} failed'
-                + (f': {detail}' if detail else f' (exit {proc.returncode})')
-            )
+    with tempfile.TemporaryDirectory(prefix='daecore-runtime-probe-') as probe_home:
+        probe_env = os.environ.copy()
+        probe_env['DAECORE_HOME'] = probe_home
+        for command, label in checks:
+            try:
+                proc = _sp.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    timeout=120,
+                    env=probe_env,
+                )
+            except (OSError, _sp.TimeoutExpired) as exc:
+                raise RuntimeError(f'{label} could not run: {exc}') from exc
+            if proc.returncode != 0:
+                detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
+                if len(detail) > 2000:
+                    detail = detail[-2000:]
+                raise RuntimeError(
+                    f'{label} failed'
+                    + (f': {detail}' if detail else f' (exit {proc.returncode})')
+                )
 
 
 def _runtime_is_complete(venv_dir: Path) -> bool:

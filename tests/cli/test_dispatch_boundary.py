@@ -150,6 +150,41 @@ def test_unexpected_exception_renders_crash_frame_not_traceback(
     assert '--debug' in err                # the frame teaches the escape hatch
 
 
+@pytest.mark.parametrize(
+    ('error_type', 'heading'),
+    [
+        ('invalid', 'configuration authority invalid'),
+        ('missing', 'configuration authority missing'),
+    ],
+)
+def test_authority_errors_are_designed_failures_without_a_crash_log(
+    crash_home, monkeypatch, capsys, error_type, heading,
+):
+    from daecore.config.authority import (
+        AuthorityConfigError,
+        AuthorityMissingError,
+    )
+
+    error = (
+        AuthorityMissingError('daecore.toml is absent')
+        if error_type == 'missing'
+        else AuthorityConfigError('daecore.toml has an invalid key')
+    )
+
+    def _refuse(_args):
+        raise error
+
+    code = _run_main_with(_refuse, ['daecore', 'version'], monkeypatch)
+    err = capsys.readouterr().err
+
+    assert code == 1
+    assert heading in err
+    assert 'daecore.toml' in err
+    assert 'unexpected error' not in err
+    assert 'Traceback' not in err
+    assert not (crash_home / 'cli-crash.log').exists()
+
+
 def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
         crash_home, monkeypatch, capsys):
     from daecore.storage.fs_safety import StoreFsUnsafeError

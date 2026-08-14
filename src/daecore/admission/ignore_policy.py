@@ -5,6 +5,11 @@ import fnmatch
 import functools
 from collections.abc import Sequence
 
+_GLOB_METACHARS = frozenset('*?[')
+_RuleKey = tuple[bool, tuple[str, ...]]
+_RuleDecision = tuple[int, bool]
+_RuleTable = dict[_RuleKey, _RuleDecision]
+
 
 def _compile_ignore(text: str) -> list[tuple[bool, str]]:
     """Compile gitignore-subset lines into ordered match rules.
@@ -86,6 +91,71 @@ def _glob_matches(rel_path: str, glob: str) -> bool:
     return match(0, 0)
 
 
+@functools.lru_cache(maxsize=64)
+def _indexed_rules(
+    rules: tuple[tuple[bool, str], ...],
+) -> tuple[
+    _RuleTable,
+    _RuleTable,
+    _RuleTable,
+    _RuleTable,
+    tuple[tuple[int, bool, str, bool], ...],
+]:
+    """Index literal rule shapes without changing their global order.
+
+    The shipped noise floor is almost entirely literal directory names. Its
+    compiler expands each name into exact, descendant-prefix, nested-suffix,
+    and nested-descendant rules. Looking all of those up from path segments is
+    equivalent to recursive glob matching but avoids hundreds of recursive
+    calls for every newly discovered path. Rules containing real metacharacters
+    stay on the canonical glob matcher.
+    """
+    exact: _RuleTable = {}
+    prefix: _RuleTable = {}
+    suffix: _RuleTable = {}
+    contained: _RuleTable = {}
+    complex_rules: list[tuple[int, bool, str, bool]] = []
+
+    for index, (negated, glob) in enumerate(rules):
+        directory_only = glob.endswith('/')
+        effective_glob = glob[:-1] if directory_only else glob
+        parts = tuple(part for part in effective_glob.split('/') if part)
+        literal = bool(parts) and all(
+            part == '**' or not _GLOB_METACHARS.intersection(part)
+            for part in parts
+        )
+        decision = (index, not negated)
+        if literal and '**' not in parts:
+            exact[(directory_only, parts)] = decision
+        elif (
+            literal
+            and len(parts) > 1
+            and parts[-1] == '**'
+            and parts.count('**') == 1
+        ):
+            prefix[(directory_only, parts[:-1])] = decision
+        elif (
+            literal
+            and len(parts) > 1
+            and parts[0] == '**'
+            and parts.count('**') == 1
+        ):
+            suffix[(directory_only, parts[1:])] = decision
+        elif (
+            literal
+            and len(parts) > 2
+            and parts[0] == '**'
+            and parts[-1] == '**'
+            and parts.count('**') == 2
+        ):
+            contained[(directory_only, parts[1:-1])] = decision
+        else:
+            complex_rules.append(
+                (index, not negated, effective_glob, directory_only)
+            )
+    return exact, prefix, suffix, contained, tuple(complex_rules)
+
+
 def _is_ignored(
     rel_path: str,
     rules: list[tuple[bool, str]],
@@ -100,14 +170,36 @@ def _is_ignored(
     a differently-cased match only on some operators' machines.
     `fnmatchcase` is case-sensitive everywhere, matching gitignore semantics.
     """
+    path_parts = tuple(part for part in rel_path.split('/') if part)
+    exact, prefix, suffix, contained, complex_rules = _indexed_rules(
+        tuple(rules)
+    )
+    best_index = -1
     ignored = False
-    for negated, glob in rules:
-        directory_only = glob.endswith('/')
+
+    def consider(decision: _RuleDecision | None) -> None:
+        nonlocal best_index, ignored
+        if decision is not None and decision[0] > best_index:
+            best_index, ignored = decision
+
+    directory_kinds = (False, True) if is_dir else (False,)
+    for directory_only in directory_kinds:
+        consider(exact.get((directory_only, path_parts)))
+        for end in range(1, len(path_parts)):
+            consider(prefix.get((directory_only, path_parts[:end])))
+        for start in range(len(path_parts)):
+            consider(suffix.get((directory_only, path_parts[start:])))
+        for start in range(len(path_parts) - 1):
+            for end in range(start + 1, len(path_parts)):
+                consider(
+                    contained.get((directory_only, path_parts[start:end]))
+                )
+
+    for index, matched_ignored, glob, directory_only in complex_rules:
         if directory_only and not is_dir:
             continue
-        effective_glob = glob[:-1] if directory_only else glob
-        if _glob_matches(rel_path, effective_glob):
-            ignored = not negated
+        if _glob_matches(rel_path, glob):
+            consider((index, matched_ignored))
     return ignored
 
 
@@ -140,9 +232,6 @@ def compiled_patterns_cached(
     patterns compiles fresh.
     """
     return tuple(compile_pattern_layers(patterns))
-
-
-_GLOB_METACHARS = frozenset('*?[')
 
 
 def negation_descend_prefixes(

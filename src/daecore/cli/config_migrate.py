@@ -19,6 +19,7 @@ a loadable pair that a re-run converges.
 """
 from __future__ import annotations
 
+import glob
 import json
 import sys
 import tomllib
@@ -474,11 +475,15 @@ def _resolve_overlaps(assessment: _Assessment, *, interactive: bool) -> None:
             if index_them:
                 indexed.extend(rels)
                 continue
+            escaped_rels = tuple(glob.escape(rel) for rel in rels)
             for position, source in enumerate(sources):
                 if source.name == source_name:
                     sources[position] = replace(
                         source,
-                        exclude_globs=(*tuple(source.exclude_globs or ()), *rels),
+                        exclude_globs=(
+                            *tuple(source.exclude_globs or ()),
+                            *escaped_rels,
+                        ),
                     )
         assessment.plans[index] = replace(
             plan, sources=tuple(sources), indexed_overlaps=tuple(indexed),
@@ -515,6 +520,7 @@ def _perform(
     interactive: bool,
 ) -> int:
     from daecore.config.authority import (
+        AuthorityConfigError,
         authority_config_path,
         parse_authority_document,
         recovery_copy_path,
@@ -536,8 +542,11 @@ def _perform(
     _report_file_sets(assessment)
 
     payload = _compose(assessment, resolutions)
-    doc = parse_authority_document(payload, source=authority_config_path())
-    validate_authority_document(doc, assessment.registry)
+    try:
+        doc = parse_authority_document(payload, source=authority_config_path())
+        validate_authority_document(doc, assessment.registry)
+    except AuthorityConfigError as exc:
+        raise _MigrationStop(str(exc)) from exc
 
     if not apply_mode:
         term.step(

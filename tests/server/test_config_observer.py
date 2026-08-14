@@ -24,6 +24,7 @@ from daecore.server.config_observer import (
     REASON_CUSTODY,
     REASON_INVALID,
     REASON_MISSING,
+    REASON_REBUILD_FAILED,
     ConfigObserver,
     start_config_observer,
 )
@@ -391,8 +392,8 @@ def test_invalid_save_pauses_wildcard_and_valid_save_auto_resumes(_home):
     assert invalid[0]['level'] == 'error'
     assert recorder.scoped == [] and recorder.global_builds == 0
 
-    # Scoped corpus work is dropped while the wildcard pause holds; the next
-    # valid save clears it and reconciles the semantic change in that save.
+    # Scoped corpus work stays deferred while the wildcard pause holds; the
+    # next valid save clears it and reconciles the semantic change in that save.
     _authority_bytes(stanza_bodies={
         'ws-b': '[workspace."ws-b".ignore]\npatterns = ["*.bak"]',
     })
@@ -630,6 +631,39 @@ def test_failed_rebuild_remains_pending_and_retries(_home):
     # failed attempt is never mistaken for an applied config revision.
     observer.poll()
     assert attempts == ['ws-a', 'ws-a']
+
+
+def test_failed_automatic_rebuild_stops_at_a_durable_manual_boundary(_home):
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    attempts: list[str] = []
+
+    observer = ConfigObserver(
+        baseline_doc=load_authority_document(),
+        rebuild_workspace=lambda scope: attempts.append(scope) or False,
+        rebuild_all=lambda: False,
+        synchronous=True,
+        retry_base_seconds=0,
+        max_rebuild_attempts=3,
+    )
+    _authority_bytes(
+        workspace_ids=('ws-a',),
+        stanza_bodies={
+            'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+        },
+    )
+
+    _settle(observer, ticks=2)
+    observer.poll()
+    observer.poll()
+    observer.poll()
+
+    assert attempts == ['ws-a', 'ws-a', 'ws-a']
+    pause = read_corpus_pause(scope='*')
+    assert pause is not None
+    assert pause.reason == REASON_REBUILD_FAILED
+    assert 'daecore sync' in pause.required_action
+    assert 'config_rebuild_paused' in _kinds()
 
 
 def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes(_home):

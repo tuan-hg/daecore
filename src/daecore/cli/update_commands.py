@@ -951,6 +951,8 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         # the active runtime; a run with nothing pending stays a one-line no-op.
         setup_rc = 0
         config_rc = 0
+        restart_rc = 0
+        daemon_was_stopped = False
         launcher_error: str | None = None
         if config_pending:
             # Configuration must converge before any data migration: the
@@ -993,7 +995,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 )
             else:
                 try:
-                    _stop_daemon()
+                    daemon_was_stopped = _stop_daemon()
                     config_rc = _run(
                         _config_migrate_apply_command(daecore_exe_pre),
                         check=False, quiet=False,
@@ -1049,9 +1051,24 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     'fail', 'data migration', detail=migration_error,
                     stream=sys.stderr,
                 )
+        if daemon_was_stopped and not bool(getattr(args, 'no_restart', False)):
+            restart_rc = _run(
+                [daecore_exe_pre, 'restart'], check=False, quiet=False,
+            )
+            if restart_rc != 0:
+                term.step(
+                    'fail',
+                    'daemon restart',
+                    detail=(
+                        f'restart exited {restart_rc}; run `daecore restart` '
+                        'after resolving the reported update failure'
+                    ),
+                    stream=sys.stderr,
+                )
         if (
             setup_rc != 0
             or config_rc != 0
+            or restart_rc != 0
             or launcher_error is not None
             or migration_error is not None
         ):

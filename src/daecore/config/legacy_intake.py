@@ -45,6 +45,7 @@ def declared_ignore_overlaps(root: Path, sources, ignore_patterns):
     if not sources:
         return (), ()
     from daecore.admission.ignore_policy import _is_ignored, compile_pattern_layers
+    from daecore.filesystem_walk import logical_relative_path
     from daecore.parsers import expand_paths
 
     rules = compile_pattern_layers(ignore_patterns) if ignore_patterns else []
@@ -66,7 +67,7 @@ def declared_ignore_overlaps(root: Path, sources, ignore_patterns):
                 f'{root}: legacy source {source.name!r} does not resolve ({exc})'
             ) from exc
         rels = sorted(
-            path.resolve().relative_to(resolved_root).as_posix()
+            logical_relative_path(path, resolved_root)
             for path in files
         )
         matched = tuple(rel for rel in rels if rules and _is_ignored(rel, rules))

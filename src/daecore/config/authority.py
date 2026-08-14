@@ -394,6 +394,23 @@ def packaged_default_ignore_patterns() -> tuple[str, ...]:
     ).global_ignore_patterns
 
 
+def effective_global_ignore_patterns(
+    doc: AuthorityDocument,
+) -> tuple[str, ...]:
+    """Compose the shipped noise floor with operator-authored global rules.
+
+    The packaged template spells out the floor for discoverability. Files
+    authored from scratch may omit it; those files retain the same safe
+    baseline, and their later rules can still negate a default deliberately.
+    Avoid duplicating the floor when the document came from the template.
+    """
+    defaults = packaged_default_ignore_patterns()
+    authored = tuple(doc.global_ignore_patterns)
+    if authored[:len(defaults)] == defaults:
+        return authored
+    return defaults + authored
+
+
 def authority_config_path() -> Path:
     from daecore.paths import home
 
@@ -496,17 +513,18 @@ def resolve_workspace_policy(
 
     from daecore.admission.ignore_policy import compile_pattern_layers
 
-    composed_patterns = tuple(doc.global_ignore_patterns) + tuple(
+    global_patterns = effective_global_ignore_patterns(doc)
+    composed_patterns = global_patterns + tuple(
         stanza.ignore_patterns
     )
     rules = tuple(
-        compile_pattern_layers(doc.global_ignore_patterns, stanza.ignore_patterns)
+        compile_pattern_layers(global_patterns, stanza.ignore_patterns)
     )
 
     payload = {
         'schema': POLICY_HASH_SCHEMA,
         'global_corpus': _global_corpus_policy_payload(doc),
-        'global_ignore': list(doc.global_ignore_patterns),
+        'global_ignore': list(global_patterns),
         'workspace_ignore': list(stanza.ignore_patterns),
         'cascade': stanza.cascade,
         'sources': [_source_policy_payload(s) for s in stanza.sources],
@@ -639,14 +657,19 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
 
 def validate_authority_document(doc: AuthorityDocument, registry) -> None:
     """Validate one document exactly as runtime consumers will interpret it."""
-    validate_against_registry(doc, registry)
-    # Registry signatures deliberately use a MISSING sentinel for an offline
-    # root. Validate every stanza separately so an offline workspace cannot
-    # make an unhashable policy the last-valid authority and fail only when
-    # the root returns.
-    for workspace_id in sorted(doc.stanzas):
-        workspace_policy_hash(doc, workspace_id)
-    semantic_group_identities(doc, registry)
+    try:
+        validate_against_registry(doc, registry)
+        # Registry signatures deliberately use a MISSING sentinel for an
+        # offline root. Validate every stanza separately so an offline
+        # workspace cannot make an unhashable policy the last-valid authority
+        # and fail only when the root returns.
+        for workspace_id in sorted(doc.stanzas):
+            workspace_policy_hash(doc, workspace_id)
+        semantic_group_identities(doc, registry)
+    except AuthorityConfigError:
+        raise
+    except (ConfigError, TypeError, ValueError) as exc:
+        raise _fail(doc.path, str(exc)) from exc
 
 
 def classify_change(

@@ -168,7 +168,7 @@ def test_repo_root_entrypoint_preserves_source_checkout_config_discovery(monkeyp
 
 def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
-    config = tmp_path / "daecore.toml"
+    config = tmp_path / "home" / "daecore.toml"
     python_executable = Path(sys.executable)
     if os.name == "nt" and python_executable.name.lower() == "python.exe":
         python_executable = python_executable.with_name("pythonw.exe")
@@ -213,12 +213,15 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
 
 
 def test_pidfile_claim_adopts_across_workspaces_in_global_mode(monkeypatch, tmp_path):
-    # A registered installation adopts the singleton whose pidfile stamps the
-    # one machine registry identity.
+    # A registered installation still adopts the singleton whose pidfile
+    # stamps the stable authority-path identity. Registry creation must not
+    # silently switch the launcher's side of that contract.
     launcher = load_launcher(monkeypatch, tmp_path)
-    registry = tmp_path / "home" / "config.toml"  # _daecore_home() == tmp_path/home
+    home = tmp_path / "home"  # _daecore_home() == tmp_path/home
+    registry = home / "config.toml"
     registry.parent.mkdir(parents=True, exist_ok=True)
     registry.write_text("registry_version = 1\n", encoding="utf-8")
+    authority = home / "daecore.toml"
     python_executable = Path(sys.executable)
     if os.name == "nt" and python_executable.name.lower() == "python.exe":
         python_executable = python_executable.with_name("pythonw.exe")
@@ -232,7 +235,7 @@ def test_pidfile_claim_adopts_across_workspaces_in_global_mode(monkeypatch, tmp_
             "host": "127.0.0.1",
             "port": 7424,
             "python_executable": str(python_executable),
-            "config": str(registry),  # daemon stamped the GLOBAL registry path
+            "config": str(authority),
             "runtime_fingerprint": "current",
         },
     )
@@ -600,6 +603,7 @@ def test_end_to_end_adoption_through_real_pidfile_gate(monkeypatch, tmp_path):
         lambda: {
             "pid": 4321, "port": 7424, "host": "127.0.0.1",
             "python_executable": "/venv/bin/python",
+            "config": str(tmp_path / "home" / "daecore.toml"),
             "runtime_fingerprint": "daemon-NEW",   # post-update install
         },
     )

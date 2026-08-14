@@ -54,6 +54,7 @@ from daecore.config.authority_store import (
 REASON_INVALID = 'global_config_invalid'
 REASON_MISSING = 'global_config_missing'
 REASON_CUSTODY = 'global_config_custody_failed'
+REASON_REBUILD_FAILED = 'global_config_rebuild_failed'
 
 _REQUIRED_ACTION_INVALID = (
     'fix ~/.daecore/daecore.toml; saving a valid file resumes automatically'
@@ -63,6 +64,10 @@ _REQUIRED_ACTION_MISSING = (
 )
 _REQUIRED_ACTION_CUSTODY = (
     'restore write access to ~/.daecore; a later lifecycle tick retries'
+)
+_REQUIRED_ACTION_REBUILD_FAILED = (
+    'run `daecore sync` to retry the cache-aware build; use '
+    '`daecore refresh` if repair is required'
 )
 
 
@@ -81,6 +86,7 @@ class ConfigObserver:
         hard_refresh_pending: bool = False,
         clock=time.monotonic,
         retry_base_seconds: float = 1.0,
+        max_rebuild_attempts: int = 3,
     ) -> None:
         self._active_path = active_path or authority_config_path()
         self._recovery_path = recovery_path or recovery_copy_path()
@@ -90,6 +96,7 @@ class ConfigObserver:
         self._synchronous = synchronous
         self._clock = clock
         self._retry_base_seconds = retry_base_seconds
+        self._max_rebuild_attempts = max(1, int(max_rebuild_attempts))
         self._detector = StableSaveDetector()
         self._bootstrapping = False
         self._boot_reconcile_pending = False
@@ -434,6 +441,55 @@ class ConfigObserver:
 
     # -- rebuild dispatch -------------------------------------------------------
 
+    def _automatic_rebuild_is_paused(self) -> bool:
+        """Honor every wildcard corpus pause before starting automatic work."""
+        from daecore.server.watcher_state import read_corpus_pause
+
+        try:
+            pause = read_corpus_pause(scope='*')
+        except OSError:
+            return True
+        return pause is not None
+
+    def _latch_rebuild_failure_pause(self, scope: str, attempts: int) -> bool:
+        from daecore.server.watcher_state import (
+            latch_corpus_pause,
+            read_corpus_pause,
+        )
+
+        detail = (
+            f'automatic configuration rebuild for {scope!r} did not publish '
+            f'after {attempts} attempts'
+        )
+        try:
+            latched = latch_corpus_pause(
+                scope='*',
+                reason=REASON_REBUILD_FAILED,
+                detail=detail,
+                required_action=_REQUIRED_ACTION_REBUILD_FAILED,
+            )
+            pause = read_corpus_pause(scope='*')
+        except OSError as exc:
+            print(
+                'daecore config-observer: could not persist the rebuild '
+                f'pause ({exc})',
+                file=sys.stderr,
+            )
+            return False
+        if pause is None or pause.reason != REASON_REBUILD_FAILED:
+            return False
+        if latched:
+            from daecore.observability.event_log import append_reindex_event
+
+            append_reindex_event(
+                'config_rebuild_paused',
+                'error',
+                scope=scope,
+                attempts=attempts,
+                action_hint=_REQUIRED_ACTION_REBUILD_FAILED,
+            )
+        return True
+
     def _sync_automatic(self) -> bool:
         from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
 
@@ -540,6 +596,8 @@ class ConfigObserver:
         # returns instead of creating a failing retry loop.
         if lock_snapshot().locked:
             return
+        if self._automatic_rebuild_is_paused():
+            return
         if self._synchronous:
             self._drain_rebuilds()
             return
@@ -593,6 +651,14 @@ class ConfigObserver:
                 elif '*' not in self._pending_scopes:
                     self._pending_scopes.add(scope)
                 self._retry_attempts += 1
+                if self._retry_attempts >= self._max_rebuild_attempts:
+                    attempts = self._retry_attempts
+                    if self._latch_rebuild_failure_pause(scope, attempts):
+                        self._pending_scopes.clear()
+                        self._retry_attempts = 0
+                        self._retry_after = 0.0
+                        self._worker = None
+                        return
                 delay = min(
                     60.0,
                     self._retry_base_seconds

@@ -339,6 +339,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
         _save_registry_unlocked,
         load_registry,
         project_registry_with_entry,
+        workspace_entries_equivalent,
     )
 
     active_path = authority_config_path()
@@ -387,7 +388,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
             return RecoveryOutcome('corrupt', f'journal postimage is invalid: {exc}')
         registered = registry.get(entry.workspace_id)
         if registered is not None:
-            if registered != entry:
+            if not workspace_entries_equivalent(registered, entry):
                 return RecoveryOutcome(
                     'corrupt',
                     'registry entry differs from the journaled intake entry',
@@ -452,7 +453,7 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
             registered = registry.get(entry.workspace_id)
             if registered is None:
                 raise ValueError('registered phase has no matching registry entry')
-            if registered != entry:
+            if not workspace_entries_equivalent(registered, entry):
                 raise ValueError(
                     'registered phase entry differs from the journaled intake entry'
                 )

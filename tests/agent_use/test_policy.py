@@ -77,6 +77,8 @@ def test_policy_v3_uses_receipt_orientation_without_routine_history_calls() -> N
         "conversation receipt",
         "explicit `recall_history()` only for recovery",
         "direct natural-language",
+        "selected recall tool's `query` field",
+        "not named `question`",
         "Retrieve only when a material need remains",
         "server owns mechanical preflight",
         "a compulsory extra recall is not required",

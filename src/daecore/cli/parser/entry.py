@@ -10,6 +10,10 @@ from daecore.cli.parser.visibility import _TRUTHY_ENV
 def _render_designed_failure(exc: BaseException, term) -> bool:
     """Render a known operational failure after dispatch loaded its owner."""
     try:
+        from daecore.config.authority import (
+            AuthorityConfigError,
+            AuthorityMissingError,
+        )
         from daecore.memory.store import EcsRequiredButUnavailableError
         from daecore.operations.errors import OperationRefusedError
         from daecore.security.lock_state import StoreLockedError
@@ -22,7 +26,23 @@ def _render_designed_failure(exc: BaseException, term) -> bool:
         from daecore.storage.index_key import IndexKeyUnavailable
     except Exception:  # noqa: BLE001 - never replace the original exception
         return False
-    if isinstance(exc, StoreFsUnsafeError):
+    if isinstance(exc, AuthorityMissingError):
+        term.step(
+            'fail',
+            'configuration authority missing',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore update', stream=sys.stderr)
+    elif isinstance(exc, AuthorityConfigError):
+        term.step(
+            'fail',
+            'configuration authority invalid',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore doctor', stream=sys.stderr)
+    elif isinstance(exc, StoreFsUnsafeError):
         term.step(
             'fail', 'store filesystem unsafe', detail=str(exc), stream=sys.stderr,
         )

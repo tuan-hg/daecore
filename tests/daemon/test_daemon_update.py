@@ -671,6 +671,33 @@ class InstallPrimitiveTests:
         assert 'mcp.server.mcpserver' in calls[0][0][2]
         assert calls[1][0][-3:] == ['-m', 'pip', 'check']
 
+    def test_runtime_candidate_probe_isolates_the_live_installation_home(
+        self, tmp_path, monkeypatch,
+    ):
+        live_home = tmp_path / 'established-home'
+        live_home.mkdir()
+        (live_home / 'config.toml').write_text(
+            'registry_version = 1\n', encoding='utf-8',
+        )
+        monkeypatch.setenv('DAECORE_HOME', str(live_home))
+        probed_homes = []
+
+        def fake_run(command, **kwargs):
+            if command[1] == '-c':
+                probe_home = Path(kwargs['env']['DAECORE_HOME'])
+                assert probe_home != live_home
+                assert probe_home.is_dir()
+                assert list(probe_home.iterdir()) == []
+                probed_homes.append(probe_home)
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        monkeypatch.setattr('subprocess.run', fake_run)
+
+        update.validate_runtime_candidate(tmp_path / 'candidate')
+
+        assert len(probed_homes) == 1
+        assert not probed_homes[0].exists()
+
     def test_runtime_candidate_probe_reports_dependency_failure(
         self, tmp_path, monkeypatch,
     ):

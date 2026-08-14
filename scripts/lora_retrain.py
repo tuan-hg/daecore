@@ -172,7 +172,7 @@ def cmd_mine_neg(args) -> None:
     conn.close()
     positive_ids = {p["positive_chunk_id"] for p in pairs}
 
-    cfg = load_config(REPO_ROOT / "daecore.toml")
+    cfg = load_config(repo_root=REPO_ROOT)
     # GPU providers for bulk corpus embedding — single-query CPU overhead would
     # dominate at 1000+ chunks; _embedder_providers() picks DML > CUDA > CPU.
     embedder = make_embedder(providers=_embedder_providers(), model_id=cfg.embedder_model)

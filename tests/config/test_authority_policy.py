@@ -1,7 +1,7 @@
 """Effective workspace policy and the canonical policy hash.
 
-``resolve_workspace_policy`` composes the two ignore layers (installation
-``[ignore]`` first, workspace stanza second — ordered, last-match-wins) and
+``resolve_workspace_policy`` composes the shipped defaults, installation
+``[ignore]``, and workspace stanza in that order (last-match-wins) and
 carries the stanza's sources and discovery choice. ``workspace_policy_hash``
 is the single corpus-policy identity every consumer reads: live diffing,
 cold-start staleness, build receipts, and publication rechecks.
@@ -15,6 +15,7 @@ import pytest
 from daecore.admission.ignore_policy import _is_ignored
 from daecore.config.authority import (
     AuthorityConfigError,
+    packaged_default_ignore_patterns,
     parse_authority_document,
     resolve_workspace_policy,
     workspace_policy_hash,
@@ -48,7 +49,13 @@ glob = "*.md"
 
 def test_policy_composes_layers_in_order() -> None:
     policy = resolve_workspace_policy(_doc(BASE), 'ws-alpha')
-    assert policy.ignore_patterns == ('*.log', 'build/', '!keep.log', 'notes/')
+    assert policy.ignore_patterns == (
+        *packaged_default_ignore_patterns(),
+        '*.log',
+        'build/',
+        '!keep.log',
+        'notes/',
+    )
     rules = list(policy.ignore_rules)
     assert _is_ignored('debug.log', rules) is True
     assert _is_ignored('keep.log', rules) is False       # later negation wins
@@ -159,8 +166,24 @@ def test_cascade_flip_changes_the_hash() -> None:
 def test_empty_stanza_policy_uses_global_layer_only() -> None:
     policy = resolve_workspace_policy(_doc(BASE), 'ws-beta')
     assert policy.sources == ()
-    assert policy.ignore_patterns == ('*.log', 'build/')
+    assert policy.ignore_patterns == (
+        *packaged_default_ignore_patterns(),
+        '*.log',
+        'build/',
+    )
     assert policy.cascade is True
+
+
+def test_omitted_or_empty_global_ignore_keeps_the_packaged_noise_floor() -> None:
+    for ignore_table in ('', '\n[ignore]\npatterns = []\n'):
+        doc = _doc(
+            'schema_version = 2\n'
+            f'{ignore_table}\n'
+            '[workspace."ws-alpha"]\n'
+        )
+        policy = resolve_workspace_policy(doc, 'ws-alpha')
+        assert policy.ignore_patterns == packaged_default_ignore_patterns()
+        assert _is_ignored('node_modules/package/index.js', list(policy.ignore_rules))
 
 
 def test_unknown_workspace_id_fails_loud() -> None:

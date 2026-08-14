@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: managed recall guidance names the required query field
+  (2026-08-13).** Targeted recall tools keep one strict input spelling:
+  natural-language evidence questions belong in `query`, not `question`.
+  Generated host instructions now state that contract directly instead of
+  relying on the tool schema alone.
+
 - **Removed: the browser Console is retired (2026-08-13).** The
   `daecore console` command, `daecore[ui]` extra, FastAPI backend, React/Vite
   workspace, bundled frontend assets, graph/SSE/demo helpers, and UI-only
@@ -27,6 +33,11 @@ Notable changes to Daecore are recorded here. The format follows
   required all-workspace cold build internally. Invalid authority bytes leave
   the served generation intact and pause corpus work only; generated-memory
   work and native-memory mirroring continue without changing the host files.
+  Corpus edits remain queued while policy work is paused, and repeated
+  automatic rebuild failures stop at a durable manual-retry boundary instead
+  of retrying without limit. Candidate runtime checks use isolated bootstrap
+  state so an established pre-v2 installation can reach its configuration
+  migration instead of rejecting the update first.
 
 - **Added: the five-facet classifier successor completed qualification
   (2026-08-13).** The Standard GLiClass Base v3.0 fine-tune uses 59,886

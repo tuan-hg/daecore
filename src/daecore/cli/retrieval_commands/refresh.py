@@ -662,7 +662,19 @@ def _cmd_refresh(
             config = _pkg._load_config(args)
     if not _pkg._approved_install_config_matches(config):
         return exit_codes.FAILED
-    hard_pending = bool(not cold and _pkg._hard_refresh_required(config))
+    snapshot_path = os.environ.get('DAECORE_INSTALL_REFRESH_SNAPSHOT')
+    approved_scoped_inputs = (
+        workspace_config_overrides is not None or bool(snapshot_path)
+    )
+    # Install has already approved one exact workspace, authority revision,
+    # registry, and source snapshot. A missing first generation is expected on
+    # that path and must not widen the approved scoped build into an unrelated
+    # all-workspace cold refresh.
+    hard_pending = bool(
+        not cold
+        and not approved_scoped_inputs
+        and _pkg._hard_refresh_required(config)
+    )
     refresh_all = requested_all or hard_pending
     # `--all` and `--reembed-only` are maintenance ops on the resolved
     # (global) index used by update/import/install/embedder-swap: they rebuild or
@@ -692,7 +704,6 @@ def _cmd_refresh(
         if gate_rc is not None:
             return gate_rc
     frozen_inputs = None
-    snapshot_path = os.environ.get('DAECORE_INSTALL_REFRESH_SNAPSHOT')
     if snapshot_path and workspace_config_overrides is None:
         expected_digest = os.environ.get(
             'DAECORE_INSTALL_REFRESH_SNAPSHOT_SHA256',

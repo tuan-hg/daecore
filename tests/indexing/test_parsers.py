@@ -429,7 +429,7 @@ class ExpandPathsTests(unittest.TestCase):
         self.assertEqual(len(no_filter), 2)
         self.assertEqual(len(none_filter), 2)
 
-    def test_exclude_glob_single_star_does_not_cross_path_separator(self):
+    def test_exclude_glob_single_star_preserves_legacy_subtree_exclusion(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'docs' / 'drafts' / 'deep').mkdir(parents=True)
@@ -443,7 +443,7 @@ class ExpandPathsTests(unittest.TestCase):
                 exclude_globs=('docs/drafts/*',),
             ))
 
-        self.assertEqual([path.name for path in paths], ['nested.md'])
+        self.assertEqual(paths, [])
 
 
 class PathContainmentTests(unittest.TestCase):

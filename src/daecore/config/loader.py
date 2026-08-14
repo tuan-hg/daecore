@@ -882,8 +882,12 @@ def _build_config(
         # relocate the shared index away from the ~/.daecore/index.db default.
         index_path = _expand(index_path_raw, repo_root)
     authority_geometry_hash = None
+    authority_ignore_patterns: tuple[str, ...] = ()
     if authority_doc is not None:
-        from daecore.config.authority import geometry_identity
+        from daecore.config.authority import (
+            effective_global_ignore_patterns,
+            geometry_identity,
+        )
 
         authority_geometry_hash = geometry_identity(
             index_path=index_path,
@@ -891,6 +895,9 @@ def _build_config(
             reranker_model=reranker_model,
             embedder_lora_dir=embedder_lora_dir,
             reranker_lora_dir=reranker_lora_dir,
+        )
+        authority_ignore_patterns = effective_global_ignore_patterns(
+            authority_doc,
         )
     registry_signature = _compute_registry_signature(
         _reg,
@@ -1042,11 +1049,7 @@ def _build_config(
         is_global=is_global,
         registry_signature=registry_signature,
         authority_geometry_hash=authority_geometry_hash,
-        ignore_patterns=(
-            tuple(authority_doc.global_ignore_patterns)
-            if authority_doc is not None
-            else ()
-        ),
+        ignore_patterns=authority_ignore_patterns,
     )
 
 

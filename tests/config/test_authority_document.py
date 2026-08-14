@@ -309,6 +309,18 @@ def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:
         validate_authority_document(doc, _registry())
 
 
+def test_workspace_policy_validation_normalizes_runtime_config_errors() -> None:
+    doc = parse_authority_document(
+        b'schema_version = 2\n'
+        b'[induce]\nconfidence_threshold = 2.0\n'
+        b'[workspace."ws-alpha"]\n',
+        source=Path('daecore.toml'),
+    )
+
+    with pytest.raises(AuthorityConfigError, match='confidence_threshold'):
+        validate_authority_document(doc, _registry('ws-alpha'))
+
+
 def test_global_ignore_rejects_empty_pattern() -> None:
     payload = b'schema_version = 2\n[ignore]\npatterns = ["  "]\n'
     with pytest.raises(AuthorityConfigError, match="patterns"):

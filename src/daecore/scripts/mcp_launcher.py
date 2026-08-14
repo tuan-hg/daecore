@@ -522,19 +522,14 @@ def _pidfile_claims_daemon(host: str, port: int, *, adopt_compatible: bool = Fal
         return False
 
     claimed_config = pidfile.get("config")
-    # Global multi-workspace daemon: the singleton serves ONE shared global
-    # index for every workspace, and its config identity is the global
-    # registry (cheap is_file probe only — no config loader on the adoption
-    # hot path). Adoption keys on registry presence alone: the retired
-    # per-workspace DAECORE_CONFIG launch env no longer exists, so an
-    # unregistered installation has no path-shaped identity to compare and
-    # the daemon's own authority-hash identity governs via serve's
-    # singleton-attach check.
-    _global_registry = _daecore_home() / 'config.toml'
-    if _global_registry.is_file():
-        expected_config = str(_global_registry)
-        if not claimed_config or not _paths_match(str(claimed_config), expected_config):
-            return False
+    # The singleton belongs to one installation home. Serve stamps the stable
+    # authority path, which does not change when the first workspace is
+    # registered or when the authority bytes are edited.
+    from daecore.config.authority import authority_config_path
+
+    expected_config = str(authority_config_path())
+    if not claimed_config or not _paths_match(str(claimed_config), expected_config):
+        return False
     if not adopt_compatible and not _runtime_fingerprint_matches(
         pidfile.get("runtime_fingerprint")
     ):

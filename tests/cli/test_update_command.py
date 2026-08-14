@@ -1106,6 +1106,45 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any('install' in c or 'runpip' in c for c in calls), calls)  # no reinstall
         self.assertNotIn('data migration pending', output.getvalue())
 
+    def test_current_code_config_migration_restores_the_daemon_it_stopped(self):
+        calls = []
+
+        def _record(command, **_kwargs):
+            calls.append(command)
+            return 0
+
+        with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+             mock.patch.object(up, '_code_current', return_value=True), \
+             mock.patch.object(up, '_templates_current', return_value=True), \
+             mock.patch.object(up, '_config_migration_needed', return_value=True), \
+             mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
+             mock.patch.object(up, '_stop_daemon', return_value=True), \
+             mock.patch.object(up, '_run', side_effect=_record):
+            rc = up.cmd_update(self._args())
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(any('_config-migrate' in call for call in calls), calls)
+        self.assertEqual(calls[-1][-1], 'restart', calls)
+
+    def test_failed_current_code_config_migration_still_restores_the_daemon(self):
+        calls = []
+
+        def _record(command, **_kwargs):
+            calls.append(command)
+            return 9 if '_config-migrate' in command else 0
+
+        with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+             mock.patch.object(up, '_code_current', return_value=True), \
+             mock.patch.object(up, '_templates_current', return_value=True), \
+             mock.patch.object(up, '_config_migration_needed', return_value=True), \
+             mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
+             mock.patch.object(up, '_stop_daemon', return_value=True), \
+             mock.patch.object(up, '_run', side_effect=_record):
+            rc = up.cmd_update(self._args())
+
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(calls[-1][-1], 'restart', calls)
+
     def test_current_code_checks_global_data_from_an_unregistered_directory(self):
         calls = []
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

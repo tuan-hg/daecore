@@ -71,12 +71,14 @@ def _compose(entry):
     return compose
 
 
-def _write_registered_journal(entry: WorkspaceEntry) -> None:
+def _write_registered_journal(
+    entry: WorkspaceEntry, *, phase: str = 'registered',
+) -> None:
     active = (home() / 'daecore.toml').read_bytes()
     txn._write_record({
         'schema_version': txn.SCHEMA_VERSION,
         'transaction_id': 'drill',
-        'phase': 'registered',
+        'phase': phase,
         'workspace_id': entry.workspace_id,
         'entry': txn._entry_payload(entry),
         'authority_existed': True,
@@ -323,6 +325,29 @@ def test_registered_phase_journal_is_released():
     assert outcome.status == 'released'
     assert not txn.config_transaction_path().exists()
     assert load_registry().get('ws-new') is not None
+
+
+@pytest.mark.parametrize('phase', ['stanza_appended', 'registered'])
+def test_recovery_treats_registry_path_serialization_as_the_same_entry(phase):
+    _seed_installation()
+    entry = WorkspaceEntry(
+        workspace_id='ws-new',
+        display_name='ws-new',
+        root_path=r'C:\projects\ws-new',
+        added_at='2026-08-13T00:00:00Z',
+    )
+    txn.run_intake_transaction(
+        entry,
+        expected_registry=load_registry(),
+        compose_authority=_compose(entry),
+    )
+    assert load_registry().get('ws-new').root_path == 'C:/projects/ws-new'
+    _write_registered_journal(entry, phase=phase)
+
+    outcome = txn.recover_config_transaction()
+
+    assert outcome.status in ('completed', 'released')
+    assert not txn.config_transaction_path().exists()
 
 
 def test_registered_phase_requires_the_exact_journaled_entry():

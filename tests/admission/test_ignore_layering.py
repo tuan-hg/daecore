@@ -8,6 +8,7 @@ re-allow content beneath it — ``tests/`` must stay traversable while
 """
 from __future__ import annotations
 
+import daecore.admission.ignore_policy as ignore_policy
 from daecore.admission.ignore_policy import (
     _compile_ignore,
     _is_ignored,
@@ -105,6 +106,73 @@ def test_directory_suffix_does_not_match_a_regular_file_with_same_name() -> None
     assert _is_ignored('cache', rules, is_dir=False) is False
     assert _is_ignored('cache', rules, is_dir=True) is True
     assert _is_ignored('cache/nested/item.md', rules) is True
+
+
+def test_literal_policy_avoids_the_recursive_glob_matcher(monkeypatch) -> None:
+    rules = _rules('node_modules/', '!node_modules/keep/')
+
+    def unexpected_recursive_match(*_args):
+        raise AssertionError('literal ignore rules used the recursive matcher')
+
+    monkeypatch.setattr(
+        ignore_policy, '_glob_matches', unexpected_recursive_match,
+    )
+
+    assert _is_ignored('src/node_modules/pkg/index.js', rules) is True
+    assert _is_ignored('node_modules/keep/index.js', rules) is False
+    assert _is_ignored('src/node_modules', rules, is_dir=True) is True
+    assert _is_ignored('src/app.py', rules) is False
+
+
+def test_indexed_evaluator_matches_the_ordered_rule_contract() -> None:
+    rules = _rules(
+        'node_modules/',
+        '!src/node_modules/keep/',
+        '*.tmp',
+        '!keep.tmp',
+        '/root.md',
+        'docs/**/*.md',
+        'cache',
+        '!cache/keep.txt',
+        '[ab].md',
+    )
+    paths = (
+        'node_modules',
+        'node_modules/pkg/index.js',
+        'src/node_modules',
+        'src/node_modules/pkg/index.js',
+        'src/node_modules/keep/guide.md',
+        'scratch.tmp',
+        'nested/scratch.tmp',
+        'keep.tmp',
+        'root.md',
+        'nested/root.md',
+        'docs/guide.md',
+        'docs/archive/guide.md',
+        'cache',
+        'cache/drop.txt',
+        'cache/keep.txt',
+        'a.md',
+        'nested/b.md',
+        'src/app.py',
+    )
+
+    def ordered_reference(path: str, *, is_dir: bool) -> bool:
+        ignored = False
+        for negated, glob in rules:
+            directory_only = glob.endswith('/')
+            if directory_only and not is_dir:
+                continue
+            effective = glob[:-1] if directory_only else glob
+            if ignore_policy._glob_matches(path, effective):
+                ignored = not negated
+        return ignored
+
+    for path in paths:
+        for is_dir in (False, True):
+            assert _is_ignored(path, rules, is_dir=is_dir) is ordered_reference(
+                path, is_dir=is_dir,
+            )
 
 
 def test_excluded_directory_siblings_stay_excluded_when_child_is_reallowed() -> None:

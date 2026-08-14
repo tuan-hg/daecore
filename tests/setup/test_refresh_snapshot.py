@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from daecore import storage
@@ -19,6 +20,53 @@ from daecore.retrieval import indexer
 from daecore.retrieval.workspace_resolution import _sources_to_manifest_data
 from daecore.setup import refresh_snapshot
 from daecore.workspace.registry import Registry, WorkspaceEntry
+
+
+def test_source_less_resolution_uses_the_approved_authority_document(
+    tmp_path, monkeypatch,
+):
+    """A frozen install resolve must not fill global fields from live disk."""
+    from daecore.config.authority import parse_authority_document
+    from daecore.retrieval.workspace_resolution import _resolve_workspace_config
+
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    approved_index = (tmp_path / 'approved-index.db').as_posix()
+    doc = parse_authority_document(
+        (
+            'schema_version = 2\n'
+            f'[index]\npath = "{approved_index}"\n'
+            '[fusion]\nalpha = 0.37\n'
+            '[reranker]\nmodel = "approved-reranker"\n'
+            '[workspace."ws-approved"]\n'
+        ).encode(),
+        source=tmp_path / 'approved-authority.toml',
+    )
+    entry = WorkspaceEntry(
+        workspace_id='ws-approved',
+        display_name='approved',
+        root_path=str(workspace),
+    )
+    seen = {}
+
+    def autodetect(root, *, base_config, **_kwargs):
+        seen['base'] = base_config
+        return replace(base_config, repo_root=root, sources=())
+
+    monkeypatch.setattr(indexer, '_autodetect_workspace_config', autodetect)
+
+    resolved = _resolve_workspace_config(
+        entry,
+        embedder_model='approved-embedder',
+        authority_doc=doc,
+    )
+
+    assert seen['base'].index_path == Path(approved_index)
+    assert seen['base'].fusion.alpha == 0.37
+    assert seen['base'].reranker_model == 'approved-reranker'
+    assert resolved.index_path == Path(approved_index)
+    assert resolved.fusion.alpha == 0.37
+    assert resolved.reranker_model == 'approved-reranker'
 
 
 def test_admission_report_payload_round_trips_content_free_evidence(tmp_path: Path):

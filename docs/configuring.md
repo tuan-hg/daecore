@@ -47,8 +47,11 @@ exclude_globs = ["docs/notes/private/*"]
 
 The shipped starting file is
 `src/daecore/templates/global-config-v2.toml`. It carries the default ignore
-list and a commented workspace example. Runtime tuning defaults are omitted so
-upgrades can improve them without rewriting operator intent.
+list and a commented workspace example. Those shipped ignore rules remain the
+minimum noise floor even when a hand-authored file omits `[ignore]` or leaves
+its pattern list empty. Later authored rules may still deliberately re-allow a
+default with `!`. Runtime tuning defaults are omitted so upgrades can improve
+them without rewriting operator intent.
 
 The schema is closed and strictly typed. Unknown tables, misspelled keys,
 quoted numbers, wrong scalar types, unknown workspace IDs, missing stanzas,
@@ -100,8 +103,9 @@ overlaps.
 Ignore patterns use a documented gitignore subset and are evaluated in order,
 last match wins:
 
-1. top-level `[ignore].patterns`;
-2. the workspace stanza's `ignore.patterns`.
+1. the shipped noise-floor patterns;
+2. top-level `[ignore].patterns`;
+3. the workspace stanza's `ignore.patterns`.
 
 A later `!` pattern can re-allow a path. Patterns govern convention discovery
 and the cascade remainder, not declared sources. Use `exclude_globs` for a
@@ -112,10 +116,12 @@ relative and slash-normalized; `/` anchors a rule at the workspace root, a
 trailing `/` means a directory tree, `*`, `?`, and bracket classes stay within
 one path segment, and `**` may cross segments.
 
-Declared-source `glob`, `path_glob`, and `exclude_globs` are a separate,
-anchored POSIX-path matcher. They are workspace-relative, `*` stays within one
-segment, and `**` crosses segments. Their case behavior follows the filesystem:
-case-insensitive on Windows and case-sensitive elsewhere.
+Declared-source `glob` and `path_glob` use a separate, anchored POSIX-path
+matcher. They are workspace-relative, `*` stays within one segment, and `**`
+crosses segments. `exclude_globs` retains its established whole-path matching:
+`*` may cross `/`, so `archive/*` excludes both direct and nested content.
+These source matchers follow filesystem case behavior: case-insensitive on
+Windows and case-sensitive elsewhere.
 
 ## Installation-wide tables
 
@@ -172,6 +178,12 @@ through one atomic generation pointer flip. Recall continues serving the last
 published generation until the new one verifies. A second save during a build
 coalesces into the final pending state.
 
+An automatic configuration rebuild makes at most three attempts. If none
+publishes, Daecore records a durable installation-wide pause and continues
+serving the last good generation. `daecore sync --status` and `daecore doctor`
+show the failure. Run `daecore sync` to retry the cache-aware build after fixing
+the cause; use `daecore refresh` when an explicit repair is needed.
+
 An edit made while the daemon is stopped is compared with the served
 generation at the next start and queues the same cache-aware catch-up; it does
 not require another save. If an enabled workspace root is unavailable, its
@@ -187,9 +199,10 @@ An invalid authority never overwrites the file and never replaces the served
 generation. It pauses automatic corpus work only. Generated-memory processing
 and consented native-memory mirroring continue; Daecore's mirror lifecycle
 never mutates or deletes the live host files. Fixing and saving the file clears
-the pause automatically. A deleted authority is restored byte-for-byte from
-`daecore.toml.last-valid` when possible; if both copies are missing, corpus
-synchronization fails closed.
+the pause automatically, and corpus edits observed during the pause remain
+queued for the repaired policy. A deleted authority is restored byte-for-byte
+from `daecore.toml.last-valid` when possible; if both copies are missing,
+corpus synchronization fails closed.
 
 Use plain `daecore refresh` for a requested hard configuration swap. The
 command chooses the minimum correct rebuild and internally goes all-workspace

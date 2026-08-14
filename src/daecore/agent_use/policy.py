@@ -56,12 +56,13 @@ AGENT_USE_POLICY = AgentUsePolicy(
             "AUP-2",
             "Ask the shortest faithful evidence question",
             "Ask one direct natural-language task question that states the real information "
-            "need in task vocabulary and matches the routed evidence relation. Include a "
-            "system boundary, condition, failure mode, or time boundary only when it is "
-            "known and changes the answer. Do not invent a mechanism, front-load "
-            "speculative alternatives, or stuff every possibly related term into the first "
-            "query. When one faithful wording misses, use AUP-3a rather than making the "
-            "initial question exhaustive.",
+            "need in task vocabulary and matches the routed evidence relation. Pass that "
+            "text through the selected recall tool's `query` field; the field is not named "
+            "`question`. Include a system boundary, condition, failure mode, or time "
+            "boundary only when it is known and changes the answer. Do not invent a "
+            "mechanism, front-load speculative alternatives, or stuff every possibly "
+            "related term into the first query. When one faithful wording misses, use "
+            "AUP-3a rather than making the initial question exhaustive.",
         ),
         PolicyClause(
             "AUP-3",

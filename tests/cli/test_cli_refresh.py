@@ -308,6 +308,71 @@ def test_plain_refresh_promotes_a_hard_config_swap_to_global_cold(
     assert calls == [True]
 
 
+def test_approved_install_refresh_stays_scoped_before_the_first_generation(
+    monkeypatch, tmp_path,
+):
+    """Frozen install inputs own scope; missing serving state cannot widen it."""
+    from daecore.workspace.registry import load_registry
+
+    repo = tmp_path / 'registered-repo'
+    repo.mkdir()
+    ident = _register_cwd(repo)
+    config = SimpleNamespace(
+        index_path=tmp_path / 'index.db',
+        sources=(),
+        is_global=True,
+        authority_geometry_hash='approved-geometry',
+    )
+    registry = load_registry()
+    monkeypatch.setattr(
+        retrieval, '_hard_refresh_required', lambda _config: True,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.accelerator.accelerator_notice', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.accelerator.detect_accelerator_status',
+        lambda: SimpleNamespace(gpu_hardware_detail=None),
+    )
+    from daecore.retrieval import indexer
+
+    scoped = []
+    monkeypatch.setattr(
+        indexer,
+        'build_workspace_index',
+        lambda *_args, **kwargs: scoped.append(kwargs) or {
+            'chunk_count': 2,
+            'cached': 2,
+            'embedded': 0,
+            'mode': 'cached',
+        },
+    )
+    monkeypatch.setattr(
+        indexer,
+        'build_global_index',
+        lambda *_args, **_kwargs: pytest.fail(
+            'approved workspace refresh widened to every workspace'
+        ),
+    )
+
+    rc = retrieval._cmd_refresh(
+        SimpleNamespace(
+            cold=False,
+            rebuild_global=False,
+            reembed_only=False,
+            workspace_root=repo,
+            incremental=False,
+        ),
+        config_override=config,
+        connected=True,
+        workspace_config_overrides={ident.workspace_id: config},
+        registry_override=registry,
+    )
+
+    assert rc == 0
+    assert len(scoped) == 1
+
+
 def test_plain_hard_refresh_is_installation_wide_from_an_unregistered_cwd(
     monkeypatch, tmp_path,
 ):

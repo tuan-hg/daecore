@@ -224,6 +224,7 @@ def test_watcher_map_fails_closed_while_served_config_revision_is_pending(
     )
 
     assert watcher._workspace_config_map() == {}
+    assert watcher._state._watcher_workspace_configs is None
 
 
 def test_successful_boot_config_reconcile_restarts_the_corpus_watcher(

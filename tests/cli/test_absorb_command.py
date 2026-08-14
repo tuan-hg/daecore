@@ -140,6 +140,41 @@ def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
     assert [source.name for source in stanza.sources] == ['docs']
 
 
+def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
+    tmp_path, monkeypatch, capsys,
+):
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+
+    registered_root = tmp_path / 'repo'
+    child = registered_root / 'packages' / 'child'
+    child.mkdir(parents=True)
+    entry = WorkspaceEntry(
+        workspace_id='ws-same',
+        display_name='repo',
+        root_path=str(registered_root),
+    )
+    registry = Registry(workspaces=(entry,))
+    identity = SimpleNamespace(
+        workspace_id='ws-same',
+        display_name='repo',
+        git_remote='https://example.invalid/repo.git',
+        derivation='git',
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.identity.identify_workspace', lambda _root: identity,
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry', lambda: registry,
+    )
+
+    rc = _absorb(child)
+
+    assert rc == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'inside the registered workspace root' in err
+    assert str(registered_root) in err
+
+
 def test_absorb_first_workspace_sets_active_pointer(tmp_path):
     # Corpus recall defaults to the active workspace and returns an empty
     # corpus when none resolves. Absorbing into an empty registry is

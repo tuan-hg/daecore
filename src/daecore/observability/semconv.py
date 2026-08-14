@@ -449,6 +449,10 @@ _REINDEX_EVENTS = {
         {'scope': STR},
         optional={'trigger': STR},
     ),
+    'config_rebuild_paused': _schema({
+        'scope': STR,
+        'attempts': INT,
+    }),
     'config_rebuild_staged': _schema({
         'scope': STR,
         'required_action': STR,

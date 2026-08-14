@@ -545,10 +545,8 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             # actually bound. This ensures the launcher never reads a pidfile pointing
             # at a daemon that hasn't finished booting — the ownership check in
             # `_daemon_alive_and_trusted` only succeeds after the port is live.
-            # `config` records the daemon's effective config IDENTITY (the global
-            # registry path when registered, else the authority content hash) —
-            # the singleton-attach key both this daemon and the launcher compare
-            # against.
+            # `config` records the stable installation authority path — the
+            # singleton-attach key both this daemon and the launcher compare.
             _config_path = _effective_config_identity()
             _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
             # Publish the daemon's EFFECTIVE per-tool timeout (env > config >

@@ -473,6 +473,28 @@ def _cmd_absorb(args, *, flow) -> int:
     registered = existing.get(ident.workspace_id)
     is_update = registered is not None
     flow.stage('preflight', 'Workspace path', detail=str(root))
+    if registered is not None:
+        from daecore.filesystem_walk import resolved_logical_path
+
+        registered_root = resolved_logical_path(registered.root_path)
+        requested_root = resolved_logical_path(root)
+        if requested_root != registered_root and requested_root.is_relative_to(
+            registered_root,
+        ):
+            term.step(
+                'fail',
+                'workspace path is inside the registered workspace root',
+                detail=(
+                    f'registered root: {registered_root}; run absorb from that '
+                    'root so existing indexed content is not silently dropped'
+                ),
+                stream=sys.stderr,
+            )
+            flow.finish(
+                'failed',
+                detail='workspace intake cannot narrow a registered root',
+            )
+            return exit_codes.FAILED
     if registered is not None and registered.disabled:
         term.state_notice(
             'Workspace is disabled',

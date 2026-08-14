@@ -236,6 +236,22 @@ def matches_posix_glob(path: str, pattern: str, *, anchored: bool) -> bool:
     return _match(0, 0)
 
 
+def matches_exclude_glob(path: str, pattern: str) -> bool:
+    """Match a source exclusion with its established full-path semantics.
+
+    ``exclude_globs`` historically used ``fnmatch`` against the complete
+    workspace-relative path, where ``*`` can cross ``/``. Keep that contract
+    separate from source ``glob`` and ``path_glob``, whose matching is
+    segment-aware. Windows follows filesystem case behavior.
+    """
+    normalized_path = path.replace('\\', '/')
+    normalized_pattern = pattern.replace('\\', '/')
+    if os.name == 'nt':
+        normalized_path = normalized_path.casefold()
+        normalized_pattern = normalized_pattern.casefold()
+    return fnmatch.fnmatchcase(normalized_path, normalized_pattern)
+
+
 def _walk_declared(
     root: Path,
     *,
@@ -442,7 +458,7 @@ def expand_paths(
                 # Different drives — defensive only; containment already enforced.
                 continue
             if not any(
-                matches_posix_glob(rel_posix, pat, anchored=True)
+                matches_exclude_glob(rel_posix, pat)
                 for pat in exclude_globs
             ):
                 kept.append(p)

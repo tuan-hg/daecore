@@ -142,6 +142,21 @@ def _norm_path(p: str | Path) -> str:
     return str(Path(p)).replace("\\", "/").rstrip("/").lower()
 
 
+def workspace_entries_equivalent(
+    left: WorkspaceEntry,
+    right: WorkspaceEntry,
+) -> bool:
+    """Compare registry meaning across its slash-normalizing serialization."""
+    return (
+        left.workspace_id == right.workspace_id
+        and left.display_name == right.display_name
+        and _norm_path(left.root_path) == _norm_path(right.root_path)
+        and (left.git_remote or None) == (right.git_remote or None)
+        and left.added_at == right.added_at
+        and left.disabled == right.disabled
+    )
+
+
 def registry_path() -> Path:
     """Path to the global registry file (`$DAECORE_HOME/config.toml`)."""
     return home() / "config.toml"

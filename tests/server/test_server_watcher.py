@@ -129,11 +129,11 @@ class GlobExclusionTests(unittest.TestCase):
             == os.path.normcase('docs/Lessons.md'),
         )
 
-    def test_single_star_does_not_cross_a_path_separator(self):
+    def test_single_star_preserves_legacy_subtree_exclusion(self):
         result = self.server._is_excluded_by_globs(
             'docs/drafts/deep/scratch.md', ('docs/drafts/*',)
         )
-        self.assertFalse(result)
+        self.assertTrue(result)
 
 
 # ---------------------------------------------------------------------------
@@ -1211,6 +1211,78 @@ def test_reconcile_detects_workspace_root_return_without_a_running_file_watcher(
     assert rebuilds == ['ws-returned']
 
 
+def test_availability_transition_waits_until_a_rebuild_callback_exists(
+    monkeypatch, tmp_path,
+):
+    """The early serve tick must not consume a returned-root transition."""
+    from types import SimpleNamespace
+
+    from daecore.server import watcher
+
+    root = tmp_path / 'workspace'
+    entry = SimpleNamespace(
+        workspace_id='ws-returned', root_path=str(root), disabled=False,
+    )
+    registry = SimpleNamespace(enabled_workspaces=lambda: (entry,))
+    old_identity = ((1, 2), (('ws-returned', False),))
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(watcher, '_stat_identity', lambda _p: (1, 2))
+    monkeypatch.setattr(
+        watcher,
+        '_availability_memo',
+        {'identity': old_identity, 'available': set()},
+    )
+    root.mkdir()
+
+    assert watcher.reconcile_workspace_availability(on_available=None) == ()
+    assert watcher._availability_memo == {
+        'identity': old_identity,
+        'available': set(),
+    }
+
+    rebuilds = []
+    assert watcher.reconcile_workspace_availability(
+        on_available=rebuilds.append,
+    ) == ('ws-returned',)
+    assert rebuilds == ['ws-returned']
+
+
+def test_unchanged_availability_retries_a_watcher_start_after_publication(
+    monkeypatch, tmp_path,
+):
+    from types import SimpleNamespace
+
+    from daecore.server import _state, watcher
+
+    root = tmp_path / 'workspace'
+    root.mkdir()
+    entry = SimpleNamespace(
+        workspace_id='ws-a', root_path=str(root), disabled=False,
+    )
+    registry = SimpleNamespace(enabled_workspaces=lambda: (entry,))
+    identity = ((1, 2), (('ws-a', True),))
+    monkeypatch.setattr(_state, '_watcher_started', False)
+    monkeypatch.setattr(_state, '_first_build_in_progress', False)
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(watcher, '_stat_identity', lambda _p: (1, 2))
+    monkeypatch.setattr(
+        watcher,
+        '_availability_memo',
+        {'identity': identity, 'available': {'ws-a'}},
+    )
+    monkeypatch.setattr(
+        watcher, '_workspace_config_map', lambda: {'ws-a': object()},
+    )
+    starts = []
+    monkeypatch.setattr(
+        watcher, '_ensure_corpus_watch_coverage', lambda: starts.append(True),
+    )
+
+    watcher.reconcile_workspace_availability(on_available=lambda _scope: None)
+
+    assert starts == [True]
+
+
 def test_buffered_corpus_event_for_disabled_workspace_drops(monkeypatch):
     """Work already queued when `daecore disable <ws>` lands must DROP at
     drain time — a fence can hold deferred events for minutes, and applying
@@ -1254,6 +1326,64 @@ def test_scope_recovery_for_disabled_workspace_drops(monkeypatch):
     outcome = watcher._recover_corpus_scope("ws-off", object())
 
     assert outcome is QueueOutcome.DROP
+
+
+def test_paused_corpus_event_is_deferred_until_the_pause_clears(monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore.server import watcher
+    from daecore.server.change_queue import QueueOutcome
+
+    entry = SimpleNamespace(workspace_id='ws-on', disabled=False)
+    registry = SimpleNamespace(get=lambda _scope: entry)
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(
+        'daecore.server.watcher_state.read_corpus_pause',
+        lambda **_kwargs: SimpleNamespace(reason='global_config_invalid'),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_apply_delta_event',
+        lambda *_a, **_k: pytest.fail('paused work was applied'),
+    )
+
+    outcome = watcher._apply_corpus_queued_event(
+        'C:/x/doc.md', 'ws-on', object(),
+    )
+
+    assert outcome is QueueOutcome.DEFER
+
+
+def test_paused_scope_recovery_defers_before_walking_the_inventory(monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore.server import watcher
+    from daecore.server.change_queue import QueueOutcome
+
+    entry = SimpleNamespace(workspace_id='ws-on', disabled=False)
+    registry = SimpleNamespace(get=lambda _scope: entry)
+    monkeypatch.setattr(watcher, '_cached_registry', lambda: registry)
+    monkeypatch.setattr(
+        'daecore.server.watcher_state.read_corpus_pause',
+        lambda **_kwargs: SimpleNamespace(reason='global_config_invalid'),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_workspace_inventory_paths',
+        lambda _cfg: pytest.fail('paused recovery walked the workspace'),
+    )
+
+    outcome = watcher._recover_corpus_scope('ws-on', object())
+
+    assert outcome is QueueOutcome.DEFER
+
+
+def test_watcher_exclude_glob_preserves_nested_subtree_semantics():
+    from daecore.server import watcher
+
+    assert watcher._is_excluded_by_globs(
+        'archive/2024/notes.md', ('archive/*',),
+    ) is True
 
 
 def test_enabled_workspace_event_still_applies(monkeypatch):

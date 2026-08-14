@@ -304,6 +304,40 @@ def test_overlap_interactive_exclude_choice_adds_exclude_glob(tmp_path, monkeypa
     assert 'docs/secret.md' in source.exclude_globs
 
 
+def test_overlap_exclusion_escapes_literal_glob_metacharacters(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / 'overlap-metachar'
+    _register('ws-overlap', root)
+    _v1_repo_toml(root)
+    docs = root / 'docs'
+    docs.mkdir()
+    literal = docs / '[draft].md'
+    literal.write_text('# Draft\n\nBody.\n', encoding='utf-8')
+    (root / '.daecoreignore').write_text('docs/*\n', encoding='utf-8')
+    monkeypatch.setattr(
+        'daecore.cli.config_migrate.sys.stdin',
+        SimpleNamespace(isatty=lambda: True),
+    )
+    monkeypatch.setattr('builtins.input', lambda: 'n')
+
+    assert _cmd(apply=True, interactive=True) == exit_codes.OK
+
+    from daecore.config.authority import load_authority_document
+    from daecore.parsers import expand_paths
+
+    (source,) = load_authority_document().stanzas['ws-overlap'].sources
+    assert source.exclude_globs == ('docs/[[]draft].md',)
+    assert expand_paths(
+        source.path,
+        source.path_glob,
+        source.glob,
+        source.recursive,
+        root,
+        exclude_globs=source.exclude_globs,
+    ) == []
+
+
 def test_overlap_interactive_index_choice_keeps_file_declared(tmp_path, monkeypatch, capsys):
     _overlap_workspace(tmp_path)
     monkeypatch.setattr(
@@ -402,3 +436,20 @@ def test_apply_refuses_if_authority_changes_after_assessment(
     assert (home() / 'daecore.toml').read_bytes().endswith(
         b'# concurrent operator edit\n'
     )
+
+
+def test_off_schema_legacy_table_is_a_designed_migration_refusal(
+    tmp_path, capsys,
+):
+    _register('ws-a', tmp_path / 'a')
+    (home() / 'daecore.toml').write_text(
+        'schema_version = 1\n\n[retired_plane]\nenabled = true\n',
+        encoding='utf-8',
+    )
+
+    rc = _cmd(apply=True)
+
+    assert rc == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'configuration migration cannot proceed' in err
+    assert 'retired_plane' in err
