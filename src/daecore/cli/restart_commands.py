@@ -192,15 +192,36 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     flow.stage('apply', 'Spawning replacement daemon', detail=f'{host}:{port}')
     with term.task('spawn daemon', stream=sys.stdout) as step:
         if not _spawn_and_wait_with_backoff(host, port, explicit_url):
-            step.stop('fail', detail='never became healthy')
-            term.step(
-                'fail', 'replacement daemon did not become healthy',
-                detail=(
-                    f'{host}:{port}; check ~/.daecore/daemon-boot.log for the '
-                    'spawn failure, then re-run `daecore restart`'
-                ),
-                stream=sys.stderr,
-            )
+            try:
+                from daecore.config.application import inspect_config_application
+
+                application = inspect_config_application(daemon_running=False)
+            except Exception:  # noqa: BLE001 - preserve the original spawn failure
+                application = None
+            if (
+                application is not None
+                and application.hard_refresh_required is True
+            ):
+                step.stop('fail', detail='refresh required')
+                term.step(
+                    'fail',
+                    'requested index/model configuration is not published',
+                    detail=(
+                        'run `daecore refresh` before starting the daemon; '
+                        'the last published generation remains intact'
+                    ),
+                    stream=sys.stderr,
+                )
+            else:
+                step.stop('fail', detail='never became healthy')
+                term.step(
+                    'fail', 'replacement daemon did not become healthy',
+                    detail=(
+                        f'{host}:{port}; check ~/.daecore/daemon-boot.log for the '
+                        'spawn failure, then re-run `daecore restart`'
+                    ),
+                    stream=sys.stderr,
+                )
             return exit_codes.FAILED
         step.stop('ok')
 

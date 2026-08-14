@@ -1002,6 +1002,7 @@ def _wait_for_daemon(
     *,
     explicit_url: bool = False,
     adopt_compatible: bool = False,
+    spawned_process: subprocess.Popen | None = None,
 ) -> bool:
     """Poll until TCP is bound, ownership is trusted, and health responds.
 
@@ -1022,6 +1023,18 @@ def _wait_for_daemon(
             host, port, explicit_url=explicit_url, adopt_compatible=adopt_compatible,
         ):
             return True
+        if spawned_process is not None and spawned_process.poll() is not None:
+            # The child can reject configuration or another startup preflight
+            # before binding. Waiting the full cold-model budget after its
+            # process has already exited only hides the real failure.
+            if _tcp_alive(host, port, timeout=1.0):
+                return _daemon_alive_and_trusted(
+                    host,
+                    port,
+                    explicit_url=explicit_url,
+                    adopt_compatible=adopt_compatible,
+                )
+            return False
         time.sleep(0.25)
     return False
 
@@ -1161,10 +1174,12 @@ def _spawn_daemon_detached(
     full env is forwarded so DAECORE_HOME / PYTHONPATH propagate —
     otherwise a custom-pathed launcher would spawn a daemon reading
     stale defaults.
-    Returns ``None`` after creating the child. When lifecycle maintenance or a
-    peer startup owns the external lease, returns its structured decision and
-    does not create a process. ``daecore serve`` independently acquires the
-    STARTUP lease, closing the advisory check-to-spawn race.
+    Returns the detached ``Popen`` handle after creating the child so the
+    bounded readiness wait can stop immediately if startup exits. When
+    lifecycle maintenance or a peer startup owns the external lease, returns
+    its structured decision and does not create a process. ``daecore serve``
+    independently acquires the STARTUP lease, closing the advisory
+    check-to-spawn race.
     """
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
@@ -1210,7 +1225,7 @@ def _spawn_daemon_detached(
         kwargs["start_new_session"] = True
 
     try:
-        subprocess.Popen(cmd, **kwargs)
+        return subprocess.Popen(cmd, **kwargs)
     finally:
         if boot_log is not None:
             try:
@@ -1538,8 +1553,13 @@ def _ensure_daemon_for_reconnect(
         )
     try:
         if not _tcp_alive(host, port):
-            if _spawn_daemon_detached(host, port) is not None:
+            spawn_result = _spawn_daemon_detached(host, port)
+            if not isinstance(spawn_result, subprocess.Popen):
                 return False
+            return _wait_for_daemon(
+                host, port, timeout_sec=timeout_sec, explicit_url=explicit_url,
+                adopt_compatible=True, spawned_process=spawn_result,
+            )
         return _wait_for_daemon(
             host, port, timeout_sec=timeout_sec, explicit_url=explicit_url,
             adopt_compatible=True,
@@ -1895,6 +1915,7 @@ def _spawn_and_wait_with_backoff(
             # while the launcher was waiting between attempts.
             if _tcp_alive(host, port):
                 return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
+        spawned_process = None
         if not _tcp_alive(host, port):
             spawn_refusal = (
                 _spawn_daemon_detached(
@@ -1905,7 +1926,9 @@ def _spawn_and_wait_with_backoff(
                 if install_transaction_id is not None
                 else _spawn_daemon_detached(host, port)
             )
-            if spawn_refusal is not None:
+            if isinstance(spawn_refusal, subprocess.Popen):
+                spawned_process = spawn_refusal
+            elif spawn_refusal is not None:
                 refusal_mode = getattr(spawn_refusal, 'mode', None)
                 refusal_mode = getattr(refusal_mode, 'value', refusal_mode)
                 if refusal_mode != 'startup':
@@ -1918,8 +1941,22 @@ def _spawn_and_wait_with_backoff(
         if timeout <= 0:
             print(budget_exceeded_message(host, port), file=sys.stderr)
             return False
-        if _wait_for_daemon(host, port, timeout_sec=timeout, explicit_url=explicit_url):
+        wait_kwargs = {
+            'timeout_sec': timeout,
+            'explicit_url': explicit_url,
+        }
+        if spawned_process is not None:
+            wait_kwargs['spawned_process'] = spawned_process
+        if _wait_for_daemon(host, port, **wait_kwargs):
             return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
+        if spawned_process is not None and spawned_process.poll() is not None:
+            print(
+                'daecore launcher: daemon exited during startup '
+                f'(exit {spawned_process.returncode}); check '
+                f'{_daemon_boot_log_path()} for the startup refusal.',
+                file=sys.stderr,
+            )
+            return False
         print(
             f"daecore launcher: attempt {attempt} timed out after {timeout:.0f}s; "
             f"{'retrying' if attempt < 3 else 'giving up'}.",

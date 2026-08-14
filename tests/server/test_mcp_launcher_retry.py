@@ -5,6 +5,7 @@ Covers:
   - timeout doubles on each attempt (exponential backoff)
   - three failed attempts → returns False
   - daemon already alive before spawn → skips _spawn_daemon_detached
+  - a spawned child that exits before bind → stops waiting and is not retried
   - per-attempt ceiling of 300s caps very large base timeouts
 """
 from __future__ import annotations
@@ -135,6 +136,43 @@ class SpawnAndWaitBackoffTests(unittest.TestCase):
 
         self.assertFalse(result)
         self.assertEqual(len(spawn_calls), 3)
+
+    def test_spawned_child_exit_stops_the_readiness_wait(self):
+        launcher = self.launcher
+        process = mock.Mock(spec=launcher.subprocess.Popen)
+        process.poll.return_value = 9
+        process.returncode = 9
+
+        with mock.patch.object(launcher, '_tcp_alive', return_value=False), \
+             mock.patch.object(launcher.time, 'monotonic', side_effect=[0.0, 0.0, 11.0]), \
+             mock.patch.object(launcher.time, 'sleep') as sleep:
+            result = launcher._wait_for_daemon(
+                '127.0.0.1',
+                7424,
+                timeout_sec=10.0,
+                spawned_process=process,
+            )
+
+        self.assertIs(result, False)
+        sleep.assert_not_called()
+
+    def test_exited_spawn_is_not_retried_as_a_slow_start(self):
+        launcher = self.launcher
+        process = mock.Mock(spec=launcher.subprocess.Popen)
+        process.poll.return_value = 9
+        process.returncode = 9
+
+        with mock.patch.dict(os.environ, {'DAECORE_SPAWN_TIMEOUT': '10'}), \
+             mock.patch.object(launcher, '_tcp_alive', return_value=False), \
+             mock.patch.object(launcher, '_spawn_daemon_detached', return_value=process) as spawn, \
+             mock.patch.object(launcher, '_wait_for_daemon', return_value=False) as wait:
+            result = launcher._spawn_and_wait_with_backoff(
+                '127.0.0.1', 7424, False,
+            )
+
+        self.assertFalse(result)
+        spawn.assert_called_once_with('127.0.0.1', 7424)
+        wait.assert_called_once()
 
     def test_existing_daemon_skips_spawn(self):
         """If TCP is alive before attempt 1, no spawn and trust check is returned."""

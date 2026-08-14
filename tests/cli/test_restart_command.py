@@ -281,6 +281,30 @@ class RestartFlowTests(unittest.TestCase):
         code, _mocks = self._run(spawn_ok=False)
         self.assertEqual(code, 1)
 
+    def test_spawn_failure_names_a_pending_refresh(self):
+        from daecore.config.application import ConfigApplicationStatus
+
+        status = ConfigApplicationStatus(
+            valid=True,
+            error=None,
+            authority_revision='authority-revision',
+            corpus_pending=True,
+            hard_refresh_required=True,
+            restart_required=False,
+            setup_required=False,
+            actions=('daecore refresh',),
+        )
+        with mock.patch(
+            'daecore.config.application.inspect_config_application',
+            return_value=status,
+        ):
+            code, _out, err = self._run_streams(spawn_ok=False)
+
+        self.assertEqual(code, 1)
+        self.assertIn('requested index/model configuration is not published', err)
+        self.assertIn('daecore refresh', err)
+        self.assertNotIn('re-run `daecore restart`', err)
+
     def test_unconfirmed_terminate_with_bound_port_renders_fail_not_false_ok(self):
         # Regression: a bare `return 1` inside `with term.task(...) as step:`
         # left __exit__ to fire the implicit stop('ok'), stamping ✓ on exactly

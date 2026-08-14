@@ -1449,11 +1449,11 @@ def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
         # The child would inherit the descriptor here; the parent-side handle
         # must still be open at spawn time.
         assert not kwargs["stderr"].closed
-        return None
+        return captured
 
     monkeypatch.setattr(launcher.subprocess, "Popen", fake_popen)
 
-    assert launcher._spawn_daemon_detached("127.0.0.1", 7424) is None
+    assert launcher._spawn_daemon_detached("127.0.0.1", 7424) is captured
 
     stderr = captured["stderr"]
     assert stderr is not launcher.subprocess.DEVNULL

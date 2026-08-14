@@ -1410,7 +1410,8 @@ def _cmd_refresh_offline(
     if not reembed_only:
         from daecore.operations.resource_posture import clear_daemon_residency_skip
         clear_daemon_residency_skip(config)
-    # The fence has reopened and restarted the daemon; render the verdict.
+    # The fence has reopened and, when one was running before maintenance,
+    # restored the daemon; render the verdict.
     _render_refresh_partial_warnings(
         memory_projection_degraded=memory_projection_degraded,
         memory_projection_error_type=result.get('memory_projection_error_type'),
