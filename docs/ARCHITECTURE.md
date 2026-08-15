@@ -50,7 +50,7 @@ dependencies.
 ```
 root leaves   paths · envconf · document_formats · filesystem_walk · json_records
               · sqlite_identity · time_utils · term · _version · _branding
-              · _atomic_file · _exclusive_lock · _integrity
+              · subprocesses · _atomic_file · _exclusive_lock · _integrity
               (import zero daecore code; freely importable by anyone)
 
 control       operations               (operation registry, admission,
@@ -61,6 +61,16 @@ control       operations               (operation registry, admission,
               operations ─→ inference   (resource_posture reads the memory
                                         probe + residency decision to classify
                                         a refresh's residency — see exceptions)
+
+assurance     assurance ─→ operations  (durable health contracts, ledger,
+                                        monitoring, and admitted repair)
+              config · daemon · inference · memory · observability · retrieval
+              · setup · storage ─→ assurance
+                                        (each feature owns and publishes its
+                                        bounded health provider)
+              backup ─→ assurance, storage, daemon
+                                        (canonical checkpoints include health
+                                        state; restore owns the offline fence)
 
 domain        memory ⇄ inference       (documented pair — see exceptions)
               memory ─→ storage, observability
@@ -79,15 +89,12 @@ policy        agent_use  (versioned agent-use policy + conversation receipts)
 serving       server ─→ retrieval, memory, storage, agentic, workspace,
                         daemon, mcp, config, observability
 
-operator      cli · doctor · setup     (wide by design — they wire to the
-                                        subsystems they front; CLI also owns
-                                        the lifecycle-sentinel command gate;
-                                        the
-                                        coordinate-schema auditor — retained
-                                        unregistered, reserved for a deeper
-                                        audit mode — compares config,
-                                        memory, and storage, reaching
-                                        retrieval only via lazy imports)
+operator      doctor ─→ assurance, backup, config, daemon, storage
+                                        (standard reads bounded evidence;
+                                        Deep creates a coherent proof session;
+                                        feature probes stay lazy)
+              cli ─→ doctor, assurance and the subsystems it fronts
+              setup                     (host wiring and template ownership)
 
 evaluation    eval ─→ memory, retrieval, salience
 
@@ -108,8 +115,9 @@ Placement rules:
   `build_contract.py` and `build_state.py` files). Apply this when the domain is
   introduced or materially changed; mirror the boundary in its tests, and do
   not perform unrelated mechanical moves.
-- New doctor checks register in the doctor check registry, new CLI verbs in
-  their own `cli/<name>_commands.py` module.
+- New health checks are feature-owned assurance providers. Standard Doctor
+  reads their persisted bounded evidence; Deep Doctor invokes explicit proof
+  providers. New CLI verbs live in their own `cli/<name>_commands.py` module.
 - A new module-level edge between packages is an **architecture change**:
   update the `ALLOWED` table and this section in the same commit,
   deliberately.
@@ -180,7 +188,7 @@ Always present:
 - `recall_memory(query, max_results, include_superseded?, as_of?)` — peer recall over the generated adaptive memory channel. Same per-call K shape as the facet recall tools. Candidate memories are included, relevance-ranked, and labeled by default; pass `include_candidates=false` for an established-only result. Candidate attention and overload are durability labels, not hard filters or ranking coefficients. Generated and imported memory is installation-global under every corpus workspace selection; `workspace_id` is provenance only, and no memory workspace selector exists. Recall is read-only and bypasses the result cache because the canonical store can change independently of the corpus index. Two supersession-aware reads layer on top: `include_superseded=true` attaches a retired original's content under `correction.original` on any winner that corrected another record, and `as_of=<ISO-8601>` is a bi-temporal read returning each memory at the version current at that timestamp (walking the supersession chain backward, dropping a thread that did not yet exist) — the same `as_of` axis is accepted by the facet recalls and `recall_timeline`. Omit both for current state.
 - `remember(content)` — generated-memory write path for reusable traps, decisions, constraints, observations, and handoff state. Confidence and tags are system-derived (classifier posterior + provenance), not agent-set. Content is free-form; a classifier stamps the facet set (trap / decision / constraint / mechanism / procedure; observation residual) from the content, and durability derives from the stamps. Records are attributed to the MCP producer, stamped with the workspace_id resolved from the caller's working directory (unattributed if it falls outside every registered workspace), stored under the portable memory home, and inserted as lower-trust candidates until lifecycle gates promote them. A success response is a confirmed persistence acknowledgement; lock, disk, or fsync failures return an explicit unpersisted-write error instead of silently dropping the memory.
 - `daecore store export --format portable FILE` / `daecore store import archive FILE [--force]` — cross-machine generated-memory backup path. Current encrypted homes use an inspectable tar.gz archive with the installation-global store's records, events, edges, bindings, and conversations, and export requires TTY confirmation plus fresh keychain re-authentication. Import refuses to overwrite the global memory store without `--force`, refuses to run while a live daemon holds the lifecycle lock, refuses unscanned content when the safety scanner is unavailable unless `--allow-unscanned` is passed, preserves unrelated project-scoped audit stores, commits replacement as one crash-safe unit, restores the exact destination snapshot on failure or interruption, and runs a full `daecore refresh`.
-- `daecore store backup DIR [--force]` / `daecore store restore DIR [--force] [--confirm-key-migration]` — same-host full backup path. Backup snapshots the currently served index generation with an encryption-preserving SQLite/SQLCipher copy and takes a pinned SQLCipher online snapshot of each encrypted store. The staged store is published only after checkpoint, cipher-integrity, and semantic table-digest checks. Restore holds the external maintenance lease and installation daemon lock across preflight, mutation, verification, and rollback; it refuses non-empty memory without `--force`, restores the index as a verified generation, and requires key-migration confirmation when the manifest names another machine. If automatic rollback fails, the recovery snapshot remains on disk and its path is reported. Backup schema 2 is the only supported archive schema.
+- `daecore store backup DIR [--force]` / `daecore store restore DIR [--force]` — one same-installation canonical checkpoint path. The checkpoint contains encrypted canonical memory, assurance state, declared key envelopes, and minimal identity; it excludes corpus, derived index generations, models, logs, and scratch. Restore verifies the checkpoint before mutation, holds the offline maintenance fence across canonical replacement and a cold derived-index rebuild, and rolls both canonical and index state back together on failure. A failed automatic rollback preserves its journal-bound recovery snapshot. Retired full-index archives are never deleted automatically and have no runtime reader.
 - `daecore reports inspect record MEMORY_ID [--format json]` — operator-only generated-memory inspection path. It displays the record, metadata, linked records, coactivation edges, and lifecycle events, and appends an `inspect_invoked` audit event under the Daecore home. The shortcut `daecore reports inspect MEMORY_ID` resolves to record inspection. This is intentionally not exposed through MCP.
 - `daecore store forget --workspace WORKSPACE | --before DATE | --all` / `daecore store recover --from SNAPSHOT` — operator-only recoverable deletion path for generated memory. Forget records the selected memory ids, requires exact typed confirmation, waits 24 hours before execution, writes `forget_*` audit events under the Daecore home, journals `executing` with the recovery snapshot before deleting records and related graph edges, and resumes interrupted executions idempotently from that journal. `daecore store forget --status` lists pending/in-flight operations; `--cancel ID` aborts during the delay window before execution begins.
 - `daecore verify events [--home PATH] [--format markdown|json]` (hidden from default help; `DAECORE_SHOW_DEV=1` reveals the `verify` group) — operator/CI lint for local event logs. It checks Daecore's semantic event-name registry and payload schemas for MCP, daemon, reindex, query, and audit logs without sending logs anywhere. Conversation receipts use their own bounded materialized-state owner.
@@ -319,8 +327,8 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore store import archive FILE [--force] [--allow-unscanned]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore store import list` | Inspect native-memory import families, consent, and source availability |
 | `daecore store import detach FAMILY [--dry-run] [--yes]` | Revoke consent and remove one reviewed native-memory family |
-| `daecore store backup DIR [--force]` | Create a coherent same-host backup directory |
-| `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
+| `daecore store backup DIR [--force]` | Create an encrypted canonical-state checkpoint |
+| `daecore store restore DIR [--force]` | Restore canonical state and rebuild the derived index |
 | `daecore reports inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore store forget --workspace WORKSPACE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
 | `daecore store forget --status [ID]` / `daecore store forget --cancel ID` | List or cancel pending forget operations |

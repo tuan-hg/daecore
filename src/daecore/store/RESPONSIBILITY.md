@@ -29,6 +29,6 @@ Agent writes acknowledge only after the canonical transaction commits with
 outbox and reads their bodies from the canonical store; the outbox itself never
 duplicates content.
 
-Full backups include `store.enc`, so records and pending projection obligations
-are captured atomically. Portable replacement clears pending obligations and
-requires a full derived-index reconciliation.
+Canonical checkpoints include `store.enc`, so records and pending projection
+obligations are captured atomically. Restore rebuilds the derived index before
+reopening. Portable replacement likewise requires full index reconciliation.

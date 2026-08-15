@@ -16,5 +16,6 @@ issue requesting a private reporting channel. Do not include exploit details
 or sensitive evidence in that issue.
 
 For an audit-chain break, stop the affected Daecore processes until the event
-is understood. Use `daecore archon acknowledge` only after confirming that
-the divergence came from legitimate operator activity.
+is understood. Review the recorded breach with `daecore doctor --fix`; accept
+a new trust baseline only after confirming that the divergence came from
+legitimate operator activity.
