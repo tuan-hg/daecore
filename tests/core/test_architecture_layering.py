@@ -33,6 +33,7 @@ ROOT_LEAVES = {
     "paths",
     "schema_versions",
     "sqlite_identity",
+    "subprocesses",
     "term",
     "time_utils",
 }
@@ -45,16 +46,21 @@ ALLOWED: dict[str, set[str]] = {
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     "admission": {"auto_init", "config"},
     "agentic": {"observability", "retrieval"},
-    # Snapshots and restores MemoryStore stores; operations: the shared
-    # journal-bound rollback-snapshot integrity primitives
-    # (operations.rollback_snapshot) back the restore recovery adapter.
-    "backup": {"memory", "operations"},
+    # Assurance owns the durable contract/ledger/repair control plane;
+    # admitted mutations bind the shared operation authority.
+    "assurance": {"operations"},
+    # Canonical checkpoints cover memory plus assurance state. Restore owns
+    # the daemon fence and storage publication boundary; operations provides
+    # journal-bound rollback-snapshot integrity primitives.
+    "backup": {"assurance", "daemon", "memory", "operations", "storage"},
     # Operator plane: CLI may wire to any subsystem it fronts, including its sentinel.
     "cli": {
         "agent_use",
+        "assurance",
         "backup",
         "config",
         "daemon",
+        "doctor",
         "memory",
         "observability",
         "operations",
@@ -66,31 +72,33 @@ ALLOWED: dict[str, set[str]] = {
     # storage.schema identity/hash primitives (passage_content_hash,
     # stable_qrel_target_id) anchor geometry identity to the persisted layout.
     "chunking": {"storage"},
+    # Configuration publishes its bounded health provider through assurance.
+    "config": {"assurance"},
     # Maintenance fence, manifest, adjudication, and background schedulers
-    # bind admitted operation contexts and policy descriptors.
-    "daemon": {"operations"},
-    # Operator plane: doctor inspects config, daemon, memory, inference,
-    # setup, and storage state (retrieval only via function-scoped imports).
-    # Coordinate-schema health deliberately compares the permanent store and
-    # projection contracts across domains.
+    # bind admitted operation contexts and policy descriptors. Daemon health
+    # is projected through assurance using observability evidence.
+    "daemon": {"assurance", "observability", "operations"},
+    # Doctor reads durable assurance evidence for the fast tier and owns the
+    # explicit backup-backed Deep proof session. Feature-specific probes are
+    # function-scoped so importing Doctor stays neutral.
     "doctor": {
+        "assurance",
+        "backup",
         "config",
         "daemon",
-        "inference",
-        "memory",
-        "sentinel",
-        "setup",
         "storage",
     },
     "eval": {"memory", "retrieval", "salience"},
     # memory: CLASSIFIER_FACETS in classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).
-    "inference": {"memory", "observability"},
+    "inference": {"assurance", "memory", "observability", "storage"},
     # inference: native_import's classifier warmup — the other half of the
     # documented cycle. Both halves import leaf-ward at runtime; breaking the
     # cycle needs the facet constants extracted, tracked as future work.
     # operations: guarded store writers require admitted operation authority.
-    "memory": {"inference", "observability", "operations", "storage"},
+    "memory": {"assurance", "inference", "observability", "operations", "storage"},
+    # Event continuity publishes its own bounded assurance provider.
+    "observability": {"assurance"},
     # resource_posture reads the inference memory probe (accelerator) and the
     # pure residency decision to classify whether a refresh fits the live lane or
     # must escalate to the offline fence — a downward dependency on the inference
@@ -102,6 +110,7 @@ ALLOWED: dict[str, set[str]] = {
     # geometry that projects them into passages.
     "parsers": {"chunking"},
     "retrieval": {
+        "assurance",
         "config",
         "inference",
         "memory",
@@ -127,9 +136,16 @@ ALLOWED: dict[str, set[str]] = {
     # operations: key-material mutation guards on the keystore writers.
     "security": {"operations"},
     # operations: host/configuration mutation guards on setup writers.
-    "setup": {"agent_use", "config", "observability", "operations", "sentinel"},
+    "setup": {
+        "agent_use",
+        "assurance",
+        "config",
+        "observability",
+        "operations",
+        "sentinel",
+    },
     # operations: canonical-store and recovery-artifact guards on writers.
-    "storage": {"operations"},
+    "storage": {"assurance", "operations"},
 }
 
 

@@ -42,7 +42,7 @@ COVERAGE_XML = BASELINE_DIR / 'coverage.xml'
 MUTATION_JSON = BASELINE_DIR / 'mutation.json'
 
 TARGET_PACKAGE_PREFIXES = (
-    'src/daecore/archon',
+    'src/daecore/assurance',
     'src/daecore/sentinel',
     'src/daecore/store',
     'src/daecore/agentic',
@@ -57,8 +57,6 @@ TARGET_PACKAGE_PREFIXES = (
     'src/daecore/cli',
     'src/daecore/setup',
     'src/daecore/doctor',
-    'src/daecore/graph',
-    'src/daecore/demo',
     'src/daecore/launcher',
     # NOTE: daecore.parsers and daecore.auto_init are intentionally NOT gated.
     # Their coverage lives in tests/indexing, which carries pre-existing
@@ -230,6 +228,14 @@ def _read_baseline_coverage() -> dict[str, CoverageMetrics] | None:
     return {prefix: CoverageMetrics.from_dict(m) for prefix, m in data.items()}
 
 
+def _coverage_scope_drift(
+    per_package: dict[str, CoverageMetrics],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    expected = set(TARGET_PACKAGE_PREFIXES)
+    actual = set(per_package)
+    return tuple(sorted(expected - actual)), tuple(sorted(actual - expected))
+
+
 def _write_baseline_coverage(per_package: dict[str, CoverageMetrics]) -> None:
     BASELINE_DIR.mkdir(parents=True, exist_ok=True)
     payload = {prefix: m.to_dict() for prefix, m in per_package.items()}
@@ -310,6 +316,20 @@ def cmd_check_coverage(_args) -> int:
         print(
             f'ERROR: no per-package coverage baseline at {COVERAGE_JSON} '
             f'(or a legacy aggregate baseline is present). Run capture-coverage first.',
+            file=sys.stderr,
+        )
+        return 2
+    missing, retired = _coverage_scope_drift(baseline)
+    if missing or retired:
+        details = []
+        if missing:
+            details.append(f'missing current packages: {", ".join(missing)}')
+        if retired:
+            details.append(f'retired packages still present: {", ".join(retired)}')
+        print(
+            'ERROR: coverage baseline package scope is stale; '
+            + '; '.join(details)
+            + '. Run a current coverage capture, then capture-coverage.',
             file=sys.stderr,
         )
         return 2
@@ -397,8 +417,20 @@ def cmd_status(_args) -> int:
     print('=== safety-net status ===')
     cov_baseline = _read_baseline_coverage()
     mut_baseline = _read_baseline_mutation()
-    print(f'coverage baseline:  {"present" if cov_baseline else "missing"}')
-    if cov_baseline:
+    scope_drift = (
+        _coverage_scope_drift(cov_baseline) if cov_baseline is not None else None
+    )
+    stale = scope_drift is not None and any(scope_drift)
+    coverage_state = 'stale' if stale else 'present' if cov_baseline else 'missing'
+    print(f'coverage baseline:  {coverage_state}')
+    if stale:
+        missing, retired = scope_drift
+        if missing:
+            print(f'  missing current packages: {", ".join(missing)}')
+        if retired:
+            print(f'  retired packages present: {", ".join(retired)}')
+        print('  recapture current coverage before using the coverage gate')
+    elif cov_baseline:
         agg = _aggregate(cov_baseline)
         print(
             f'  aggregate  line={agg.line_rate:.4f}  branch={agg.branch_rate:.4f}  '

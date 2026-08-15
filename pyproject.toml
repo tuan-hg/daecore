@@ -309,8 +309,8 @@ filterwarnings = [
 
 # Coverage configuration — used by the test-tier rebalancing safety net
 # (tools/test/check-baseline.py) to assert that consolidating unit tests
-# into broader-scope tests does not lose line coverage on the archon
-# module. Branch coverage is on so the consolidation pass also catches
+# into broader-scope tests does not lose line coverage on the assurance
+# modules. Branch coverage is on so the consolidation pass also catches
 # partial-path-only replacements.
 [tool.coverage.run]
 branch = true
@@ -334,9 +334,8 @@ skip_covered = false
 output = "tests/.baseline/coverage.xml"
 
 # Mutation testing configuration — runs as part of the release-quality
-# sweep, not per-commit. Mutates only ``src/daecore/archon/`` for the
-# initial rebalancing scope; expand `paths_to_mutate` after the archon
-# pattern proves out.
+# sweep, not per-commit. The assurance package is the initial bounded scope;
+# expand `paths_to_mutate` only when another package has a focused runner.
 #
 # Runner uses ``python -m pytest`` (no interpreter path) so the active
 # venv on the invoker's machine wins. Operator runs ``mutmut run`` from
@@ -344,7 +343,7 @@ output = "tests/.baseline/coverage.xml"
 # here would break the release-quality gate for every other operator
 # and every CI runner.
 [tool.mutmut]
-paths_to_mutate = "src/daecore/archon/"
+paths_to_mutate = "src/daecore/assurance/"
 backup = false
-runner = "python -m pytest -x -q tests/archon -p no:cacheprovider"
-tests_dir = "tests/archon"
+runner = "python -m pytest -x -q tests/assurance -p no:cacheprovider"
+tests_dir = "tests/assurance"

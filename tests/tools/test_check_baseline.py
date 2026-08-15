@@ -15,23 +15,11 @@ package import path.
 """
 from __future__ import annotations
 
-import importlib.util
-import sys
 import unittest
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-_MOD_NAME = '_check_baseline_under_test'
-_SPEC = importlib.util.spec_from_file_location(
-    _MOD_NAME, ROOT / 'tools' / 'test' / 'check_baseline.py',
-)
-check_baseline = importlib.util.module_from_spec(_SPEC)
-# Register before exec: dataclass(slots=True) resolves cls.__module__ via
-# sys.modules during class creation and fails if the module is absent.
-sys.modules[_MOD_NAME] = check_baseline
-_SPEC.loader.exec_module(check_baseline)
+from tests.tools._check_baseline_loader import check_baseline
 
 
 @pytest.mark.contract

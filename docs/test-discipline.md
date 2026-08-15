@@ -18,7 +18,7 @@ Existing tests stay in place even when broader tiers also exercise
 the path — unit tests verify edge cases (null, empty, error branches)
 that integration-level tests skip.
 
-### 2. Contract tests — `tests/archon/test_contract_discriminators.py`
+### 2. Contract tests — `tests/assurance/test_contracts_catalog.py`
 
 What they catch: cross-module name / enum / discriminator drift. The
 failure mode where module A emits a value that module B routes on,
@@ -38,7 +38,7 @@ class FooDiscriminatorTests(unittest.TestCase):
             self.assertIn(value, CONSUMER_ROUTING_TABLE)
 ```
 
-### 3. Property tests — `tests/archon/test_property_invariants.py`
+### 3. Property tests — `tests/optimization/test_property_invariants.py`
 
 What they catch: invariants that must hold under arbitrary inputs.
 Hypothesis generates random examples; a counter-example surfaces
@@ -65,24 +65,28 @@ What they catch: composition / wiring bugs. The failure mode where
 each unit works in isolation but the daemon-side composition silently
 skips a step.
 
-When to add: every production wiring path (daemon spawn, MCP recall
-path, breach acknowledgement, audit-log subscription) gets at least
-one e2e test that exercises the composed flow.
+When to add: every production wiring path gets at least one e2e test that
+exercises the composed flow. Current assurance examples are daemon monitor to
+encrypted ledger, active-breach refusal at the MCP guard, and foreground
+Doctor repair through durable acknowledgement.
 
-The harness `tests/_helpers/e2e_daemon.py` spawns an in-process
-reconciler loop + Bus drain thread in a tempdir; tests interact with
-it via methods like `seed_breach`, `wait_for_cycle`, `meta_store`.
+Use the smallest production-wiring harness that owns the behavior. For
+assurance campaigns, the composed runner and session tests live under
+`tests/doctor/deep/`; daemon assurance and recall/repair wiring remain under
+`tests/e2e/`. Deleted buses, subscribers, and compatibility adapters are not
+retained as test-only architecture.
 
 Pattern:
 
 ```python
 @pytest.mark.e2e
-class FooWiringTests(unittest.TestCase):
-    def test_composed_path_holds(self) -> None:
-        with spawn_daemon(master_key=os.urandom(32)) as daemon:
-            daemon.seed_breach()
-            # Exercise the production wiring.
-            ...
+def test_composed_path_holds(tmp_path) -> None:
+    service = start_production_service(home=tmp_path)
+    try:
+        # Exercise and verify the operator-visible boundary.
+        ...
+    finally:
+        service.stop()
 ```
 
 ## Safety net for consolidation
@@ -91,8 +95,8 @@ When a unit test becomes truly subsumed by a contract / property /
 e2e test, it can be deleted — but every consolidation batch must
 clear the coverage floor recorded in `tests/.baseline/coverage.json`.
 
-The floor is one cumulative line/branch rate across every package under
-the discipline (`archon`, `sentinel`, `store`, `agentic`, `config`, `mcp`,
+The floor is a separate line/branch rate for every package under
+the discipline (`assurance`, `sentinel`, `store`, `agentic`, `config`, `mcp`,
 `security`, `storage`, `daemon`, `memory`, `retrieval`, `server`, `cli`,
 `setup`, `doctor` — see `TARGET_PACKAGE_PREFIXES` in
 `tools/test/check_baseline.py`). A consolidation that drops an edge case in
@@ -104,52 +108,64 @@ C-extensions that trip coverage.py's "cannot load module more than once per
 process" under `--cov`, so `tests/eval` is excluded from the capture (its
 tests still run in the full suite). New test files in non-package test dirs
 (eval, setup, doctor, security, storage, daemon, memory, retrieval, cli,
-demo, launcher, graph, auto_init, indexing) must use a globally-unique
+launcher, auto_init, indexing) must use a globally-unique
 basename — those dirs have no `__init__.py`, so two files named e.g.
 `test_property_invariants.py` collide at collection.
 
 `daecore.parsers` and `daecore.auto_init` are also intentionally NOT gated.
-Their coverage lives in `tests/indexing`, which carries pre-existing
+Most of their coverage lives in `tests/indexing`, which carries pre-existing
 cross-dir-order-fragile delta-update tests (`test_delta_update`,
 `test_indexer_delta`): they pass in isolation and in the full `pytest tests/`
 run but fail when `tests/indexing` is collected inside this capture's specific
 dir subset — the same isolation class as the deselected `ModelAllowList`
 tests, but ~19 of them. Both modules already have substantial dedicated
 coverage; gating them would require stabilizing the `tests/indexing` isolation
-first. `tests/indexing` and `tests/auto_init` are therefore omitted from the
-capture command, though their tests run in the full suite.
+first. The broad `tests/indexing` and `tests/auto_init` directories are
+therefore omitted from the capture command, though their tests run in the full
+suite. The isolated publication-completion test remains in the second capture
+pass because it covers the gated retrieval/storage publication boundary and
+does not share that order fragility.
 
 ```bash
 # Re-run the suite with coverage instrumentation across the disciplined set.
-# Five deselects keep the capture deterministic (none contribute unique
+# Two deselects keep the capture deterministic (neither contributes unique
 # coverage of the target packages — verified by an identical line/branch
 # rate with and without them):
-#   - test_sqlcipher_insert_overhead: timing-bound perf gate, flaky on a
-#     loaded machine (not a coverage test).
 #   - ModelAllowListTests (2): a PRE-EXISTING cross-dir test-isolation
 #     fragility — pass in isolation and in the full `tests/` run, but a
-#     pre-existing dir among {archon,cli,server,doctor,e2e} leaves state
+#     pre-existing dir among {assurance,cli,server,doctor,e2e} leaves state
 #     that breaks them when tests/storage is collected after it here.
-#   - test_native_import (2): PRE-EXISTING Windows MAX_PATH (260) failures —
-#     the test encodes a deep tmp path into a .claude/projects/<encoded> dir.
-# All four pre-existing failures are flagged for separate fixes, not gaps.
+# Both pre-existing failures are flagged for separate fixes, not gaps.
 # tests/eval is omitted here (numpy/scipy x coverage clash; see above).
-python -m pytest tests/archon tests/cli tests/server tests/doctor tests/e2e \
+python -m pytest tests/assurance tests/cli tests/server tests/doctor tests/e2e \
     tests/sentinel tests/store tests/agentic tests/config tests/mcp \
     tests/security tests/storage tests/daemon tests/memory tests/retrieval \
-    tests/setup tests/demo tests/launcher tests/graph \
-    --deselect "tests/storage/test_sqlcipher_overhead.py::SqlcipherOverheadTests::test_sqlcipher_insert_overhead_under_25pct" \
+    tests/setup tests/launcher \
     --deselect "tests/storage/test_storage.py::ModelAllowListTests::test_allowed_remote_rerankers_are_fastembed_supported" \
     --deselect "tests/storage/test_storage.py::ModelAllowListTests::test_allowed_remote_rerankers_have_default_safe_licenses" \
-    --deselect "tests/memory/test_native_import.py::test_claude_discovery_with_project_root_uses_exact_project_scope" \
-    --deselect "tests/memory/test_native_import.py::test_import_repairs_prior_claude_records_with_lossy_decoded_scope" \
-    --cov=daecore.archon --cov=daecore.sentinel --cov=daecore.store \
+    --cov=daecore.assurance --cov=daecore.sentinel --cov=daecore.store \
     --cov=daecore.agentic --cov=daecore.config --cov=daecore.mcp \
     --cov=daecore.security --cov=daecore.storage --cov=daecore.daemon \
     --cov=daecore.memory --cov=daecore.retrieval --cov=daecore.server \
     --cov=daecore.cli --cov=daecore.setup --cov=daecore.doctor \
-    --cov=daecore.graph --cov=daecore.demo --cov=daecore.launcher \
+    --cov=daecore.launcher \
     --cov-branch --cov-report=xml:tests/.baseline/coverage.xml
+
+# Complete the same capture with cross-package contract and production-wiring
+# tests that live outside the feature-matched directories above. A separate
+# process prevents known collection-order state from contaminating the main
+# capture; --cov-append preserves one combined report.
+python -m pytest tests/architecture tests/backup tests/core tests/inference \
+    tests/observability tests/operations tests/optimization tests/tools \
+    tests/workspace tests/indexing/test_publication_completion.py \
+    --cov=daecore.assurance --cov=daecore.sentinel --cov=daecore.store \
+    --cov=daecore.agentic --cov=daecore.config --cov=daecore.mcp \
+    --cov=daecore.security --cov=daecore.storage --cov=daecore.daemon \
+    --cov=daecore.memory --cov=daecore.retrieval --cov=daecore.server \
+    --cov=daecore.cli --cov=daecore.setup --cov=daecore.doctor \
+    --cov=daecore.launcher \
+    --cov-branch --cov-append \
+    --cov-report=xml:tests/.baseline/coverage.xml
 
 # Verify the floor still holds:
 python tools/test/check_baseline.py check-coverage
@@ -164,7 +180,11 @@ or write a new test that covers the missing path.
 After implementing a high-risk change, run:
 
 ```bash
-# Unit + contract + e2e + property (the 947-test sweep):
+# Focused affected suites plus the operational smoke gate:
+python -m pytest <affected-test-paths>
+python -m pytest -m smoke
+
+# The full suite is a release sweep, not the default implementation loop:
 python -m pytest tests/
 
 # Mutation testing on the change's primary module (completion-gate only,

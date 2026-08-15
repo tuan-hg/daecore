@@ -35,7 +35,6 @@ BASELINE_COMPONENTS = (
         'daecore.cli.absorb_commands',
         'daecore.cli.align_commands',
         'daecore.cli.approval',
-        'daecore.cli.archon_commands',
         'daecore.cli.backup_commands',
         'daecore.cli.context_binding_commands',
         'daecore.cli.daemon_commands',

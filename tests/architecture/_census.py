@@ -25,6 +25,49 @@ _EXCLUDED_PARTS = frozenset({
 })
 
 
+def static_string_call_arguments(
+    path: Path,
+    function_names: frozenset[str],
+) -> set[str]:
+    """Resolve literal or module-constant first arguments for named calls."""
+    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    constants: dict[str, str] = {}
+    for statement in tree.body:
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else (statement.target,)
+            if isinstance(statement, ast.AnnAssign)
+            else ()
+        )
+        value = getattr(statement, 'value', None)
+        if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+            continue
+        constants.update(
+            (target.id, value.value) for target in targets if isinstance(target, ast.Name)
+        )
+
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        name = (
+            node.func.id
+            if isinstance(node.func, ast.Name)
+            else node.func.attr
+            if isinstance(node.func, ast.Attribute)
+            else None
+        )
+        if name not in function_names:
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            found.add(first.value)
+        elif isinstance(first, ast.Name) and first.id in constants:
+            found.add(constants[first.id])
+    return found
+
+
 def eval_python_files() -> list[Path]:
     files = []
     for root in _EVAL_ROOTS:

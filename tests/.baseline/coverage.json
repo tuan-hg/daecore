@@ -1,67 +1,51 @@
 {
   "src/daecore/agentic": {
-    "branch_rate": 0.6914893617021277,
-    "covered_branches": 65,
-    "covered_lines": 249,
-    "line_rate": 0.7929936305732485,
-    "total_branches": 94,
-    "total_lines": 314
+    "branch_rate": 0.7777777777777778,
+    "covered_branches": 98,
+    "covered_lines": 335,
+    "line_rate": 0.8723958333333334,
+    "total_branches": 126,
+    "total_lines": 384
   },
-  "src/daecore/archon": {
-    "branch_rate": 0.7734375,
-    "covered_branches": 297,
-    "covered_lines": 1562,
-    "line_rate": 0.9259039715471251,
-    "total_branches": 384,
-    "total_lines": 1687
+  "src/daecore/assurance": {
+    "branch_rate": 0.6175595238095238,
+    "covered_branches": 830,
+    "covered_lines": 3578,
+    "line_rate": 0.8053117263110511,
+    "total_branches": 1344,
+    "total_lines": 4443
   },
   "src/daecore/cli": {
-    "branch_rate": 0.47470817120622566,
-    "covered_branches": 488,
-    "covered_lines": 2473,
-    "line_rate": 0.6241797072185765,
-    "total_branches": 1028,
-    "total_lines": 3962
+    "branch_rate": 0.7405017921146954,
+    "covered_branches": 2066,
+    "covered_lines": 7934,
+    "line_rate": 0.83656684943062,
+    "total_branches": 2790,
+    "total_lines": 9484
   },
   "src/daecore/config": {
-    "branch_rate": 0.8461538461538461,
-    "covered_branches": 88,
-    "covered_lines": 350,
-    "line_rate": 0.9408602150537635,
-    "total_branches": 104,
-    "total_lines": 372
+    "branch_rate": 0.8628048780487805,
+    "covered_branches": 283,
+    "covered_lines": 1086,
+    "line_rate": 0.9386343993085566,
+    "total_branches": 328,
+    "total_lines": 1157
   },
   "src/daecore/daemon": {
-    "branch_rate": 0.7891566265060241,
-    "covered_branches": 131,
-    "covered_lines": 597,
-    "line_rate": 0.8396624472573839,
-    "total_branches": 166,
-    "total_lines": 711
-  },
-  "src/daecore/demo": {
-    "branch_rate": 1.0,
-    "covered_branches": 4,
-    "covered_lines": 23,
-    "line_rate": 1.0,
-    "total_branches": 4,
-    "total_lines": 23
+    "branch_rate": 0.6876675603217158,
+    "covered_branches": 1026,
+    "covered_lines": 4055,
+    "line_rate": 0.822015001013582,
+    "total_branches": 1492,
+    "total_lines": 4933
   },
   "src/daecore/doctor": {
-    "branch_rate": 0.6709401709401709,
-    "covered_branches": 471,
-    "covered_lines": 1503,
-    "line_rate": 0.7278450363196126,
-    "total_branches": 702,
-    "total_lines": 2065
-  },
-  "src/daecore/graph": {
-    "branch_rate": 0.65625,
-    "covered_branches": 21,
-    "covered_lines": 57,
-    "line_rate": 0.8507462686567164,
-    "total_branches": 32,
-    "total_lines": 67
+    "branch_rate": 0.6405228758169934,
+    "covered_branches": 196,
+    "covered_lines": 1020,
+    "line_rate": 0.8140462889066241,
+    "total_branches": 306,
+    "total_lines": 1253
   },
   "src/daecore/launcher": {
     "branch_rate": 1.0,
@@ -73,74 +57,74 @@
   },
   "src/daecore/mcp": {
     "branch_rate": 1.0,
-    "covered_branches": 6,
-    "covered_lines": 49,
-    "line_rate": 0.98,
-    "total_branches": 6,
-    "total_lines": 50
+    "covered_branches": 10,
+    "covered_lines": 54,
+    "line_rate": 0.9818181818181818,
+    "total_branches": 10,
+    "total_lines": 55
   },
   "src/daecore/memory": {
-    "branch_rate": 0.7075098814229249,
-    "covered_branches": 716,
-    "covered_lines": 2740,
-    "line_rate": 0.8504034761018001,
-    "total_branches": 1012,
-    "total_lines": 3222
+    "branch_rate": 0.7686274509803922,
+    "covered_branches": 1176,
+    "covered_lines": 4438,
+    "line_rate": 0.8858283433133732,
+    "total_branches": 1530,
+    "total_lines": 5010
   },
   "src/daecore/retrieval": {
-    "branch_rate": 0.4068965517241379,
-    "covered_branches": 236,
-    "covered_lines": 799,
-    "line_rate": 0.48808796579108127,
-    "total_branches": 580,
-    "total_lines": 1637
+    "branch_rate": 0.6176716917922948,
+    "covered_branches": 1475,
+    "covered_lines": 5505,
+    "line_rate": 0.7650083379655364,
+    "total_branches": 2388,
+    "total_lines": 7196
   },
   "src/daecore/security": {
-    "branch_rate": 0.7692307692307693,
-    "covered_branches": 60,
-    "covered_lines": 300,
-    "line_rate": 0.8426966292134831,
-    "total_branches": 78,
-    "total_lines": 356
+    "branch_rate": 0.8205128205128205,
+    "covered_branches": 128,
+    "covered_lines": 592,
+    "line_rate": 0.869309838472834,
+    "total_branches": 156,
+    "total_lines": 681
   },
   "src/daecore/sentinel": {
-    "branch_rate": 0.9404761904761905,
-    "covered_branches": 79,
-    "covered_lines": 310,
-    "line_rate": 0.9627329192546584,
-    "total_branches": 84,
-    "total_lines": 322
+    "branch_rate": 0.9285714285714286,
+    "covered_branches": 91,
+    "covered_lines": 357,
+    "line_rate": 0.9754098360655737,
+    "total_branches": 98,
+    "total_lines": 366
   },
   "src/daecore/server": {
-    "branch_rate": 0.6134615384615385,
-    "covered_branches": 319,
-    "covered_lines": 1503,
-    "line_rate": 0.7033224145999064,
-    "total_branches": 520,
-    "total_lines": 2137
+    "branch_rate": 0.7088528678304239,
+    "covered_branches": 1137,
+    "covered_lines": 4490,
+    "line_rate": 0.7867531102155247,
+    "total_branches": 1604,
+    "total_lines": 5707
   },
   "src/daecore/setup": {
-    "branch_rate": 0.7061224489795919,
-    "covered_branches": 692,
-    "covered_lines": 2299,
-    "line_rate": 0.8254937163375224,
-    "total_branches": 980,
-    "total_lines": 2785
+    "branch_rate": 0.7787787787787788,
+    "covered_branches": 1556,
+    "covered_lines": 4613,
+    "line_rate": 0.8528378628212239,
+    "total_branches": 1998,
+    "total_lines": 5409
   },
   "src/daecore/storage": {
-    "branch_rate": 0.8026315789473685,
-    "covered_branches": 122,
-    "covered_lines": 552,
-    "line_rate": 0.8720379146919431,
-    "total_branches": 152,
-    "total_lines": 633
+    "branch_rate": 0.7739018087855297,
+    "covered_branches": 599,
+    "covered_lines": 2400,
+    "line_rate": 0.8559201141226819,
+    "total_branches": 774,
+    "total_lines": 2804
   },
   "src/daecore/store": {
-    "branch_rate": 0.8035714285714286,
-    "covered_branches": 45,
-    "covered_lines": 201,
-    "line_rate": 0.9054054054054054,
-    "total_branches": 56,
-    "total_lines": 222
+    "branch_rate": 0.6578947368421053,
+    "covered_branches": 25,
+    "covered_lines": 103,
+    "line_rate": 0.7744360902255639,
+    "total_branches": 38,
+    "total_lines": 133
   }
 }
