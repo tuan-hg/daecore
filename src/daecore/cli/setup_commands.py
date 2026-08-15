@@ -177,7 +177,7 @@ def _cmd_uninstall(args, *, flow):
     `~/.daecore/` to the *orphaned memory bundle* — the encrypted store(s), the
     sealed-key material (`.keystore/`), and an `orphaned.json` manifest —
     removing everything else (the side-by-side runtime, index, model caches,
-    config/registry, backups, and the Archon meta store). The OS keychain is
+    config/registry, backups, and the assurance store). The OS keychain is
     left intact so the bundle stays decryptable, and a later `daecore install`
     auto-adopts it. `--purge` additionally deletes the bundle and this home's
     keychain entries — nothing of this home survives; a legacy shared keychain

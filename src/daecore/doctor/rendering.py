@@ -1,0 +1,311 @@
+"""Shared semantic hierarchy for standard and Deep Doctor output."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+
+from daecore import term
+from daecore.doctor.standard.contracts import (
+    AreaResult,
+    CheckResult,
+    DoctorVerdict,
+)
+
+_PRESENTATION = {
+    DoctorVerdict.PASS: ("✓", "PASS", ("green",)),
+    DoctorVerdict.ATTENTION: (
+        "▲",
+        "ATTENTION",
+        ("yellow", "bold"),
+    ),
+    DoctorVerdict.FAILED: ("✗", "FAILED", ("red", "bold")),
+    DoctorVerdict.NOT_APPLICABLE: ("–", "N/A", ("dim",)),
+}
+
+_COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
+    "background_work_degraded": (
+        ("live_update_faults", "live-update fault", "live-update faults", False),
+        ("paused_scopes", "paused scope", "paused scopes", False),
+        ("state_faults", "state fault", "state faults", False),
+    ),
+    "event_schema_drift": (
+        ("issues", "schema issue", "schema issues", False),
+        ("records_checked", "event checked", "events checked", False),
+    ),
+    "event_schema_patch_required": (
+        ("persistent_unknown_names", "unknown event name", "unknown event names", False),
+        ("unknown_name_issues", "affected event", "affected events", False),
+    ),
+    "host_integration_drift": (
+        ("drifted_targets", "outdated file", "outdated files", False),
+        ("customized_targets", "customized file", "customized files", False),
+        ("targets", "managed file", "managed files", False),
+        ("managed_hosts", "host", "hosts", False),
+    ),
+    "memory_consistency_failed": (
+        ("consistency_faults", "consistency fault", "consistency faults", False),
+        ("records", "record", "records", False),
+        ("relations", "relation", "relations", False),
+    ),
+    "memory_content_review_required": (
+        ("quarantine_items", "quarantined item", "quarantined items", False),
+        ("flagged_records", "flagged memory", "flagged memories", False),
+        ("unscanned_records", "unscanned memory", "unscanned memories", False),
+    ),
+    "memory_scanner_state_unverified": (
+        ("scanner_state_faults", "scanner-state fault", "scanner-state faults", False),
+        ("unscanned_records", "unscanned memory", "unscanned memories", False),
+    ),
+    "model_functional_probe_failed": (
+        ("failed_model_probes", "failed model probe", "failed model probes", False),
+        ("probed_models", "model tested", "models tested", False),
+    ),
+    "recovery_checkpoint_attempt_failed": (
+        ("failed_attempts", "failed attempt", "failed attempts", False),
+        ("verified_checkpoints", "verified checkpoint", "verified checkpoints", False),
+    ),
+    "recovery_checkpoint_missing": (
+        ("verified_checkpoints", "verified checkpoint", "verified checkpoints", True),
+        ("failed_attempts", "failed attempt", "failed attempts", False),
+    ),
+    "retrieval_generation_inconsistent": (
+        ("consistency_faults", "consistency fault", "consistency faults", False),
+        ("chunks", "indexed chunk", "indexed chunks", False),
+        ("sources", "source", "sources", False),
+    ),
+    "service_unresponsive": (
+        ("listeners", "listener", "listeners", False),
+        ("responsive_services", "responsive service", "responsive services", True),
+    ),
+    "storage_breach_detected": (
+        ("breaches", "security breach", "security breaches", False),
+        ("findings", "storage check", "storage checks", False),
+    ),
+    "storage_external_block": (
+        ("external_blocks", "blocked check", "blocked checks", False),
+        ("findings", "storage check", "storage checks", False),
+    ),
+    "storage_integrity_failed": (
+        ("failures", "failed check", "failed checks", False),
+        ("findings", "storage check", "storage checks", False),
+    ),
+    "storage_probe_degraded": (
+        ("warnings", "warning", "warnings", False),
+        ("findings", "storage check", "storage checks", False),
+    ),
+}
+
+
+def area_line(name: str, verdict: DoctorVerdict, *, stream) -> str:
+    """Render one area with a semantic label and an aligned verdict."""
+    raw_mark, label, verdict_styles = _PRESENTATION[verdict]
+    raw_status = f"{term.glyph(raw_mark, stream)} {label}"
+    row_width = min(term.term_width(stream), 80)
+    status_width = term._visible_len(raw_status)
+    minimum_leader_width = 3
+    name_width = max(
+        1,
+        row_width - status_width - minimum_leader_width - 2,
+    )
+    visible_name = term._truncate(name, name_width, " . . .")
+    leader_width = max(
+        minimum_leader_width,
+        row_width - len(visible_name) - status_width - 2,
+    )
+    left = (
+        term.style(visible_name, "bold", stream=stream)
+        + " "
+        + term.style("." * leader_width, "dim", stream=stream)
+    )
+    right = term.style(raw_status, *verdict_styles, stream=stream)
+    return f"{left} {right}"
+
+
+_REASON_MESSAGES = {
+    "acceleration_hardware_unavailable": "No supported accelerator hardware was detected.",
+    "acceleration_not_active": "Accelerator hardware is present, but inference is using CPU.",
+    "assurance_integrity_failed": "The encrypted health history failed its integrity check.",
+    "assurance_record_unavailable": "The encrypted health record could not be read.",
+    "authority_absent": "The encrypted health record has not been created yet.",
+    "background_state_invalid": "The recorded background-service state is invalid.",
+    "background_state_unavailable": "Background-service state could not be read.",
+    "background_work_degraded": "One or more background workers are degraded.",
+    "breach_active": "An unresolved integrity breach is active.",
+    "classifier_model_unavailable": "The optional memory classifier is not installed.",
+    "configuration_authority_invalid": "The Daecore configuration is invalid.",
+    "configuration_authority_missing": "The Daecore configuration file is missing.",
+    "configuration_authority_unreadable": "The Daecore configuration could not be read.",
+    "continuity_evidence_invalid": "The tool-transport continuity record is invalid.",
+    "continuity_evidence_unavailable": "Tool-transport continuity could not be verified.",
+    "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",
+    "deep_scan_busy": "Another complete diagnostic scan is already running.",
+    "evidence_missing": "Required evidence has not been recorded.",
+    "evidence_stale": "Required evidence is stale.",
+    "evidence_stale_grace": "Evidence is approaching its freshness limit.",
+    "event_schema_drift": "Some event records do not match the current schema.",
+    "event_schema_patch_required": "Event records need a registered schema repair.",
+    "event_schema_probe_crashed": "Event-record inspection could not complete.",
+    "host_integration_drift": "Managed host files differ from the current Daecore templates.",
+    "host_integration_not_installed": "No supported agent-host integration is installed.",
+    "host_plan_failed": "The managed host-file plan could not be resolved safely.",
+    "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
+    "invalid_intent": "A saved feature-intent record is invalid.",
+    "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
+    "memory_content_review_required": "Flagged or unscanned content needs operator review.",
+    "memory_not_initialized": "The generated-memory store has not been created yet.",
+    "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
+    "memory_scanner_state_unverified": "The content-safety scanner state could not be verified.",
+    "membrane_proof_not_implemented": "A required release-stage isolation proof is not implemented.",
+    "missing_intent": "A required feature-intent record is missing.",
+    "model_functional_probe_failed": "A configured model could not execute a test inference.",
+    "model_policy_invalid": "The configured model is not permitted by the active policy.",
+    "operator_disabled": "Disabled by the operator.",
+    "operator_interrupted": "The diagnostic scan was interrupted by the operator.",
+    "plaintext_residue_detected": "Unsupported plaintext storage residue was found.",
+    "plaintext_residue_unverified": "Plaintext residue could not be compared with encrypted state.",
+    "proof_checkpoint_failed": "The scan could not seal its recovery checkpoint.",
+    "proof_persistence_failed": "The completed proof could not be written durably.",
+    "provider_crashed": "The health proof could not complete.",
+    "provider_invalid": "The health proof returned invalid evidence.",
+    "provider_missing": "The required health proof is unavailable.",
+    "provider_planning_failed": "The complete health proof could not be planned.",
+    "provider_timed_out": "The complete health proof exceeded its time limit.",
+    "recovery_checkpoint_attempt_failed": "The latest recovery checkpoint attempt failed.",
+    "recovery_checkpoint_missing": "No verified recovery checkpoint is available.",
+    "recovery_checkpoint_restore_failed": "The recovery checkpoint failed its restore test.",
+    "recovery_not_yet_applicable": "There is no canonical state to checkpoint yet.",
+    "repair_engine_not_ready": "Registered repairs are not ready to run safely.",
+    "repair_execution_active": "A repair is already changing the diagnostic subject.",
+    "required_model_missing": "A required model is missing or incomplete.",
+    "required_capability_disabled": "A required Daecore feature is disabled.",
+    "retrieval_generation_inconsistent": "The active retrieval generation is internally inconsistent.",
+    "retrieval_generation_missing": "No active retrieval generation is available.",
+    "runtime_pointer_broken": "The active runtime pointer does not resolve to an installed runtime.",
+    "runtime_provider_execution_failed": "The configured accelerator could not execute a test inference.",
+    "runtime_provider_shadowed": "Another ONNX Runtime package is masking the accelerator.",
+    "runtime_provider_unavailable": "The configured inference runtime is unavailable.",
+    "service_identity_missing": "The background service is running without a trusted identity record.",
+    "service_probe_failed": "The background-service health probe could not complete.",
+    "service_runtime_stale": "The background service is running an older Daecore runtime.",
+    "service_unresponsive": "The background service is running but did not answer its health probe.",
+    "storage_authority_invalid": "The encrypted storage authority is invalid.",
+    "storage_authority_unreadable": "The encrypted storage authority could not be read.",
+    "storage_breach_detected": "Encrypted storage failed a security integrity check.",
+    "storage_external_block": "Another operation prevented a complete storage inspection.",
+    "storage_integrity_failed": "Encrypted storage failed its structural integrity check.",
+    "storage_not_initialized": "Encrypted storage has not been created yet.",
+    "storage_probe_crashed": "Encrypted-storage inspection could not complete.",
+    "storage_probe_degraded": "Encrypted-storage inspection returned incomplete evidence.",
+    "store_locked": "The encrypted assurance record could not be opened.",
+    "subject_identity_changed": "The inspected state changed before the scan could seal.",
+}
+
+
+def message_for_reason(reason_code: str | None) -> str:
+    if reason_code in _REASON_MESSAGES:
+        return _REASON_MESSAGES[reason_code]
+    if reason_code:
+        return reason_code.replace("_", " ").capitalize() + "."
+    return "Required evidence is unavailable."
+
+
+def detail_for_counts(
+    reason_code: str | None,
+    counts: Mapping[str, int],
+) -> str | None:
+    """Return a small, reason-specific diagnostic summary for a non-green proof."""
+    details = _COUNT_DETAILS.get(reason_code or "")
+    if details is None:
+        return None
+    parts: list[str] = []
+    for key, singular, plural, include_zero in details:
+        value = counts.get(key)
+        if value is None or (value == 0 and not include_zero):
+            continue
+        label = singular if value == 1 else plural
+        parts.append(f"{value:,} {label}")
+    return " · ".join(parts) or None
+
+
+def check_lines(
+    check: CheckResult,
+    *,
+    width: int,
+    verbose: bool,
+    include_findings: bool = False,
+    stream,
+) -> list[str]:
+    """Render one nested proof with a left-edge status anchor."""
+    raw_mark, _label, verdict_styles = _PRESENTATION[check.verdict]
+    mark = term.style(
+        term.glyph(raw_mark, stream),
+        *verdict_styles,
+        stream=stream,
+    )
+    name = term.style(check.name, "dim", stream=stream)
+    prefix = f"  {mark} {name}"
+    lines = [prefix]
+    if check.verdict is not DoctorVerdict.PASS:
+        message = check.message or message_for_reason(check.reason_code)
+        plain_prefix_width = 4 + len(check.name) + 3
+        wrapped = term._wrap_text(message, max(12, width - plain_prefix_width))
+        separator = term.style(term.glyph("—", stream), "dim", stream=stream)
+        message_styles = ("dim",) if check.verdict is DoctorVerdict.NOT_APPLICABLE else ()
+        lines[0] += f" {separator} {term.style(wrapped[0], *message_styles, stream=stream)}"
+        continuation = " " * plain_prefix_width
+        lines.extend(
+            continuation + term.style(line, *message_styles, stream=stream) for line in wrapped[1:]
+        )
+        count_detail = detail_for_counts(check.reason_code, check.counts)
+        if count_detail:
+            lines.extend(
+                "    " + term.style(line, "dim", stream=stream)
+                for line in term._wrap_text(count_detail, max(12, width - 4))
+            )
+    if verbose:
+        evidence: list[str] = []
+        if check.observed_at:
+            evidence.append(f"observed {check.observed_at}")
+        if check.evidence_digest:
+            evidence.append(f"evidence {check.evidence_digest[:12]}")
+        if evidence:
+            lines.append("    " + term.style("; ".join(evidence), "dim", stream=stream))
+    if include_findings:
+        lines.extend(
+            "    " + term.style(f"finding: {finding.state.replace('_', ' ')}", "dim", stream=stream)
+            for finding in check.findings
+        )
+    lines.extend(
+        "    "
+        + term.style("repair:", "cyan", stream=stream)
+        + " "
+        + term.style(repair.state.replace("_", " "), "dim", stream=stream)
+        for repair in check.repairs
+    )
+    return lines
+
+
+def tally(areas: Iterable[AreaResult]) -> str:
+    members = tuple(areas)
+    failed = sum(area.verdict is DoctorVerdict.FAILED for area in members)
+    attention = sum(area.verdict is DoctorVerdict.ATTENTION for area in members)
+    not_applicable = sum(area.verdict is DoctorVerdict.NOT_APPLICABLE for area in members)
+    parts: list[str] = []
+    if failed:
+        parts.append(f"{failed} {'area' if failed == 1 else 'areas'} failed")
+    if attention:
+        parts.append(f"{attention} {'area needs' if attention == 1 else 'areas need'} attention")
+    if not_applicable:
+        parts.append(
+            f"{not_applicable} {'area' if not_applicable == 1 else 'areas'} not applicable"
+        )
+    return " · ".join(parts) if parts else f"All {len(members)} areas passed"
+
+
+__all__ = [
+    "area_line",
+    "check_lines",
+    "detail_for_counts",
+    "message_for_reason",
+    "tally",
+]

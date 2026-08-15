@@ -323,7 +323,7 @@ def test_sync_status_reads_durable_pauses_while_daemon_is_down(
             return_value=SimpleNamespace(automatic=True, source='default'),
         ),
         patch(
-            'daecore.doctor.live_status.build_snapshot',
+            'daecore.daemon.status.build_snapshot',
             return_value={'alive': False},
         ),
     ):
@@ -368,7 +368,7 @@ def test_sync_status_lists_each_recovery_action_without_truncating(
             'daecore.daemon.sync_policy.read_sync_policy',
             return_value=SimpleNamespace(automatic=True, source='operator'),
         ),
-        patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot),
+        patch('daecore.daemon.status.build_snapshot', return_value=snapshot),
     ):
         rc = cmd_sync(_args('status'))
 

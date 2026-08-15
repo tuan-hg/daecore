@@ -1,9 +1,8 @@
 """Daemon-global encrypted meta-store at ``~/.daecore/meta.enc``.
 
-Holds cross-project Archon state that the per-project ``store.enc``
-tables cannot host because the events span every project:
+Holds encrypted installation-wide state that cannot live in a project store:
 
-  - cross-project Archon decision log (``archon_global``);
+  - the hash-chained assurance ledger and current projections;
   - chain anchor reset records (``chain_anchors``);
   - signed transparency-log checkpoints (``checkpoints``);
   - per-segment Merkle roots (``merkle_roots``).
@@ -48,8 +47,9 @@ string (below) further pins the protocol version.
 META_KEY_HKDF_INFO = b'daecore-archon-meta-key-v1'
 """HKDF info string for the meta-store key derivation.
 
-Pins the protocol version so a future v2 meta-store can derive a
-different key from the same master without re-encrypting the v1 store.
+This byte string is persisted cryptographic protocol, not public vocabulary.
+It must remain unchanged for every v1 store; schema evolution is handled by
+the encrypted meta-schema version instead of silently deriving a new key.
 """
 
 
@@ -97,19 +97,25 @@ def derive_meta_key(master_key: bytes) -> bytes:
 class MetaStore:
     """Encrypted daemon-global meta-store.
 
-    Holds Archon governance state that cannot be sharded per-project:
-    chain anchors, transparency-log checkpoints, Merkle roots, and the
-    cross-project decision log.
+    Holds assurance state that cannot be sharded per project: the encrypted
+    ledger, its projections, recovery state, and cryptographic checkpoints.
 
     Connection lifecycle mirrors :class:`SqlcipherBackend` — lazy open
     under a per-instance lock; reuses one connection across threads
     because SQLite WAL handles cross-thread access after open.
     """
 
-    def __init__(self, home_dir: Path | str, meta_key: bytes):
+    def __init__(
+        self,
+        home_dir: Path | str,
+        meta_key: bytes,
+        *,
+        allow_provision: bool = True,
+    ):
         self.home_dir = Path(home_dir)
         self.store_path = self.home_dir / META_STORE_FILENAME
         self._key = bytes(meta_key)
+        self._allow_provision = bool(allow_provision)
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
 
@@ -126,6 +132,10 @@ class MetaStore:
             except OSError:
                 store_existed = False
             if not store_existed:
+                if not self._allow_provision:
+                    raise FileNotFoundError(
+                        f"encrypted meta-store does not exist: {self.store_path}"
+                    )
                 # Materializing an empty meta-store is provisioning, not a
                 # user-data mutation: escalate through the registered
                 # internal store-mutation coordinator so read-only
@@ -164,10 +174,19 @@ class MetaStore:
                 try:
                     validate_encrypted_meta_schema(conn)
                 except EncryptedMetaSchemaMismatchError:
-                    # Interrupted first provisioning or an older additive
-                    # schema: the DDL is idempotent, so heal in place and
-                    # fail closed only on divergence the DDL cannot
-                    # reconcile.
+                    # A crash during the first provisioning transaction can
+                    # leave a valid encrypted SQLite container with no schema.
+                    # Retry only that exact zero-state. Stale versions and
+                    # partial/divergent schemas remain hard refusals.
+                    application_tables = {
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT name FROM sqlite_master "
+                            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                        ).fetchall()
+                    }
+                    if application_tables or not self._allow_provision:
+                        raise
                     from daecore.operations.runtime import domain_authority_scope
 
                     with domain_authority_scope(
@@ -190,118 +209,11 @@ class MetaStore:
                 finally:
                     self._conn = None
 
-    # ------------------------------------------------------------------
-    # archon_global — cross-project Archon decision log
-    # ------------------------------------------------------------------
+    def assurance_ledger(self):
+        """Return the neutral ledger bound to this encrypted store."""
+        from daecore.assurance.ledger import AssuranceLedger
 
-    @_requires_meta_effect(Effect.MUTATE)
-    def append_archon_global(
-        self,
-        *,
-        decision_id: str,
-        kind: str,
-        severity: str,
-        payload: dict[str, Any],
-        correlation_id: str | None = None,
-        causality_parent_event_id: str | None = None,
-        trigger_event_ids: list[str] | None = None,
-        project_id: str | None = None,
-        timestamp: str | None = None,
-        prev_hash: str | None = None,
-        row_hash: str | None = None,
-    ) -> None:
-        """Append one cross-project Archon decision.
-
-        ``decision_id`` is the caller-supplied stable identifier per the
-        ``AD-<uuid v4>`` convention.
-        Duplicate ``decision_id`` raises ``sqlite3.IntegrityError`` via
-        the UNIQUE constraint — caller decides whether to retry with a
-        fresh id or treat the duplicate as a no-op (idempotent replay
-        on daemon restart).
-
-        ``prev_hash`` + ``row_hash`` are caller-provided to support the
-        SHA chain — this writer does not compute them so the chain walker
-        in ``archon/chain.py`` owns the hash protocol end-to-end.
-        """
-        conn = self._connection()
-        ts = timestamp if timestamp is not None else format_time(utc_now())
-        payload_json = json.dumps(payload, sort_keys=True)
-        trigger_json = (
-            json.dumps(list(trigger_event_ids), sort_keys=True)
-            if trigger_event_ids is not None
-            else None
-        )
-        try:
-            conn.execute(
-                'INSERT INTO archon_global ('
-                'decision_id, timestamp, kind, severity, correlation_id, '
-                'causality_parent_event_id, trigger_event_ids, project_id, '
-                'payload, prev_hash, row_hash'
-                ') VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                (
-                    decision_id, ts, kind, severity, correlation_id,
-                    causality_parent_event_id, trigger_json, project_id,
-                    payload_json, prev_hash, row_hash or '',
-                ),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
-    def read_archon_global(
-        self,
-        *,
-        since: str | None = None,
-        kind: str | None = None,
-        correlation_id: str | None = None,
-        limit: int | None = None,
-    ) -> list[dict[str, Any]]:
-        """Read cross-project Archon entries in chronological order."""
-        conn = self._connection()
-        clauses: list[str] = []
-        params: list[Any] = []
-        if since is not None:
-            clauses.append('timestamp >= ?')
-            params.append(since)
-        if kind is not None:
-            clauses.append('kind = ?')
-            params.append(kind)
-        if correlation_id is not None:
-            clauses.append('correlation_id = ?')
-            params.append(correlation_id)
-        where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
-        sql = (
-            'SELECT decision_id, timestamp, kind, severity, correlation_id, '
-            'causality_parent_event_id, trigger_event_ids, project_id, '
-            'payload, prev_hash, row_hash '
-            f'FROM archon_global{where} ORDER BY id ASC'
-        )
-        if limit is not None:
-            sql += ' LIMIT ?'
-            params.append(limit)
-        rows = conn.execute(sql, tuple(params)).fetchall()
-        out: list[dict[str, Any]] = []
-        for row in rows:
-            trigger = (
-                json.loads(row['trigger_event_ids'])
-                if row['trigger_event_ids']
-                else None
-            )
-            out.append({
-                'decision_id': row['decision_id'],
-                'timestamp': row['timestamp'],
-                'kind': row['kind'],
-                'severity': row['severity'],
-                'correlation_id': row['correlation_id'],
-                'causality_parent_event_id': row['causality_parent_event_id'],
-                'trigger_event_ids': trigger,
-                'project_id': row['project_id'],
-                'payload': json.loads(row['payload']),
-                'prev_hash': row['prev_hash'],
-                'row_hash': row['row_hash'],
-            })
-        return out
+        return AssuranceLedger(self._connection, self._conn_lock)
 
     # ------------------------------------------------------------------
     # chain_anchors — segment boundary records
@@ -570,7 +482,12 @@ class MetaStore:
         ]
 
 
-def open_meta_store(home: Path | str, master_key: bytes) -> MetaStore:
+def open_meta_store(
+    home: Path | str,
+    master_key: bytes,
+    *,
+    allow_provision: bool = True,
+) -> MetaStore:
     """Factory: derive the meta key + return an open MetaStore.
 
     Caller supplies the resolved master key from
@@ -579,7 +496,11 @@ def open_meta_store(home: Path | str, master_key: bytes) -> MetaStore:
     cannot diverge across call sites.
     """
     meta_key = derive_meta_key(master_key)
-    return MetaStore(Path(home), meta_key)
+    return MetaStore(
+        Path(home),
+        meta_key,
+        allow_provision=allow_provision,
+    )
 
 
 __all__ = [

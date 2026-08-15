@@ -1,0 +1,176 @@
+"""Pure, serializable contracts shared by assurance producers and consumers."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from enum import Enum
+
+_STABLE_ID = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
+
+
+def _require_id(value: str, field: str) -> None:
+    if not isinstance(value, str) or not _STABLE_ID.fullmatch(value):
+        raise ValueError(f"{field} must be a normalized stable identifier")
+
+
+def _require_refs(values: tuple[str, ...], field: str) -> None:
+    if len(values) != len(set(values)):
+        raise ValueError(f"{field} contains duplicate references")
+    if any(not isinstance(value, str) or not value.strip() for value in values):
+        raise ValueError(f"{field} references must be non-empty strings")
+
+
+class ApplicabilityPolicy(str, Enum):
+    REQUIRED = "required"
+    OPTIONAL_EXPLICIT = "optional_explicit"
+
+
+class ActivationState(str, Enum):
+    ACTIVE = "active"
+    DEGRADED = "degraded"
+    INACTIVE = "inactive"
+    NOT_APPLICABLE = "not_applicable"
+
+
+class AssuranceArea(str, Enum):
+    RUNTIME_CONFIGURATION = "Runtime & configuration"
+    MODELS_ACCELERATION = "Models & acceleration"
+    STORAGE_ENCRYPTION = "Storage & encryption"
+    MEMORY_LIFECYCLE = "Memory lifecycle"
+    INDEX_RETRIEVAL = "Index & retrieval"
+    BACKGROUND_SERVICES = "Background services"
+    MONITORING_REPAIR = "Monitoring & repair"
+    HOST_INTEGRATIONS = "Host integrations"
+    RECOVERY = "Recovery"
+
+
+class StandardEvidencePolicy(str, Enum):
+    LIVE_BOUNDED = "live_bounded"
+    PERSISTED = "persisted"
+
+
+class DeepRequirement(str, Enum):
+    REQUIRED = "required"
+    OPTIONAL = "optional"
+
+
+class EvidencePrivacyClass(str, Enum):
+    CONTENT_FREE = "content_free"
+    IDENTITY_ONLY = "identity_only"
+
+
+@dataclass(frozen=True, slots=True)
+class FreshnessPolicy:
+    max_age_seconds: float
+    grace_seconds: float
+    heartbeat_seconds: float
+
+    def __post_init__(self) -> None:
+        if self.max_age_seconds <= 0:
+            raise ValueError("freshness max_age_seconds must be positive")
+        if self.grace_seconds < 0:
+            raise ValueError("freshness grace_seconds cannot be negative")
+        if self.heartbeat_seconds <= 0:
+            raise ValueError("freshness heartbeat_seconds must be positive")
+        if self.heartbeat_seconds > self.max_age_seconds:
+            raise ValueError("heartbeat interval cannot exceed maximum evidence age")
+
+
+@dataclass(frozen=True, slots=True)
+class MonitorPolicy:
+    cadence_seconds: float
+    event_names: tuple[str, ...] = ()
+    durable_catch_up: bool = True
+
+    def __post_init__(self) -> None:
+        if self.cadence_seconds <= 0:
+            raise ValueError("monitor cadence_seconds must be positive")
+        _require_refs(self.event_names, "monitor event_names")
+
+
+@dataclass(frozen=True, slots=True)
+class FindingPolicy:
+    issue_namespace: str
+    missing_is_failure: bool = True
+
+    def __post_init__(self) -> None:
+        _require_id(self.issue_namespace, "issue_namespace")
+
+
+@dataclass(frozen=True, slots=True)
+class CapabilityContract:
+    capability_id: str
+    owner: str
+    declaration_version: int
+    applicability: ApplicabilityPolicy
+    allowed_disabled_reasons: frozenset[str]
+    activation_probe_id: str
+    entrypoint_refs: tuple[str, ...]
+    persisted_authority_refs: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _require_id(self.capability_id, "capability_id")
+        if not self.owner.strip():
+            raise ValueError("capability owner must be non-empty")
+        if self.declaration_version != 1:
+            raise ValueError("unsupported capability declaration version")
+        _require_id(self.activation_probe_id, "activation_probe_id")
+        _require_refs(self.entrypoint_refs, "entrypoint_refs")
+        _require_refs(self.persisted_authority_refs, "persisted_authority_refs")
+        if self.applicability is ApplicabilityPolicy.REQUIRED:
+            if self.allowed_disabled_reasons:
+                raise ValueError("required capability cannot allow a disabled reason")
+        elif not self.allowed_disabled_reasons:
+            raise ValueError("optional capability requires a closed disabled reason set")
+        for reason in self.allowed_disabled_reasons:
+            _require_id(reason, "disabled reason")
+
+
+@dataclass(frozen=True, slots=True)
+class HealthContract:
+    health_id: str
+    capability_id: str
+    owner: str
+    public_name: str
+    area: AssuranceArea
+    provider_id: str
+    standard_evidence: StandardEvidencePolicy
+    deep_requirement: DeepRequirement
+    monitor_policy: MonitorPolicy | None
+    freshness: FreshnessPolicy
+    finding_policy: FindingPolicy
+    repair_recipe_ids: tuple[str, ...]
+    privacy_class: EvidencePrivacyClass
+
+    def __post_init__(self) -> None:
+        _require_id(self.health_id, "health_id")
+        _require_id(self.capability_id, "capability_id")
+        _require_id(self.provider_id, "provider_id")
+        if not self.owner.strip():
+            raise ValueError("health owner must be non-empty")
+        if (
+            not isinstance(self.public_name, str)
+            or not self.public_name.strip()
+            or self.public_name != self.public_name.strip()
+            or "\n" in self.public_name
+            or len(self.public_name) > 80
+        ):
+            raise ValueError("health public_name must be one concise line")
+        _require_refs(self.repair_recipe_ids, "repair_recipe_ids")
+        for recipe_id in self.repair_recipe_ids:
+            _require_id(recipe_id, "repair_recipe_id")
+
+
+__all__ = [
+    "ActivationState",
+    "ApplicabilityPolicy",
+    "AssuranceArea",
+    "CapabilityContract",
+    "DeepRequirement",
+    "EvidencePrivacyClass",
+    "FindingPolicy",
+    "FreshnessPolicy",
+    "HealthContract",
+    "MonitorPolicy",
+    "StandardEvidencePolicy",
+]

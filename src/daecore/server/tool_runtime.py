@@ -102,10 +102,8 @@ def mcp_tool_guard(
 
     Recall-class tools pass ``breach_check=True`` so an active
     ``~/.daecore/.breach_active`` sentinel refuses the call BEFORE any
-    cache / search work runs. Without this gate the chain-break
-    breach state is detected by ChainIntegrityReconciler but the
-    actual recall hot path still serves stale (potentially tampered)
-    rows.
+    cache or search work runs. Without this gate the assurance monitor could
+    detect a breach while the recall hot path still served suspect rows.
     """
 
     def _decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
@@ -160,7 +158,7 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
     failure mode the gate exists to prevent.
     """
     try:
-        from daecore.archon.breach import BreachRefusedError, BreachWatcher
+        from daecore.assurance.integrity.breach import BreachRefusedError, BreachWatcher
         from daecore.paths import home as _home
         watcher = BreachWatcher(_home())
         watcher.assert_recall_allowed()
@@ -168,8 +166,8 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
         raise McpError(ErrorData(
             code=MCP_TOOL_CONFIG_ERROR_CODE,
             message=(
-                f'{tool_name}: recall refused — Archon breach active. '
-                f'Operator must run `daecore archon acknowledge` to clear. '
+                f'{tool_name}: recall refused — integrity breach active. '
+                f'Run `daecore doctor --fix` to review it. '
                 f'Detail: {exc.state.detail!r}'
             ),
             data={

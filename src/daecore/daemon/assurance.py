@@ -1,0 +1,100 @@
+"""Assurance declarations owned by daemon and background continuity."""
+from __future__ import annotations
+
+from daecore.assurance.contracts import (
+    ApplicabilityPolicy,
+    AssuranceArea,
+    CapabilityContract,
+    DeepRequirement,
+    EvidencePrivacyClass,
+    FindingPolicy,
+    FreshnessPolicy,
+    HealthContract,
+    MonitorPolicy,
+    StandardEvidencePolicy,
+)
+from daecore.assurance.declarations import FeatureDeclarations
+
+_CAPABILITY_ID = "background.services"
+_PROVIDER_ID = "background.services.provider"
+_MCP_CONTINUITY_PROVIDER_ID = "background.mcp-continuity.provider"
+
+
+def assurance_declarations() -> FeatureDeclarations:
+    capability = CapabilityContract(
+        capability_id=_CAPABILITY_ID,
+        owner="daecore.daemon",
+        declaration_version=1,
+        applicability=ApplicabilityPolicy.REQUIRED,
+        allowed_disabled_reasons=frozenset(),
+        activation_probe_id=_PROVIDER_ID,
+        entrypoint_refs=(
+            "cli:maintenance status",
+            "cli:restart",
+            "cli:serve",
+            "cli:status",
+            "http:/admin/maintenance/quiesce",
+            "http:/admin/maintenance/reopen",
+            "http:/admin/replace",
+            "http:/health",
+            "job:artifact-prune",
+            "job:daemon-scheduler",
+            "job:mcp-tool-execution",
+            "job:release-notice",
+        ),
+        persisted_authority_refs=("authority:store:runtime_state",),
+    )
+    health = HealthContract(
+        health_id="background.services.health",
+        capability_id=_CAPABILITY_ID,
+        owner=capability.owner,
+        public_name="Service continuity",
+        area=AssuranceArea.BACKGROUND_SERVICES,
+        provider_id=_PROVIDER_ID,
+        standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
+        deep_requirement=DeepRequirement.REQUIRED,
+        monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
+        freshness=FreshnessPolicy(90.0, 60.0, 30.0),
+        finding_policy=FindingPolicy("background.services"),
+        repair_recipe_ids=(
+            "daemon.pidfile.recover",
+            "daemon.stale-runtime.replace",
+        ),
+        privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
+    )
+    mcp_continuity = HealthContract(
+        health_id="background.mcp-continuity.health",
+        capability_id=_CAPABILITY_ID,
+        owner=capability.owner,
+        public_name="Tool transport continuity",
+        area=AssuranceArea.BACKGROUND_SERVICES,
+        provider_id=_MCP_CONTINUITY_PROVIDER_ID,
+        standard_evidence=StandardEvidencePolicy.PERSISTED,
+        deep_requirement=DeepRequirement.REQUIRED,
+        monitor_policy=MonitorPolicy(
+            30.0,
+            (
+                "mcp_continuity.detached",
+                "mcp_continuity.outage",
+                "mcp_continuity.planned",
+                "mcp_continuity.recovered",
+            ),
+            durable_catch_up=True,
+        ),
+        freshness=FreshnessPolicy(90.0, 60.0, 30.0),
+        finding_policy=FindingPolicy("background.mcp-continuity"),
+        repair_recipe_ids=(),
+        privacy_class=EvidencePrivacyClass.CONTENT_FREE,
+    )
+    return FeatureDeclarations(
+        capabilities=(capability,),
+        health_contracts=(health, mcp_continuity),
+        provider_ids=(_MCP_CONTINUITY_PROVIDER_ID, _PROVIDER_ID),
+        recipe_ids=(
+            "daemon.pidfile.recover",
+            "daemon.stale-runtime.replace",
+        ),
+    )
+
+
+__all__ = ["assurance_declarations"]

@@ -62,7 +62,7 @@ def _fmt_generation(number: int, last_flip: float | None) -> str:
     """``7 (flipped 2h 15m ago)`` — the served generation and its flip age."""
     import time
 
-    from daecore.doctor.live_status import _fmt_duration
+    from daecore.daemon.status import _fmt_duration
 
     if not last_flip:
         return str(number)
@@ -90,7 +90,7 @@ def cmd_status(args):
                 schema_version=_STATUS_JSON_SCHEMA,
             )
             return exit_codes.USAGE
-        from daecore.doctor.live_status import run_live
+        from daecore.daemon.status import run_live
         refresh_sec = float(getattr(args, 'refresh', 1.0) or 1.0)
         return run_live(refresh_sec=refresh_sec)
 
@@ -122,7 +122,7 @@ def cmd_status(args):
             report.notes.append(registry_error)
 
         # --- Daemon visibility panel ---
-        from daecore.doctor.live_status import build_snapshot as _build_snap
+        from daecore.daemon.status import build_snapshot as _build_snap
         _snap = _build_snap()
         _daemon_alive = bool(_snap.get('alive'))
         _d_host = _snap.get('host') or '127.0.0.1'
@@ -284,8 +284,8 @@ def cmd_status(args):
     term.header('System status', str(report.daecore_home), stream=sys.stdout)
 
     if _daemon_alive:
-        from daecore.doctor.live_status import _fmt_duration as _dfmt
-        from daecore.doctor.live_status import _fmt_model_residency
+        from daecore.daemon.status import _fmt_duration as _dfmt
+        from daecore.daemon.status import _fmt_model_residency
         term.panel('daemon', [
             ('state', 'running', ('green',)),
             ('bind', f'{_d_host}:{_d_port}'),

@@ -1,18 +1,13 @@
-"""Full same-host backup and restore helpers."""
+"""Encrypted-store snapshot and checkpoint-restore primitives."""
 from __future__ import annotations
 
 import json
+import logging
 import os
-import platform
 import shutil
-import sys
-import uuid
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.store import MemoryStore
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
@@ -20,32 +15,15 @@ from daecore.operations.rollback_snapshot import (
 from daecore.paths import home as default_home
 from daecore.sqlite_identity import semantic_database_digest
 
-BACKUP_SCHEMA_VERSION = 2
-BACKUP_KIND = 'daecore_full_backup'
-INDEX_BACKUP_NAME = 'index.db'
-MEMORY_BACKUP_DIR = 'memory'
-
-
-@dataclass(frozen=True)
-class FullBackupResult:
-    path: Path
-    manifest: Path
-    index_included: bool
-    memory_included: bool
-
-
-@dataclass(frozen=True)
-class FullRestoreResult:
-    path: Path
-    manifest: Path
-    index_restored: bool
-    memory_restored: bool
-    replaced_existing: bool
-    key_migration_required: bool
+_LOG = logging.getLogger(__name__)
 
 
 class BackupRestoreError(RuntimeError):
-    """Raised when a full backup or restore cannot be completed safely."""
+    """An encrypted snapshot or restore primitive could not complete safely."""
+
+
+class _RestoreRecoveryRequired(BackupRestoreError):
+    """The rollback snapshot must remain for operation-specific recovery."""
 
 
 _RESTORE_ROLLBACK_FAMILY = RollbackSnapshotFamily(
@@ -53,10 +31,6 @@ _RESTORE_ROLLBACK_FAMILY = RollbackSnapshotFamily(
     operation_type='daecore.cli.store.restore',
     error=BackupRestoreError,
 )
-
-
-def _utc_now_text() -> str:
-    return datetime.now(UTC).isoformat().replace('+00:00', 'Z')
 
 
 def _config_path(config, attr: str) -> Path | None:
@@ -82,50 +56,6 @@ def _store_access_for(config, *, operation: str):
     from daecore.memory.access_lock import store_access
 
     return store_access(_daecore_home(config), operation=operation)
-
-
-def _source_info(config) -> dict[str, Any]:
-    return {
-        'repo_root': str(_config_path(config, 'repo_root') or ''),
-        'memory_root': str(_config_path(config, 'memory_root') or ''),
-        'daecore_home': str(_daecore_home(config)),
-        'platform': sys.platform,
-        'machine': platform.node(),
-    }
-
-
-def _validate_backup_target(target: Path, *, force: bool) -> None:
-    if target.exists():
-        if target.is_dir():
-            has_entries = any(target.iterdir())
-            if has_entries and not force:
-                raise BackupRestoreError(
-                    f'backup target is not empty: {target}; pass --force to replace it'
-                )
-            if force and has_entries:
-                if not _has_backup_manifest(target):
-                    raise BackupRestoreError(
-                        f'backup target is not a Daecore backup directory: {target}'
-                    )
-        else:
-            raise BackupRestoreError(
-                f'backup target exists and is not a directory: {target}'
-            )
-
-
-def _unused_sibling(path: Path, marker: str) -> Path:
-    for attempt in range(1000):
-        candidate = path.with_name(f'.{path.name}.{marker}.{os.getpid()}.{attempt}')
-        if not candidate.exists():
-            return candidate
-    raise BackupRestoreError(f'could not allocate temporary backup path near {path}')
-
-
-def _stage_backup_dir(target: Path) -> Path:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    stage = _unused_sibling(target, 'tmp')
-    stage.mkdir()
-    return stage
 
 
 def _remove_dir(path: Path) -> None:
@@ -154,69 +84,6 @@ def _copy_existing(source: Path, target: Path) -> bool:
     return True
 
 
-def _commit_staged_backup(stage: Path, target: Path) -> None:
-    rollback: Path | None = None
-    if target.exists():
-        rollback = _unused_sibling(target, 'rollback')
-        target.rename(rollback)
-    try:
-        stage.rename(target)
-    except Exception:
-        if rollback is not None and rollback.exists() and not target.exists():
-            rollback.rename(target)
-        raise
-    if rollback is not None:
-        _remove_dir(rollback)
-
-
-def _has_backup_manifest(path: Path) -> bool:
-    manifest_path = path / 'manifest.json'
-    if not manifest_path.exists():
-        return False
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
-        return False
-    return isinstance(manifest, dict) and manifest.get('kind') == BACKUP_KIND
-
-
-def _backup_sqlite_index(config, target: Path) -> bool:
-    from daecore.storage import snapshot_index_copy
-    from daecore.storage.index_generations import resolve_index_path
-
-    index_path = _config_path(config, 'index_path')
-    if index_path is None:
-        return False
-    # Resolve to the currently-installed generation so the backup captures
-    # what is actually served, not a legacy base path a pointer has moved on
-    # from.
-    index_path = resolve_index_path(index_path)
-    if not index_path.exists():
-        return False
-    snapshot_index_copy(index_path, target)
-    return True
-
-
-def _copy_file_or_empty(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if source.exists():
-        shutil.copy2(source, target)
-    else:
-        target.write_text('', encoding='utf-8', newline='\n')
-
-
-def encrypted_project_stores(root: Path) -> list[tuple[str, Path]]:
-    """Enumerate every registered per-project encrypted store under ``root``."""
-    projects = root / 'projects'
-    if not projects.is_dir():
-        return []
-    return [
-        (project_dir.name, project_dir / 'store.enc')
-        for project_dir in sorted(projects.iterdir())
-        if project_dir.is_dir() and (project_dir / 'store.enc').is_file()
-    ]
-
-
 def resolve_encrypted_master_key(config) -> bytes:
     from daecore.security.sqlcipher_keystore import resolve_key
 
@@ -238,227 +105,19 @@ def resolve_encrypted_master_key(config) -> bytes:
     return bytes(verdict.key)
 
 
-def _snapshot_encrypted_memory_store(config, target: Path) -> bool:
-    from daecore.security.keys import derive_project_key
-
-    daecore_home = _daecore_home(config)
-    projects = encrypted_project_stores(daecore_home)
-    if not projects:
-        return False
-
-    master_key = resolve_encrypted_master_key(config)
-    for project_id, store_path in projects:
-        project_key = derive_project_key(master_key, project_id)
-        backup_encrypted_store(
-            store_path,
-            target / 'projects' / project_id / 'store.enc',
-            project_key,
-        )
-    return True
-
-
-def _snapshot_memory_store(config, target: Path) -> bool:
-    from daecore.storage.fs_safety import StoreFsUnsafeError
-
-    try:
-        store = MemoryStore(config)
-    except StoreFsUnsafeError:
-        # The encrypted snapshot performs a WAL checkpoint, so the caller will
-        # receive the filesystem-safety failure and can relocate before retrying.
-        store = MemoryStore(config, recovery_ro=True)
-    store.close()
-    return _snapshot_encrypted_memory_store(config, target)
-
-
-def _write_manifest(
-    config,
-    target: Path,
-    *,
-    index_included: bool,
-    memory_included: bool,
-) -> Path:
-    memory_store = _memory_store_manifest(
-        target / MEMORY_BACKUP_DIR,
-        included=memory_included,
-    )
-    manifest = {
-        'schema_version': BACKUP_SCHEMA_VERSION,
-        'kind': BACKUP_KIND,
-        'created_at': _utc_now_text(),
-        'source': _source_info(config),
-        'sqlite_index': {
-            'included': index_included,
-            'path': INDEX_BACKUP_NAME if index_included else None,
-            'encrypted': (
-                not _index_backup_is_plaintext(target / INDEX_BACKUP_NAME)
-                if index_included else None
-            ),
-        },
-        'memory_store': memory_store,
-    }
-    manifest_path = target / 'manifest.json'
-    manifest_path.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + '\n',
-        encoding='utf-8',
-        newline='\n',
-    )
-    return manifest_path
-
-
-def _index_backup_is_plaintext(path: Path) -> bool:
-    from daecore.storage.index_key import is_plaintext_sqlite
-
-    return is_plaintext_sqlite(path)
-
-
-def _memory_store_manifest(memory_dir: Path, *, included: bool) -> dict[str, Any]:
-    base: dict[str, Any] = {
-        'included': included,
-        'path': MEMORY_BACKUP_DIR,
-    }
-    projects_root = memory_dir / 'projects'
-    if projects_root.is_dir():
-        projects = [
-            {
-                'id': project_dir.name,
-                'path': f'projects/{project_dir.name}/store.enc',
-            }
-            for project_dir in sorted(projects_root.iterdir())
-            if project_dir.is_dir() and (project_dir / 'store.enc').is_file()
-        ]
-        return {
-            **base,
-            'projects': projects,
-        }
-    return {**base, 'projects': []}
-
-
-def create_full_backup(
-    config,
-    path: str | Path,
-    *,
-    force: bool = False,
-) -> FullBackupResult:
-    """Create a same-host backup of the index and canonical memory store."""
-    target = Path(path)
-    _validate_backup_target(target, force=force)
-    stage = _stage_backup_dir(target)
-    committed = False
-    try:
-        # One lease across BOTH artifacts. The index is derived from the store,
-        # so copying them independently lets a concurrent write land in the
-        # store copy after the index copy was taken and after its projection
-        # obligation was completed against the live index — the pair would then
-        # restore a record present in the store with no index row and no
-        # obligation to produce one, leaving acknowledged content unfindable.
-        with _store_access_for(config, operation='store backup'):
-            index_included = _backup_sqlite_index(config, stage / INDEX_BACKUP_NAME)
-            memory_included = _snapshot_memory_store(config, stage / MEMORY_BACKUP_DIR)
-        _write_manifest(
-            config,
-            stage,
-            index_included=index_included,
-            memory_included=memory_included,
-        )
-        _commit_staged_backup(stage, target)
-        committed = True
-    finally:
-        if not committed:
-            _remove_dir(stage)
-    return FullBackupResult(
-        path=target,
-        manifest=target / 'manifest.json',
-        index_included=index_included,
-        memory_included=memory_included,
-    )
-
-
-def _load_manifest(path: Path) -> tuple[Path, dict[str, Any]]:
-    manifest_path = path / 'manifest.json'
-    if not manifest_path.exists():
-        raise BackupRestoreError(f'backup manifest not found: {manifest_path}')
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    except json.JSONDecodeError as exc:
-        raise BackupRestoreError(
-            f'backup manifest is not valid JSON: {manifest_path}: {exc}'
-        ) from exc
-    if not isinstance(manifest, dict):
-        raise BackupRestoreError('backup manifest must be a JSON object')
-    if manifest.get('kind') != BACKUP_KIND:
-        raise BackupRestoreError(
-            f"unsupported backup kind {manifest.get('kind')!r}; "
-            f'expected {BACKUP_KIND!r}'
-        )
-    schema_version = int(manifest.get('schema_version', 0))
-    if schema_version != BACKUP_SCHEMA_VERSION:
-        raise BackupRestoreError(
-            f'unsupported backup schema_version {schema_version}; this runtime '
-            f'restores only schema_version {BACKUP_SCHEMA_VERSION}. Create a '
-            'fresh backup with the current runtime.'
-        )
-    return manifest_path, manifest
-
-
-def _key_migration_required(manifest: dict[str, Any]) -> bool:
-    source = manifest.get('source') or {}
-    if not isinstance(source, dict):
-        return False
-    source_machine = source.get('machine')
-    if not source_machine:
-        return False
-    return str(source_machine) != platform.node()
-
-
-def _preflight_restore_inputs(config, backup_dir: Path, manifest: dict[str, Any]) -> None:
-    """Validate restore inputs before mutating any destination file."""
-
-    memory_info = manifest.get('memory_store') or {}
-    memory_dir = backup_dir / MEMORY_BACKUP_DIR
-    memory_included = bool(
-        isinstance(memory_info, dict) and memory_info.get('included')
-    )
-    if memory_included and not memory_dir.exists():
-        raise BackupRestoreError(f'backup memory directory missing: {memory_dir}')
-    if memory_included:
-        projects = memory_info.get('projects') if isinstance(memory_info, dict) else None
-        if not isinstance(projects, list) or not projects:
-            raise BackupRestoreError('encrypted backup manifest has no project stores')
-        for item in projects:
-            if not isinstance(item, dict):
-                raise BackupRestoreError('encrypted backup project entry is invalid')
-            rel_path = item.get('path')
-            if not rel_path:
-                raise BackupRestoreError('encrypted backup project entry missing path')
-            source = memory_dir / str(rel_path)
-            if not source.is_file():
-                raise BackupRestoreError(f'encrypted backup store missing: {source}')
-    sqlite_info = manifest.get('sqlite_index') or {}
-    if isinstance(sqlite_info, dict) and sqlite_info.get('included'):
-        source_name = sqlite_info.get('path') or INDEX_BACKUP_NAME
-        source = backup_dir / str(source_name)
-        if not source.exists():
-            raise BackupRestoreError(f'backup index file missing: {source}')
-        if _config_path(config, 'index_path') is None:
-            raise BackupRestoreError('config has no index_path for restore')
-
-
 def _index_sidecars(path: Path) -> list[Path]:
     return [path, path.with_name(path.name + '-wal'), path.with_name(path.name + '-shm')]
 
 
-def _restore_rollback_dir(config, journal_id: str | None = None) -> Path:
+def _restore_rollback_dir(config, journal_id: str) -> Path:
     root = _daecore_home(config)
     root.mkdir(parents=True, exist_ok=True)
-    if journal_id is None:
-        path = _unused_sibling(root / 'restore', 'rollback')
-    else:
-        normalized = str(journal_id).strip()
-        if not normalized or any(ch not in '0123456789abcdef' for ch in normalized):
-            raise BackupRestoreError('restore journal id is invalid')
-        path = _restore_rollback_dir_path(config, normalized)
-        if path.exists():
-            raise BackupRestoreError('restore recovery snapshot already exists')
+    normalized = str(journal_id).strip()
+    if not normalized or any(ch not in '0123456789abcdef' for ch in normalized):
+        raise BackupRestoreError('restore journal id is invalid')
+    path = _restore_rollback_dir_path(config, normalized)
+    if path.exists():
+        raise BackupRestoreError('restore recovery snapshot already exists')
     path.mkdir()
     return path
 
@@ -467,6 +126,13 @@ def _restore_rollback_dir_path(config, journal_id: str) -> Path:
     return _RESTORE_ROLLBACK_FAMILY.rollback_dir_path(
         _daecore_home(config), journal_id,
     )
+
+
+def _restore_stage_dir_path(config, journal_id: str) -> Path:
+    normalized = str(journal_id).strip()
+    if not normalized or any(ch not in '0123456789abcdef' for ch in normalized):
+        raise BackupRestoreError('restore journal id is invalid')
+    return _daecore_home(config) / 'recovery' / f'.restore-stage-{normalized}'
 
 
 def _restore_snapshot_sha256(rollback_dir: Path) -> str:
@@ -482,7 +148,7 @@ def _load_restore_rollback_manifest(
         rollback_dir,
         journal_id=journal_id,
     )
-    for section in ('index', 'index_control'):
+    for section in ('index', 'index_control', 'canonical_files'):
         rows = manifest.get(section)
         if not isinstance(rows, list):
             raise BackupRestoreError(
@@ -513,6 +179,15 @@ def _load_restore_rollback_manifest(
         raise BackupRestoreError('restore recovery journal target metadata is invalid')
     if projects['existed'] and not (rollback_dir / 'projects').is_dir():
         raise BackupRestoreError('restore recovery projects snapshot is incomplete')
+    keystore = manifest.get('keystore')
+    if (
+        not isinstance(keystore, dict)
+        or not isinstance(keystore.get('target'), str)
+        or type(keystore.get('existed')) is not bool
+    ):
+        raise BackupRestoreError('restore recovery keystore metadata is invalid')
+    if keystore['existed'] and not (rollback_dir / 'keystore').is_dir():
+        raise BackupRestoreError('restore recovery keystore snapshot is incomplete')
     return manifest
 
 
@@ -535,6 +210,7 @@ def _snapshot_restore_targets(
         'journal_id': journal_id,
         'index': [],
         'index_control': [],
+        'canonical_files': [],
     }
 
     index_base = _config_path(config, 'index_path')
@@ -565,6 +241,17 @@ def _snapshot_restore_targets(
             })
 
     home = _daecore_home(config)
+    for source in _index_sidecars(home / 'meta.enc'):
+        backup_name = source.name
+        existed = _copy_existing(
+            source,
+            rollback_dir / 'canonical-files' / backup_name,
+        )
+        manifest['canonical_files'].append({
+            'name': backup_name,
+            'target': str(source),
+            'existed': existed,
+        })
     projects = home / 'projects'
     projects_existed = projects.exists()
     if projects_existed:
@@ -572,6 +259,16 @@ def _snapshot_restore_targets(
     manifest['projects'] = {
         'target': str(projects),
         'existed': projects_existed,
+    }
+    keystore = home / '.keystore'
+    keystore_existed = keystore.exists()
+    if keystore_existed:
+        if not keystore.is_dir() or keystore.is_symlink():
+            raise BackupRestoreError('restore target keystore is not a trusted directory')
+        shutil.copytree(keystore, rollback_dir / 'keystore')
+    manifest['keystore'] = {
+        'target': str(keystore),
+        'existed': keystore_existed,
     }
 
     manifest['journal_hash'] = rollback_journal_hash(manifest)
@@ -608,6 +305,15 @@ def _restore_rollback(config, rollback_dir: Path, *, journal_id: str) -> None:
         else:
             target.unlink(missing_ok=True)
 
+    for item in manifest.get('canonical_files', []):
+        target = Path(item['target'])
+        source = rollback_dir / 'canonical-files' / item['name']
+        if item.get('existed'):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
+
     projects = manifest.get('projects') or {}
     if isinstance(projects, dict):
         target = Path(projects['target'])
@@ -615,6 +321,14 @@ def _restore_rollback(config, rollback_dir: Path, *, journal_id: str) -> None:
             shutil.rmtree(target)
         if projects.get('existed'):
             shutil.copytree(rollback_dir / 'projects', target)
+
+    keystore = manifest.get('keystore') or {}
+    if isinstance(keystore, dict):
+        target = Path(keystore['target'])
+        if target.exists():
+            shutil.rmtree(target)
+        if keystore.get('existed'):
+            shutil.copytree(rollback_dir / 'keystore', target)
 
 
 class _StoreRestoreRecoveryAdapter:
@@ -664,6 +378,7 @@ class _StoreRestoreRecoveryAdapter:
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+            operation_context.require(Authority.KEY_MATERIAL, Effect.MUTATE)
             rollback_dir = _restore_rollback_dir_path(
                 config,
                 plan.request.journal_id,
@@ -674,6 +389,7 @@ class _StoreRestoreRecoveryAdapter:
                     rollback_dir,
                     journal_id=plan.request.journal_id,
                 )
+                _remove_dir(_restore_stage_dir_path(config, plan.request.journal_id))
         except (BackupRestoreError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(
                 f'restore rollback could not be applied: {exc}'
@@ -694,6 +410,7 @@ class _StoreRestoreRecoveryAdapter:
             _remove_dir(
                 _restore_rollback_dir_path(config, plan.request.journal_id)
             )
+            _remove_dir(_restore_stage_dir_path(config, plan.request.journal_id))
         except (BackupRestoreError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(
                 f'restore recovery snapshot could not be finalized: {exc}'
@@ -701,107 +418,6 @@ class _StoreRestoreRecoveryAdapter:
 
 
 STORE_RESTORE_RECOVERY_ADAPTER = _StoreRestoreRecoveryAdapter()
-
-
-def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) -> bool:
-    sqlite_info = manifest.get('sqlite_index') or {}
-    if not isinstance(sqlite_info, dict) or not sqlite_info.get('included'):
-        return False
-    source_name = sqlite_info.get('path') or INDEX_BACKUP_NAME
-    source = backup_dir / str(source_name)
-    if not source.exists():
-        raise BackupRestoreError(f'backup index file missing: {source}')
-    dest = _config_path(config, 'index_path')
-    if dest is None:
-        raise BackupRestoreError('config has no index_path for restore')
-    from daecore import storage
-    from daecore.storage.index_generations import (
-        begin_generation,
-        commit_generation,
-        generation_lease,
-        generation_may_be_referenced,
-        prune_generations,
-    )
-    built: Path | None = None
-    try:
-        with generation_lease(dest):
-            from daecore.storage.index_generations import (
-                quarantine_next_generation_candidate,
-            )
-
-            quarantine_next_generation_candidate(dest)
-            built = begin_generation(dest)
-            storage.snapshot_index_copy(source, built)
-            commit_generation(dest, built)
-            prune_generations(dest)
-    except Exception as exc:
-        # A commit failure at or after the pointer replacement may leave the
-        # pointer naming the restored generation; unlinking it would strand
-        # every reader on a dangling pointer. Only a provably pre-commit
-        # failure cleans up the restore target.
-        if built is not None and not generation_may_be_referenced(exc):
-            for residue in _index_sidecars(built):
-                residue.unlink(missing_ok=True)
-        raise BackupRestoreError(
-            f'could not restore SQLite index as a verified generation at {dest}: {exc}'
-        ) from exc
-    return True
-
-
-def _restore_memory_store(config, backup_dir: Path, *, force: bool) -> tuple[bool, bool]:
-    manifest_path, manifest = _load_manifest(backup_dir)
-    _ = manifest_path
-    memory_info = manifest.get('memory_store') or {}
-    if not (
-        isinstance(memory_info, dict) and memory_info.get('included')
-    ):
-        return False, False
-    return _restore_encrypted_memory_store(
-        config,
-        backup_dir,
-        memory_info,
-        force=force,
-    )
-
-
-def _restore_encrypted_memory_store(
-    config,
-    backup_dir: Path,
-    memory_info: dict[str, Any],
-    *,
-    force: bool,
-) -> tuple[bool, bool]:
-    from daecore.security.keys import derive_project_key
-
-    daecore_home = _daecore_home(config)
-    existing = encrypted_project_stores(daecore_home)
-    if existing and not force:
-        raise BackupRestoreError(
-            'memory store is non-empty; pass --force to replace it'
-        )
-
-    projects = memory_info.get('projects')
-    if not isinstance(projects, list) or not projects:
-        raise BackupRestoreError('encrypted backup manifest has no project stores')
-
-    if force and (daecore_home / 'projects').exists():
-        shutil.rmtree(daecore_home / 'projects')
-
-    master_key = resolve_encrypted_master_key(config)
-    memory_dir = backup_dir / MEMORY_BACKUP_DIR
-    for item in projects:
-        if not isinstance(item, dict):
-            raise BackupRestoreError('encrypted backup project entry is invalid')
-        project_id = str(item.get('id') or '')
-        rel_path = str(item.get('path') or '')
-        if not project_id or not rel_path:
-            raise BackupRestoreError('encrypted backup project entry is incomplete')
-        source = memory_dir / rel_path
-        dest = daecore_home / 'projects' / project_id / 'store.enc'
-        project_key = derive_project_key(master_key, project_id)
-        restore_encrypted_store(source, dest, project_key)
-
-    return True, bool(existing)
 
 
 def _remove_encrypted_snapshot_stage(path: Path) -> None:
@@ -923,13 +539,28 @@ def backup_encrypted_store(
     # published alongside it.
     try:
         os.replace(partial_path, dest_path)
-        dest_wal.unlink(missing_ok=True)
-        dest_shm.unlink(missing_ok=True)
     except OSError as exc:
         _remove_encrypted_snapshot_stage(partial_path)
         raise BackupRestoreError(
             f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
         ) from exc
+    for sidecar in (
+        dest_wal,
+        dest_shm,
+        Path(str(partial_path) + '-wal'),
+        Path(str(partial_path) + '-shm'),
+    ):
+        try:
+            sidecar.unlink(missing_ok=True)
+        except OSError as exc:
+            # The verified main database is already published. A transient
+            # scanner/AV lock on cleanup is not an atomic-publication failure;
+            # later opens/checkpoints can retire the inert sidecar.
+            _LOG.warning(
+                "encrypted backup published but sidecar cleanup failed for %s: %s",
+                sidecar,
+                type(exc).__name__,
+            )
 
     return dest_path
 
@@ -1016,196 +647,3 @@ def restore_encrypted_store(
         ) from exc
 
     return dest_path
-
-
-def restore_full_backup(
-    config,
-    path: str | Path,
-    *,
-    force: bool = False,
-    confirm_key_migration: bool = False,
-) -> FullRestoreResult:
-    """Restore a full backup through the installation operation fence."""
-    from daecore.daemon.maintenance.fence import MaintenanceFenceError
-    from daecore.operations.errors import (
-        OperationAuthorityError,
-        OperationRefusedError,
-    )
-
-    try:
-        return _restore_full_backup_fenced(
-            config,
-            path,
-            force=force,
-            confirm_key_migration=confirm_key_migration,
-        )
-    except (
-        MaintenanceFenceError,
-        OperationAuthorityError,
-        OperationRefusedError,
-    ) as exc:
-        raise BackupRestoreError(str(exc)) from exc
-
-
-def _restore_full_backup_fenced(
-    config,
-    path: str | Path,
-    *,
-    force: bool = False,
-    confirm_key_migration: bool = False,
-) -> FullRestoreResult:
-    """Restore a full backup through the installation operation fence."""
-    from daecore.daemon.maintenance.fence import enter_offline_maintenance
-    from daecore.daemon.maintenance.manifest import MaintenancePhase
-    from daecore.operations.runtime import domain_operation_scope
-
-    operation_type = 'daecore.cli.store.restore'
-    journal_id = uuid.uuid4().hex
-    rollback_dir = _restore_rollback_dir_path(config, journal_id)
-    with domain_operation_scope(operation_type) as operation:
-        fence = enter_offline_maintenance(
-            config,
-            operation_context=operation,
-            operation_journal_kind='store-restore-v1',
-            operation_journal_id=journal_id,
-        )
-        with fence:
-            try:
-                result = _restore_full_backup_owned(
-                    config,
-                    path,
-                    force=force,
-                    confirm_key_migration=confirm_key_migration,
-                    journal_id=journal_id,
-                    fence=fence,
-                )
-            except BaseException as exc:
-                if fence.manifest.phase in {
-                    MaintenancePhase.FENCED,
-                    MaintenancePhase.ROLLBACK,
-                } and not isinstance(exc, _RestoreRecoveryRequired):
-                    fence.verify_frozen_and_reopen(
-                        evidence={
-                            'schema_version': 1,
-                            'operation_type': operation_type,
-                            'journal_id': journal_id,
-                            'outcome': (
-                                'preflight-refused'
-                                if fence.manifest.phase is MaintenancePhase.FENCED
-                                else 'rolled-back'
-                            ),
-                            'error_type': type(exc).__name__,
-                        },
-                        finalize=lambda: _discard_rollback_dir(rollback_dir),
-                    )
-                raise
-            fence.verify_current_and_reopen(
-                evidence={
-                    'schema_version': 1,
-                    'operation_type': operation_type,
-                    'journal_id': journal_id,
-                    'outcome': 'restored',
-                    'index_restored': result.index_restored,
-                    'memory_restored': result.memory_restored,
-                    'replaced_existing': result.replaced_existing,
-                },
-                finalize=lambda: _discard_rollback_dir(rollback_dir),
-            )
-            return result
-
-
-class _RestoreRecoveryRequired(BackupRestoreError):
-    """The rollback snapshot must remain for operation-specific recovery."""
-
-
-def _restore_full_backup_owned(
-    config,
-    path: str | Path,
-    *,
-    force: bool = False,
-    confirm_key_migration: bool = False,
-    journal_id: str,
-    fence,
-) -> FullRestoreResult:
-    """Restore after the domain adapter owns the offline fence."""
-    backup_dir = Path(path)
-    manifest_path, manifest = _load_manifest(backup_dir)
-    key_required = _key_migration_required(manifest)
-    if key_required and not confirm_key_migration:
-        raise BackupRestoreError(
-            'backup was created on another machine; rerun with '
-            '--confirm-key-migration after migrating local encryption keys'
-    )
-    _preflight_restore_inputs(config, backup_dir, manifest)
-    from daecore.paths import home as system_home
-    from daecore.setup.fs_probe import read_virtualization_ack
-    from daecore.storage.fs_safety import ensure_active_store_fs
-
-    ack_present = read_virtualization_ack() is not None
-    ensure_active_store_fs(system_home(), ack_present=ack_present)
-    rollback_dir = _restore_rollback_dir(config, journal_id)
-    # The lease spans snapshot -> replace -> rollback as one unit. The daemon
-    # is already excluded (maintenance refuses while it holds daemon.lock), so
-    # the writer this closes over is a standalone process: without the lease it
-    # could commit and acknowledge a record after the rollback snapshot is
-    # taken and before the store is replaced, leaving that record in neither
-    # the restored data nor the snapshot that is supposed to recover it.
-    from daecore.memory.access_lock import StoreAccessBusyError
-
-    try:
-        with _store_access_for(config, operation='store restore'):
-            try:
-                _snapshot_restore_targets(
-                    config,
-                    rollback_dir,
-                    journal_id=journal_id,
-                )
-                fence.mark_cutover()
-                from daecore.operations.contract import Authority, Effect
-
-                fence.operation_context.require(
-                    Authority.CANONICAL_STORE,
-                    Effect.REPLACE,
-                )
-                fence.operation_context.require(
-                    Authority.INDEX_GENERATION,
-                    Effect.REPLACE,
-                )
-                memory_restored, replaced_existing = _restore_memory_store(
-                    config,
-                    backup_dir,
-                    force=force,
-                )
-                index_restored = _restore_sqlite_index(config, backup_dir, manifest)
-            except BaseException as exc:
-                try:
-                    if (rollback_dir / 'manifest.json').exists():
-                        fence.begin_rollback(
-                            reason=f'{type(exc).__name__}: restore did not commit'
-                        )
-                        _restore_rollback(
-                            config,
-                            rollback_dir,
-                            journal_id=journal_id,
-                        )
-                except BaseException as rollback_exc:
-                    from daecore.storage.recovery import rollback_preserved_message
-
-                    raise _RestoreRecoveryRequired(rollback_preserved_message(
-                        'restore', exc, rollback_exc, rollback_dir,
-                    )) from rollback_exc
-                if not isinstance(exc, Exception):
-                    raise
-                raise BackupRestoreError(f'restore failed and rolled back: {exc}') from exc
-    except StoreAccessBusyError as exc:
-        raise BackupRestoreError(
-            f'restore refused: {exc}. Stop other daecore processes and retry.'
-        ) from exc
-    return FullRestoreResult(
-        path=backup_dir,
-        manifest=manifest_path,
-        index_restored=index_restored,
-        memory_restored=memory_restored,
-        replaced_existing=replaced_existing,
-        key_migration_required=key_required,
-    )

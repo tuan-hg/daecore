@@ -40,7 +40,11 @@ def active_operations_snapshot() -> tuple[ActiveOperation, ...]:
 
 
 @contextmanager
-def _activate_scope(context: OperationContext) -> Iterator[OperationContext]:
+def _activate_scope(
+    context: OperationContext,
+    *,
+    trace_routine_lifecycle: bool = True,
+) -> Iterator[OperationContext]:
     active = ActiveOperation(
         operation_type=context.descriptor.operation_type,
         correlation_id=context.correlation_id,
@@ -53,7 +57,8 @@ def _activate_scope(context: OperationContext) -> Iterator[OperationContext]:
             context.close()
             raise RuntimeError("operation correlation id is already active")
         _active_operations[context.correlation_id] = active
-    emit_operation_event("operation.started", context)
+    if trace_routine_lifecycle:
+        emit_operation_event("operation.started", context)
     try:
         with activate_operation_context(context):
             yield context
@@ -62,14 +67,18 @@ def _activate_scope(context: OperationContext) -> Iterator[OperationContext]:
             (time.monotonic() - context.started_monotonic) * 1000,
             1,
         )
-        if isinstance(exc, SystemExit) and exc.code in {None, 0}:
+        if (
+            trace_routine_lifecycle
+            and isinstance(exc, SystemExit)
+            and exc.code in {None, 0}
+        ):
             emit_operation_event(
                 "operation.completed",
                 context,
                 duration_ms=duration_ms,
                 outcome="help",
             )
-        else:
+        elif not isinstance(exc, SystemExit) or exc.code not in {None, 0}:
             emit_operation_event(
                 "operation.failed",
                 context,
@@ -79,6 +88,8 @@ def _activate_scope(context: OperationContext) -> Iterator[OperationContext]:
             )
         raise
     else:
+        if not trace_routine_lifecycle:
+            return
         emit_operation_event(
             "operation.completed",
             context,
@@ -97,16 +108,26 @@ def operation_scope(
     *,
     initiator: Initiator,
     correlation_id: str | None = None,
-    timeout_sec: float = 0.0,
+    timeout_sec: float | None = None,
+    trace_expected_refusals: bool = True,
+    trace_routine_lifecycle: bool = True,
 ) -> Iterator[OperationContext]:
-    """Admit, activate, trace, and release one operation."""
+    """Admit, activate, trace, and release one operation.
+
+    Cadence workers may omit routine start/completion events. Refusals and
+    failures retain their independent controls and remain observable.
+    """
     context = admit_operation(
         operation_type,
         initiator=initiator,
         correlation_id=correlation_id,
         timeout_sec=timeout_sec,
+        trace_expected_refusals=trace_expected_refusals,
     )
-    with _activate_scope(context) as activated:
+    with _activate_scope(
+        context,
+        trace_routine_lifecycle=trace_routine_lifecycle,
+    ) as activated:
         yield activated
 
 

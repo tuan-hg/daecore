@@ -2971,7 +2971,7 @@ def delta_update_for_file(
     re-discover every still-modified file (the chunk/facet writes
     still commit per file regardless — only the watermark is deferred).
 
-    `refresh_discovered_admission` is reserved for the publication reconciler,
+    `refresh_discovered_admission` is reserved for publication convergence,
     which supplies a config carrying a freshly approved receipt for this path.
     Ordinary watcher calls keep the default and therefore cannot inherit a
     stale admission decision.

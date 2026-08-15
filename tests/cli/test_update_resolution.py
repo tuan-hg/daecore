@@ -114,17 +114,20 @@ class ReconcilePlanProbeTests(unittest.TestCase):
             )
 
         self.assertEqual(result, ['schema'])
-        run.assert_called_once_with(
-            [
-                'C:/runtime/daecore.exe',
-                '_drift-plan',
-            ],
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            cwd='C:/unregistered-cwd',
-        )
+        run.assert_called_once()
+        command, = run.call_args.args
+        kwargs = run.call_args.kwargs
+        env = kwargs.pop('env')
+        self.assertEqual(command, ['C:/runtime/daecore.exe', '_drift-plan'])
+        self.assertEqual(kwargs, {
+            'capture_output': True,
+            'text': True,
+            'encoding': 'utf-8',
+            'errors': 'replace',
+            'cwd': 'C:/unregistered-cwd',
+        })
+        self.assertNotIn('PYTHONPATH', env)
+        self.assertNotIn('PYTHONHOME', env)
 
 
 class CwdWorkspaceLabelTests(unittest.TestCase):

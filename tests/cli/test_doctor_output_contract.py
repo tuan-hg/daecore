@@ -1,84 +1,86 @@
-"""Doctor's human verdict and versioned JSON output contracts."""
+"""Public standard-Doctor command and schema-3 output contract."""
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 from argparse import Namespace
 
-import pytest
-
-from daecore.cli import daemon_commands as dc
-from daecore.cli import exit_codes
-from daecore.doctor.signals import DoctorFinding
-
-
-@pytest.fixture(autouse=True)
-def _isolate_home(tmp_path, monkeypatch):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+from daecore.assurance.contracts import AssuranceArea
+from daecore.cli import daemon_commands, exit_codes
+from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
+from daecore.doctor.standard.engine import assemble_standard_result
 
 
-def _args(**overrides):
+def _args(**overrides) -> Namespace:
     values = {
-        'json': True,
-        'all': False,
-        'fix': False,
-        'yes': False,
-        'dry_run': False,
-        'verbose': False,
-        'project_root': None,
-        'config': None,
+        "json": True,
+        "fix": False,
+        "verbose": False,
+        "yes": False,
+        "dry_run": False,
+        "project_root": None,
     }
     values.update(overrides)
     return Namespace(**values)
 
 
-def _run(checks, *, json_mode=True):
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output), pytest.MonkeyPatch.context() as patch:
-        patch.setattr('daecore.doctor.checks.run_all_checks', lambda *_a, **_k: (checks, {}))
-        code = dc.cmd_doctor(_args(json=json_mode))
-    return code, output.getvalue()
-
-
-def _finding(name, status='OK', message='ok'):
-    return DoctorFinding(name=name, status=status, message=message)
-
-
-def test_doctor_json_clean_run_uses_schema_two():
-    code, output = _run([_finding('python'), _finding('config')])
-    payload = json.loads(output)
-
-    assert code == exit_codes.OK
-    assert payload['schema_version'] == 2
-    assert payload['ok'] is True
-    assert payload['status'] == 'ok'
-    assert payload['summary'] == {
-        'ok': 2, 'warn': 0, 'fail': 0, 'skip': 0, 'info': 0, 'activation': 0,
-    }
-
-
-def test_doctor_json_schema_two_publishes_the_composite_check_names():
-    names = [
-        'daemon', 'index-generation', 'keystore', 'build-residency',
-        'mcp-traffic', 'environment', 'host-templates', 'host-runtime',
-        'live-reindex-watcher',
-    ]
-    code, output = _run([_finding(name) for name in names])
-    payload = json.loads(output)
-
-    assert code == exit_codes.OK
-    assert payload['schema_version'] == 2
-    assert [row['name'] for row in payload['checks']] == names
-
-
-def test_clean_run_with_skip_does_not_claim_every_check_passed():
-    code, output = _run(
-        [_finding('python'), _finding('gpu', 'SKIP', 'not available')],
-        json_mode=False,
+def _result(*, verdict: DoctorVerdict = DoctorVerdict.PASS):
+    checks = tuple(
+        CheckResult(
+            check_id=f"test.health.{index}",
+            name=f"Proof {index}",
+            area=area,
+            verdict=(verdict if index == 0 else DoctorVerdict.PASS),
+            reason_code=("proof_failed" if verdict is DoctorVerdict.FAILED and index == 0 else None),
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    return assemble_standard_result(
+        checks, completed=True, evidence_persisted=True, duration_ms=17
     )
 
+
+def test_doctor_json_emits_schema_three_without_legacy_ok(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: _result(),
+    )
+
+    code = daemon_commands.cmd_doctor(_args())
+    payload = json.loads(capsys.readouterr().out)
+
     assert code == exit_codes.OK
-    assert '1 check passed' in output
-    assert '1 check skipped' in output
-    assert 'all 1 checks passed' not in output
+    assert payload["schema_version"] == 3
+    assert payload["completed"] is True
+    assert payload["verdict"] == "pass"
+    assert payload["evidence_persisted"] is True
+    assert len(payload["areas"]) == 9
+    assert "ok" not in payload
+
+
+def test_failed_health_is_a_complete_report_with_nonzero_exit(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: _result(verdict=DoctorVerdict.FAILED),
+    )
+
+    code = daemon_commands.cmd_doctor(_args())
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == exit_codes.FAILED
+    assert payload["completed"] is True
+    assert payload["verdict"] == "failed"
+
+
+def test_attention_only_keeps_the_public_exit_zero(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: _result(verdict=DoctorVerdict.ATTENTION),
+    )
+
+    code = daemon_commands.cmd_doctor(_args(json=False))
+
+    assert code == exit_codes.OK
+    rendered = capsys.readouterr().out
+    assert "Daecore Doctor" not in rendered
+    assert "Runtime & configuration " in rendered
+    assert "..." in rendered

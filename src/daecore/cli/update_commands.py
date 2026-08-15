@@ -225,10 +225,26 @@ def _installed_version(venv_root: Path) -> str | None:
             [str(_exe(venv_root, 'python')), '-c',
              'import importlib.metadata as m; print(m.version("daecore"))'],
             capture_output=True, text=True, encoding='utf-8', errors='replace',
+            env=_isolated_runtime_env(),
         )
     except OSError:
         return None
     return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _isolated_runtime_env(overrides: dict | None = None) -> dict[str, str]:
+    """Environment for commands that must execute installed Daecore code.
+
+    A development invocation may need ``PYTHONPATH`` to start from source, but
+    update's post-install probes and convergence steps must import from the
+    executable they target. Preserve lifecycle authority and ordinary user
+    environment while removing Python import overrides that could silently
+    redirect that executable back into the source checkout.
+    """
+    env = {**os.environ, **(overrides or {})}
+    env.pop('PYTHONPATH', None)
+    env.pop('PYTHONHOME', None)
+    return env
 
 
 @contextmanager
@@ -253,6 +269,7 @@ def _templates_current(daecore_exe: str) -> bool:
             [daecore_exe, 'setup', '--check'],
             cwd=project_root, capture_output=True, text=True,
             encoding='utf-8', errors='replace',
+            env=_isolated_runtime_env(),
         )
     return proc.returncode == 0
 
@@ -315,7 +332,8 @@ def _remaining_reconcile_rules(new_exe: str, cwd: str) -> list[str] | None:
     cmd = [new_exe, '_drift-plan']
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
-                              encoding='utf-8', errors='replace', cwd=cwd)
+                              encoding='utf-8', errors='replace', cwd=cwd,
+                              env=_isolated_runtime_env())
         payload = json.loads(proc.stdout or '{}')
         planned = payload.get('planned')
         if payload.get('ok') is not True or not isinstance(planned, list):
@@ -357,6 +375,7 @@ def _config_migration_needed(exe: str) -> bool:
         proc = subprocess.run(
             [exe, '_config-migrate', '--check'],
             capture_output=True, text=True, encoding='utf-8', errors='replace',
+            env=_isolated_runtime_env(),
         )
         payload = json.loads(proc.stdout or '{}')
         return payload.get('ok') is True and bool(payload.get('needed'))
@@ -408,7 +427,13 @@ def _converge_data_migrations(
     if not rules:
         return True, None
     for command in _migration_commands(new_exe, rules):
-        rc = _run(command, check=False, quiet=False, cwd=cwd)
+        rc = _run(
+            command,
+            check=False,
+            quiet=False,
+            isolated_python=True,
+            cwd=cwd,
+        )
         if rc != 0:
             rendered = ' '.join(command[1:])
             return False, f'`daecore {rendered}` failed with exit {rc}'
@@ -463,8 +488,15 @@ def _stop_daemon() -> bool:
         return False
 
 
-def _run(cmd: list[str], *, check: bool = True, quiet: bool = False,
-         env: dict | None = None, cwd: Path | str | None = None) -> int:
+def _run(
+    cmd: list[str],
+    *,
+    check: bool = True,
+    quiet: bool = False,
+    env: dict | None = None,
+    isolated_python: bool = False,
+    cwd: Path | str | None = None,
+) -> int:
     """Run a subprocess as one update step.
 
     ``quiet=True`` captures output and surfaces it only on failure — keeps the
@@ -472,8 +504,14 @@ def _run(cmd: list[str], *, check: bool = True, quiet: bool = False,
     used for the genuinely long rebuild so the operator sees progress.
     ``env`` is merged on top of the current environment when provided, not used
     as a full replacement (a bare env= dict would drop PATH and break discovery).
+    ``isolated_python`` removes import-path overrides for commands that must run
+    the installed runtime rather than this process's source checkout.
     """
-    merged_env = ({**os.environ, **env} if env else None)
+    merged_env = (
+        _isolated_runtime_env(env)
+        if isolated_python
+        else ({**os.environ, **env} if env else None)
+    )
     if quiet:
         # daecore forces its own stdout to UTF-8 (cli/__init__), so a captured
         # daecore subprocess emits UTF-8 (the ▍ header is E2 96 8D) — decode it
@@ -509,6 +547,7 @@ def _refresh_host_configs(exe: str) -> int:
             [exe, 'setup', '--refresh-templates', '--yes', '--force'],
             check=False,
             quiet=True,
+            isolated_python=True,
             cwd=project_root,
         )
 
@@ -748,6 +787,41 @@ def _note_embed_graph_posture(plan, candidate_python: str) -> None:
         pass
 
 
+def _assurance_intent_reconciliation_pending() -> bool:
+    """Return whether update-owned acceleration intent needs reconciliation."""
+    from daecore.assurance.intent import (
+        ActivationIntent,
+        intent_registry_path,
+        read_intent_registry,
+    )
+
+    registry = read_intent_registry(intent_registry_path())
+    record = registry.records.get("models.acceleration")
+    return (
+        record is None
+        or (
+            record.source != "operator"
+            and record.intent is not ActivationIntent.ENABLED
+        )
+    )
+
+
+def _reconcile_assurance_intents() -> str | None:
+    from daecore import _version
+    from daecore.assurance.intent import reconcile_builtin_intents
+
+    try:
+        reconcile_builtin_intents(
+            source="update",
+            source_version=_version.__version__,
+            managed_capability_ids=frozenset({"models.acceleration"}),
+            enabled_capability_ids=frozenset({"models.acceleration"}),
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore.cli import exit_codes
@@ -910,6 +984,10 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     templates_stale = False
     reconcile_pending = False
     config_pending = False
+    try:
+        intent_pending = _assurance_intent_reconciliation_pending()
+    except (OSError, ValueError, RuntimeError):
+        intent_pending = True
     reconcile_rules: list[str] | None = []
     if code_current:
         templates_stale = not _templates_current(daecore_exe_pre)
@@ -928,6 +1006,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         and not accelerator_pending
         and not runtime_repair_pending
         and not launcher_pending
+        and not intent_pending
     ):
         term.summary('Daecore is already up to date', stream=sys.stdout)
         return exit_codes.OK
@@ -1013,7 +1092,9 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     daemon_was_stopped = _stop_daemon()
                     config_rc = _run(
                         _config_migrate_apply_command(daecore_exe_pre),
-                        check=False, quiet=False,
+                        check=False,
+                        quiet=False,
+                        isolated_python=True,
                     )
                 finally:
                     config_lease.release()
@@ -1068,7 +1149,10 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 )
         if daemon_was_stopped and not bool(getattr(args, 'no_restart', False)):
             restart_rc = _run(
-                [daecore_exe_pre, 'restart'], check=False, quiet=False,
+                [daecore_exe_pre, 'restart'],
+                check=False,
+                quiet=False,
+                isolated_python=True,
             )
             if restart_rc != 0:
                 term.step(
@@ -1080,12 +1164,21 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     ),
                     stream=sys.stderr,
                 )
+        intent_error = _reconcile_assurance_intents() if intent_pending else None
+        if intent_error is not None:
+            term.step(
+                'fail',
+                'assurance intent registry',
+                detail=intent_error,
+                stream=sys.stderr,
+            )
         if (
             setup_rc != 0
             or config_rc != 0
             or restart_rc != 0
             or launcher_error is not None
             or migration_error is not None
+            or intent_error is not None
         ):
             if flow is None:
                 term.summary('update failed', ok=False, stream=sys.stdout)
@@ -1304,7 +1397,10 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             'single-file schema-v2 migration through the new runtime',
         )
         migrate_rc = _run(
-            _config_migrate_apply_command(new_exe), check=False, quiet=False,
+            _config_migrate_apply_command(new_exe),
+            check=False,
+            quiet=False,
+            isolated_python=True,
         )
         _touch_lock(lock)
         if migrate_rc != 0:
@@ -1327,6 +1423,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 [new_exe, 'runtime', 'warm'],
                 check=False,
                 quiet=True,
+                isolated_python=True,
             )
             _touch_lock(lock)
             if warm_rc != 0:
@@ -1461,11 +1558,20 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         # runtime pointer may already have moved, but an unreadable plan, failed
         # owner command, or non-empty re-probe keeps the overall verdict failed.
         # Daemon bootstrap remains detection-only and never starts these builds.
+        intent_error = _reconcile_assurance_intents()
+        if intent_error is not None:
+            term.step(
+                'fail',
+                'assurance intent registry',
+                detail=intent_error,
+                stream=sys.stderr,
+            )
         if (
             host_rc != 0
             or state_error is not None
             or launcher_error is not None
             or migration_error is not None
+            or intent_error is not None
         ):
             final_rc = exit_codes.FAILED
         else:
@@ -1475,7 +1581,12 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         restarted = False
         if not getattr(args, 'no_restart', False) and new_venv is not None:
             _stage('apply', 'Restarting daemon', 'new runtime serves immediately')
-            if _run([new_exe, 'restart'], check=False, quiet=True) == 0:
+            if _run(
+                [new_exe, 'restart'],
+                check=False,
+                quiet=True,
+                isolated_python=True,
+            ) == 0:
                 restarted = True
             else:
                 term.step(

@@ -8,27 +8,14 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py"
+from tests.server.mcp_launcher_test_support import LAUNCHER, ROOT, load_launcher
+
 SOURCE_ENTRYPOINT = ROOT / "scripts" / "mcp_launcher.py"
 
 
 def assert_action_hint(stderr: str):
     assert "action_hint:" in stderr
     assert "daecore doctor --fix" in stderr
-
-
-def load_launcher(monkeypatch, tmp_path):
-    old_cwd = Path.cwd()
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    spec = importlib.util.spec_from_file_location("mcp_launcher_under_test", LAUNCHER)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        os.chdir(old_cwd)
-    return module
 
 
 def test_user_disabled_launcher_exits_before_proxy_or_spawn(
@@ -924,6 +911,29 @@ def test_terminate_pid_uses_windows_fallback_when_sigterm_does_not_stop(monkeypa
 
     assert launcher._terminate_pid(4321) is True
     assert calls == [("windows", 4321)]
+
+
+def test_taskkill_fallback_never_opens_a_console_window(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    captured = {}
+
+    monkeypatch.setattr(launcher.os, "name", "nt")
+    monkeypatch.setattr(
+        launcher.subprocess,
+        "CREATE_NO_WINDOW",
+        0x08000000,
+        raising=False,
+    )
+
+    def fake_run(command, **kwargs):
+        captured.update(command=command, kwargs=kwargs)
+        return type("Completed", (), {"returncode": 0})()
+
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    assert launcher._taskkill_pid_windows(4321) is True
+    assert captured["command"] == ["taskkill", "/PID", "4321", "/T", "/F"]
+    assert captured["kwargs"]["creationflags"] == 0x08000000
 
 
 def test_acquire_spawn_lock_retries_transient_permission_error(monkeypatch, tmp_path):

@@ -1,9 +1,4 @@
-"""Tests for the daemon-global encrypted meta-store (``meta.enc``).
-
-Covers the Archon-layer storage substrate: HKDF-derived
-meta key, schema initialization, four-table round-trip, key isolation
-against project keys, and the ``open_meta_store`` factory.
-"""
+"""Tests for the daemon-global encrypted meta-store (``meta.enc``)."""
 from __future__ import annotations
 
 import sys
@@ -44,6 +39,33 @@ class MetaStoreTests(unittest.TestCase):
         self.assertEqual(k1, k2)
         self.assertEqual(len(k1), 32)
 
+    def test_existing_v1_meta_store_uses_immutable_key_derivation(self) -> None:
+        """A vocabulary rename must not change the persisted v1 key."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.encrypted_meta_schema import init_encrypted_meta_schema
+        from daecore.storage.meta_store import open_meta_store
+
+        original_v1_key = HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b'meta-store',
+            info=b'daecore-archon-meta-key-v1',
+        ).derive(self._master)
+        conn = open_encrypted_db(self._tmp / 'meta.enc', original_v1_key)
+        try:
+            init_encrypted_meta_schema(conn)
+        finally:
+            conn.close()
+
+        store = open_meta_store(self._tmp, self._master)
+        try:
+            self.assertEqual(store.assurance_ledger().events(), ())
+        finally:
+            store.close()
+
     def test_derive_meta_key_differs_from_project_key(self) -> None:
         """Meta key and project key must NOT collide for the same master.
 
@@ -66,12 +88,43 @@ class MetaStoreTests(unittest.TestCase):
         store = open_meta_store(self._tmp, self._master)
         try:
             # Force connection open + schema init.
-            store.read_archon_global()
+            store.assurance_ledger().head()
             store_path = self._tmp / META_STORE_FILENAME
             self.assertTrue(
                 store_path.exists(),
                 f'expected {store_path} to exist after first read',
             )
+        finally:
+            store.close()
+
+    def test_strict_open_does_not_provision_a_missing_meta_store(self) -> None:
+        from daecore.storage.meta_store import open_meta_store
+
+        store = open_meta_store(
+            self._tmp,
+            self._master,
+            allow_provision=False,
+        )
+        try:
+            with self.assertRaises(FileNotFoundError):
+                store.assurance_ledger().head()
+            self.assertFalse((self._tmp / "meta.enc").exists())
+        finally:
+            store.close()
+
+    def test_interrupted_first_provisioning_retries_only_an_empty_store(self) -> None:
+        from daecore.storage.encrypted import open_encrypted_db
+        from daecore.storage.meta_store import derive_meta_key, open_meta_store
+
+        interrupted = open_encrypted_db(
+            self._tmp / "meta.enc",
+            derive_meta_key(self._master),
+        )
+        interrupted.close()
+
+        store = open_meta_store(self._tmp, self._master)
+        try:
+            self.assertEqual(store.assurance_ledger().events(), ())
         finally:
             store.close()
 
@@ -86,7 +139,7 @@ class MetaStoreTests(unittest.TestCase):
         )
 
         store = open_meta_store(self._tmp, self._master)
-        store.read_archon_global()
+        store.assurance_ledger().head()
         store.close()
 
         conn = open_encrypted_db(
@@ -105,7 +158,7 @@ class MetaStoreTests(unittest.TestCase):
         drifted = open_meta_store(self._tmp, self._master)
         try:
             with self.assertRaises(EncryptedMetaSchemaMismatchError):
-                drifted.read_archon_global()
+                drifted.assurance_ledger().head()
         finally:
             drifted.close()
 
@@ -138,65 +191,9 @@ class MetaStoreTests(unittest.TestCase):
                 StoreFsUnsafeError,
                 'meta-store.*rule=drive-remote',
             ):
-                store.read_archon_global()
+                store.assurance_ledger().head()
 
         self.assertFalse(unsafe_home.exists())
-
-    # ------------------------------------------------------------------
-    # archon_global round-trip
-    # ------------------------------------------------------------------
-
-    def test_archon_global_round_trip(self) -> None:
-        from daecore.storage.meta_store import open_meta_store
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_archon_global(
-                decision_id='AD-test-0001',
-                kind='archon.decision.committed',
-                severity='info',
-                payload={'action': 'repair_layer', 'target': 'conv_specialist'},
-                correlation_id='corr-001',
-                trigger_event_ids=['evt-001', 'evt-002'],
-            )
-            rows = store.read_archon_global()
-            self.assertEqual(len(rows), 1)
-            row = rows[0]
-            self.assertEqual(row['decision_id'], 'AD-test-0001')
-            self.assertEqual(row['kind'], 'archon.decision.committed')
-            self.assertEqual(row['severity'], 'info')
-            self.assertEqual(row['payload']['action'], 'repair_layer')
-            self.assertEqual(row['correlation_id'], 'corr-001')
-            self.assertEqual(row['trigger_event_ids'], ['evt-001', 'evt-002'])
-            # Filter by kind
-            filtered = store.read_archon_global(kind='archon.decision.committed')
-            self.assertEqual(len(filtered), 1)
-            # Filter on non-matching kind returns empty
-            empty = store.read_archon_global(kind='nonexistent')
-            self.assertEqual(empty, [])
-        finally:
-            store.close()
-
-    def test_archon_global_decision_id_unique(self) -> None:
-        """Duplicate decision_id must raise IntegrityError."""
-        from daecore.storage.meta_store import open_meta_store
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_archon_global(
-                decision_id='AD-dup',
-                kind='archon.repair.started',
-                severity='warn',
-                payload={'layer': 'curator'},
-            )
-            with self.assertRaises(Exception) as ctx:
-                store.append_archon_global(
-                    decision_id='AD-dup',
-                    kind='archon.repair.started',
-                    severity='warn',
-                    payload={'layer': 'curator'},
-                )
-            self.assertIn('UNIQUE', str(ctx.exception).upper())
-        finally:
-            store.close()
 
     # ------------------------------------------------------------------
     # chain_anchors + checkpoints + merkle_roots round-trips
@@ -256,15 +253,15 @@ class MetaStoreTests(unittest.TestCase):
         store = open_meta_store(self._tmp, self._master)
         try:
             store.append_merkle_root(
-                segment_id='archon_per_project.proj-a.seg-001',
-                source_table='archon_per_project',
+                segment_id='assurance_ledger',
+                source_table='assurance_ledger',
                 project_id='proj-a',
                 row_count=100,
                 merkle_root='aa' * 32,
             )
             store.append_merkle_root(
-                segment_id='archon_per_project.proj-b.seg-001',
-                source_table='archon_per_project',
+                segment_id='records.proj-b.seg-001',
+                source_table='records',
                 project_id='proj-b',
                 row_count=42,
                 merkle_root='bb' * 32,
@@ -276,23 +273,23 @@ class MetaStoreTests(unittest.TestCase):
                 row_count=500,
                 merkle_root='cc' * 32,
             )
-            specific = store.read_merkle_root('archon_per_project.proj-a.seg-001')
+            specific = store.read_merkle_root('assurance_ledger')
             self.assertIsNotNone(specific)
             self.assertEqual(specific['row_count'], 100)
             self.assertEqual(specific['merkle_root'], 'aa' * 32)
             # Missing segment returns None
             self.assertIsNone(store.read_merkle_root('does-not-exist'))
             # Filter by source table
-            archon_only = store.list_merkle_roots(source_table='archon_per_project')
-            self.assertEqual(len(archon_only), 2)
+            assurance_only = store.list_merkle_roots(source_table='assurance_ledger')
+            self.assertEqual(len(assurance_only), 1)
             # Filter by project
             proj_a = store.list_merkle_roots(project_id='proj-a')
             self.assertEqual(len(proj_a), 2)
             # Filter combined
-            archon_proj_a = store.list_merkle_roots(
-                source_table='archon_per_project', project_id='proj-a',
+            assurance_proj_a = store.list_merkle_roots(
+                source_table='assurance_ledger', project_id='proj-a',
             )
-            self.assertEqual(len(archon_proj_a), 1)
+            self.assertEqual(len(assurance_proj_a), 1)
         finally:
             store.close()
 
@@ -307,6 +304,8 @@ class MetaStoreTests(unittest.TestCase):
         able keys — the meta-store key envelope is independent of every
         project key envelope.
         """
+        # Open + populate with the legitimate meta key.
+        from daecore.assurance.events import AssuranceEventType
         from daecore.cli.daemon_commands import derive_project_key
         from daecore.storage.encrypted import (
             EncryptedDbUnavailable,
@@ -317,13 +316,11 @@ class MetaStoreTests(unittest.TestCase):
             open_meta_store,
         )
 
-        # Open + populate with the legitimate meta key.
         store = open_meta_store(self._tmp, self._master)
-        store.append_archon_global(
-            decision_id='AD-isolation',
-            kind='archon.decision.committed',
-            severity='info',
-            payload={'check': 'isolation'},
+        store.assurance_ledger().append(
+            AssuranceEventType.DECISION_COMMITTED,
+            {'decision_kind': 'key_isolation', 'outcome': 'accepted'},
+            correlation_id='key-isolation',
         )
         store.close()
 

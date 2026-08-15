@@ -5,8 +5,8 @@ the parseable JSON a script, the MCP launcher, or CI keys on. The two are
 deliberately separate: a contracted ``--json`` run emits ONE JSON object to
 stdout and nothing else there; all human chrome goes to stderr.
 
-Envelope. Every contracted surface wraps its payload so a consumer can branch
-on outcome without parsing prose:
+Shared envelope. Most contracted surfaces wrap their payload so a consumer can
+branch on outcome without parsing prose:
 
     success:  {"schema_version": N, "ok": true,  <payload fields...>}
     failure:  {"schema_version": N, "ok": false, "error": "<message>"[, ...]}
@@ -16,13 +16,13 @@ at 1 and bumps only its own on a breaking change, so a consumer of surface X
 is never churned by an unrelated change to surface Y. Evolution is
 additive-only: new fields may appear, existing fields keep their name, type,
 and nullability. The failure shape extends the ``{"ok": false, "error": ...}``
-form already used ad hoc across the CLI (verify / inspect / archon), now with
+form already used ad hoc across the CLI (verify and inspect), now with
 a version stamp and a home in one place.
 
-The manifest (:data:`CONTRACTED` / :data:`UNSTABLE`) is the coverage claim the
-negative contract test checks the live parser against: every ``--json`` action
-and every ``--format`` leaf offering a ``json`` choice must be listed as one or
-the other, so a new machine surface cannot ship uncontracted by accident.
+The manifest separates shared-envelope contracts (:data:`CONTRACTED`), stable
+command-owned schemas (:data:`DIRECT_CONTRACTED`), and best-effort output
+(:data:`UNSTABLE`). The negative contract test requires every JSON-capable leaf
+to belong to exactly one class.
 """
 from __future__ import annotations
 
@@ -87,20 +87,25 @@ def guard_json_call(
 #
 # Canonical leaf paths (the command words a user types, space-joined). The
 # negative contract test walks ``build_parser()`` and asserts every JSON-
-# emitting leaf appears in exactly one of these sets — contracted surfaces
-# carry the versioned envelope; unstable ones emit best-effort JSON and say so
-# in their own help text (canon § 8 escape hatch). Keep in sync with the
-# parser: a new ``--json``/``--format json`` leaf missing here fails the test.
+# emitting leaf appears in exactly one set. Shared-envelope surfaces use
+# ``schema_version`` + ``ok``; direct surfaces own a complete versioned schema;
+# unstable ones say so in help (canon § 8 escape hatch).
 
 CONTRACTED: frozenset[str] = frozenset({
     'status',
-    'doctor',
     'runtime versions',
     'reports',             # bare form is the contracted stats view
     'reports stats',       # capability + index report (absorbed `report info`)
     'reports ingestion',
 })
-"""Surfaces under the versioned machine contract."""
+"""Stable surfaces using the shared ``schema_version`` + ``ok`` envelope."""
+
+DIRECT_CONTRACTED: frozenset[str] = frozenset({
+    'doctor',
+    'reports audit',
+    'reports monitoring',
+})
+"""Stable command-owned schemas that deliberately do not use ``ok``."""
 
 UNSTABLE: frozenset[str] = frozenset({
     'store relocate',
@@ -108,7 +113,6 @@ UNSTABLE: frozenset[str] = frozenset({
     'runtime hosts',
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',
-    'archon log', 'archon breach', 'archon acknowledge',
     'maintenance status', 'maintenance recover',
     'remember', 'brief',
     'memory search',
@@ -125,6 +129,7 @@ each surface to be listed."""
 
 __all__ = [
     'CONTRACTED',
+    'DIRECT_CONTRACTED',
     'UNSTABLE',
     'chrome',
     'emit_error',

@@ -12,8 +12,25 @@ from daecore.cli import update_commands as up
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 
-def test_template_probe_uses_the_same_empty_project_context_as_refresh() -> None:
+def test_installed_runtime_environment_cannot_be_shadowed_by_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('PYTHONPATH', 'C:/source/src')
+    monkeypatch.setenv('PYTHONHOME', 'C:/source/.venv')
+    monkeypatch.setenv('DAECORE_INTERNAL_DISABLED_OVERRIDE', '1')
+
+    env = up._isolated_runtime_env()
+
+    assert 'PYTHONPATH' not in env
+    assert 'PYTHONHOME' not in env
+    assert env['DAECORE_INTERNAL_DISABLED_OVERRIDE'] == '1'
+
+
+def test_template_probe_uses_the_same_empty_project_context_as_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     observed_cwd: Path | None = None
+    monkeypatch.setenv('PYTHONPATH', 'C:/source/src')
 
     def capture_run(command, **kwargs):
         nonlocal observed_cwd
@@ -22,6 +39,7 @@ def test_template_probe_uses_the_same_empty_project_context_as_refresh() -> None
         assert observed_cwd.is_dir()
         assert list(observed_cwd.iterdir()) == []
         assert observed_cwd.resolve() != Path.cwd().resolve()
+        assert 'PYTHONPATH' not in kwargs['env']
         return SimpleNamespace(returncode=0)
 
     with mock.patch.object(up.subprocess, 'run', side_effect=capture_run):
@@ -59,5 +77,6 @@ def test_refresh_host_configs_uses_an_empty_project_context() -> None:
         ],
         check=False,
         quiet=True,
+        isolated_python=True,
         cwd=mock.ANY,
     )

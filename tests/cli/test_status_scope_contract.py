@@ -19,7 +19,7 @@ def test_status_from_home_dir_reports_no_phantom_project_scope(
     monkeypatch.chdir(home_dir)
 
     with mock.patch(
-        'daecore.doctor.live_status.build_snapshot', return_value={'alive': False},
+        'daecore.daemon.status.build_snapshot', return_value={'alive': False},
     ):
         code, obj = _run_json(dc.cmd_status, _status_args())
 
@@ -49,7 +49,7 @@ def test_status_inside_registered_workspace_reports_the_workspace_root(
     monkeypatch.chdir(sub)
 
     with mock.patch(
-        'daecore.doctor.live_status.build_snapshot', return_value={'alive': False},
+        'daecore.daemon.status.build_snapshot', return_value={'alive': False},
     ):
         code, obj = _run_json(dc.cmd_status, _status_args())
 
@@ -70,7 +70,7 @@ def test_status_names_an_unreadable_registry_without_inventing_project_scope(
     )
 
     with mock.patch(
-        'daecore.doctor.live_status.build_snapshot', return_value={'alive': False},
+        'daecore.daemon.status.build_snapshot', return_value={'alive': False},
     ):
         code, obj = _run_json(dc.cmd_status, _status_args())
 

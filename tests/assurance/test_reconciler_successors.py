@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+
+def _health(module, health_id: str):
+    return next(
+        health
+        for health in module.assurance_declarations().health_contracts
+        if health.health_id == health_id
+    )
+
+
+def _finding(status: str, failure_mode: str | None = None):
+    payload = None if failure_mode is None else SimpleNamespace(failure_mode=failure_mode)
+    return SimpleNamespace(status=status, payload=payload)
+
+
+def test_storage_integrity_provider_preserves_breach_and_external_classification() -> None:
+    from daecore.storage import assurance
+    from daecore.storage.assurance_provider import StorageIntegrityProvider
+
+    health = _health(assurance, "storage.integrity-signals.health")
+    breach = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("FAIL", "page_checksum_mismatch"),),
+    ).observe(health)
+    external = StorageIntegrityProvider(
+        findings_supplier=lambda: (
+            _finding("FAIL", "keychain_unreachable_at_startup"),
+        ),
+    ).observe(health)
+
+    assert (breach.verdict.value, breach.reason_code) == (
+        "fail",
+        "storage_breach_detected",
+    )
+    assert (external.verdict.value, external.reason_code) == (
+        "fail",
+        "storage_external_block",
+    )
+
+
+def test_storage_integrity_provider_keeps_warning_distinct_from_failure() -> None:
+    from daecore.storage import assurance
+    from daecore.storage.assurance_provider import StorageIntegrityProvider
+
+    health = _health(assurance, "storage.integrity-signals.health")
+    warning = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("WARN", "probe_degraded"),),
+    ).observe(health)
+    clean = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("OK"), _finding("SKIP")),
+    ).observe(health)
+
+    assert warning.verdict.value == "warn"
+    assert warning.reason_code == "storage_probe_degraded"
+    assert clean.verdict.value == "pass"
+    assert clean.reason_code == "storage_integrity_verified"
+
+
+def test_storage_integrity_provider_sanitizes_probe_crashes() -> None:
+    from daecore.storage import assurance
+    from daecore.storage.assurance_provider import StorageIntegrityProvider
+
+    def crash():
+        raise RuntimeError(r"private C:\operator\key")
+
+    health = _health(assurance, "storage.integrity-signals.health")
+    result = StorageIntegrityProvider(findings_supplier=crash).observe(health)
+
+    assert result.verdict.value == "fail"
+    assert result.reason_code == "storage_probe_crashed"
+    assert "operator" not in repr(result)
+
+
+def test_storage_integrity_observation_never_publishes_breach_state() -> None:
+    from daecore.storage import assurance
+    from daecore.storage.assurance_provider import StorageIntegrityProvider
+
+    calls: list[str] = []
+
+    class Watcher:
+        def record_page_integrity_failure(self, reason_code: str) -> None:
+            calls.append(reason_code)
+
+    health = _health(assurance, "storage.integrity-signals.health")
+    provider = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("FAIL", "page_checksum_mismatch"),),
+        breach_watcher=Watcher(),
+    )
+
+    result = provider.observe(health)
+
+    assert result.reason_code == "storage_breach_detected"
+    assert calls == []
+    provider.reconcile_observation(result)
+    assert calls == ["storage_breach_detected"]
+
+
+def test_storage_deep_census_fails_plaintext_and_warns_on_unknown() -> None:
+    from daecore.storage import assurance
+    from daecore.storage.assurance_provider import StorageIntegrityProvider
+
+    health = _health(assurance, "storage.integrity-signals.health")
+    exposed = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("OK"),),
+        plaintext_inspector=lambda: SimpleNamespace(
+            exposure_count=1,
+            unverified_count=0,
+        ),
+    ).observe_deep(health, None)
+    unknown = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("OK"),),
+        plaintext_inspector=lambda: SimpleNamespace(
+            exposure_count=0,
+            unverified_count=1,
+        ),
+    ).observe_deep(health, None)
+    breached_with_unknown_residue = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("FAIL", "page_checksum_mismatch"),),
+        plaintext_inspector=lambda: SimpleNamespace(
+            exposure_count=0,
+            unverified_count=1,
+        ),
+    ).observe_deep(health, None)
+
+    assert (exposed.verdict.value, exposed.reason_code) == (
+        "fail",
+        "plaintext_residue_detected",
+    )
+    assert (unknown.verdict.value, unknown.reason_code) == (
+        "warn",
+        "plaintext_residue_unverified",
+    )
+    assert (
+        breached_with_unknown_residue.verdict.value,
+        breached_with_unknown_residue.reason_code,
+    ) == ("fail", "storage_breach_detected")
+
+
+def test_monitoring_integrity_observation_never_publishes_breach_state() -> None:
+    from daecore.assurance.control import assurance_declarations
+    from daecore.assurance.control_provider import MonitoringRepairProvider
+
+    calls: list[tuple[str, object]] = []
+
+    class Ledger:
+        def verify_hot_integrity(self):
+            from daecore.assurance.ledger import LedgerIntegrityError
+
+            raise LedgerIntegrityError("broken")
+
+        def active_breach(self):
+            return None
+
+        def append(self, event_type, payload, **_kwargs):
+            calls.append((event_type.value, payload))
+
+    class Watcher:
+        def record_integrity_failure(self, reason_code):
+            calls.append(("sentinel", reason_code))
+
+        def current_state(self):
+            return SimpleNamespace(
+                active=True,
+                kind="ledger_integrity",
+                stream="assurance_ledger",
+                row_index=None,
+                detected_at="2026-08-14T00:00:00Z",
+            )
+
+    health = next(iter(assurance_declarations().health_contracts))
+    provider = MonitoringRepairProvider(
+        Ledger(),
+        breach_watcher=Watcher(),
+        repair_ready=lambda: True,
+    )
+
+    result = provider.observe(health)
+
+    assert result.reason_code == "assurance_integrity_failed"
+    assert calls == []
+    provider.reconcile_observation(result)
+    assert calls[0] == ("sentinel", "assurance_integrity_failed")
+    assert calls[1][0] == "breach.opened"
+
+
+def _event_issue(code: str, event_name: str, timestamp: str):
+    return SimpleNamespace(
+        code=code,
+        event_name=event_name,
+        event_timestamp=timestamp,
+    )
+
+
+def _event_health():
+    from daecore.observability import assurance
+
+    return _health(assurance, "observability.event-schema.health")
+
+
+def test_event_schema_provider_preserves_drift_and_persistent_patch_boundary(tmp_path) -> None:
+    from daecore.observability.assurance_provider import EventSchemaProvider
+
+    now = datetime(2026, 8, 14, 12, tzinfo=UTC)
+    one_issue = SimpleNamespace(
+        issues=[_event_issue("unknown_event_name", "private-event", now.isoformat())],
+        files_checked=1,
+        records_checked=1,
+        verified_at=now.isoformat(),
+    )
+    persistent = SimpleNamespace(
+        issues=[
+            _event_issue("unknown_event_name", "private-event", now.isoformat())
+            for _ in range(3)
+        ],
+        files_checked=1,
+        records_checked=3,
+        verified_at=now.isoformat(),
+    )
+
+    drift = EventSchemaProvider(tmp_path, report_supplier=lambda: one_issue).observe(
+        _event_health()
+    )
+    blocked = EventSchemaProvider(tmp_path, report_supplier=lambda: persistent).observe(
+        _event_health()
+    )
+
+    assert (drift.verdict.value, drift.reason_code) == ("warn", "event_schema_drift")
+    assert (blocked.verdict.value, blocked.reason_code) == (
+        "fail",
+        "event_schema_patch_required",
+    )
+    assert "private-event" not in repr(drift)
+    assert "private-event" not in repr(blocked)
+
+
+def test_event_schema_provider_passes_clean_report_and_sanitizes_crash(tmp_path) -> None:
+    from daecore.observability.assurance_provider import EventSchemaProvider
+
+    clean_report = SimpleNamespace(
+        issues=[],
+        files_checked=2,
+        records_checked=7,
+        verified_at="2026-08-14T12:00:00Z",
+    )
+    clean = EventSchemaProvider(tmp_path, report_supplier=lambda: clean_report).observe(
+        _event_health()
+    )
+
+    def crash():
+        raise OSError(r"private C:\operator\events")
+
+    failed = EventSchemaProvider(tmp_path, report_supplier=crash).observe(_event_health())
+
+    assert (clean.verdict.value, clean.reason_code) == (
+        "pass",
+        "event_schema_verified",
+    )
+    assert (failed.verdict.value, failed.reason_code) == (
+        "fail",
+        "event_schema_probe_crashed",
+    )
+    assert "operator" not in repr(failed)

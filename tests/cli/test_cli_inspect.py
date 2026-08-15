@@ -43,7 +43,7 @@ def test_cmd_inspect_record_outputs_json(monkeypatch, capsys):
             'events': [],
             'edges': [],
             'linked_records': [],
-            'audit_log': 'archon.jsonl',
+            'audit_log': 'audit.jsonl',
         }
 
     monkeypatch.setattr(inspect_commands, '_load_config', lambda _args: config)
@@ -72,7 +72,7 @@ def test_cmd_inspect_accepts_direct_memory_id_shortcut(monkeypatch, capsys):
             'events': [],
             'edges': [],
             'linked_records': [],
-            'audit_log': 'archon.jsonl',
+            'audit_log': 'audit.jsonl',
         },
     )
 

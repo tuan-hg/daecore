@@ -15,9 +15,9 @@ call time: ``bootstrap_master_key``, ``read_virtualization_ack``,
 ``_preflight_embed_warmup``, ``_resolve_idle_timeout``,
 ``_default_pidfile_path``, ``_start_idle_watcher``, ``_start_lifecycle_watcher``,
 ``_start_heartbeat``,
-``_start_scheduler``, ``_start_reconciler_loop``,
+``_start_scheduler``, ``_start_assurance_monitor_loop``,
 ``_start_convergence_executor``, ``_attach_chain_storage``, and
-``_doctor_global_config``. Any other name binds submodule-locally at
+Any other name binds submodule-locally at
 import time, so rebinding it here does not reach internal callers — patch
 the owning submodule instead.
 """
@@ -35,15 +35,7 @@ from daecore.cli.common import (  # noqa: F401
     _load_daemon_boot_state,
     _load_daemon_config,
 )
-from daecore.cli.daemon_commands.doctor import (  # noqa: F401
-    _DOCTOR_JSON_SCHEMA,
-    _doctor_global_config,
-    _doctor_tally_text,
-    _doctor_workspace_targets,
-    _finding_row_label,
-    _resolve_doctor_home,
-    cmd_doctor,
-)
+from daecore.cli.daemon_commands.doctor import cmd_doctor  # noqa: F401
 from daecore.cli.daemon_commands.key_cache import (  # noqa: F401
     _PROJECT_KEY_CACHE,
     _ProjectKeyCache,
@@ -82,16 +74,11 @@ from daecore.cli.daemon_commands.serve import (  # noqa: F401
     cmd_serve,
 )
 from daecore.cli.daemon_commands.services import (  # noqa: F401
-    RECONCILER_LOOP_DEFAULT_CADENCE_SEC,
-    RECONCILER_STATE_SNAPSHOT_FILENAME,
-    _attach_chain_storage,
-    _drain_archon_bus_if_pending,
+    ASSURANCE_MONITOR_POLL_SECONDS,
     _replay_scheduler_if_due,
-    _resolve_reconciler_cadence,
+    _start_assurance_monitor_loop,
     _start_convergence_executor,
-    _start_reconciler_loop,
     _start_scheduler,
-    _write_reconciler_snapshot,
 )
 from daecore.cli.daemon_commands.status import (  # noqa: F401
     _STATUS_JSON_SCHEMA,

@@ -120,34 +120,3 @@ def test_bundle_probe_honors_the_env_override_dir(tmp_path, monkeypatch):
     with mock.patch('huggingface_hub.hf_hub_download') as download:
         assert rc._classifier_bundle_staged() is True
     download.assert_not_called()
-
-
-# --- the reconcile surface -------------------------------------------------
-
-def test_doctor_warns_only_when_the_advisory_applies():
-    from daecore.doctor.checks import _check_corpus_classifier_stamps
-
-    with mock.patch(
-        'daecore.cli.drift_commands.corpus_restamp_state',
-        return_value=('advised', 'RESTAMP-ADVICE'),
-    ):
-        finding = _check_corpus_classifier_stamps(object())
-    assert finding.status == 'WARN'
-    assert finding.message == 'RESTAMP-ADVICE'
-
-    with mock.patch(
-        'daecore.cli.drift_commands.corpus_restamp_state',
-        return_value=('not-applicable', None),
-    ):
-        finding = _check_corpus_classifier_stamps(object())
-    assert finding.status == 'SKIP'
-
-
-def test_doctor_never_offers_to_fix_it():
-    """The offline restamp stays operator-owned; doctor --fix must not run it."""
-    from daecore.doctor.remediation import REMEDIATION_REGISTRY, SafetyTier
-
-    entry = REMEDIATION_REGISTRY['corpus-classifier-stamps']
-    assert entry.tier is SafetyTier.UNFIXABLE
-    assert 'memory reclassify --all' in entry.description
-    assert 'refresh --all' not in entry.description

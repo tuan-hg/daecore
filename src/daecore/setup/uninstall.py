@@ -989,7 +989,7 @@ def _remove_path(path: Path, *, dry_run: bool) -> UninstallReport:
     item = UninstallItem(
         target_path=path,
         kind='remove-non-bundle',
-        rationale='Non-bundle home artifact (index, model cache, config/registry, backups, logs, Archon meta)',
+        rationale='Non-bundle home artifact (index, model cache, config/registry, backups, logs, assurance state)',
     )
     if not path.exists() and not _is_fs_link(path):
         return UninstallReport(item=item, status='noop', detail='absent')
@@ -1019,7 +1019,7 @@ def reduce_home_to_bundle(
     sealed-key material (``.keystore/`` — on the TPM/DPAPI branch the only copy
     of the store's key), and the ``orphaned.json`` manifest. Everything else
     under the home is removed: index, model caches, config/registry, backups,
-    logs, and the Archon meta store.
+    logs, and the assurance store.
 
     Preserve-by-ALLOWLIST, not delete-by-denylist: an unrecognised top-level
     entry is deleted, but any recognised store is preserved wholesale, so a new

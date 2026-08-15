@@ -31,7 +31,7 @@ def test_spike_reports_missing_sqlcipher_driver_as_scoped_down_decision(tmp_path
 
     assert result.status == 'failed'
     assert result.reason == 'sqlcipher_driver_unavailable'
-    assert result.archon_scope == 'scoped_down_no_sqlcipher'
+    assert result.assurance_scope == 'unavailable_without_sqlcipher'
     assert result.checks['sqlcipher_driver'] == 'missing'
     assert 'install a SQLCipher DB-API driver' in result.next_action
 
@@ -49,7 +49,7 @@ def test_spike_result_json_is_operator_readable(tmp_path):
     assert payload['schema_version'] == 1
     assert payload['status'] == 'failed'
     assert payload['reason'] == 'sqlcipher_driver_unavailable'
-    assert payload['archon_scope'] == 'scoped_down_no_sqlcipher'
+    assert payload['assurance_scope'] == 'unavailable_without_sqlcipher'
     assert payload['checks']['sqlcipher_driver'] == 'missing'
 
 

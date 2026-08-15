@@ -1,0 +1,286 @@
+"""Feature-owned assurance provider for event-schema integrity."""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+from daecore.assurance.contracts import HealthContract
+from daecore.assurance.deep import DeepWorkPlan, digest_identity
+from daecore.assurance.providers import (
+    ObservationVerdict,
+    ProviderResult,
+    digest_evidence,
+)
+from daecore.observability.rotate import rotated_log_paths, serialized_path
+from daecore.observability.semconv import LOG_SCHEMAS, verify_event_logs
+from daecore.time_utils import parse_time, utc_now
+
+
+@dataclass(frozen=True, slots=True)
+class _EventSegmentPrefix:
+    log_name: str
+    file_id: tuple[int, int]
+    size: int
+    sha256: str
+
+    def identity_material(self) -> dict[str, object]:
+        return {
+            "log_name": self.log_name,
+            "file_id": list(self.file_id),
+            "size": self.size,
+            "sha256": self.sha256,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _EventLogSnapshot:
+    segments: tuple[_EventSegmentPrefix, ...]
+    identity_digest: str
+
+    @property
+    def work_units(self) -> int:
+        return max(1, sum(segment.size for segment in self.segments))
+
+
+def _prefix_digest(path: Path, size: int) -> str:
+    digest = hashlib.sha256()
+    remaining = size
+    with path.open("rb") as handle:
+        while remaining:
+            block = handle.read(min(128 * 1024, remaining))
+            if not block:
+                raise OSError("event log was truncated during identity capture")
+            digest.update(block)
+            remaining -= len(block)
+    return digest.hexdigest()
+
+
+def _capture_event_log_snapshot(home: Path) -> _EventLogSnapshot:
+    segments: list[_EventSegmentPrefix] = []
+    for log_name, schema in sorted(LOG_SCHEMAS.items()):
+        base = home / schema.filename
+        if not rotated_log_paths(base):
+            continue
+        with serialized_path(base):
+            for path in rotated_log_paths(base):
+                stat = path.stat()
+                segments.append(
+                    _EventSegmentPrefix(
+                        log_name=log_name,
+                        file_id=(int(stat.st_dev), int(stat.st_ino)),
+                        size=int(stat.st_size),
+                        sha256=_prefix_digest(path, int(stat.st_size)),
+                    )
+                )
+    ordered = tuple(
+        sorted(
+            segments,
+            key=lambda item: (item.log_name, item.file_id, item.size, item.sha256),
+        )
+    )
+    identity = digest_identity({
+        "schema": "daecore.append-only-event-subject.v1",
+        "segments": [item.identity_material() for item in ordered],
+    })
+    return _EventLogSnapshot(ordered, identity)
+
+
+def _revalidate_event_log_snapshot(home: Path, snapshot: _EventLogSnapshot) -> str:
+    by_log: dict[str, list[_EventSegmentPrefix]] = {}
+    for segment in snapshot.segments:
+        by_log.setdefault(segment.log_name, []).append(segment)
+    for log_name, planned in sorted(by_log.items()):
+        schema = LOG_SCHEMAS[log_name]
+        base = home / schema.filename
+        with serialized_path(base):
+            current: dict[tuple[int, int], tuple[Path, int]] = {}
+            for path in rotated_log_paths(base):
+                stat = path.stat()
+                file_id = (int(stat.st_dev), int(stat.st_ino))
+                if file_id in current:
+                    return digest_identity({
+                        "schema": "daecore.append-only-event-subject-invalid.v1",
+                        "planned": snapshot.identity_digest,
+                        "reason": "duplicate_file_identity",
+                    })
+                current[file_id] = (path, int(stat.st_size))
+            for segment in planned:
+                candidate = current.get(segment.file_id)
+                if candidate is None:
+                    reason = "planned_segment_missing"
+                elif candidate[1] < segment.size:
+                    reason = "planned_segment_truncated"
+                elif _prefix_digest(candidate[0], segment.size) != segment.sha256:
+                    reason = "planned_prefix_changed"
+                else:
+                    continue
+                return digest_identity({
+                    "schema": "daecore.append-only-event-subject-invalid.v1",
+                    "planned": snapshot.identity_digest,
+                    "reason": reason,
+                })
+    return snapshot.identity_digest
+
+
+class EventSchemaProvider:
+    """Verify retained event rows without persisting names or payloads."""
+
+    provider_id = "observability.event-schema.provider"
+    provider_version = "1"
+    persistent_threshold = 3
+    persistent_window = timedelta(hours=24)
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        report_supplier: Callable[[], Any] | None = None,
+        clock=utc_now,
+    ) -> None:
+        self._home = Path(home)
+        self._report_supplier = report_supplier or (lambda: verify_event_logs(self._home))
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("event-schema provider received the wrong health contract")
+        try:
+            report = self._report_supplier()
+            counts = self._classify(report)
+        except Exception:  # noqa: BLE001 - provider result must remain content-free
+            return self._result(
+                ObservationVerdict.FAIL,
+                "event_schema_probe_crashed",
+                {"probe_crashes": 1},
+            )
+        if counts["persistent_unknown_names"]:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "event_schema_patch_required",
+                counts,
+            )
+        if counts["issues"]:
+            return self._result(ObservationVerdict.WARN, "event_schema_drift", counts)
+        return self._result(ObservationVerdict.PASS, "event_schema_verified", counts)
+
+    def _classify(self, report: Any) -> dict[str, int]:
+        issues = _value(report, "issues")
+        files_checked = _nonnegative_int(_value(report, "files_checked"))
+        records_checked = _nonnegative_int(_value(report, "records_checked"))
+        if not isinstance(issues, list | tuple):
+            raise ValueError("event verification report has no issue sequence")
+        window_end = parse_time(_value(report, "verified_at")) or self._clock()
+        window_start = window_end - self.persistent_window
+        unknown_counts: dict[str, int] = {}
+        for issue in issues:
+            if _value(issue, "code") != "unknown_event_name":
+                continue
+            name = _value(issue, "event_name")
+            occurred_at = parse_time(_value(issue, "event_timestamp"))
+            if not isinstance(name, str) or occurred_at is None:
+                continue
+            if window_start <= occurred_at <= window_end:
+                unknown_counts[name] = unknown_counts.get(name, 0) + 1
+        return {
+            "files_checked": files_checked,
+            "issues": len(issues),
+            "persistent_unknown_names": sum(
+                count >= self.persistent_threshold for count in unknown_counts.values()
+            ),
+            "records_checked": records_checked,
+            "unknown_name_issues": sum(unknown_counts.values()),
+        }
+
+    def _result(
+        self,
+        verdict: ObservationVerdict,
+        reason: str,
+        counts: Mapping[str, int],
+    ) -> ProviderResult:
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, counts),
+            reason_code=reason,
+            counts=counts,
+            observed_at=self._clock(),
+        )
+
+
+class EventSchemaDeepProvider:
+    """Pin retained event prefixes while allowing legitimate tail appends.
+
+    Event logs remain live while Deep runs: health probes and external host
+    telemetry may append even when Daecore mutation work is quiesced. Deep
+    therefore hashes every retained byte present at planning time and follows
+    those file identities across rotation. Tail growth is permitted; a
+    rewrite, truncation, or dropped planned segment invalidates the campaign.
+    """
+
+    def __init__(self, provider: EventSchemaProvider, home: Path | str) -> None:
+        self._provider = provider
+        self._home = Path(home)
+        self._snapshot: _EventLogSnapshot | None = None
+        self.provider_id = provider.provider_id
+        self.provider_version = provider.provider_version
+
+    def _require_health(self, health: HealthContract) -> None:
+        if health.provider_id != self.provider_id:
+            raise ValueError("event-schema Deep provider received the wrong contract")
+
+    def plan(self, health: HealthContract) -> DeepWorkPlan:
+        self._require_health(health)
+        snapshot = _capture_event_log_snapshot(self._home)
+        self._snapshot = snapshot
+        return DeepWorkPlan(
+            provider_id=self.provider_id,
+            provider_version=self.provider_version,
+            work_units=snapshot.work_units,
+            work_unit="bytes",
+            scratch_bytes=0,
+            identity_digest=snapshot.identity_digest,
+            action="Checking event records . . .",
+        )
+
+    def observe_deep(
+        self,
+        health: HealthContract,
+        plan: DeepWorkPlan,
+        advance,
+    ) -> ProviderResult:
+        self._require_health(health)
+        snapshot = self._snapshot
+        if snapshot is None or plan.identity_digest != snapshot.identity_digest:
+            raise ValueError("event-schema Deep plan is not active")
+        if _revalidate_event_log_snapshot(self._home, snapshot) != plan.identity_digest:
+            raise ValueError("event logs changed before bounded verification")
+        result = self._provider.observe(health)
+        advance(plan.work_units)
+        return result
+
+    def identity_digest(self, health: HealthContract) -> str:
+        self._require_health(health)
+        if self._snapshot is None:
+            return _capture_event_log_snapshot(self._home).identity_digest
+        return _revalidate_event_log_snapshot(self._home, self._snapshot)
+
+
+def _nonnegative_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("event verification count must be a non-negative integer")
+    return value
+
+
+def _value(source: Any, field: str) -> Any:
+    value = getattr(source, field, None)
+    if value is not None:
+        return value
+    if isinstance(source, Mapping):
+        return source.get(field)
+    return None
+
+
+__all__ = ["EventSchemaDeepProvider", "EventSchemaProvider"]

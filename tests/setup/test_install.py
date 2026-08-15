@@ -2047,7 +2047,8 @@ class AcceleratorPreflightTests:
     def test_approved_accelerator_change_keeps_parent_plan_and_marks_cold_steps(
         self, tmp_path, monkeypatch, capsys,
     ):
-        from daecore.doctor import remediation
+        from daecore.assurance.repair.actions import runtime as runtime_actions
+        from daecore.assurance.repair.actions.contracts import RemediationOutcome
         from daecore.setup import install
 
         contexts = []
@@ -2055,12 +2056,12 @@ class AcceleratorPreflightTests:
 
         def fake_apply(ctx, plan):
             contexts.append((ctx, plan))
-            return remediation.RemediationOutcome(
+            return RemediationOutcome(
                 status='fixed',
                 detail='installed onnxruntime-directml',
             )
 
-        monkeypatch.setattr(remediation, '_apply_gpu_runtime_plan', fake_apply)
+        monkeypatch.setattr(runtime_actions, '_apply_gpu_runtime_plan', fake_apply)
         outcome = install._apply_accelerator_install_plan(
             install.AcceleratorInstallPlan(
                 runtime_plan=runtime_plan,
@@ -2158,9 +2159,8 @@ class AcceleratorPreflightTests:
             lambda _args, **kwargs: seen.append(('warm', kwargs)) or 0,
         )
         monkeypatch.setattr(
-            doctor_commands,
-            'cmd_doctor',
-            lambda _args, **kwargs: seen.append(('doctor', kwargs)) or 0,
+            doctor_commands, 'cmd_doctor',
+            lambda args, **kw: seen.append(('doctor', kw, args.project_root)) or 0,
         )
 
         assert install._apply_warm_install_plan(plan) == 0
@@ -2171,7 +2171,7 @@ class AcceleratorPreflightTests:
 
         assert seen == [
             ('warm', {'config_override': frozen, 'connected': True}),
-            ('doctor', {'config_override': frozen, 'connected': True}),
+            ('doctor', {'config_override': frozen, 'connected': True}, tmp_path),
         ]
 
     def test_doctor_recomputes_only_registry_signature_after_intake(
@@ -2695,7 +2695,8 @@ class AcceleratorPreflightTests:
         self, tmp_path, monkeypatch,
     ):
         """Runtime replacement is an apply node, never an early preflight write."""
-        from daecore.doctor import remediation
+        from daecore.assurance.repair.actions import runtime as runtime_actions
+        from daecore.assurance.repair.actions.contracts import RemediationOutcome
         from daecore.setup import install
 
         (tmp_path / 'daecore.toml').write_text(
@@ -2723,10 +2724,10 @@ class AcceleratorPreflightTests:
         )
         applied: list[str] = []
         monkeypatch.setattr(
-            remediation,
+            runtime_actions,
             '_apply_gpu_runtime_plan',
             lambda _ctx, _plan: applied.append('accelerator')
-            or remediation.RemediationOutcome(
+            or RemediationOutcome(
                 status='fixed',
                 detail='installed onnxruntime-directml',
             ),
@@ -2745,7 +2746,8 @@ class AcceleratorPreflightTests:
     def test_accelerator_apply_follows_whole_plan_approval(
         self, tmp_path, monkeypatch,
     ):
-        from daecore.doctor import remediation
+        from daecore.assurance.repair.actions import runtime as runtime_actions
+        from daecore.assurance.repair.actions.contracts import RemediationOutcome
         from daecore.setup import install
 
         (tmp_path / 'daecore.toml').write_text(
@@ -2778,10 +2780,10 @@ class AcceleratorPreflightTests:
             lambda _plan: order.append('approval') or (True, 0),
         )
         monkeypatch.setattr(
-            remediation,
+            runtime_actions,
             '_apply_gpu_runtime_plan',
             lambda _ctx, _plan: order.append('accelerator')
-            or remediation.RemediationOutcome(
+            or RemediationOutcome(
                 status='fixed',
                 detail='installed onnxruntime-directml',
             ),

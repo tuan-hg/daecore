@@ -133,6 +133,104 @@ def test_shared_admission_leases_coexist_and_exclude_writer(
         exclusive.release()
 
 
+def test_deep_doctor_uses_a_bounded_exclusive_observation_lease(
+    isolated_control: Path,
+) -> None:
+    operation_type = "daecore.cli.doctor.deep"
+    descriptor = descriptor_for(operation_type)
+    assert descriptor is not None
+    assert descriptor.minimum_posture is Posture.RESTRICTED_READ
+    assert descriptor.lock_plan == ("operation-admission-exclusive",)
+
+    shared = acquire_operation_admission_lease(exclusive=False)
+    assert shared is not None
+    try:
+        with pytest.raises(OperationRefusedError) as raised:
+            admit_operation(
+                operation_type,
+                initiator=Initiator.CLI,
+                timeout_sec=0,
+            )
+        assert raised.value.refusal.code == "operation.admission_busy"
+        assert raised.value.refusal.posture == Posture.RESTRICTED_READ.value
+    finally:
+        shared.release()
+
+    context = admit_operation(operation_type, initiator=Initiator.CLI)
+    try:
+        assert context.effective_posture is Posture.RESTRICTED_READ
+        context.require(Authority.CANONICAL_STORE, Effect.MUTATE)
+        assert acquire_operation_admission_lease(exclusive=False) is None
+    finally:
+        context.close()
+
+    reopened = acquire_operation_admission_lease(exclusive=False)
+    assert reopened is not None
+    reopened.release()
+
+
+def test_deep_observation_defers_background_without_refusal_log_churn(
+    isolated_control: Path,
+    tmp_path: Path,
+) -> None:
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
+    with operation_scope(
+        "daecore.cli.doctor.deep",
+        initiator=Initiator.CLI,
+    ):
+        with background_mutation_unit("assurance-monitor") as admitted:
+            assert admitted is False
+
+    rows = [
+        json.loads(line)
+        for line in event_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["kind"] for row in rows] == [
+        "operation.started",
+        "operation.completed",
+    ]
+
+
+def test_background_monitor_can_suppress_routine_lifecycle_churn(
+    isolated_control: Path,
+    tmp_path: Path,
+) -> None:
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
+    with background_mutation_unit(
+        "assurance-monitor",
+        trace_routine_lifecycle=False,
+    ) as admitted:
+        assert admitted is True
+
+    assert not event_path.exists()
+
+
+def test_suppressed_routine_lifecycle_still_records_failures(
+    isolated_control: Path,
+    tmp_path: Path,
+) -> None:
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
+    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
+    with pytest.raises(RuntimeError, match="monitor failed"):
+        with background_mutation_unit(
+            "assurance-monitor",
+            trace_routine_lifecycle=False,
+        ) as admitted:
+            assert admitted is True
+            raise RuntimeError("monitor failed")
+
+    rows = [
+        json.loads(line)
+        for line in event_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["kind"] for row in rows] == ["operation.failed"]
+
+
 def test_unknown_operation_fails_closed_before_context_mint(
     isolated_control: Path,
 ) -> None:
@@ -626,7 +724,7 @@ def test_new_meta_store_provisions_through_internal_coordinator(
 
     store = MetaStore(tmp_path / "meta-home", b"k" * 32)
     try:
-        assert store.read_archon_global() == []
+        assert not store.assurance_ledger().events()
         assert store.store_path.exists()
     finally:
         store.close()
@@ -643,17 +741,17 @@ def test_meta_store_append_requires_store_authority(
         initiator=Initiator.INTERNAL,
     ):
         store = MetaStore(tmp_path / "meta-home", b"k" * 32)
-        store.read_archon_global()
+        store.assurance_ledger().events()
         store.close()
 
     store = MetaStore(tmp_path / "meta-home", b"k" * 32)
     try:
+        from daecore.assurance.events import AssuranceEventType
         with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-            store.append_archon_global(
-                decision_id="AD-test",
-                kind="test",
-                severity="info",
-                payload={},
+            store.assurance_ledger().append(
+                AssuranceEventType.DECISION_COMMITTED,
+                {"decision_kind": "test", "outcome": "accepted"},
+                correlation_id="authority-test",
             )
     finally:
         store.close()

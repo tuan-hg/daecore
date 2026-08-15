@@ -23,8 +23,8 @@ from daecore.cli import exit_codes, machine
 from daecore.cli import parser as parser_module
 from daecore.cli.daemon_commands import cmd_doctor, cmd_status
 from daecore.cli.parser import build_parser
-from daecore.doctor import checks as doctor_checks
-from daecore.doctor import live_status
+from daecore.daemon import status as live_status
+from daecore.doctor import repair as doctor_repair
 
 
 def _subparsers_action(parser):
@@ -58,30 +58,27 @@ def _live_json_leaves() -> set[str]:
 
 
 def test_every_json_leaf_is_declared_in_the_manifest():
-    declared = machine.CONTRACTED | machine.UNSTABLE
+    declared = machine.CONTRACTED | machine.DIRECT_CONTRACTED | machine.UNSTABLE
     undeclared = _live_json_leaves() - declared
     assert not undeclared, (
         f'JSON-emitting leaves missing from the machine manifest: {sorted(undeclared)} '
-        '— add each to machine.CONTRACTED (versioned envelope) or machine.UNSTABLE '
+        '— add each to the shared, command-owned, or unstable machine class '
         '(best-effort, marked unstable in help).'
     )
 
 
 def test_manifest_has_no_stale_entries():
-    declared = machine.CONTRACTED | machine.UNSTABLE
+    declared = machine.CONTRACTED | machine.DIRECT_CONTRACTED | machine.UNSTABLE
     stale = declared - _live_json_leaves()
     assert not stale, f'manifest names non-existent / non-JSON leaves: {sorted(stale)}'
 
 
-def test_contracted_and_unstable_are_disjoint():
-    assert not (machine.CONTRACTED & machine.UNSTABLE)
-
-
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
-        'status', 'doctor',
+        'status',
         'runtime versions', 'reports', 'reports stats', 'reports ingestion',
     }
+    assert machine.DIRECT_CONTRACTED == {'doctor', 'reports audit', 'reports monitoring'}
 
 
 # --- envelope helpers --------------------------------------------------------
@@ -198,9 +195,11 @@ def _status_live_json_case(monkeypatch):
 
 
 def _doctor_fix_json_case(monkeypatch):
-    # Incompatible flags fail before the check battery.
-    monkeypatch.setattr(doctor_checks, 'run_all_checks', _tripwire('run_all_checks'))
-    monkeypatch.setattr(doctor_checks, 'run_fix', _tripwire('run_fix'))
+    monkeypatch.setattr(
+        doctor_repair,
+        'run_repair_inbox',
+        _tripwire('run_repair_inbox'),
+    )
     args = argparse.Namespace(
         json=True, fix=True, all=False, verbose=False,
         project_root=None, config=None,

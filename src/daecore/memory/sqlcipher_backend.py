@@ -106,8 +106,8 @@ class SqlcipherBackend:
     key before construction. The SQLCipher connection opens lazily on first
     use after the active-filesystem guard runs.
 
-    The ``archon_per_project`` table reserves a per-project audit surface;
-    v1 exposes only explicit append/read helpers for tests and diagnostics.
+    Durable assurance events live in the installation-wide encrypted
+    assurance ledger, outside individual project stores.
     """
 
     def __init__(
@@ -838,6 +838,34 @@ class SqlcipherBackend:
             conn.rollback()
             raise
 
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_forget_state(
+        self,
+        *,
+        records: dict[str, MemoryRecord],
+        edges: dict[str, MemoryEdge],
+    ) -> None:
+        """Persist a forget's record and topology state as one transaction."""
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            old_ids = {
+                str(row['id'])
+                for row in conn.execute('SELECT id FROM records').fetchall()
+            }
+            self._write_records_core(conn, records)
+            self._write_edges_core(conn, edges)
+            remaining_ids = {
+                str(row['id'])
+                for row in conn.execute('SELECT id FROM records').fetchall()
+            }
+            for record_id in sorted(old_ids - remaining_ids):
+                self._enqueue_projection_core(conn, record_id, 'delete')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
     # ------------------------------------------------------------------
     # Durable projection outbox + encrypted classifier stamp ledger
     # ------------------------------------------------------------------
@@ -1297,118 +1325,6 @@ class SqlcipherBackend:
         except Exception:
             conn.rollback()
             raise
-
-    # ------------------------------------------------------------------
-    # Public API — archon_per_project audit surface
-    # ------------------------------------------------------------------
-
-    @_requires_store_effect(Effect.MUTATE)
-    def append_archon_per_project(
-        self,
-        *,
-        kind: str,
-        payload: dict[str, Any],
-        timestamp: str | None = None,
-        decision_id: str | None = None,
-        severity: str | None = None,
-        correlation_id: str | None = None,
-        causality_parent_event_id: str | None = None,
-        trigger_event_ids: list[str] | None = None,
-        prev_hash: str | None = None,
-        row_hash: str | None = None,
-    ) -> None:
-        """Append an entry to the per-project archon log.
-
-        Per-project supplement to the cross-project ``meta.enc.archon_global``:
-        records that span one project (project-scoped layer events,
-        project-key rotation, project-local breach acknowledgment) land
-        here so a project's audit trail travels with the project store.
-
-        Chain-and-correlation fields (``decision_id``, ``severity``,
-        ``correlation_id``, ``causality_parent_event_id``,
-        ``trigger_event_ids``, ``prev_hash``, ``row_hash``) are stamped
-        inside the payload under the ``_archon_meta`` namespace so they
-        round-trip through :meth:`read_archon_per_project` without a
-        schema migration. The chain walker in ``archon/chain.py`` reads
-        them off the payload spread.
-
-        Parameters
-        ----------
-        kind:
-            Event kind discriminator. SemConv vocabulary; current
-            valid names live in :mod:`daecore.observability.semconv`.
-        payload:
-            JSON-serializable event payload. The caller's payload is
-            preserved verbatim; ``_archon_meta`` is added alongside.
-        timestamp:
-            ISO-8601 UTC. Defaults to current UTC.
-        """
-        conn = self._connection()
-        ts = timestamp if timestamp is not None else format_time(utc_now())
-        meta: dict[str, Any] = {}
-        if decision_id is not None:
-            meta['decision_id'] = decision_id
-        if severity is not None:
-            meta['severity'] = severity
-        if correlation_id is not None:
-            meta['correlation_id'] = correlation_id
-        if causality_parent_event_id is not None:
-            meta['causality_parent_event_id'] = causality_parent_event_id
-        if trigger_event_ids is not None:
-            meta['trigger_event_ids'] = list(trigger_event_ids)
-        if prev_hash is not None:
-            meta['prev_hash'] = prev_hash
-        if row_hash is not None:
-            meta['row_hash'] = row_hash
-        stored_payload = dict(payload)
-        if meta:
-            stored_payload['_archon_meta'] = meta
-        payload_json = json.dumps(stored_payload, sort_keys=True)
-        try:
-            conn.execute(
-                'INSERT INTO archon_per_project (timestamp, kind, payload)'
-                ' VALUES (?, ?, ?)',
-                (ts, kind, payload_json),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
-    def read_archon_per_project(
-        self,
-        *,
-        since: str | None = None,
-        limit: int | None = None,
-    ) -> list[dict[str, Any]]:
-        """Read archon-per-project entries in chronological order.
-
-        Parameters
-        ----------
-        since:
-            ISO-8601 UTC; only entries with timestamp >= since.
-        limit:
-            Cap on rows returned.
-        """
-        conn = self._connection()
-        if since is not None:
-            sql = 'SELECT timestamp, kind, payload FROM archon_per_project WHERE timestamp >= ? ORDER BY id ASC'
-            params: tuple = (since,)
-        else:
-            sql = 'SELECT timestamp, kind, payload FROM archon_per_project ORDER BY id ASC'
-            params = ()
-        if limit is not None:
-            sql += ' LIMIT ?'
-            params = (*params, limit)
-        rows = conn.execute(sql, params).fetchall()
-        return [
-            {
-                'timestamp': row['timestamp'],
-                'kind': row['kind'],
-                **json.loads(row['payload']),
-            }
-            for row in rows
-        ]
 
     # ------------------------------------------------------------------
     # Internal whole-store operations used by the lifecycle engine.

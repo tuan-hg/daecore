@@ -1,0 +1,28 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from daecore.cli import daemon_commands, exit_codes
+from daecore.doctor.standard.contracts import DoctorVerdict
+
+
+def test_doctor_forwards_the_install_workspace(monkeypatch, tmp_path) -> None:
+    seen = []
+    result = SimpleNamespace(verdict=DoctorVerdict.PASS, completed=True)
+
+    def _run(**kwargs):
+        seen.append(kwargs)
+        return result
+
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        _run,
+    )
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.render_json",
+        lambda _result, **_kwargs: None,
+    )
+
+    args = SimpleNamespace(json=True, project_root=tmp_path)
+    assert daemon_commands.cmd_doctor(args) == exit_codes.OK
+    assert seen == [{"config_override": None, "workspace_root": tmp_path}]

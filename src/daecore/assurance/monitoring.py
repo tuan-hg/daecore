@@ -1,0 +1,704 @@
+"""Catalog-driven assurance scheduling, freshness, and finding lifecycle."""
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from daecore.assurance.catalog import AssuranceCatalog
+from daecore.assurance.contracts import HealthContract
+from daecore.assurance.events import AssuranceEventType, observation_facts
+from daecore.assurance.intent import (
+    IntentRegistry,
+    resolve_capability_intent,
+)
+from daecore.assurance.ledger import AssuranceLedger, LedgerIntegrityError
+from daecore.assurance.providers import (
+    ObservationVerdict,
+    ProviderRegistry,
+    ProviderResult,
+    normalize_counts,
+)
+from daecore.assurance.repair.engine import RepairEngine, RepairSource
+from daecore.time_utils import format_time, parse_time, utc_now
+
+
+@dataclass(frozen=True, slots=True)
+class HealthSnapshot:
+    health_id: str
+    provider_id: str
+    scope_ref: str
+    verdict: ObservationVerdict
+    evidence_digest: str
+    reason_code: str | None
+    observed_at: datetime
+    evaluated_at: datetime
+    event_sequence: int
+    counts: Mapping[str, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "counts", normalize_counts(self.counts))
+
+
+def _digest(*parts: str) -> str:
+    material = json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _correlation_id() -> str:
+    return f"AM-{uuid.uuid4()}"
+
+
+class AssuranceMonitor:
+    """Run feature providers and derive durable, bounded health truth."""
+
+    def __init__(
+        self,
+        catalog: AssuranceCatalog,
+        providers: ProviderRegistry,
+        ledger: AssuranceLedger,
+        *,
+        intents: IntentRegistry | None = None,
+        clock: Callable[[], datetime] = utc_now,
+        repair_engine: RepairEngine | None = None,
+        repair_source: RepairSource = RepairSource.MONITOR,
+    ) -> None:
+        self._catalog = catalog
+        self._providers = providers
+        self._ledger = ledger
+        self._intents = intents or IntentRegistry(0, {}, ())
+        self._clock = clock
+        self._repair_engine = repair_engine
+        self._repair_source = repair_source
+        self._last_attempt: dict[str, datetime] = {}
+        self._ephemeral_pending: set[str] = set()
+
+    def _now(self) -> datetime:
+        value = self._clock()
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("assurance monitor clock must be timezone-aware")
+        return value.astimezone(UTC)
+
+    def _health(self, health_id: str) -> HealthContract:
+        try:
+            return self._catalog.health_contracts[health_id]
+        except KeyError as exc:
+            raise KeyError(f"unknown assurance health contract: {health_id}") from exc
+
+    def _monitor_row(self, health_id: str, scope_ref: str = "global") -> dict[str, Any] | None:
+        return self._ledger.monitor_state(health_id, scope_ref)
+
+    def _schedule_row(self, health_id: str, scope_ref: str = "global") -> dict[str, Any] | None:
+        return self._ledger.schedule_state(health_id, scope_ref)
+
+    @staticmethod
+    def _payload(row: dict[str, Any]) -> dict[str, Any]:
+        raw = row.get("payload")
+        if not isinstance(raw, str):
+            raise LedgerIntegrityError("assurance projection payload is not serialized JSON")
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise LedgerIntegrityError("assurance projection payload is malformed") from exc
+        if not isinstance(payload, dict):
+            raise LedgerIntegrityError("assurance projection payload is not an object")
+        return payload
+
+    @staticmethod
+    def _time(value: Any, *, field: str) -> datetime:
+        parsed = parse_time(value)
+        if parsed is None:
+            raise LedgerIntegrityError(f"assurance projection {field} is malformed")
+        return parsed
+
+    def _snapshot_from_row(self, row: dict[str, Any]) -> HealthSnapshot:
+        payload = self._payload(row)
+        try:
+            verdict = ObservationVerdict(str(row["verdict"]))
+        except ValueError as exc:
+            raise LedgerIntegrityError("assurance projection verdict is unknown") from exc
+        observed_at = self._time(row["observed_at"], field="observed_at")
+        evaluated_at = self._time(row["evaluated_at"], field="evaluated_at")
+        if observed_at > evaluated_at:
+            raise LedgerIntegrityError("assurance evidence is dated after its evaluation")
+        return HealthSnapshot(
+            health_id=str(row["health_id"]),
+            provider_id=str(row["provider_id"]),
+            scope_ref=str(row["scope_ref"]),
+            verdict=verdict,
+            evidence_digest=str(row["evidence_digest"]),
+            reason_code=(
+                str(payload["reason_code"])
+                if payload.get("reason_code") is not None
+                else None
+            ),
+            observed_at=observed_at,
+            evaluated_at=evaluated_at,
+            event_sequence=int(row["last_event_sequence"]),
+            counts=payload.get("counts", {}),
+        )
+
+    def _intent_status(self, health: HealthContract):
+        capability = self._catalog.capabilities[health.capability_id]
+        return resolve_capability_intent(capability, self._intents)
+
+    def _synthetic_result(
+        self,
+        health: HealthContract,
+        verdict: ObservationVerdict,
+        reason_code: str,
+        *,
+        observed_at: datetime | None = None,
+        counts: Mapping[str, int] | None = None,
+    ) -> ProviderResult:
+        normalized_counts = normalize_counts(counts)
+        digest_parts = [health.health_id, verdict.value, reason_code]
+        if normalized_counts:
+            digest_parts.append(
+                json.dumps(dict(normalized_counts), sort_keys=True, separators=(",", ":"))
+            )
+        return ProviderResult(
+            verdict,
+            _digest(*digest_parts),
+            reason_code=reason_code,
+            counts=normalized_counts,
+            observed_at=observed_at or self._now(),
+        )
+
+    def _has_active_breach(self, scope_ref: str) -> bool:
+        return self._ledger.has_active_breach(scope_ref)
+
+    def snapshot(self, health_id: str, *, now: datetime | None = None) -> HealthSnapshot:
+        health = self._health(health_id)
+        current_time = (now or self._now()).astimezone(UTC)
+        intent = self._intent_status(health)
+        if not intent.valid:
+            return self._snapshot_for_result(
+                health,
+                self._synthetic_result(
+                    health,
+                    ObservationVerdict.FAIL,
+                    intent.reason_code,
+                    observed_at=current_time,
+                ),
+                current_time,
+            )
+        if not intent.applicable:
+            return self._snapshot_for_result(
+                health,
+                self._synthetic_result(
+                    health,
+                    ObservationVerdict.NOT_APPLICABLE,
+                    intent.reason_code,
+                    observed_at=current_time,
+                ),
+                current_time,
+            )
+        if self._providers.get(health.provider_id) is None:
+            return self._snapshot_for_result(
+                health,
+                self._synthetic_result(
+                    health,
+                    ObservationVerdict.FAIL,
+                    "provider_missing",
+                    observed_at=current_time,
+                ),
+                current_time,
+            )
+        row = self._monitor_row(health.health_id)
+        if row is None:
+            return self._snapshot_for_result(
+                health,
+                self._synthetic_result(
+                    health,
+                    ObservationVerdict.FAIL,
+                    "evidence_missing",
+                    observed_at=current_time,
+                ),
+                current_time,
+            )
+        current = self._snapshot_from_row(row)
+        if self._has_active_breach(current.scope_ref) and current.verdict in {
+            ObservationVerdict.PASS,
+            ObservationVerdict.WARN,
+        }:
+            return self._snapshot_for_result(
+                health,
+                self._synthetic_result(
+                    health,
+                    ObservationVerdict.FAIL,
+                    "breach_active",
+                    observed_at=current.observed_at,
+                    counts=current.counts,
+                ),
+                current_time,
+            )
+        freshness_transition = current.reason_code in {
+            "evidence_stale_grace",
+            "evidence_stale",
+        }
+        if current.verdict is not ObservationVerdict.PASS and not freshness_transition:
+            return current
+        age = max(0.0, (current_time - current.observed_at).total_seconds())
+        if age <= health.freshness.max_age_seconds:
+            return current
+        if age <= health.freshness.max_age_seconds + health.freshness.grace_seconds:
+            verdict = ObservationVerdict.WARN
+            reason = "evidence_stale_grace"
+        else:
+            verdict = ObservationVerdict.FAIL
+            reason = "evidence_stale"
+        return self._snapshot_for_result(
+            health,
+            self._synthetic_result(
+                health,
+                verdict,
+                reason,
+                observed_at=current.observed_at,
+                counts=current.counts,
+            ),
+            current_time,
+        )
+
+    @staticmethod
+    def _snapshot_for_result(
+        health: HealthContract,
+        result: ProviderResult,
+        evaluated_at: datetime,
+    ) -> HealthSnapshot:
+        return HealthSnapshot(
+            health_id=health.health_id,
+            provider_id=health.provider_id,
+            scope_ref=result.scope_ref,
+            verdict=result.verdict,
+            evidence_digest=result.evidence_digest,
+            reason_code=result.reason_code,
+            observed_at=result.observed_at or evaluated_at,
+            evaluated_at=evaluated_at,
+            event_sequence=0,
+            counts=result.counts,
+        )
+
+    def due_health_ids(self, *, now: datetime | None = None) -> tuple[str, ...]:
+        current_time = (now or self._now()).astimezone(UTC)
+        due: list[str] = []
+        pending = {
+            str(row["health_id"])
+            for row in self._ledger.schedule_states()
+            if row["state"] == "pending"
+        } | self._ephemeral_pending
+        for health in self._catalog.health_contracts.values():
+            policy = health.monitor_policy
+            if policy is None:
+                continue
+            row = self._monitor_row(health.health_id)
+            last_attempt = self._last_attempt.get(health.health_id)
+            if (
+                last_attempt is None
+                and row is not None
+                and row["source_event_type"]
+                in {
+                    AssuranceEventType.OBSERVATION_RECORDED.value,
+                    AssuranceEventType.OBSERVATION_HEARTBEAT.value,
+                }
+            ):
+                last_attempt = self._time(row["evaluated_at"], field="evaluated_at")
+            if (
+                health.health_id in pending
+                or last_attempt is None
+                or (current_time - last_attempt).total_seconds() >= policy.cadence_seconds
+            ):
+                due.append(health.health_id)
+        return tuple(sorted(due))
+
+    def run_due(
+        self,
+        *,
+        max_checks: int | None = None,
+    ) -> tuple[HealthSnapshot, ...]:
+        """Run due providers, optionally bounding work in one scheduler pass."""
+        if max_checks is not None and (
+            not isinstance(max_checks, int)
+            or isinstance(max_checks, bool)
+            or max_checks <= 0
+        ):
+            raise ValueError("max_checks must be positive")
+        due = self.due_health_ids()
+        if max_checks is not None:
+            due = due[:max_checks]
+        return tuple(self.run_health(health_id) for health_id in due)
+
+    def run_health(
+        self,
+        health_id: str,
+        *,
+        admit_repairs: bool = True,
+    ) -> HealthSnapshot:
+        health = self._health(health_id)
+        started_at = self._now()
+        self._last_attempt[health_id] = started_at
+        intent = self._intent_status(health)
+        provider = self._providers.get(health.provider_id)
+        if not intent.valid:
+            result = self._synthetic_result(
+                health,
+                ObservationVerdict.FAIL,
+                intent.reason_code,
+                observed_at=started_at,
+            )
+        elif not intent.applicable:
+            result = self._synthetic_result(
+                health,
+                ObservationVerdict.NOT_APPLICABLE,
+                intent.reason_code,
+                observed_at=started_at,
+            )
+        elif provider is None:
+            result = self._synthetic_result(
+                health,
+                ObservationVerdict.FAIL,
+                "provider_missing",
+                observed_at=started_at,
+            )
+        else:
+            try:
+                result = provider.observe(health)
+                if not isinstance(result, ProviderResult):
+                    raise TypeError("provider returned an unsupported result")
+            except Exception:
+                result = self._synthetic_result(
+                    health,
+                    ObservationVerdict.FAIL,
+                    "provider_crashed",
+                    observed_at=started_at,
+                )
+        evaluated_at = self._now()
+        self._last_attempt[health_id] = evaluated_at
+        if (
+            result.observed_at is not None
+            and result.observed_at.astimezone(UTC) > evaluated_at
+        ):
+            result = self._synthetic_result(
+                health,
+                ObservationVerdict.FAIL,
+                "provider_invalid",
+                observed_at=evaluated_at,
+            )
+        if self._has_active_breach(result.scope_ref) and result.verdict in {
+            ObservationVerdict.PASS,
+            ObservationVerdict.WARN,
+        }:
+            result = self._synthetic_result(
+                health,
+                ObservationVerdict.FAIL,
+                "breach_active",
+                observed_at=result.observed_at or evaluated_at,
+            )
+        try:
+            snapshot = self._persist_result(health, result, now=evaluated_at)
+        except Exception:
+            self._reconcile_provider_state(health, result)
+            raise
+        finding = self._reconcile_finding(health, snapshot)
+        self._reconcile_provider_state(health, result)
+        if admit_repairs:
+            self._route_automatic_repairs(snapshot, finding)
+        self._clear_trigger(health)
+        return snapshot
+
+    def reconcile_freshness(
+        self,
+        health_id: str,
+        *,
+        admit_repairs: bool = True,
+    ) -> HealthSnapshot:
+        health = self._health(health_id)
+        now = self._now()
+        target = self.snapshot(health_id, now=now)
+        current_row = self._monitor_row(health_id, target.scope_ref)
+        current = self._snapshot_from_row(current_row) if current_row is not None else None
+        if current is not None and (
+            current.verdict,
+            current.evidence_digest,
+            current.reason_code,
+        ) == (target.verdict, target.evidence_digest, target.reason_code):
+            finding = self._reconcile_finding(health, current)
+            if admit_repairs:
+                self._route_automatic_repairs(current, finding)
+            return current
+        result = ProviderResult(
+            target.verdict,
+            target.evidence_digest,
+            reason_code=target.reason_code,
+            scope_ref=target.scope_ref,
+            observed_at=target.observed_at,
+            counts=target.counts,
+        )
+        persisted = self._persist_result(
+            health,
+            result,
+            now=now,
+            transition=True,
+        )
+        finding = self._reconcile_finding(health, persisted)
+        if admit_repairs:
+            self._route_automatic_repairs(persisted, finding)
+        return persisted
+
+    def admit_automatic_repairs(self, snapshot: HealthSnapshot) -> None:
+        """Apply automatic policy only after the caller's evidence batch seals."""
+        health = self._health(snapshot.health_id)
+        issue_key = f"{health.finding_policy.issue_namespace}:{snapshot.scope_ref}"
+        finding = self._active_finding(issue_key, snapshot.scope_ref)
+        self._route_automatic_repairs(snapshot, finding)
+
+    def seal_observation(
+        self,
+        health_id: str,
+        result: ProviderResult,
+        *,
+        provider_version: str,
+    ) -> HealthSnapshot:
+        """Persist already-computed evidence without executing its provider.
+
+        Deep uses this boundary only after its subject and ledger watermarks
+        have remained stable. Repair admission is deliberately separate so a
+        complete evidence batch and its terminal receipt can seal first.
+        """
+        health = self._health(health_id)
+        if not isinstance(result, ProviderResult):
+            raise TypeError("precomputed observation has an unsupported result")
+        now = self._now()
+        if result.observed_at is not None and result.observed_at.astimezone(UTC) > now:
+            raise ValueError("precomputed observation is future-dated")
+        try:
+            snapshot = self._persist_result(
+                health,
+                result,
+                now=now,
+                provider_version=provider_version,
+            )
+        except Exception:
+            self._reconcile_provider_state(health, result)
+            raise
+        self._reconcile_finding(health, snapshot)
+        self._reconcile_provider_state(health, result)
+        self._clear_trigger(health)
+        return snapshot
+
+    def _reconcile_provider_state(
+        self,
+        health: HealthContract,
+        result: ProviderResult,
+    ) -> None:
+        provider = self._providers.get(health.provider_id)
+        hook = getattr(provider, "reconcile_observation", None)
+        if callable(hook):
+            hook(result)
+
+    def reconcile_all_freshness(self) -> tuple[HealthSnapshot, ...]:
+        return tuple(
+            self.reconcile_freshness(health_id)
+            for health_id in sorted(self._catalog.health_contracts)
+        )
+
+    def _persist_result(
+        self,
+        health: HealthContract,
+        result: ProviderResult,
+        *,
+        now: datetime,
+        transition: bool = False,
+        provider_version: str | None = None,
+    ) -> HealthSnapshot:
+        provider = self._providers.get(health.provider_id)
+        payload: dict[str, Any] = {
+            "health_id": health.health_id,
+            "provider_id": health.provider_id,
+            "provider_version": (
+                provider_version
+                if provider_version is not None
+                else provider.provider_version if provider is not None else "1"
+            ),
+            "verdict": result.verdict.value,
+            "evidence_digest": result.evidence_digest,
+            "observed_at": format_time(result.observed_at or now),
+        }
+        if result.reason_code is not None:
+            payload["reason_code"] = result.reason_code
+        if result.counts:
+            payload["counts"] = dict(result.counts)
+        current_row = self._monitor_row(health.health_id, result.scope_ref)
+        same = False
+        if current_row is not None:
+            current_payload = self._payload(current_row)
+            same = observation_facts(current_payload) == observation_facts(payload)
+            elapsed = (now - self._time(current_row["evaluated_at"], field="evaluated_at")).total_seconds()
+            if same and elapsed < health.freshness.heartbeat_seconds:
+                return self._snapshot_from_row(current_row)
+        if transition:
+            event_type = AssuranceEventType.MONITOR_TRANSITION
+        elif same:
+            self._ledger.record_heartbeat(
+                payload,
+                scope_ref=result.scope_ref,
+                timestamp=format_time(now),
+            )
+            row = self._monitor_row(health.health_id, result.scope_ref)
+            if (
+                row is None
+                or row["evaluated_at"] != format_time(now)
+                or row["source_event_type"]
+                != AssuranceEventType.OBSERVATION_HEARTBEAT.value
+            ):
+                raise LedgerIntegrityError(
+                    "assurance heartbeat projection did not advance"
+                )
+            return self._snapshot_from_row(row)
+        else:
+            event_type = AssuranceEventType.OBSERVATION_RECORDED
+        event = self._ledger.append(
+            event_type,
+            payload,
+            correlation_id=_correlation_id(),
+            scope_ref=result.scope_ref,
+            timestamp=format_time(now),
+        )
+        row = self._monitor_row(health.health_id, result.scope_ref)
+        if row is None or int(row["last_event_sequence"]) != event.sequence:
+            raise LedgerIntegrityError("assurance observation projection did not advance")
+        return self._snapshot_from_row(row)
+
+    def _active_finding(self, issue_key: str, scope_ref: str) -> dict[str, Any] | None:
+        return self._ledger.active_finding(issue_key, scope_ref)
+
+    def _reconcile_finding(
+        self,
+        health: HealthContract,
+        snapshot: HealthSnapshot,
+    ) -> dict[str, Any] | None:
+        issue_key = f"{health.finding_policy.issue_namespace}:{snapshot.scope_ref}"
+        active = self._active_finding(issue_key, snapshot.scope_ref)
+        healthy = snapshot.verdict in {
+            ObservationVerdict.PASS,
+            ObservationVerdict.NOT_APPLICABLE,
+        }
+        if healthy:
+            if active is None or self._has_active_breach(snapshot.scope_ref):
+                return None
+            payload = {
+                "issue_key": issue_key,
+                "occurrence_id": active["occurrence_id"],
+                "health_id": health.health_id,
+                "state": "resolved",
+                "evidence_digest": snapshot.evidence_digest,
+            }
+            self._ledger.append(
+                AssuranceEventType.FINDING_RESOLVED,
+                payload,
+                correlation_id=_correlation_id(),
+                scope_ref=snapshot.scope_ref,
+            )
+            return None
+        state = "warning" if snapshot.verdict is ObservationVerdict.WARN else "open"
+        if active is None:
+            event_type = AssuranceEventType.FINDING_OPENED
+            occurrence_id = f"AO-{uuid.uuid4()}"
+        else:
+            occurrence_id = str(active["occurrence_id"])
+            active_payload = self._payload(active)
+            if (
+                active["state"] == state
+                and active_payload.get("evidence_digest") == snapshot.evidence_digest
+                and active_payload.get("reason_code") == snapshot.reason_code
+            ):
+                return active
+            event_type = AssuranceEventType.FINDING_CHANGED
+        payload = {
+            "issue_key": issue_key,
+            "occurrence_id": occurrence_id,
+            "health_id": health.health_id,
+            "state": state,
+            "evidence_digest": snapshot.evidence_digest,
+        }
+        if snapshot.reason_code is not None:
+            payload["reason_code"] = snapshot.reason_code
+        self._ledger.append(
+            event_type,
+            payload,
+            correlation_id=_correlation_id(),
+            scope_ref=snapshot.scope_ref,
+        )
+        persisted = self._active_finding(issue_key, snapshot.scope_ref)
+        if persisted is None or persisted["occurrence_id"] != occurrence_id:
+            raise LedgerIntegrityError("assurance finding projection did not advance")
+        return persisted
+
+    def _route_automatic_repairs(
+        self,
+        snapshot: HealthSnapshot,
+        finding: dict[str, Any] | None,
+    ) -> None:
+        if self._repair_engine is None or finding is None:
+            return
+        payload = self._payload(finding)
+        self._repair_engine.admit_automatic(
+            issue_key=str(finding["issue_key"]),
+            occurrence_id=str(finding["occurrence_id"]),
+            health_id=snapshot.health_id,
+            reason_code=(
+                None
+                if payload.get("reason_code") is None
+                else str(payload["reason_code"])
+            ),
+            scope_ref=snapshot.scope_ref,
+            source=self._repair_source,
+        )
+
+    def record_event(self, event_name: str) -> tuple[str, ...]:
+        matched: list[str] = []
+        for health in self._catalog.health_contracts.values():
+            policy = health.monitor_policy
+            if policy is None or event_name not in policy.event_names:
+                continue
+            matched.append(health.health_id)
+            if not policy.durable_catch_up:
+                self._ephemeral_pending.add(health.health_id)
+                continue
+            current = self._schedule_row(health.health_id)
+            if current is not None and current["state"] == "pending":
+                continue
+            self._ledger.append(
+                AssuranceEventType.MONITOR_TRIGGERED,
+                {
+                    "health_id": health.health_id,
+                    "provider_id": health.provider_id,
+                    "trigger_name": event_name,
+                    "state": "pending",
+                },
+                correlation_id=_correlation_id(),
+            )
+        return tuple(sorted(matched))
+
+    def _clear_trigger(self, health: HealthContract) -> None:
+        self._ephemeral_pending.discard(health.health_id)
+        current = self._schedule_row(health.health_id)
+        if current is None or current["state"] != "pending":
+            return
+        self._ledger.append(
+            AssuranceEventType.MONITOR_TRIGGER_CLEARED,
+            {
+                "health_id": health.health_id,
+                "provider_id": health.provider_id,
+                "trigger_name": current["trigger_name"],
+                "state": "idle",
+            },
+            correlation_id=_correlation_id(),
+        )
+
+
+__all__ = ["AssuranceMonitor", "HealthSnapshot"]

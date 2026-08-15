@@ -404,7 +404,15 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
-def _start_rich_bar(stream, label: str, total: int, width: int, *, prefix: str = ''):
+def _start_rich_bar(
+    stream,
+    label: str,
+    total: int,
+    width: int,
+    *,
+    prefix: str = '',
+    gradient: tuple[str, str] | None = None,
+):
     """A transient Rich bar row: ``label ▮▮▮▯▯▯ 62% ~2 min note``.
 
     Determinate rows repaint only when durable progress or their note changes;
@@ -449,7 +457,22 @@ def _start_rich_bar(stream, label: str, total: int, width: int, *, prefix: str =
         def render(self, task):
             frac = (task.completed / task.total) if task.total else 0.0
             whole = min(width, int(round(max(0.0, min(1.0, frac)) * width)))
-            cells = Text(_BAR_FILLED * whole, style='cyan')
+            cells = Text()
+            if gradient is None:
+                cells.append(_BAR_FILLED * whole, style='cyan')
+            else:
+                start = tuple(int(gradient[0][index:index + 2], 16) for index in (1, 3, 5))
+                end = tuple(int(gradient[1][index:index + 2], 16) for index in (1, 3, 5))
+                denominator = max(1, width - 1)
+                for index in range(whole):
+                    color = tuple(
+                        round(left + (right - left) * index / denominator)
+                        for left, right in zip(start, end, strict=True)
+                    )
+                    cells.append(
+                        _BAR_FILLED,
+                        style=f'#{color[0]:02X}{color[1]:02X}{color[2]:02X}',
+                    )
             cells.append(_BAR_EMPTY * (width - whole), style='dim')
             return cells
 
@@ -504,6 +527,7 @@ class Progress:
         eta_min_elapsed: float = 8.0,
         eta_min_updates: int = 3,
         show_eta: bool = True,
+        gradient: tuple[str, str] | None = None,
     ) -> None:
         # Call sites disagree on whether to pre-indent the label; the register
         # owns the margin, so normalize once and every tier renders the same
@@ -522,6 +546,19 @@ class Progress:
         self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
         self.eta_min_updates = max(1, int(eta_min_updates))
         self.show_eta = bool(show_eta)
+        if gradient is not None and (
+            not isinstance(gradient, tuple)
+            or len(gradient) != 2
+            or any(
+                not isinstance(color, str)
+                or len(color) != 7
+                or not color.startswith('#')
+                or any(character not in '0123456789abcdefABCDEF' for character in color[1:])
+                for color in gradient
+            )
+        ):
+            raise ValueError('progress gradient must contain two #RRGGBB colors')
+        self.gradient = gradient
         self._start = time.monotonic()
         self._last_render = 0.0
         self._next_milestone = self.milestone_pct
@@ -717,10 +754,15 @@ class Progress:
         # costs come out of the bar so the row still fits one physical line.
         prefix = glyph('│', self.stream) if self._borrowed_live else ''
         try:
+            rich_options = {'prefix': prefix}
+            if self.gradient is not None:
+                rich_options['gradient'] = self.gradient
             self._rich = _start_rich_bar(
-                self.stream, self.label, self.total,
+                self.stream,
+                self.label,
+                self.total,
                 max(6, self.width - 2) if prefix else self.width,
-                prefix=prefix,
+                **rich_options,
             )
         except Exception:  # noqa: BLE001 — a broken bar must never break the work
             if self._borrowed_live:

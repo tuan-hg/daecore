@@ -126,8 +126,8 @@ def _operations_path(config) -> Path:
     return _daecore_home(config) / FORGET_OPERATIONS_FILE
 
 
-def _archon_path(config) -> Path:
-    return _daecore_home(config) / 'archon.jsonl'
+def _audit_path(config) -> Path:
+    return _daecore_home(config) / 'audit.jsonl'
 
 
 def _quarantine_dir(config) -> Path:
@@ -154,7 +154,7 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     )
 
 
-def _append_archon_event(
+def _append_audit_event(
     config,
     kind: str,
     *,
@@ -162,7 +162,7 @@ def _append_archon_event(
     level: str = 'info',
     **extra: Any,
 ) -> None:
-    path = _archon_path(config)
+    path = _audit_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
     event = {
         'schema_version': FORGET_SCHEMA_VERSION,
@@ -173,7 +173,7 @@ def _append_archon_event(
         'operator': getpass.getuser(),
         **extra,
     }
-    if validate_event_record('archon', event, file=path.name):
+    if validate_event_record('audit', event, file=path.name):
         return
     with serialized_path(path):
         with path.open('a', encoding='utf-8', newline='\n') as fh:
@@ -389,7 +389,7 @@ def schedule_forget(
         execute_after=execute_after,
         recovery_expires_at=recovery_expires_at,
     )
-    _append_archon_event(
+    _append_audit_event(
         config,
         'forget_requested',
         now=at,
@@ -397,7 +397,7 @@ def schedule_forget(
         selector=plan.selector,
         record_count=plan.record_count,
     )
-    _append_archon_event(
+    _append_audit_event(
         config,
         'forget_confirmed',
         now=at,
@@ -409,7 +409,7 @@ def schedule_forget(
     # the same whole-list journal under this lock; an unsynchronized append here
     # could revert a just-executed op back to 'pending' (last-writer-wins),
     # re-arming it for a duplicate sweep + duplicate forget_executed audit row.
-    # plan_forget + confirmation + the archon appends stay OUTSIDE the lock
+    # plan_forget + confirmation + the audit appends stay OUTSIDE the lock
     # (plan_forget reads the store; the file lock is not reentrant across store
     # instances).
     store = _open_store(config)
@@ -476,9 +476,9 @@ def cancel_forget(
         operation.status = 'canceled'
         operation.canceled_at = at
         _write_operations(config, operations)
-    # Archon append stays OUTSIDE the lock: it opens no MemoryStore, and the
+    # Audit append stays OUTSIDE the lock: it opens no MemoryStore, and the
     # cross-process file lock is not reentrant across store instances.
-    _append_archon_event(
+    _append_audit_event(
         config,
         'forget_aborted',
         now=at,
@@ -697,8 +697,7 @@ def execute_due_forgets(
             for operation in due
             for record_id in operation.record_ids
         )
-        store._backend._write_records(records)
-        store._backend._write_edges(edges)
+        store._backend.commit_forget_state(records=records, edges=edges)
         # Mark the operations executed ONLY after their records + stats are
         # durably gone. Flipping status inside the per-op loop (before the batch
         # writes above) let a later pending op's whole-list _write_operations
@@ -723,7 +722,7 @@ def execute_due_forgets(
     # a later sweep's) actually succeeds.
     near_dup_shadow.flush_pending_redactions()
     for result in results:
-        _append_archon_event(
+        _append_audit_event(
             config,
             'forget_executed',
             now=at,
@@ -960,14 +959,14 @@ def recover_forget_snapshot(
             for event in events:
                 store._backend._append_event_unlocked(event)
     if events_unreadable is not None:
-        _append_archon_event(
+        _append_audit_event(
             config,
             'forget_recovery_event_log_unreadable',
             now=at,
             snapshot_path=str(snapshot_path),
             detail=f'{type(events_unreadable).__name__}: {events_unreadable}',
         )
-    _append_archon_event(
+    _append_audit_event(
         config,
         'forget_recovered',
         now=at,

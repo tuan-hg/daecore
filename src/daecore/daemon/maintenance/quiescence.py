@@ -173,7 +173,11 @@ def get_quiescence_controller() -> MaintenanceQuiescenceController:
 
 
 @contextmanager
-def background_mutation_unit(name: str) -> Iterator[bool]:
+def background_mutation_unit(
+    name: str,
+    *,
+    trace_routine_lifecycle: bool = True,
+) -> Iterator[bool]:
     """Admit one registered background operation and track it to completion."""
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Initiator
@@ -227,7 +231,16 @@ def background_mutation_unit(name: str) -> Iterator[bool]:
         raise RuntimeError(f"background operation initiator is invalid: {operation_type}")
     entered = False
     try:
-        with operation_scope(operation_type, initiator=initiator):
+        # Cadence deferral is expected control flow, not an operator-facing
+        # refusal. Suppressing that trace prevents a paused cadence worker
+        # from growing daemon_events.jsonl (and consuming CPU) every tick;
+        # foreground refusals keep the default audited behavior.
+        with operation_scope(
+            operation_type,
+            initiator=initiator,
+            trace_expected_refusals=False,
+            trace_routine_lifecycle=trace_routine_lifecycle,
+        ):
             entered = True
             with get_quiescence_controller().mutation_unit(name) as admitted:
                 yield admitted

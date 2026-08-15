@@ -327,16 +327,32 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
     _emit_text(s, '\n'.join(out) + '\n')
 
 
-def summary(text: str, *, elapsed: str | None = None, ok: bool = True, stream=None) -> None:
-    """A blank line then the terminal verdict: bold ``✔ text`` (``✗`` when not
-    ok) with the elapsed right-aligned dim — the one success glyph of a verb
-    run in the quiet-success register."""
+def summary(
+    text: str,
+    *,
+    elapsed: str | None = None,
+    ok: bool | None = True,
+    stream=None,
+) -> None:
+    """Render one terminal verdict with a right-aligned elapsed time.
+
+    ``True`` is success, ``False`` is failure, and ``None`` is attention. The
+    tri-state keeps a warning-only command from ending with a contradictory
+    failure mark.
+    """
     s = _resolve(stream)
     if elapsed is None:
         started = _COMMAND_T0.get()
         elapsed = _fmt_secs(max(0.0, time.monotonic() - started)) if started else '0.0s'
-    mark = glyph('✔' if ok else '✗', s)
-    codes = ('green', 'bold') if ok else ('red', 'bold')
+    if ok is None:
+        mark = glyph('▲', s)
+        codes = ('yellow', 'bold')
+    elif ok:
+        mark = glyph('✔', s)
+        codes = ('green', 'bold')
+    else:
+        mark = glyph('✗', s)
+        codes = ('red', 'bold')
     body = style(f'{mark} {text}', *codes, stream=s)
     line = _align_right(body, style(elapsed, 'dim', stream=s), s)
     _emit_text(s, '\n' + line + '\n')

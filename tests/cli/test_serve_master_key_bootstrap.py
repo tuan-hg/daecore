@@ -310,8 +310,8 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             ), mock.patch.object(
                 daemon_commands, '_start_scheduler',
             ) as scheduler, mock.patch.object(
-                daemon_commands, '_start_reconciler_loop',
-            ) as reconciler, mock.patch.object(
+                daemon_commands, '_start_assurance_monitor_loop',
+            ) as assurance_monitor, mock.patch.object(
                 daemon_commands, '_start_convergence_executor',
             ) as convergence, mock.patch(
                 'threading.Thread',
@@ -327,7 +327,7 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             self.assertTrue(lock_state.snapshot().locked)
             run_http.assert_called_once_with(host='127.0.0.1', port=0)
             scheduler.assert_not_called()
-            reconciler.assert_not_called()
+            assurance_monitor.assert_not_called()
             convergence.assert_not_called()
             # Only lifecycle infrastructure is constructed: pidfile publisher
             # plus the sentinel watcher. Model warmup is not.

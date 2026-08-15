@@ -74,9 +74,9 @@ def test_every_live_parser_leaf_binds_a_callable_handler():
 
 
 def test_machine_manifest_exactly_matches_live_json_capable_leaves():
-    assert machine.CONTRACTED.isdisjoint(machine.UNSTABLE)
-    declared = set(machine.CONTRACTED | machine.UNSTABLE)
-    assert declared == _json_capable_leaves() - _INTERNAL_MACHINE_ONLY
+    classes = (machine.CONTRACTED, machine.DIRECT_CONTRACTED, machine.UNSTABLE)
+    assert not any(a & b for i, a in enumerate(classes) for b in classes[i + 1 :])
+    assert set().union(*classes) == _json_capable_leaves() - _INTERNAL_MACHINE_ONLY
 
 
 def test_cli_modules_have_no_unclassified_direct_output_calls():

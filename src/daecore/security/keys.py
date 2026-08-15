@@ -4,7 +4,7 @@ Resolves the operator master key from the configured keystore backend at
 daemon startup (returning None when encryption at rest is disabled, and
 raising a typed failure when it is required but unavailable), and derives
 deterministic SQLCipher keys for the installation-global memory/index stores
-and for project-scoped Archon stores. Keys re-derive on restart without
+and for project-scoped encrypted stores. Keys re-derive on restart without
 persisting any intermediary. Key bytes live in process memory only.
 """
 from __future__ import annotations

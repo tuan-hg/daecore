@@ -48,7 +48,6 @@ _GROUP_ORDER = (
     'runtime',
     'maintenance',
     'verify',
-    'archon',
 )
 
 # Front-door layout: the short list a first glance needs, not the full map.

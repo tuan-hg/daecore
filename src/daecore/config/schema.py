@@ -416,13 +416,9 @@ class DiscoveryConfig:
     ``discovery.cascade = true|false`` in the workspace stanza -- False when
     the stanza's ``discovery`` table is
     absent, or present without a `cascade` key, i.e. whenever `cascade` above
-    is standing on its class default rather than an operator choice. Pure
-    observability: it lets doctor's cascade-broadened notice
-    (`doctor.checks._check_discovery_cascade_notice`) self-silence once the
-    operator has made an explicit choice either way, for a workspace that
-    declared narrow `[[sources]]` before this two-lane feature existed and
-    would otherwise have its corpus silently broadened by the cascade
-    default with no operator signal. Deliberately EXCLUDED from
+    is standing on its class default rather than an operator choice. This
+    preserves whether configuration rendering may write an explicit choice
+    instead of treating the class default as operator intent. Deliberately EXCLUDED from
     `index_signature` (unlike `cascade` itself, which IS hashed there) --
     flipping this flag never changes what gets indexed, so it must never
     force a re-embed.

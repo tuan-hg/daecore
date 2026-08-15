@@ -36,31 +36,31 @@ def test_generic_event_logs_reject_non_string_correlation_fields():
     assert any(issue.field == "correlation_id" and issue.code == "invalid_type" for issue in issues)
 
 
-def test_archon_schema_declares_correlation_fields():
-    """archon LogSchema must declare both correlation fields in base_optional.
+def test_audit_schema_declares_correlation_fields():
+    """audit LogSchema must declare both correlation fields in base_optional.
 
-    These fields are optional in v1 and become required when Archon
+    These fields are optional in v1 and become required when Audit
     ships LayerEvent records. The schema-membership
     assertion is the load-bearing check; validate_event_record alone cannot
     distinguish "field accepted as unknown extra" from "field declared optional".
     """
     from daecore.observability.semconv import LOG_SCHEMAS
 
-    archon_optional = LOG_SCHEMAS["archon"].base_optional
-    assert "correlation_id" in archon_optional, (
-        "archon LogSchema missing 'correlation_id' in base_optional"
+    audit_optional = LOG_SCHEMAS["audit"].base_optional
+    assert "correlation_id" in audit_optional, (
+        "audit LogSchema missing 'correlation_id' in base_optional"
     )
-    assert "causality_parent_event_id" in archon_optional, (
-        "archon LogSchema missing 'causality_parent_event_id' in base_optional"
+    assert "causality_parent_event_id" in audit_optional, (
+        "audit LogSchema missing 'causality_parent_event_id' in base_optional"
     )
 
 
-def test_archon_accepts_correlation_fields_at_runtime():
-    """runtime validation accepts optional correlation fields on archon records."""
+def test_audit_accepts_correlation_fields_at_runtime():
+    """runtime validation accepts optional correlation fields on audit records."""
     from daecore.observability.semconv import validate_event_record
 
     issues = validate_event_record(
-        "archon",
+        "audit",
         {
             "schema_version": 1,
             "kind": "inspect_invoked",
@@ -69,7 +69,7 @@ def test_archon_accepts_correlation_fields_at_runtime():
             "args": {},
             "operator": "operator",
             "cwd": "/tmp",
-            "correlation_id": "corr-archon-1",
+            "correlation_id": "corr-audit-1",
             "causality_parent_event_id": "evt-parent-0",
         },
     )

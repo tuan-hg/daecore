@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.backup import BackupRestoreError
 from daecore.cli import exit_codes
 
 
@@ -66,30 +65,6 @@ def test_owned_store_modules_have_no_direct_output_calls():
     assert not offenders, "direct output calls require classification:\n" + "\n".join(
         offenders
     )
-
-
-def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path, capsys):
-    from daecore.cli import backup_commands
-
-    monkeypatch.setattr(backup_commands, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr(
-        backup_commands,
-        "create_full_backup",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            BackupRestoreError("snapshot could not be verified")
-        ),
-    )
-
-    rc = backup_commands.cmd_backup(
-        SimpleNamespace(config=None, path=str(tmp_path / "backup"), force=False)
-    )
-
-    captured = capsys.readouterr()
-    assert rc == exit_codes.FAILED
-    assert "backup failed" in captured.err
-    assert "snapshot could not be verified" in captured.err
-    assert "fix:" in captured.err
-    assert "ERROR:" not in captured.err
 
 
 def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):

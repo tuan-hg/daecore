@@ -500,7 +500,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
             names = set(tar.getnames())
         # Required archive entries.
         self.assertIn('manifest.json', names)
-        self.assertIn('archon.jsonl', names)
+        self.assertIn('audit.jsonl', names)
         self.assertIn('CHECKSUMS.sha256', names)
         self.assertIn(
             f'projects/{self._project_id}/records.jsonl', names,
@@ -580,10 +580,10 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertNotIn('read-only', out.getvalue())
         self.assertTrue(self._archive_path().exists())
 
-    def test_export_copies_current_archon_log(self) -> None:
+    def test_export_copies_current_audit_log(self) -> None:
         """Export preserves the current audit log byte-for-byte."""
         event = b'{"kind":"audit_event","created_at":"2026-05-27T00:00:00Z"}\n'
-        (self._home / 'archon.jsonl').write_bytes(event)
+        (self._home / 'audit.jsonl').write_bytes(event)
 
         args = self._build_args()
         with _patched_resolve(self.MASTER_KEY):
@@ -591,14 +591,14 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertEqual(rc, 0)
 
         with tarfile.open(self._archive_path(), 'r:gz') as tar:
-            archon_data = tar.extractfile('archon.jsonl').read()
-        self.assertEqual(archon_data, event)
+            audit_data = tar.extractfile('audit.jsonl').read()
+        self.assertEqual(audit_data, event)
 
-    def test_export_includes_rotated_archon_history(self) -> None:
+    def test_export_includes_rotated_audit_history(self) -> None:
         older = b'{"kind":"older"}\n'
         current = b'{"kind":"current"}\n'
-        (self._home / 'archon.jsonl.1').write_bytes(older)
-        (self._home / 'archon.jsonl').write_bytes(current)
+        (self._home / 'audit.jsonl.1').write_bytes(older)
+        (self._home / 'audit.jsonl').write_bytes(current)
 
         args = self._build_args()
         with _patched_resolve(self.MASTER_KEY):
@@ -606,8 +606,8 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertEqual(rc, 0)
 
         with tarfile.open(self._archive_path(), 'r:gz') as tar:
-            archon_data = tar.extractfile('archon.jsonl').read()
-        self.assertEqual(archon_data, older + current)
+            audit_data = tar.extractfile('audit.jsonl').read()
+        self.assertEqual(audit_data, older + current)
 
     def test_export_includes_conversations_by_default(self) -> None:
         """Conversations are included in portable exports by default."""

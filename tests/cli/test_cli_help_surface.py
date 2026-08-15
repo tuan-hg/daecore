@@ -78,9 +78,9 @@ def test_show_dev_reveals_dev_only_commands() -> None:
     for visible in (
         'serve',
         'verify',
-        'archon',
     ):
         assert visible in commands
+    assert 'archon' not in commands
 
 
 def test_internal_machine_bridges_never_appear_in_help() -> None:

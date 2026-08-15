@@ -41,7 +41,7 @@ class BreachGateTests(unittest.TestCase):
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def _seed_breach(self) -> None:
-        from daecore.archon.breach import BreachWatcher
+        from daecore.assurance.integrity.breach import BreachWatcher
         BreachWatcher(self._tmp).check_page_checksum(conn=None, verifier=lambda _c: False)
 
     def test_guarded_tool_refuses_recall_when_breach_active(self) -> None:
@@ -100,7 +100,7 @@ class BreachGateTests(unittest.TestCase):
             return f'hit:{query}'
 
         with patch(
-            'daecore.archon.breach.BreachWatcher.assert_recall_allowed',
+            'daecore.assurance.integrity.breach.BreachWatcher.assert_recall_allowed',
             side_effect=RuntimeError('catastrophic watcher failure'),
         ):
             with patch('daecore.paths.home', return_value=self._tmp):

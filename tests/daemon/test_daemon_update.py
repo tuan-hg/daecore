@@ -47,6 +47,25 @@ def _pypi_response(releases, *, info_version=None):
     return _FakeResp(json.dumps(body).encode("utf-8"))
 
 
+def test_passive_local_revision_probes_do_not_allocate_a_console(monkeypatch) -> None:
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="a" * 40, stderr="")
+
+    monkeypatch.setattr(
+        update,
+        "no_window_kwargs",
+        lambda: {"creationflags": 77},
+        raising=False,
+    )
+    monkeypatch.setattr(update.subprocess, "run", fake_run)
+
+    assert update.committed_revision("C:/source") == "a" * 40
+    assert calls[0][1]["creationflags"] == 77
+
+
 class PyPIPollerTests:
     def test_selects_newest_non_yanked_stable_release(self):
         response = _pypi_response({
@@ -60,7 +79,6 @@ class PyPIPollerTests:
 
         assert result.latest_version == "1.10.0"
         assert result.error is None
-
     def test_yanked_info_version_is_not_used_as_a_fallback(self):
         response = _pypi_response(
             {"2.0.0": [{"yanked": True}]},
@@ -1030,6 +1048,37 @@ class UpdateHistoryTests:
         assert [
             row['target_version'] for row in read_update_history()
         ] == ['0.1.0', '0.2.0']
+
+    def test_read_update_history_stops_after_newest_requested_match(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        path = tmp_path / 'daemon_events.jsonl'
+        older = [
+            json.dumps({'kind': 'operation.completed', 'sequence': sequence})
+            for sequence in range(1_000)
+        ]
+        newest = json.dumps({
+            'kind': 'update.installed',
+            'target_version': '0.4.0',
+        })
+        path.write_text('\n'.join((*older, newest)) + '\n', encoding='utf-8')
+
+        from daecore.daemon import update as update_module
+
+        actual_loads = update_module.json.loads
+        parsed: list[str] = []
+
+        def _counting_loads(raw):
+            parsed.append(raw)
+            return actual_loads(raw)
+
+        monkeypatch.setattr(update_module.json, 'loads', _counting_loads)
+
+        history = update_module.read_update_history(events_path=path, limit=1)
+
+        assert [row['target_version'] for row in history] == ['0.4.0']
+        assert parsed == [newest]
 
     def test_read_update_history_missing_log_returns_empty(self, tmp_path, monkeypatch):
         """No installs ever happened → history is empty, no crash."""

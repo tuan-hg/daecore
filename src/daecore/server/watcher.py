@@ -2246,7 +2246,7 @@ def _start_file_watcher() -> None:
         _state._watcher_root_config = config
         _state._watcher_started = True
         _state._watcher_watch_count = len(scheduled_specs)
-        # The lifecycle reconciler owns the boot-time availability baseline.
+        # The lifecycle availability monitor owns the boot-time baseline.
         # Do not reseed it here: this watcher may start after a config rebuild
         # discovered a returned root, and folding that transition into a new
         # baseline would lose the pending workspace catch-up.

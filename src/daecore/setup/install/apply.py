@@ -169,10 +169,8 @@ def _apply_accelerator_install_plan(
     if plan.runtime_plan is None:
         return _install.AcceleratorApplyOutcome(True)
 
-    from daecore.doctor.remediation import (
-        RemediationContext,
-        _apply_gpu_runtime_plan,
-    )
+    from daecore.assurance.repair.actions.contracts import RemediationContext
+    from daecore.assurance.repair.actions.runtime import _apply_gpu_runtime_plan
 
     if plan.notice:
         term.step(

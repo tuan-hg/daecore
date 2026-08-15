@@ -938,6 +938,7 @@ def _taskkill_pid_windows(pid: int) -> bool:
             stderr=subprocess.DEVNULL,
             check=False,
             timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -1439,6 +1440,12 @@ class _RelayState:
         self.initialized_notification = None
         self.pending: dict = {}
         self.synthetic_ids: set = set()
+        # One transport outage may span several failed reconnect attempts.
+        # Keep its opaque identity until a real pump recovers or the host
+        # detaches, so health accounting never mistakes close volume for
+        # independent faults.
+        self.continuity_id: str | None = None
+        self.maintenance_correlation_id: str | None = None
 
     def observe_downstream(self, message) -> None:
         root = _session_message_root(message)
@@ -1699,6 +1706,7 @@ async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
                         state.mark_delivered(frame)
                 await _resume_after_reconnect(state, up_write, down_write, init_response)
             pump_started = time.perf_counter()
+            _mark_proxy_continuity_recovered(state)
             async with anyio.create_task_group() as tg:
                 def _on_daemon_unreachable():
                     # The liveness watchdog saw the daemon process exit while
@@ -1773,6 +1781,7 @@ async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
             raise
     finally:
         elapsed_ms = (time.perf_counter() - started) * 1000
+        _record_proxy_continuity_close(state, close_reason)
         _record_proxy_connection_closed(
             connection_id,
             reason=close_reason,
@@ -1855,6 +1864,75 @@ def _record_proxy_connection_opened(connection_id: str, url: str) -> None:
         from daecore.observability.mcp_connections import record_connection_opened
 
         record_connection_opened(connection_id, url=url, launcher_pid=os.getpid())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _active_maintenance_correlation_id() -> str | None:
+    """Return a validated active maintenance identity without mutating it."""
+    try:
+        from daecore.daemon.maintenance.intent import read_maintenance_intent
+
+        intent = read_maintenance_intent()
+    except Exception:  # noqa: BLE001 - corrupt state is not planned downtime
+        return None
+    return None if intent is None else intent.correlation_id
+
+
+def _mark_proxy_continuity_recovered(state: _RelayState) -> None:
+    if state.continuity_id is None:
+        return
+    _record_proxy_continuity_event(
+        "recovered",
+        correlation_id=state.continuity_id,
+    )
+    state.continuity_id = None
+    state.maintenance_correlation_id = None
+
+
+def _record_proxy_continuity_close(state: _RelayState, reason: str) -> None:
+    if reason == "stdio_closed":
+        _record_proxy_continuity_event(
+            "detached",
+            correlation_id=state.continuity_id,
+        )
+        state.continuity_id = None
+        state.maintenance_correlation_id = None
+        return
+    if state.continuity_id is None:
+        state.continuity_id = str(uuid.uuid4())
+        state.maintenance_correlation_id = _active_maintenance_correlation_id()
+    continuity_kind = (
+        "planned" if state.maintenance_correlation_id is not None else "outage"
+    )
+    _record_proxy_continuity_event(
+        continuity_kind,
+        correlation_id=state.continuity_id,
+        maintenance_correlation_id=state.maintenance_correlation_id,
+        reason=reason,
+    )
+
+
+def _record_proxy_continuity_event(
+    kind: str,
+    *,
+    correlation_id: str | None = None,
+    maintenance_correlation_id: str | None = None,
+    reason: str | None = None,
+) -> None:
+    """Best-effort content-free continuity telemetry for the relay."""
+    try:
+        from daecore.observability.mcp_connections import (
+            ContinuityKind,
+            record_continuity_event,
+        )
+
+        record_continuity_event(
+            ContinuityKind(kind),
+            correlation_id=correlation_id,
+            maintenance_correlation_id=maintenance_correlation_id,
+            reason=reason,
+        )
     except Exception:  # noqa: BLE001
         pass
 

@@ -10,6 +10,8 @@ from daecore.operations.errors import OperationRefusal, OperationRefusedError
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.registry import descriptor_for, registry_generation
 
+_RESTRICTED_READ_ADMISSION_TIMEOUT_SEC = 5.0
+
 
 def _refuse(
     code: str,
@@ -23,6 +25,7 @@ def _refuse(
     retry_after_class: str | None = None,
     recovery_action: str | None = None,
     correlation_id: str | None = None,
+    trace: bool = True,
 ) -> OperationRefusedError:
     refusal = OperationRefusal(
         code=code,
@@ -35,13 +38,19 @@ def _refuse(
         correlation_id=correlation_id,
         reason=reason,
     )
-    from daecore.operations.trace import emit_operation_refusal
+    if trace:
+        from daecore.operations.trace import emit_operation_refusal
 
-    emit_operation_refusal(refusal, initiator=initiator)
+        emit_operation_refusal(refusal, initiator=initiator)
     return OperationRefusedError(refusal)
 
 
-def _maintenance_refusal(operation_type: str, *, initiator: Initiator):
+def _maintenance_refusal(
+    operation_type: str,
+    *,
+    initiator: Initiator,
+    trace: bool = True,
+):
     # Durable fence artifacts are the only admission barrier: they are the
     # authority every surface already agrees on, and reading them costs no
     # lock. Consulting the lifecycle lease here instead would refuse an
@@ -71,6 +80,7 @@ def _maintenance_refusal(operation_type: str, *, initiator: Initiator):
             "control state"
         ),
         correlation_id=decision.correlation_id,
+        trace=trace,
     )
 
 
@@ -81,7 +91,12 @@ _UNINSTALL_OPERATION_TYPES = frozenset({
 })
 
 
-def _uninstall_transaction_refusal(operation_type: str, *, initiator: Initiator):
+def _uninstall_transaction_refusal(
+    operation_type: str,
+    *,
+    initiator: Initiator,
+    trace: bool = True,
+):
     # A committed-but-incomplete uninstall means the installation is mid-
     # destruction (or was, when the coordinator died). Ordinary operations
     # must not run against a half-removed home; only the uninstall command
@@ -111,6 +126,7 @@ def _uninstall_transaction_refusal(operation_type: str, *, initiator: Initiator)
             "run `daecore uninstall --dry-run` to inspect the interrupted "
             "transaction, then `daecore uninstall` to converge it"
         ),
+        trace=trace,
     )
 
 
@@ -119,9 +135,14 @@ def admit_operation(
     *,
     initiator: Initiator,
     correlation_id: str | None = None,
-    timeout_sec: float = 0.0,
+    timeout_sec: float | None = None,
+    trace_expected_refusals: bool = True,
 ) -> OperationContext:
     """Validate policy, acquire live exclusion, and mint one local context.
+
+    Restricted-read operations bind the exclusive admission lease directly:
+    they need a coherent observation window but do not publish maintenance
+    intent, stop the daemon, or enter an offline mutation phase.
 
     Offline operations intentionally return before taking the exclusive
     admission lease. Their maintenance coordinator first publishes durable
@@ -147,15 +168,20 @@ def admit_operation(
                 f"{operation_type}"
             ),
         )
-    if timeout_sec < 0:
+    if timeout_sec is not None and timeout_sec < 0:
         raise ValueError("operation admission timeout must be non-negative")
 
     if not descriptor.safe_during_maintenance:
-        refusal = _maintenance_refusal(operation_type, initiator=initiator)
+        refusal = _maintenance_refusal(
+            operation_type,
+            initiator=initiator,
+            trace=trace_expected_refusals,
+        )
         if refusal is None:
             refusal = _uninstall_transaction_refusal(
                 operation_type,
                 initiator=initiator,
+                trace=trace_expected_refusals,
             )
         if refusal is not None:
             raise refusal
@@ -180,9 +206,17 @@ def admit_operation(
     if descriptor.safe_during_maintenance or descriptor.minimum_posture is Posture.OFFLINE:
         return context
 
+    exclusive = descriptor.minimum_posture is Posture.RESTRICTED_READ
+    lease_timeout = (
+        _RESTRICTED_READ_ADMISSION_TIMEOUT_SEC
+        if exclusive and timeout_sec is None
+        else 0.0
+        if timeout_sec is None
+        else timeout_sec
+    )
     lease = acquire_operation_admission_lease(
-        exclusive=False,
-        timeout_sec=timeout_sec,
+        exclusive=exclusive,
+        timeout_sec=lease_timeout,
     )
     if lease is None:
         context.close()
@@ -190,11 +224,24 @@ def admit_operation(
             "operation.admission_busy",
             operation_type,
             initiator=initiator,
-            reason="installation operation admission is exclusively held",
-            blocked_by="installation maintenance",
-            posture=Posture.OFFLINE,
+            reason=(
+                "coherent observation is waiting for active installation work"
+                if exclusive
+                else "installation operation admission is exclusively held"
+            ),
+            blocked_by=(
+                "active installation work"
+                if exclusive
+                else "installation maintenance"
+            ),
+            posture=(
+                Posture.RESTRICTED_READ if exclusive else Posture.OFFLINE
+            ),
             retryable=True,
-            retry_after_class="after-maintenance",
+            retry_after_class=(
+                "after-active-operation" if exclusive else "after-maintenance"
+            ),
+            trace=trace_expected_refusals,
         )
     context.bind_admission_lease(lease)
 
@@ -205,7 +252,11 @@ def admit_operation(
     # exclusive admission lease, so holding the shared lease here already
     # proves no committed destructive window is open — rechecking the
     # maintenance artifacts alone is sufficient.
-    refusal = _maintenance_refusal(operation_type, initiator=initiator)
+    refusal = _maintenance_refusal(
+        operation_type,
+        initiator=initiator,
+        trace=trace_expected_refusals,
+    )
     if refusal is not None:
         context.close()
         raise refusal

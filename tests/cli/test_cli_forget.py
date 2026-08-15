@@ -115,7 +115,6 @@ def test_full_reset_disclosure_survives_the_connected_lifecycle(monkeypatch, cap
     assert forget_commands.cmd_forget(args) == 0
     rendered = capsys.readouterr().out
     assert 'OS keychain re-authentication is not available yet' in rendered
-    assert 'Pre-Archon' not in rendered
     assert 'typed confirmation matched' in rendered
 
 

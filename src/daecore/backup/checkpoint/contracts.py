@@ -1,0 +1,208 @@
+"""Pure contracts and retention policy for canonical-state checkpoints."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+CHECKPOINT_KIND = "daecore_canonical_checkpoint"
+CHECKPOINT_SCHEMA_VERSION = 1
+MANIFEST_NAME = "manifest.json"
+MANIFEST_DIGEST_NAME = "manifest.sha256"
+MANAGED_CHECKPOINT_DIRNAME = "checkpoints"
+MAX_MANAGED_CHECKPOINTS = 5
+MANAGED_MIN_INTERVAL = timedelta(hours=6)
+RECOVERY_PASS_AGE = timedelta(days=30)
+RECOVERY_GRACE_AGE = timedelta(days=37)
+
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_CHECKPOINT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+class CheckpointError(RuntimeError):
+    """A checkpoint could not be created or trusted."""
+
+
+class CheckpointTrigger(str, Enum):
+    EXPLICIT = "explicit"
+    MANAGED = "managed"
+    PRE_MUTATION = "pre-mutation"
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointResult:
+    path: Path
+    checkpoint_id: str
+    manifest_digest: str
+    source_digest: str
+    meta_included: bool
+    project_count: int
+    record_count: int
+    key_envelope_count: int
+    empty: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointRestoreResult:
+    path: Path
+    checkpoint_id: str
+    manifest_digest: str
+    meta_restored: bool
+    project_count: int
+    record_count: int
+    key_envelope_count: int
+    replaced_existing: bool
+    index_rebuilt: bool
+    index_chunk_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointInventoryEntry:
+    checkpoint_id: str
+    path: Path | None
+    created_at: datetime
+    manifest_digest: str
+    source_digest: str
+    expires_at: datetime | None
+
+    def __post_init__(self) -> None:
+        validate_checkpoint_id(self.checkpoint_id)
+        require_digest(self.manifest_digest, field="manifest_digest")
+        require_digest(self.source_digest, field="source_digest")
+        require_aware(self.created_at, field="created_at")
+        if self.expires_at is not None:
+            require_aware(self.expires_at, field="expires_at")
+
+
+@dataclass(frozen=True, slots=True)
+class ScratchVerification:
+    checkpoint_id: str
+    evidence_digest: str
+    project_count: int
+    record_count: int
+    empty: bool
+    index_rebuild_plannable: bool
+    scratch_removed: bool
+
+
+def require_aware(value: datetime, *, field: str) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field} must be timezone-aware")
+    return value.astimezone(UTC)
+
+
+def parse_timestamp(value: Any, *, field: str) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise CheckpointError(f"checkpoint {field} is missing")
+    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise CheckpointError(f"checkpoint {field} is malformed") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise CheckpointError(f"checkpoint {field} must include a timezone")
+    return parsed.astimezone(UTC)
+
+
+def format_timestamp(value: datetime) -> str:
+    return require_aware(value, field="timestamp").isoformat().replace("+00:00", "Z")
+
+
+def validate_checkpoint_id(value: str) -> str:
+    if not isinstance(value, str) or _CHECKPOINT_ID.fullmatch(value) is None:
+        raise CheckpointError("checkpoint id is invalid")
+    return value
+
+
+def require_digest(value: Any, *, field: str) -> str:
+    if not isinstance(value, str) or _DIGEST.fullmatch(value) is None:
+        raise CheckpointError(f"checkpoint {field} is not a SHA-256 digest")
+    return value
+
+
+def canonical_json_bytes(value: Any) -> bytes:
+    return (
+        json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        + "\n"
+    ).encode("utf-8")
+
+
+def digest_json(value: Any) -> str:
+    return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
+
+
+def retained_checkpoint_ids(
+    entries: tuple[CheckpointInventoryEntry, ...],
+    *,
+    now: datetime,
+) -> set[str]:
+    """Select newest three plus one seven-day and one thirty-day anchor."""
+    current = require_aware(now, field="retention now")
+    eligible = sorted(
+        (
+            item
+            for item in entries
+            if item.expires_at is None or item.expires_at > current
+        ),
+        key=lambda item: (item.created_at, item.checkpoint_id),
+        reverse=True,
+    )
+    if not eligible:
+        return set()
+    selected = list(eligible[:3])
+    remaining = [item for item in eligible if item not in selected]
+    for minimum_age in (timedelta(days=7), timedelta(days=30)):
+        anchor = next(
+            (
+                item
+                for item in remaining
+                if current - item.created_at >= minimum_age
+            ),
+            None,
+        )
+        if anchor is None and remaining:
+            # Keep the oldest available candidate so an installation that
+            # prunes after every checkpoint can eventually grow weekly and
+            # monthly anchors instead of perpetually retaining only recent
+            # entries.
+            anchor = remaining[-1]
+        if anchor is not None:
+            selected.append(anchor)
+            remaining.remove(anchor)
+    return {item.checkpoint_id for item in selected[:MAX_MANAGED_CHECKPOINTS]}
+
+
+__all__ = [
+    "CHECKPOINT_KIND",
+    "CHECKPOINT_SCHEMA_VERSION",
+    "MANAGED_CHECKPOINT_DIRNAME",
+    "MANAGED_MIN_INTERVAL",
+    "MANIFEST_DIGEST_NAME",
+    "MANIFEST_NAME",
+    "MAX_MANAGED_CHECKPOINTS",
+    "RECOVERY_GRACE_AGE",
+    "RECOVERY_PASS_AGE",
+    "CheckpointError",
+    "CheckpointInventoryEntry",
+    "CheckpointResult",
+    "CheckpointRestoreResult",
+    "CheckpointTrigger",
+    "ScratchVerification",
+    "canonical_json_bytes",
+    "digest_json",
+    "format_timestamp",
+    "parse_timestamp",
+    "require_digest",
+    "retained_checkpoint_ids",
+    "validate_checkpoint_id",
+]

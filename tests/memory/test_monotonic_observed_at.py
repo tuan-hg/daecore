@@ -1,4 +1,4 @@
-"""Monotonic observed_at + bi_temporal_skew_detected doctor signal."""
+"""Monotonic observation time and durable bi-temporal skew metadata."""
 from __future__ import annotations
 
 import types
@@ -47,6 +47,13 @@ def _store(tmp_path: Path) -> MemoryStore:
     return MemoryStore(_config(tmp_path))
 
 
+def _has_skew_event(store: MemoryStore) -> bool:
+    return any(
+        (event.metadata or {}).get("bi_temporal_skew_detected") is True
+        for event in store.list_events()
+    )
+
+
 def test_observed_at_never_regresses(tmp_path: Path) -> None:
     """Backdated observed_at clamps forward to the most-recent observed_at in the store."""
     store = _store(tmp_path)
@@ -76,9 +83,7 @@ def test_skew_detected_when_valid_at_predates_observed_at(tmp_path: Path) -> Non
         tier=MemoryTier.LONG, valid_at=far_past,
     )
     assert rec.valid_at < rec.observed_at
-    # The skew signal must be raised; verify via the public doctor surface
-    from daecore.doctor.remediation import has_bi_temporal_skew_detected
-    assert has_bi_temporal_skew_detected(store) is True
+    assert _has_skew_event(store) is True
 
 
 def test_no_skew_when_valid_at_after_observed_at(tmp_path: Path) -> None:
@@ -90,8 +95,7 @@ def test_no_skew_when_valid_at_after_observed_at(tmp_path: Path) -> None:
         tier=MemoryTier.LONG, valid_at=future,
     )
     assert rec.valid_at > rec.observed_at
-    from daecore.doctor.remediation import has_bi_temporal_skew_detected
-    assert has_bi_temporal_skew_detected(store) is False
+    assert _has_skew_event(store) is False
 
 
 def test_no_skew_when_valid_at_not_set(tmp_path: Path) -> None:
@@ -101,8 +105,7 @@ def test_no_skew_when_valid_at_not_set(tmp_path: Path) -> None:
     # The schema defaults an unset valid_at to created_at (bi-temporal axes
     # are always populated); equality with observed_at is the no-skew shape.
     assert rec.valid_at == rec.created_at
-    from daecore.doctor.remediation import has_bi_temporal_skew_detected
-    assert has_bi_temporal_skew_detected(store) is False
+    assert _has_skew_event(store) is False
 
 
 def test_skew_signal_persists_across_store_reopen(tmp_path: Path) -> None:
@@ -114,65 +117,4 @@ def test_skew_signal_persists_across_store_reopen(tmp_path: Path) -> None:
     )
     # Simulate daemon restart by opening a fresh MemoryStore against the same root
     store2 = _store(tmp_path)
-    from daecore.doctor.remediation import has_bi_temporal_skew_detected
-    assert has_bi_temporal_skew_detected(store2) is True
-
-
-# === Doctor CHECK side — pairs with the existing REMEDIATION_REGISTRY entry ===
-#
-# These tests pin the CHECK side of the bi_temporal_skew_detected signal so a
-# doctor sweep surfaces the condition (without these, only the REMEDIATION
-# entry exists and the sweep silently passes when skew is present).
-
-
-def test_doctor_check_reports_skew_finding(tmp_path: Path) -> None:
-    """Append-only skew history is informational, not actionable."""
-    store = _store(tmp_path)
-    _remember_typed(
-        store, 'x', ['observation'],
-        tier=MemoryTier.LONG, valid_at=datetime(2020, 1, 1, tzinfo=UTC),
-    )
-    cfg = _config(tmp_path)
-
-    from daecore.doctor.checks import _check_bi_temporal_skew
-    _finding_1 = _check_bi_temporal_skew(cfg)
-    name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
-    assert name == 'bi_temporal_skew_detected'
-    assert status == 'INFO'
-    assert 'valid_at' in msg.lower() or 'observed_at' in msg.lower()
-
-
-def test_doctor_check_no_finding_when_no_skew(tmp_path: Path) -> None:
-    """``_check_bi_temporal_skew`` returns OK when no record carries the signal."""
-    store = _store(tmp_path)
-    _remember_typed(store, 'ok', ['observation'], tier=MemoryTier.LONG)
-    cfg = _config(tmp_path)
-
-    from daecore.doctor.checks import _check_bi_temporal_skew
-    _finding_2 = _check_bi_temporal_skew(cfg)
-    name, status, _msg = _finding_2.name, _finding_2.status, _finding_2.message
-    assert name == 'bi_temporal_skew_detected'
-    assert status == 'OK'
-
-
-def test_doctor_sweep_surfaces_bi_temporal_skew(tmp_path: Path) -> None:
-    """End-to-end: ``run_all_checks`` returns the bi-temporal-skew finding.
-
-    Without registry wiring this row would silently disappear.
-    """
-    store = _store(tmp_path)
-    _remember_typed(
-        store, 'restored', ['observation'],
-        tier=MemoryTier.LONG, valid_at=datetime(2020, 1, 1, tzinfo=UTC),
-    )
-    cfg = _config(tmp_path)
-
-    from daecore.doctor.checks import CHECK_REGISTRY, find_check
-    registered = [name for name, _fn, _arg_kind in CHECK_REGISTRY]
-    assert 'bi_temporal_skew_detected' in registered
-
-    fn = find_check('bi_temporal_skew_detected')
-    assert fn is not None
-    finding = fn(cfg)
-    assert finding.name == 'bi_temporal_skew_detected'
-    assert finding.status == 'INFO'
+    assert _has_skew_event(store2) is True

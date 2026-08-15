@@ -8,8 +8,10 @@ at call time so those patches keep intercepting.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from daecore.cli import exit_codes
 from daecore.cli.parser.handlers import LazyHandler as lazy
@@ -18,6 +20,29 @@ from daecore.cli.parser.visibility import (
     _WHILE_DISABLED_FLAG,
 )
 from daecore.sentinel.lifecycle import _DISABLED_ALLOWED_COMMANDS
+
+_CHILD_DISABLED_OVERRIDE_ENV = 'DAECORE_INTERNAL_DISABLED_OVERRIDE'
+
+
+@contextmanager
+def _forward_disabled_override(enabled: bool):
+    """Let Daecore child commands inherit one invocation's fence override.
+
+    Update and setup execute internal Daecore commands in child processes.
+    Their work is part of the already-authorized parent invocation, so they
+    must see the same lifecycle decision. The marker is scoped to handler
+    execution and restores any pre-existing value before returning.
+    """
+    previous = os.environ.get(_CHILD_DISABLED_OVERRIDE_ENV)
+    if enabled:
+        os.environ[_CHILD_DISABLED_OVERRIDE_ENV] = '1'
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(_CHILD_DISABLED_OVERRIDE_ENV, None)
+        else:
+            os.environ[_CHILD_DISABLED_OVERRIDE_ENV] = previous
 
 
 # Noun-group dispatch: each leaf stamps one deferred handler during parser
@@ -36,10 +61,6 @@ def _cmd_maintenance(args) -> int:
 
 def _cmd_verify(args) -> int:
     return args.verify_func(args)
-
-
-def _cmd_archon(args) -> int:
-    return args.archon_func(args)
 
 
 def _cmd_memory(args) -> int:
@@ -88,7 +109,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Hidden (DEV_ONLY)
         'serve': lazy('daemon_commands.serve', 'cmd_serve'),
         'verify': _cmd_verify,
-        'archon': _cmd_archon,
     }
 
 
@@ -306,8 +326,10 @@ def _dispatch() -> int:
     _terminator = (
         _argv_tail.index('--') if '--' in _argv_tail else len(_argv_tail)
     )
-    while_disabled = _WHILE_DISABLED_FLAG in _argv_tail[:_terminator]
-    if while_disabled:
+    explicit_while_disabled = _WHILE_DISABLED_FLAG in _argv_tail[:_terminator]
+    inherited_while_disabled = os.environ.get(_CHILD_DISABLED_OVERRIDE_ENV) == '1'
+    while_disabled = explicit_while_disabled or inherited_while_disabled
+    if explicit_while_disabled:
         sys.argv = [sys.argv[0]] + [
             token for index, token in enumerate(_argv_tail)
             if token != _WHILE_DISABLED_FLAG or index > _terminator
@@ -321,16 +343,17 @@ def _dispatch() -> int:
         refusal = _refuse_disabled_command(delegated_args, override=while_disabled)
         if refusal is not None:
             return refusal
-        _maybe_release_notice(delegated_args)
         # setup/install are daecore activities too: fire the same due-forget
         # sweep the generic path runs below, so a forget that came due while the
         # daemon was down executes on the next invocation of ANY kind (the
         # delegated early-return would otherwise skip it). Watermark-gated +
         # fail-soft, so it is a swallowed no-op on a storeless fresh install.
         operation_type = operation_type_for_cli(delegated_args)
-        with operation_scope(operation_type, initiator=Initiator.CLI):
-            _pkg._maybe_autonomous_forget_sweep(delegated_args)
-            return _pkg._build_command_handlers()[command](delegated_args)
+        with _forward_disabled_override(while_disabled):
+            with operation_scope(operation_type, initiator=Initiator.CLI):
+                _maybe_release_notice(delegated_args)
+                _pkg._maybe_autonomous_forget_sweep(delegated_args)
+                return _pkg._build_command_handlers()[command](delegated_args)
     parser = _pkg.build_parser()
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
@@ -350,33 +373,35 @@ def _dispatch() -> int:
     # strip above cannot see. Without this, the operator who typed the
     # documented escape hatch abbreviated gets refused with a message telling
     # them to pass the flag they just passed.
-    refusal = _refuse_disabled_command(
-        args,
-        override=while_disabled or bool(getattr(args, 'while_disabled', False)),
+    effective_while_disabled = while_disabled or bool(
+        getattr(args, 'while_disabled', False)
     )
+    refusal = _refuse_disabled_command(args, override=effective_while_disabled)
     if refusal is not None:
         return refusal
-    _maybe_release_notice(args)
     operation_type = operation_type_for_cli(args)
     # Resolve automatic offline escalation BEFORE the scope opens: a
     # resource-heavy refresh that must run offline has to be admitted under the
     # maintenance-fence type, never the shared live lease (posture cannot be
     # rewritten once a live scope has admitted).
     operation_type = _resolve_dispatch_residency(args, operation_type)
-    with operation_scope(operation_type, initiator=Initiator.CLI):
-        # Fenced dispatch (sentinel set, or unreadable) suppresses autonomous
-        # housekeeping even for the allow-listed verbs: the forget sweep
-        # executes durable deletions and drift capture mutates state, and an
-        # operator inspecting a fenced workspace with `daecore status` did not
-        # ask for either. `--while-disabled` leaves the flag unset — the
-        # override is "act anyway", housekeeping included.
-        if not getattr(args, '_skip_autonomous_housekeeping', False) and not getattr(
-            args, '_daecore_lifecycle_fenced', False,
-        ):
-            _pkg._maybe_autonomous_forget_sweep(args)
-            _pkg._maybe_capture_drift(args)
-        handler = _pkg._build_command_handlers()[args.cmd]
-        return handler(args)
+    with _forward_disabled_override(effective_while_disabled):
+        with operation_scope(operation_type, initiator=Initiator.CLI):
+            _maybe_release_notice(args)
+            # Fenced dispatch (sentinel set, or unreadable) suppresses
+            # autonomous housekeeping even for the allow-listed verbs: the
+            # forget sweep executes durable deletions and drift capture
+            # mutates state, and an operator inspecting a fenced workspace
+            # with `daecore status` did not ask for either. An effective
+            # override leaves the flag unset — "act anyway" includes
+            # housekeeping.
+            if not getattr(
+                args, '_skip_autonomous_housekeeping', False,
+            ) and not getattr(args, '_daecore_lifecycle_fenced', False):
+                _pkg._maybe_autonomous_forget_sweep(args)
+                _pkg._maybe_capture_drift(args)
+            handler = _pkg._build_command_handlers()[args.cmd]
+            return handler(args)
 
 
 def _resolve_dispatch_residency(args, operation_type: str) -> str:

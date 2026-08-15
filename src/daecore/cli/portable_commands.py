@@ -326,7 +326,7 @@ def _build_encrypted_archive(
 
         <staging>/
           manifest.json
-          archon.jsonl                       # current audit log
+          audit.jsonl                        # current audit log
           projects/<project_id>/
             records.jsonl
             events.jsonl
@@ -356,7 +356,7 @@ def _build_encrypted_archive(
         )
         total_records += project_records
         project_ids.append(project_id)
-    _write_archon_log(daecore_home, staging / 'archon.jsonl')
+    _write_audit_log(daecore_home, staging / 'audit.jsonl')
     _write_archive_manifest(
         staging / 'manifest.json',
         project_ids=project_ids,
@@ -485,12 +485,12 @@ def _write_project_jsonls(
     return len(records)
 
 
-def _write_archon_log(daecore_home: Path, dest_path: Path) -> None:
+def _write_audit_log(daecore_home: Path, dest_path: Path) -> None:
     """Copy the logical content-free audit history into a portable archive."""
 
     from daecore.observability.rotate import rotated_log_paths, serialized_path
 
-    source = daecore_home / 'archon.jsonl'
+    source = daecore_home / 'audit.jsonl'
     segments = rotated_log_paths(source)
     if not segments:
         dest_path.write_bytes(b'')
@@ -508,10 +508,10 @@ def _write_archon_log(daecore_home: Path, dest_path: Path) -> None:
 def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
     """Yield the one installation-global encrypted memory store, if present.
 
-    Project-scoped Archon stores can coexist below ``projects/`` but are not
-    generated-memory authorities and must not be exported as independent
-    memory partitions. The physical id remains ``default`` for the current
-    on-disk layout; it is not caller-selectable.
+    Unknown historical project stores are not generated-memory authorities
+    and must not be exported as independent memory partitions. The physical
+    id remains ``default`` for the current on-disk layout; it is not
+    caller-selectable.
 
     Private surfaces never appear here:
       * ``<home>/sanitization_audit.db.enc`` (PSSF vault)

@@ -829,7 +829,7 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
         raising=False,
     )
     monkeypatch.setattr(
-        "daecore.doctor.live_status.build_snapshot", lambda: {"alive": False}, raising=False,
+        "daecore.daemon.status.build_snapshot", lambda: {"alive": False}, raising=False,
     )
 
 

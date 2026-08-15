@@ -995,6 +995,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch.object(au, 'validate_runtime_candidate'), \
              mock.patch.object(up, '_templates_current', return_value=True), \
              mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
+             mock.patch.object(up, '_assurance_intent_reconciliation_pending', return_value=False), \
              mock.patch.object(au, 'detect_seed_drift', return_value=None), \
              mock.patch.object(au, 'acquire_update_lock') as update_lock, \
              mock.patch.object(au, 'install_side_by_side') as install, \
@@ -1002,7 +1003,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch.object(up, '_run') as run, \
              mock.patch.object(up.sys, 'stdout', out):
             rc = up.cmd_update(self._args())
-
         self.assertEqual(rc, 0)
         self.assertIn('Daecore is already up to date', out.getvalue())
         self.assertNotIn('Success!', out.getvalue())

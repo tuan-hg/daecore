@@ -1,6 +1,6 @@
 """Canonical wall-clock helpers — tz-aware UTC now, ISO-8601 ``Z`` formatting.
 
-Root leaf: imports stdlib only, so any package (archon, salience, storage,
+Root leaf: imports stdlib only, so any package (assurance, salience, storage,
 server, memory) can take or render a timestamp without acquiring a
 memory-schema dependency.
 """

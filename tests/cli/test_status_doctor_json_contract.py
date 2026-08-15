@@ -1,12 +1,8 @@
-"""`status --json` / `doctor --json` machine contract.
+"""`status --json` and schema-three `doctor --json` machine contracts.
 
-Exercises the status and doctor surfaces in the ``daemon_commands`` package:
-``status --json`` reports lifecycle/daemon state; ``doctor --json`` reports
-health-check findings. Both now wrap their existing payload in the versioned
-envelope (additive-only -- no field dropped or renamed). ``ok`` reflects
-envelope validity, never the health verdict: doctor's exit code stays keyed
-on FAIL/ACTIVATION regardless of ``ok``, so a report full of FAILs is still
-``ok: true`` (a complete, valid report) with exit 1 (an unhealthy system).
+Status retains its shared ``ok`` envelope. Doctor owns a distinct result:
+completion, health verdict, and evidence persistence are separate fields, and
+the command exit code follows the health verdict rather than envelope validity.
 
 ``status`` has no "empty" or "drift" state distinct from what "success" (S)
 already parametrizes: it is a point-in-time snapshot of enabled/disabled +
@@ -28,7 +24,6 @@ import pytest
 from daecore.cli import daemon_commands as dc
 from daecore.cli import exit_codes
 from daecore.daemon.maintenance.status import MaintenanceStatus
-from daecore.doctor.signals import DoctorFinding
 from daecore.sentinel.lifecycle import StatusReport
 
 
@@ -83,7 +78,7 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
         'idle_countdown_sec': 120,
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
-         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+         mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     assert code == exit_codes.OK
@@ -157,7 +152,7 @@ def test_status_surfaces_live_update_coverage_queue_and_pause():
         'idle_countdown_sec': 120, 'live_updates': live_updates,
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
-         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+         mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
         code, obj = _run_json(dc.cmd_status, _status_args())
         text_code, output = _run_text(dc.cmd_status, _status_args(json=False))
 
@@ -176,7 +171,7 @@ def test_status_json_daemon_not_running_is_still_a_valid_success():
         'locked': None,
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
-         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+         mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     # A cold daemon is a normal, common state -- not an error. Every daemon
@@ -206,7 +201,7 @@ def test_status_uses_authoritative_maintenance_fallback_for_partial_snapshot():
     )
     snapshot = {'alive': False, 'maintenance': {}}
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
-         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot), \
+         mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot), \
          mock.patch(
              'daecore.daemon.maintenance.status.read_maintenance_status',
              return_value=fallback,
@@ -232,7 +227,7 @@ def test_status_json_reports_active_maintenance_when_daemon_is_offline():
     }
     snapshot = {'alive': False, 'maintenance': maintenance}
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
-         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+         mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     assert code == exit_codes.OK
@@ -256,7 +251,7 @@ def test_status_text_surfaces_damaged_maintenance_state():
         },
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
-         mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot):
+         mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
         code, output = _run_text(dc.cmd_status, _status_args(json=False))
 
     assert code == exit_codes.OK
@@ -291,95 +286,55 @@ def test_status_non_json_gatherer_failure_still_raises():
 
 def _doctor_args(**kw):
     base = {
-        'json': True, 'all': False, 'fix': False,
-        'verbose': False, 'project_root': None, 'config': None,
+        'json': True, 'deep': False, 'fix': False, 'no_repair': False,
+        'yes': False, 'dry_run': False, 'verbose': False,
+        'project_root': None, 'config': None,
     }
     base.update(kw)
     return Namespace(**base)
 
 
-def _finding(name, status, message='ok') -> DoctorFinding:
-    return DoctorFinding(name=name, status=status, message=message)
+def _doctor_result(*, failed: bool):
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
+    from daecore.doctor.standard.engine import assemble_standard_result
+
+    checks = tuple(
+        CheckResult(
+            check_id=f"contract.health.{index}",
+            name="Contract proof",
+            area=area,
+            verdict=(
+                DoctorVerdict.FAILED
+                if failed and index == 1
+                else DoctorVerdict.PASS
+            ),
+            reason_code="provider_invalid" if failed and index == 1 else None,
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    return assemble_standard_result(
+        checks,
+        completed=True,
+        evidence_persisted=True,
+        duration_ms=7,
+    )
 
 
-def test_doctor_json_with_fail_is_still_ok_true_but_exit_one():
-    checks = [_finding('python', 'OK'), _finding('gpu', 'FAIL', 'no GPU runtime')]
-    with mock.patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
-        code, obj = _run_json(dc.cmd_doctor, _doctor_args())
-
-    # This is the core pinned semantic: ok == "the report is valid", not
-    # "the system is healthy". A FAIL is a domain finding riding IN the
-    # payload; envelope validity (ok) and health verdict (exit code) are
-    # orthogonal.
-    assert code == exit_codes.FAILED
-    assert obj['ok'] is True
-    assert obj['status'] == 'fail'
-    failing = [c for c in obj['checks'] if c['status'] == 'FAIL']
-    assert failing == [{'name': 'gpu', 'status': 'FAIL', 'message': 'no GPU runtime'}]
-
-
-def test_doctor_json_activation_also_forces_exit_one_with_ok_true():
-    # ACTIVATION (applicable-but-inactive) is doctor's other loud state --
-    # zero FAILs but still a problem, and a distinct code path from the FAIL
-    # branch in cmd_doctor's exit-code ternary.
-    checks = [_finding('daemon', 'ACTIVATION', 'stale runtime fingerprint')]
-    with mock.patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
-        code, obj = _run_json(dc.cmd_doctor, _doctor_args())
-
-    assert code == exit_codes.FAILED
-    assert obj['ok'] is True
-    assert obj['summary']['fail'] == 0
-    assert obj['summary']['activation'] == 1
-
-
-def test_doctor_json_check_runner_failure_emits_error_envelope_and_exit_one():
+def test_doctor_json_uses_its_owned_schema_and_health_exit_code():
+    result = _doctor_result(failed=True)
     with mock.patch(
-        'daecore.doctor.checks.run_all_checks', side_effect=RuntimeError('index unreadable'),
+        'daecore.cli.daemon_commands.doctor.run_standard_doctor',
+        return_value=result,
     ):
         code, obj = _run_json(dc.cmd_doctor, _doctor_args())
 
     assert code == exit_codes.FAILED
-    assert obj['schema_version'] == 2
-    assert obj['ok'] is False
-    assert 'index unreadable' in obj['error']
-    assert 'checks' not in obj  # an internal error has no partial report
-
-
-def test_doctor_json_report_build_failure_emits_error_envelope_and_exit_one():
-    checks = [_finding('python', 'OK')]
-    with mock.patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})), \
-         mock.patch('daecore.doctor.checks.report', side_effect=RuntimeError('serialize boom')):
-        code, obj = _run_json(dc.cmd_doctor, _doctor_args())
-
-    assert code == exit_codes.FAILED
-    assert obj['ok'] is False
-    assert 'serialize boom' in obj['error']
-
-
-def test_doctor_json_config_load_failure_is_a_domain_fail_not_an_internal_error():
-    # A config that won't load short-circuits before any check runs, but it
-    # is still a COMPLETE, valid report (one synthetic "config" FAIL) --
-    # not a command-level internal error. ok stays true; only emit_error
-    # (build/serialize failures) sets it false.
-    with mock.patch.object(
-        dc, '_doctor_global_config', side_effect=RuntimeError('bad toml'),
-    ):
-        code, obj = _run_json(dc.cmd_doctor, _doctor_args())
-
-    assert code == exit_codes.FAILED
-    assert obj['schema_version'] == 2
-    assert obj['ok'] is True
-    assert obj['status'] == 'fail'
-    assert obj['summary'] == {
-        'ok': 0, 'warn': 0, 'fail': 1, 'skip': 0, 'info': 0, 'activation': 0,
-    }
-    assert obj['checks'] == [{'name': 'config', 'status': 'FAIL', 'message': 'bad toml'}]
-    assert obj['memory'] is None
-
-
-def test_doctor_non_json_check_runner_failure_still_raises():
-    with mock.patch(
-        'daecore.doctor.checks.run_all_checks', side_effect=RuntimeError('boom'),
-    ):
-        with pytest.raises(RuntimeError, match='boom'):
-            dc.cmd_doctor(_doctor_args(json=False))
+    assert obj['schema_version'] == 3
+    assert obj['command'] == 'doctor'
+    assert obj['tier'] == 'standard'
+    assert obj['completed'] is True
+    assert obj['verdict'] == 'failed'
+    assert obj['evidence_persisted'] is True
+    assert len(obj['areas']) == 9
+    assert 'ok' not in obj

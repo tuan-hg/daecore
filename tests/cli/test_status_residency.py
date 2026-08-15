@@ -72,7 +72,7 @@ def _run_text(args):
 def _patches(snapshot, *, skip):
     return (
         mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()),
-        mock.patch('daecore.doctor.live_status.build_snapshot', return_value=snapshot),
+        mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot),
         mock.patch(
             'daecore.operations.resource_posture.read_daemon_residency_skip',
             return_value=skip,

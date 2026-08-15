@@ -1,0 +1,342 @@
+"""Assurance provider for durable recovery-checkpoint freshness."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from daecore.assurance.deep import (
+    DeepEstimate,
+    DeepWorkPlan,
+    digest_identity,
+    path_identity,
+)
+from daecore.assurance.events import AssuranceEventType
+from daecore.assurance.ledger import AssuranceLedger
+from daecore.assurance.providers import (
+    DeferredAssuranceEvent,
+    ObservationVerdict,
+    ProviderResult,
+    digest_evidence,
+)
+from daecore.backup.checkpoint.contracts import (
+    RECOVERY_GRACE_AGE,
+    RECOVERY_PASS_AGE,
+    CheckpointError,
+)
+from daecore.time_utils import parse_time, utc_now
+
+
+class RecoveryCheckpointProvider:
+    """Project the one-way applicability latch and latest proof into health."""
+
+    provider_id = "recovery.checkpoints.provider"
+    provider_version = "1"
+
+    def __init__(
+        self,
+        ledger: AssuranceLedger,
+        *,
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._ledger = ledger
+        self._clock = clock
+
+    def _result(
+        self,
+        verdict: ObservationVerdict,
+        reason_code: str,
+        *,
+        verified_count: int,
+        failed_count: int,
+        now: datetime,
+    ) -> ProviderResult:
+        counts = {
+            "verified_checkpoints": verified_count,
+            "failed_attempts": failed_count,
+        }
+        return ProviderResult(
+            verdict=verdict,
+            reason_code=reason_code,
+            counts=counts,
+            evidence_digest=digest_evidence(
+                self.provider_id,
+                verdict,
+                reason_code,
+                counts,
+            ),
+            observed_at=now,
+        )
+
+    def observe(self, health) -> ProviderResult:
+        if health is not None and health.provider_id != self.provider_id:
+            raise ValueError("recovery provider received the wrong health contract")
+        now = self._clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("recovery provider clock must be timezone-aware")
+        self._ledger.verify_hot_integrity()
+        if self._ledger.recovery_policy() is None:
+            return self._result(
+                ObservationVerdict.NOT_APPLICABLE,
+                "recovery_not_yet_applicable",
+                verified_count=0,
+                failed_count=0,
+                now=now,
+            )
+
+        events = self._ledger.events()
+        verified = tuple(
+            event
+            for event in events
+            if event.event_type is AssuranceEventType.CHECKPOINT_VERIFIED
+        )
+        failed = tuple(
+            event
+            for event in events
+            if event.event_type is AssuranceEventType.CHECKPOINT_FAILED
+        )
+        if not verified:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "recovery_checkpoint_missing",
+                verified_count=0,
+                failed_count=len(failed),
+                now=now,
+            )
+
+        latest = verified[-1]
+        latest_time = parse_time(latest.timestamp)
+        if latest_time is None:
+            raise ValueError("verified checkpoint timestamp is invalid")
+        later_failure = next(
+            (event for event in reversed(failed) if event.sequence > latest.sequence),
+            None,
+        )
+        if later_failure is not None:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "recovery_checkpoint_attempt_failed",
+                verified_count=len(verified),
+                failed_count=len(failed),
+                now=now,
+            )
+
+        age = now - latest_time
+        if age <= RECOVERY_PASS_AGE:
+            verdict = ObservationVerdict.PASS
+            reason = "recovery_checkpoint_fresh"
+        elif age <= RECOVERY_GRACE_AGE:
+            verdict = ObservationVerdict.WARN
+            reason = "recovery_checkpoint_aging"
+        else:
+            verdict = ObservationVerdict.FAIL
+            reason = "recovery_checkpoint_stale"
+        return self._result(
+            verdict,
+            reason,
+            verified_count=len(verified),
+            failed_count=len(failed),
+            now=now,
+        )
+
+
+class RecoverySemanticProvider(RecoveryCheckpointProvider):
+    """Deep-only semantic restore of the newest eligible checkpoint."""
+
+    provider_id = RecoveryCheckpointProvider.provider_id
+    provider_version = "1"
+
+    def __init__(
+        self,
+        ledger: AssuranceLedger,
+        engine: Any,
+        *,
+        master_key: bytes,
+        scratch_root: Path | str | None = None,
+        verifier: Callable[..., Any] | None = None,
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        super().__init__(ledger, clock=clock)
+        self._engine = engine
+        self._master_key = bytes(master_key)
+        self._scratch_root = scratch_root
+        if verifier is None:
+            from daecore.backup.checkpoint.verify import verify_checkpoint
+
+            verifier = verify_checkpoint
+        self._verifier = verifier
+
+    def _eligible(self):
+        now = self._clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("recovery provider clock must be timezone-aware")
+        return tuple(
+            entry
+            for entry in self._engine.managed_inventory()
+            if entry.expires_at is None or entry.expires_at > now
+        )
+
+    @staticmethod
+    def _entry_subject(entry) -> tuple[int, str, int]:
+        if entry.path is None or not entry.path.is_dir():
+            raise CheckpointError("managed checkpoint path is unavailable")
+        facts: list[dict[str, object]] = []
+        total = 0
+        try:
+            candidates = sorted(
+                entry.path.rglob("*"),
+                key=lambda item: item.relative_to(entry.path).as_posix(),
+            )
+        except OSError as exc:
+            raise CheckpointError("managed checkpoint inventory is unreadable") from exc
+        for candidate in candidates:
+            identity = path_identity(candidate)
+            if identity.get("state") == "unreadable":
+                raise CheckpointError("managed checkpoint member is unreadable")
+            if identity.get("state") == "file":
+                total += int(identity.get("size", 0))
+            facts.append(
+                {
+                    "member_ref": digest_identity(
+                        candidate.relative_to(entry.path).as_posix()
+                    ),
+                    "identity": identity,
+                }
+            )
+        return total, digest_identity(facts), len(facts)
+
+    def _estimate(self, health) -> tuple[DeepEstimate, Any | None]:
+        if health.provider_id != self.provider_id:
+            raise ValueError("recovery provider received the wrong health contract")
+        self._ledger.verify_integrity()
+        latched = self._ledger.recovery_policy() is not None
+        entries = self._eligible() if latched else ()
+        entry = entries[0] if entries else None
+        if entry is None:
+            size, members_digest, member_count = 0, None, 0
+        else:
+            size, members_digest, member_count = self._entry_subject(entry)
+        material: dict[str, object] = {
+            "schema": "daecore.recovery-assurance-subject.v1",
+            "latched": latched,
+            "inventory_count": len(entries),
+        }
+        if entry is not None:
+            material["checkpoint"] = {
+                "checkpoint_id": entry.checkpoint_id,
+                "manifest_digest": entry.manifest_digest,
+                "source_digest": entry.source_digest,
+                "member_count": member_count,
+                "members_digest": members_digest,
+                "total_bytes": size,
+            }
+        return (
+            DeepEstimate(
+                identity_digest=digest_identity(material),
+                work_units=max(1, size),
+                work_unit="bytes",
+                scratch_bytes=(max(1024 * 1024, size * 2) if entry else 0),
+            ),
+            entry,
+        )
+
+    def plan(self, health) -> DeepWorkPlan:
+        estimate, _entry = self._estimate(health)
+        return DeepWorkPlan(
+            provider_id=self.provider_id,
+            provider_version=self.provider_version,
+            work_units=estimate.work_units,
+            work_unit=estimate.work_unit,
+            scratch_bytes=estimate.scratch_bytes,
+            identity_digest=estimate.identity_digest,
+            action="Verifying recovery checkpoint . . .",
+        )
+
+    def identity_digest(self, health) -> str:
+        estimate, _entry = self._estimate(health)
+        return estimate.identity_digest
+
+    def observe_deep(self, health, plan: DeepWorkPlan, advance) -> ProviderResult:
+        _estimate, entry = self._estimate(health)
+        now = self._clock()
+        if self._ledger.recovery_policy() is None:
+            advance(plan.work_units)
+            return self._result(
+                ObservationVerdict.NOT_APPLICABLE,
+                "recovery_not_yet_applicable",
+                verified_count=0,
+                failed_count=0,
+                now=now,
+            )
+        if entry is None or entry.path is None:
+            advance(plan.work_units)
+            return self._result(
+                ObservationVerdict.FAIL,
+                "recovery_checkpoint_missing",
+                verified_count=0,
+                failed_count=0,
+                now=now,
+            )
+        try:
+            verified = self._verifier(
+                entry.path,
+                master_key=self._master_key,
+                scratch_root=self._scratch_root,
+            )
+        except Exception:
+            advance(plan.work_units)
+            result = self._result(
+                ObservationVerdict.FAIL,
+                "recovery_checkpoint_restore_failed",
+                verified_count=0,
+                failed_count=1,
+                now=now,
+            )
+            return ProviderResult(
+                verdict=result.verdict,
+                evidence_digest=result.evidence_digest,
+                reason_code=result.reason_code,
+                counts=result.counts,
+                observed_at=result.observed_at,
+                deferred_events=(
+                    DeferredAssuranceEvent(
+                        AssuranceEventType.CHECKPOINT_FAILED,
+                        {
+                            "checkpoint_id": entry.checkpoint_id,
+                            "state": "failed",
+                            "reason_code": "checkpoint_restore_failed",
+                        },
+                        correlation_id=f"checkpoint-{entry.checkpoint_id}",
+                    ),
+                ),
+            )
+        advance(plan.work_units)
+        result = self._result(
+            ObservationVerdict.PASS,
+            "recovery_checkpoint_restored",
+            verified_count=1,
+            failed_count=0,
+            now=now,
+        )
+        return ProviderResult(
+            verdict=result.verdict,
+            evidence_digest=result.evidence_digest,
+            reason_code=result.reason_code,
+            counts=result.counts,
+            observed_at=result.observed_at,
+            deferred_events=(
+                DeferredAssuranceEvent(
+                    AssuranceEventType.CHECKPOINT_VERIFIED,
+                    {
+                        "checkpoint_id": entry.checkpoint_id,
+                        "state": "verified",
+                        "evidence_digest": str(verified.evidence_digest),
+                    },
+                    correlation_id=f"checkpoint-{entry.checkpoint_id}",
+                ),
+            ),
+        )
+
+
+__all__ = ["RecoveryCheckpointProvider", "RecoverySemanticProvider"]

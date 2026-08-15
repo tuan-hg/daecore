@@ -88,9 +88,9 @@ def test_store_presence_only_counts_the_canonical_authority(
 ) -> None:
     from daecore.paths import store_presence
 
-    archon_store = daecore_home / "projects" / "workspace-a" / "store.enc"
-    archon_store.parent.mkdir(parents=True)
-    archon_store.touch()
+    unrelated_store = daecore_home / "projects" / "workspace-a" / "store.enc"
+    unrelated_store.parent.mkdir(parents=True)
+    unrelated_store.touch()
     assert store_presence() == ("absent", None)
 
     canonical = daecore_home / "projects" / "default" / "store.enc"

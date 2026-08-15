@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -39,6 +39,7 @@ from daecore.daemon.filelock import (
 )
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
+from daecore.subprocesses import no_window_kwargs
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""
@@ -349,6 +350,7 @@ def committed_revision(source_path: str | Path) -> str | None:
             encoding='utf-8',
             errors='replace',
             timeout=5,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -405,6 +407,7 @@ def _newer_committed_revision(
             ],
             capture_output=True,
             timeout=5,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None, 'local source ancestry unavailable'
@@ -1286,6 +1289,28 @@ def _emit_install_event(
         pass
 
 
+def _iter_file_lines_newest_first(
+    path: Path,
+    *,
+    block_size: int = 64 * 1024,
+) -> Iterator[str]:
+    """Yield a log file newest-first without loading or parsing its prefix."""
+    with path.open('rb') as handle:
+        handle.seek(0, os.SEEK_END)
+        position = handle.tell()
+        suffix = b''
+        while position:
+            read_size = min(block_size, position)
+            position -= read_size
+            handle.seek(position)
+            parts = (handle.read(read_size) + suffix).split(b'\n')
+            suffix = parts[0]
+            for raw_line in reversed(parts[1:]):
+                yield raw_line.decode('utf-8', errors='replace')
+        if suffix:
+            yield suffix.decode('utf-8', errors='replace')
+
+
 def read_update_history(
     *,
     events_path: Path | None = None,
@@ -1303,23 +1328,33 @@ def read_update_history(
     if events_path is None:
         from daecore.paths import home
         events_path = home() / 'daemon_events.jsonl'
-    from daecore.observability.rotate import read_rotated_lines
+    from daecore.observability.rotate import rotated_log_paths, serialized_path
 
     records: list[dict] = []
+    if not rotated_log_paths(events_path):
+        return records
     try:
-        for _segment, _line_number, raw_line in read_rotated_lines(events_path):
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(record, dict) and str(record.get('kind', '')).startswith('update.'):
-                records.append(record)
+        with serialized_path(events_path):
+            for segment in rotated_log_paths(events_path, newest_first=True):
+                for raw_line in _iter_file_lines_newest_first(segment):
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not (
+                        isinstance(record, dict)
+                        and str(record.get('kind', '')).startswith('update.')
+                    ):
+                        continue
+                    records.append(record)
+                    if len(records) == limit:
+                        return records
     except OSError:
         return []
-    return list(reversed(records))[:limit]
+    return records
 
 
 def _default_create_venv(target_dir: Path) -> None:

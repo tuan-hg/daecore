@@ -39,7 +39,7 @@ class SpikeResult:
 
     status: str
     reason: str
-    archon_scope: str
+    assurance_scope: str
     checks: dict[str, str]
     next_action: str
     detail: str = ''
@@ -236,13 +236,13 @@ def run_spike(
         return SpikeResult(
             status='failed',
             reason='sqlcipher_driver_unavailable',
-            archon_scope='scoped_down_no_sqlcipher',
+            assurance_scope='unavailable_without_sqlcipher',
             checks=checks,
             detail=str(exc),
             next_action=(
                 'install a SQLCipher DB-API driver such as pysqlcipher3 or '
                 'provide a Python sqlite3 build compiled with SQLCipher; rerun '
-                'scripts/sqlcipher_spike.py before enabling encrypted Archon storage.'
+                'scripts/sqlcipher_spike.py before enabling encrypted assurance storage.'
             ),
         )
 
@@ -254,7 +254,7 @@ def run_spike(
         return SpikeResult(
             status='failed',
             reason='sqlite_vec_unavailable',
-            archon_scope='scoped_down_no_sqlcipher',
+            assurance_scope='unavailable_without_sqlcipher',
             checks=checks,
             detail=str(exc),
             driver=driver.name,
@@ -288,13 +288,13 @@ def run_spike(
         return SpikeResult(
             status='failed',
             reason='sqlcipher_stack_incompatible',
-            archon_scope='scoped_down_no_sqlcipher',
+            assurance_scope='unavailable_without_sqlcipher',
             checks=checks,
             detail=f'{type(exc).__name__}: {exc}',
             driver=driver.name,
             next_action=(
-                'Treat Archon encrypted audit log and page-checksum detection '
-                'as deferred; choose an alternative encryption path or driver.'
+                'Treat encrypted assurance evidence and page-checksum detection '
+                'as unavailable; choose an alternative encryption path or driver.'
             ),
         )
     finally:
@@ -304,11 +304,11 @@ def run_spike(
     return SpikeResult(
         status='passed',
         reason='sqlcipher_stack_compatible',
-        archon_scope='full_sqlcipher_scope_unblocked',
+        assurance_scope='available',
         checks=checks,
         driver=driver.name,
         next_action=(
-            'Proceed with Archon encrypted decision log and page-checksum work '
+            'Proceed with encrypted assurance evidence and page-checksum work '
             'using this driver stack.'
         ),
     )

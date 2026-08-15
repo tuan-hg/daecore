@@ -309,18 +309,12 @@ def _wire_versioning_verbs(sub):
         help='Emit a machine-readable doctor report',
     )
     doctor_p.add_argument(
-        '--all',
-        action='store_true',
-        help='Show every check, not just problems (the default lists only '
-             'findings that need attention).',
-    )
-    doctor_p.add_argument(
         '--verbose',
         action='store_true',
-        help='Expand summarized findings to their full lists (long source '
-             'enumerations are collapsed to counts by default).',
+        help='Show bounded evidence details for findings that need attention.',
     )
-    doctor_p.add_argument(
+    doctor_mode = doctor_p.add_mutually_exclusive_group()
+    doctor_mode.add_argument(
         '--fix',
         action='store_true',
         help=(
@@ -330,6 +324,20 @@ def _wire_versioning_verbs(sub):
             'interactive repairs write a .new sidecar and leave customized '
             'files untouched.'
         ),
+    )
+    doctor_mode.add_argument(
+        '--deep',
+        action='store_true',
+        help=(
+            'Run one complete installation-wide diagnostic campaign. '
+            'Deep may use bounded scratch space and records durable evidence; '
+            'it cannot be combined with --fix.'
+        ),
+    )
+    doctor_p.add_argument(
+        '--no-repair',
+        action='store_true',
+        help='For --deep, do not admit new repairs after the evidence receipt seals.',
     )
     doctor_p.add_argument(
         '--yes',
@@ -344,10 +352,7 @@ def _wire_versioning_verbs(sub):
         action='store_true',
         help='Report what --fix would do without touching disk.',
     )
-    doctor_p.add_argument(
-        '--project-root',
-        help='Project root for setup-layer remediations (defaults to CWD).',
-    )
+    doctor_p.set_defaults(_skip_autonomous_housekeeping=True)
 
 
 def _wire_daemon_verbs(sub):

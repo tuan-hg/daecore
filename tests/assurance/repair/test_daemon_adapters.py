@@ -1,0 +1,231 @@
+"""Daemon stale-runtime repair adapter coverage.
+
+Two surfaces under test:
+
+1.  Host-align markers remain readable as operator evidence, but they do
+    not mask a still-running stale daemon.
+2.  ``_remediate_daemon_health_stale_fp`` is registered at
+    the governed daemon replacement recipe and stops stale listeners
+    before refreshing host alignment state.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+
+def _seed_marker(home: Path, fingerprint: str, epoch: int) -> Path:
+    state = home / 'state'
+    state.mkdir(parents=True, exist_ok=True)
+    marker = state / 'last-host-align.json'
+    marker.write_text(
+        json.dumps(
+            {
+                'timestamp': '2026-05-26T00:00:00+00:00',
+                'epoch': epoch,
+                'fingerprint': fingerprint,
+                'changed': 1,
+            },
+            sort_keys=True,
+        ),
+        encoding='utf-8',
+    )
+    return marker
+
+
+class DaemonHealthAutoClearTests:
+    def test_marker_fresh_and_pinned_is_detectable(
+        self, monkeypatch, tmp_path,
+    ):
+        """Fresh marker pinned to current fp is still readable."""
+        from daecore.assurance.repair.probes import daemon as daemon_health
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        (tmp_path / 'home').mkdir()
+        _seed_marker(tmp_path / 'home', 'fp-current', 1748131200)
+        monkeypatch.setattr(daemon_health.time, 'time', lambda: 1748131260.0)
+
+        assert daemon_health._host_align_marker_fresh('fp-current') is True
+
+    def test_fresh_marker_does_not_mask_stale_live_daemon(
+        self, monkeypatch, tmp_path,
+    ):
+        """A fresh marker is not a substitute for stopping the stale process."""
+        from daecore.assurance.repair.probes import daemon as daemon_health
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        (tmp_path / 'home').mkdir()
+        _seed_marker(tmp_path / 'home', 'fp-current', 1748131200)
+        monkeypatch.setattr(daemon_health.time, 'time', lambda: 1748131260.0)
+        snapshot = daemon_health._DaemonSnapshot(
+            host='127.0.0.1',
+            port=7424,
+            tcp_alive=True,
+            pidfile=tmp_path / 'home' / 'daemon.pid',
+            health_payload={
+                'version': '0.1.0',
+                'runtime_fingerprint': 'fp-old',
+                'drain': {'state': 'active'},
+            },
+            current_fingerprint='fp-current',
+        )
+
+        _finding = daemon_health._daemon_http_health_finding(snapshot)
+        name, status, message = _finding.name, _finding.status, _finding.message
+        assert name == 'daemon'
+        # A running-but-stale daemon is the daemon's applicable-but-DEGRADED
+        # case: loud ACTIVATION, not a non-blocking WARN.
+        assert status == 'ACTIVATION'
+        assert 'stale runtime fingerprint' in message
+
+    def test_marker_with_wrong_fingerprint_does_not_clear(
+        self, monkeypatch, tmp_path,
+    ):
+        """Marker fingerprint != current → stale WARN should stick."""
+        from daecore.assurance.repair.probes import daemon as daemon_health
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        (tmp_path / 'home').mkdir()
+        _seed_marker(tmp_path / 'home', 'fp-old', 1748131200)
+        monkeypatch.setattr(
+            daemon_health.time, 'time', lambda: 1748131260.0,
+        )
+
+        assert daemon_health._host_align_marker_fresh('fp-current') is False
+
+    def test_marker_beyond_ttl_does_not_clear(self, monkeypatch, tmp_path):
+        """Marker older than 24h ttl → no auto-clear."""
+        from daecore.assurance.repair.probes import daemon as daemon_health
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        (tmp_path / 'home').mkdir()
+        # epoch is 25h before "now" → outside the 24h TTL window.
+        _seed_marker(tmp_path / 'home', 'fp-current', 1748131200)
+        monkeypatch.setattr(
+            daemon_health.time, 'time', lambda: 1748131200 + (25 * 3600),
+        )
+
+        assert daemon_health._host_align_marker_fresh('fp-current') is False
+
+    def test_absent_marker_returns_false(self, monkeypatch, tmp_path):
+        from daecore.assurance.repair.probes import daemon as daemon_health
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'no-home'))
+        assert daemon_health._host_align_marker_fresh('fp-current') is False
+
+
+class DaemonHealthActionTests:
+    def test_action_dry_run_returns_fixed(self, tmp_path):
+        from daecore.assurance.repair.actions.contracts import RemediationContext
+        from daecore.assurance.repair.actions.daemon import (
+            _remediate_daemon_health_stale_fp,
+        )
+
+        ctx = RemediationContext(project_root=tmp_path, yes=True, dry_run=True)
+        outcome = _remediate_daemon_health_stale_fp(ctx)
+        assert outcome.status == 'fixed'
+        assert 'dry-run' in outcome.detail
+
+    def test_action_stops_stale_daemon_even_when_marker_already_pinned(
+        self, monkeypatch, tmp_path,
+    ):
+        """Pinned marker must not short-circuit killing a still-running stale daemon."""
+        from daecore.assurance.repair.actions.contracts import RemediationContext
+        from daecore.assurance.repair.actions.daemon import (
+            _remediate_daemon_health_stale_fp,
+        )
+        from daecore.operations.host_align import HostAlignReport
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        (tmp_path / 'home').mkdir()
+        from daecore.daemon import identity as ident_mod
+
+        monkeypatch.setattr(ident_mod, 'runtime_fingerprint', lambda: 'fp-current')
+        _seed_marker(tmp_path / 'home', 'fp-current', 1748131200)
+
+        terminated: list[int] = []
+        align_calls: list[object] = []
+
+        monkeypatch.setattr(
+            'daecore.assurance.repair.actions.daemon._current_stale_daemon_pid',
+            lambda: 4321,
+            raising=False,
+        )
+        monkeypatch.setattr(
+            'daecore.assurance.repair.actions.daemon._terminate_pid',
+            lambda pid, timeout=5.0: terminated.append(pid),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            'daecore.operations.host_align.default_host_config_paths',
+            lambda project_root: [project_root / 'host.json'],
+        )
+
+        def _align(paths, *, apply, **_kwargs):  # noqa: A002
+            align_calls.append((tuple(paths), apply))
+            return HostAlignReport(hosts=[])
+
+        monkeypatch.setattr('daecore.operations.host_align.align_hosts', _align)
+
+        marker_writes: list[tuple[int, str]] = []
+        monkeypatch.setattr(
+            'daecore.operations.host_align._write_align_marker',
+            lambda changed, fingerprint: marker_writes.append((changed, fingerprint)),
+        )
+
+        ctx = RemediationContext(project_root=tmp_path, yes=True, dry_run=False)
+        outcome = _remediate_daemon_health_stale_fp(ctx)
+        assert outcome.status == 'fixed'
+        assert terminated == [4321]
+        assert align_calls == [((tmp_path / 'host.json',), True)]
+        assert marker_writes == [(0, 'fp-current')]
+
+    def test_action_prompts_when_stale_daemon_pid_is_unknown(
+        self, monkeypatch, tmp_path,
+    ):
+        """A stale listener without PID evidence must not be reported fixed."""
+        from daecore.assurance.repair.actions.contracts import RemediationContext
+        from daecore.assurance.repair.actions.daemon import (
+            StaleDaemonPidUnavailable,
+            _remediate_daemon_health_stale_fp,
+        )
+
+        def _raise_no_pid():
+            raise StaleDaemonPidUnavailable('no pid for stale daemon')
+
+        monkeypatch.setattr(
+            'daecore.assurance.repair.actions.daemon._current_stale_daemon_pid',
+            _raise_no_pid,
+        )
+
+        ctx = RemediationContext(project_root=tmp_path, yes=True, dry_run=False)
+        outcome = _remediate_daemon_health_stale_fp(ctx)
+        assert outcome.status == 'prompt-required'
+        assert 'no pid for stale daemon' in outcome.detail
+
+    def test_stale_probe_refuses_bound_listener_without_health_payload(
+        self, monkeypatch,
+    ):
+        """A bound daemon port without parseable health cannot be marker-fixed."""
+        from daecore.assurance.repair.actions import daemon as actions
+        from daecore.assurance.repair.actions.daemon import StaleDaemonPidUnavailable
+
+        monkeypatch.setattr(actions, '_daemon_port', lambda: 7424)
+        monkeypatch.setattr(actions, '_daemon_port_bound', lambda host, port: True)
+        monkeypatch.setattr(actions, '_daemon_health_payload', lambda host, port: None)
+
+        try:
+            actions._current_stale_daemon_pid()
+        except StaleDaemonPidUnavailable as exc:
+            assert 'refusing marker-only remediation' in str(exc)
+        else:
+            raise AssertionError('bound unhealthy listener must not look remediated')
+
+
+__all__ = []

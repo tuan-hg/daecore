@@ -1,0 +1,78 @@
+"""Assurance declarations owned by indexing and retrieval."""
+from __future__ import annotations
+
+from daecore.assurance.contracts import (
+    ApplicabilityPolicy,
+    AssuranceArea,
+    CapabilityContract,
+    DeepRequirement,
+    EvidencePrivacyClass,
+    FindingPolicy,
+    FreshnessPolicy,
+    HealthContract,
+    MonitorPolicy,
+    StandardEvidencePolicy,
+)
+from daecore.assurance.declarations import FeatureDeclarations
+
+_CAPABILITY_ID = "index.retrieval"
+_PROVIDER_ID = "index.retrieval.provider"
+
+
+def assurance_declarations() -> FeatureDeclarations:
+    capability = CapabilityContract(
+        capability_id=_CAPABILITY_ID,
+        owner="daecore.retrieval",
+        declaration_version=1,
+        applicability=ApplicabilityPolicy.REQUIRED,
+        allowed_disabled_reasons=frozenset(),
+        activation_probe_id=_PROVIDER_ID,
+        entrypoint_refs=(
+            "cli:absorb",
+            "cli:brief",
+            "cli:refresh",
+            "cli:reports ingestion",
+            "cli:reports near-dup-shadow",
+            "cli:reports stats",
+            "cli:search",
+            "cli:sync",
+            "job:automatic-index-build",
+            "job:live-reindex-watcher",
+            "job:package-convergence",
+            "job:projection-outbox",
+            "mcp:brief",
+            "mcp:recall_constraints",
+            "mcp:recall_decisions",
+            "mcp:recall_history",
+            "mcp:recall_mechanism",
+            "mcp:recall_memory",
+            "mcp:recall_procedure",
+            "mcp:recall_risks",
+            "mcp:recall_timeline",
+            "mcp:refresh_archive",
+        ),
+        persisted_authority_refs=("authority:store:projection_outbox",),
+    )
+    health = HealthContract(
+        health_id="index.retrieval.health",
+        capability_id=_CAPABILITY_ID,
+        owner=capability.owner,
+        public_name="Index and retrieval",
+        area=AssuranceArea.INDEX_RETRIEVAL,
+        provider_id=_PROVIDER_ID,
+        standard_evidence=StandardEvidencePolicy.PERSISTED,
+        deep_requirement=DeepRequirement.REQUIRED,
+        monitor_policy=MonitorPolicy(120.0, ("generation.published", "source.changed")),
+        freshness=FreshnessPolicy(300.0, 180.0, 120.0),
+        finding_policy=FindingPolicy("index.retrieval"),
+        repair_recipe_ids=(),
+        privacy_class=EvidencePrivacyClass.CONTENT_FREE,
+    )
+    return FeatureDeclarations(
+        capabilities=(capability,),
+        health_contracts=(health,),
+        provider_ids=(_PROVIDER_ID,),
+    )
+
+
+__all__ = ["assurance_declarations"]

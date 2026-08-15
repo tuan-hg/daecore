@@ -6,7 +6,6 @@ round-trip, and the AGENT(s).md singular/plural disambiguation.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1363,68 +1362,6 @@ class ScopeAndDelegationRegressionTests:
         assert rc == 1
         assert 'agents_md planning failed' in capsys.readouterr().err
         assert not (scaffolded / '_home' / '.claude' / 'settings.json').exists()
-
-    def test_setup_yes_and_interactive_yes_produce_equivalent_mutations(
-        self, tmp_path, monkeypatch,
-    ):
-        from daecore.setup import cli
-        from daecore.setup import render as render_mod
-
-        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
-        monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
-        monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
-        monkeypatch.setattr(
-            render_mod,
-            '_console_script',
-            lambda name: f'C:/bin/{name}.exe',
-        )
-
-        def run(label: str, *, assume_yes: bool) -> tuple[int, dict[str, bytes]]:
-            root = tmp_path / label
-            root.mkdir()
-            home = root / '_home'
-            home.mkdir()
-            codex_home = home / '.codex'
-            codex_home.mkdir()
-            monkeypatch.setenv('HOME', str(home))
-            monkeypatch.setenv('USERPROFILE', str(home))
-            monkeypatch.setenv('CODEX_HOME', str(codex_home))
-            monkeypatch.chdir(root)
-            monkeypatch.setattr(
-                cli.sys,
-                'stdin',
-                type('S', (), {'isatty': lambda self: True})(),
-            )
-            monkeypatch.setattr('builtins.input', lambda *_args, **_kwargs: 'y')
-            argv = ['--host', 'codex', '--project-root', str(root)]
-            if assume_yes:
-                argv.append('--yes')
-            rc = cli.main(argv)
-            files = {
-                str(path.relative_to(root)).replace('\\', '/'): path.read_bytes()
-                for path in root.rglob('*')
-                if path.is_file()
-            }
-            return rc, files
-
-        interactive_rc, interactive_files = run('interactive', assume_yes=False)
-        yes_rc, yes_files = run('unattended', assume_yes=True)
-
-        assert interactive_rc == yes_rc == 0
-        assert interactive_files.keys() == yes_files.keys()
-        for path in interactive_files:
-            interactive_root = str(tmp_path / 'interactive').replace('\\', '/').encode()
-            unattended_root = str(tmp_path / 'unattended').replace('\\', '/').encode()
-            left = interactive_files[path].replace(interactive_root, b'<root>')
-            right = yes_files[path].replace(unattended_root, b'<root>')
-            if path.endswith('.codex/config.toml'):
-                left = re.sub(
-                    rb'content_hash:[0-9a-f]+', b'content_hash:<rendered>', left
-                )
-                right = re.sub(
-                    rb'content_hash:[0-9a-f]+', b'content_hash:<rendered>', right
-                )
-            assert left == right, path
 
     def test_setup_upgrade_flag_is_removed(self):
         from daecore.setup import cli

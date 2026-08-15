@@ -27,7 +27,6 @@ from daecore.cli.retrieval_commands import (  # noqa: E402
     _format_duration_ms as _format_cli_duration_ms,
 )
 from daecore.cli.retrieval_commands import search as search_commands  # noqa: E402
-from daecore.doctor.checks import safe_run_check as _safe_run_check  # noqa: E402
 from tests._config_factory import load_test_config as load_config  # noqa: E402
 
 
@@ -71,53 +70,6 @@ class DurationMsFormatterTests(unittest.TestCase):
 
     def test_invalid_duration_returns_placeholder(self):
         self.assertEqual(_format_cli_duration_ms('not a number'), '?')
-
-
-class SafeRunCheckTests(unittest.TestCase):
-    """`_safe_run_check` wraps each `cmd_doctor` check so a single
-    crashing check (typically a missing transitive dep — `sqlite_vec`
-    is the canonical example) doesn't take down the whole report.
-
-    Doctor's value is precisely the WARN/FAIL row a user sees when
-    something is misconfigured; if the underlying check raises and
-    propagates, the user sees a stack trace instead of the diagnosis.
-    """
-
-    def test_passing_check_returns_unchanged(self):
-        from daecore.doctor.signals import DoctorFinding
-
-        expected = DoctorFinding('python', 'OK', '3.12.0')
-
-        def _ok():
-            return expected
-        self.assertEqual(_safe_run_check(_ok), expected)
-
-    def test_check_that_raises_returns_fail(self):
-        def _doctor_check_explosive():
-            raise RuntimeError('boom')
-        finding = _safe_run_check(_doctor_check_explosive)
-        self.assertEqual(finding.name, 'explosive')  # `_doctor_check_` prefix stripped
-        self.assertEqual(finding.status, 'FAIL')
-        self.assertIn('RuntimeError', finding.message)
-        self.assertIn('boom', finding.message)
-
-    def test_import_error_in_check_does_not_propagate(self):
-        # The actual production failure mode: a missing transitive
-        # dep like `sqlite_vec` causing `from daecore import storage`
-        # to ImportError inside a check.
-        def _doctor_check_schema(_cfg):
-            raise ImportError('No module named sqlite_vec')
-        result = _safe_run_check(_doctor_check_schema, object())
-        self.assertEqual(result.status, 'FAIL')
-        self.assertIn('sqlite_vec', result.message)
-
-    def test_check_args_are_forwarded(self):
-        from daecore.doctor.signals import DoctorFinding
-
-        def _doctor_check_with_args(a, b):
-            return DoctorFinding('args', 'OK', f'{a}+{b}')
-        result = _safe_run_check(_doctor_check_with_args, 1, 2)
-        self.assertEqual(result, DoctorFinding('args', 'OK', '1+2'))
 
 
 class QueryVariantPairsTests(unittest.TestCase):

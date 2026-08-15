@@ -191,10 +191,10 @@ def test_schedule_forget_requires_matching_confirmation_and_writes_audit(tmp_pat
     pending = list_forgets(config)
     assert [item.forget_id for item in pending] == [result.forget_id]
 
-    archon = config.memory_root.parent / 'archon.jsonl'
+    audit = config.memory_root.parent / 'audit.jsonl'
     kinds = [
         json.loads(line)['kind']
-        for line in archon.read_text(encoding='utf-8').splitlines()
+        for line in audit.read_text(encoding='utf-8').splitlines()
     ]
     assert kinds == ['forget_requested', 'forget_confirmed']
 
@@ -260,6 +260,58 @@ def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restor
         assert MemoryStore(config).get(second.id) is not None
         assert MemoryStore(config).get(keep.id) is not None
         assert len(MemoryStore(config).list_edges()) == 1
+
+
+@pytest.mark.own_operation_authority
+def test_forget_rolls_back_record_deletion_when_edge_rewrite_fails(
+    tmp_path,
+    monkeypatch,
+):
+    config = _config(tmp_path)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    with _forget_authority():
+        store = MemoryStore(config)
+        target = _remember(store, 'forget atomically', now=now)
+        keep = _remember(store, 'keep atomically', now=now + timedelta(minutes=5))
+        store.reinforce_edges([target.id, keep.id])
+        schedule_forget(
+            config,
+            ForgetSelector(before=now + timedelta(minutes=1)),
+            confirmation=required_confirmation_phrase(1),
+            now=now,
+            delay_hours=1,
+        )
+        original_write_edges = store._backend._write_edges_core
+        fail_once = [True]
+
+        def _write_edges(conn, edges):
+            if fail_once[0]:
+                fail_once[0] = False
+                raise OSError('simulated edge rewrite failure')
+            return original_write_edges(conn, edges)
+
+        monkeypatch.setattr(store._backend, '_write_edges_core', _write_edges)
+
+        with pytest.raises(OSError, match='simulated edge rewrite failure'):
+            execute_due_forgets(
+                config,
+                now=now + timedelta(hours=2),
+                store=store,
+            )
+
+        assert store.get(target.id) is not None
+        assert store.get(keep.id) is not None
+        assert len(store.list_edges()) == 1
+
+        resumed = execute_due_forgets(
+            config,
+            now=now + timedelta(hours=2, seconds=1),
+            store=store,
+        )
+        assert len(resumed) == 1
+        assert store.get(target.id) is None
+        assert store.get(keep.id) is not None
+        assert store.list_edges() == []
 
 
 @pytest.mark.own_operation_authority

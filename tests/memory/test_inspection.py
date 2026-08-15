@@ -68,7 +68,7 @@ def test_inspect_memory_record_raises_for_missing_record(tmp_path):
         inspect_memory_record(_config(tmp_path), 'mem_missing', audit=False)
 
 
-def test_write_inspection_audit_appends_archon_event(tmp_path):
+def test_write_inspection_audit_appends_audit_event(tmp_path):
     config = _config(tmp_path)
 
     path = write_inspection_audit(
@@ -78,7 +78,7 @@ def test_write_inspection_audit_appends_archon_event(tmp_path):
     )
 
     lines = path.read_text(encoding='utf-8').splitlines()
-    assert path == config.memory_root.parent / 'archon.jsonl'
+    assert path == config.memory_root.parent / 'audit.jsonl'
     assert len(lines) == 1
     event = json.loads(lines[0])
     assert event['kind'] == 'inspect_invoked'

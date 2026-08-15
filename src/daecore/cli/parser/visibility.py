@@ -75,10 +75,9 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # should learn from the general or developer help inventory.
     'maintenance': VisibilityClass.INTERNAL,
     # Hidden (DEV_ONLY): serve is launcher-spawned (name FROZEN);
-    # verify/archon are governance groups an operator never drives directly.
+    # verify is governance machinery an operator rarely drives directly.
     'serve': VisibilityClass.DEV_ONLY,
     'verify': VisibilityClass.DEV_ONLY,
-    'archon': VisibilityClass.DEV_ONLY,
     # Host adapters invoke this exact-runtime bridge. It is machinery, not an
     # operator or developer command, and never appears in help.
     '_context-bind': VisibilityClass.INTERNAL,
@@ -99,6 +98,8 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 
 _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
+    'audit': VisibilityClass.OPERATOR,
+    'monitoring': VisibilityClass.OPERATOR,
     'ingestion': VisibilityClass.OPERATOR,
     'explain': VisibilityClass.OPERATOR,
     'inspect': VisibilityClass.OPERATOR,
@@ -129,12 +130,6 @@ _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'inclusion': VisibilityClass.OPERATOR,
     'checkpoint': VisibilityClass.OPERATOR,
     'anchor': VisibilityClass.OPERATOR,
-}
-
-_ARCHON_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'log': VisibilityClass.OPERATOR,
-    'breach': VisibilityClass.OPERATOR,
-    'acknowledge': VisibilityClass.OPERATOR,
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {

@@ -58,6 +58,25 @@ class ModelCacheProbeTests(unittest.TestCase):
                     )
                 )
 
+    def test_registered_reranker_accepts_the_active_directml_realization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp)
+            with mock.patch(
+                'daecore.inference.providers.rerank_providers',
+                return_value=['DmlExecutionProvider', 'CPUExecutionProvider'],
+            ), mock.patch(
+                'daecore.inference.lora_reranker._bundle_staged_ok',
+                side_effect=lambda _dest, spec: (
+                    spec.required_provider == 'DmlExecutionProvider'
+                ),
+            ):
+                self.assertTrue(
+                    warm._reranker_present(
+                        'daecore/gte-reranker-modernbert',
+                        bundle,
+                    )
+                )
+
     def test_registered_embedder_requires_current_stage_identity(self):
         with mock.patch(
             'daecore.inference.model_registry._staged_ok',

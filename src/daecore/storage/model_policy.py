@@ -99,17 +99,20 @@ ALLOWED_RERANKER_MODELS = frozenset({
 })
 
 
+def model_is_allowed(model_id: str, allowed: frozenset[str]) -> bool:
+    """Return the runtime allow-list verdict for one configured model id."""
+    return bool(envconf.get('DAECORE_ALLOW_ARBITRARY_MODELS')) or (
+        model_id.startswith('daecore/') or model_id in allowed
+    )
+
+
 def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
     """Enforce the model allow-list. Raises ValueError on violation.
 
     Bypassed entirely when `DAECORE_ALLOW_ARBITRARY_MODELS=1`. Local
     `daecore/*` ids are always allowed (they don't hit a remote registry).
     """
-    if bool(envconf.get('DAECORE_ALLOW_ARBITRARY_MODELS')):
-        return
-    if model_id.startswith('daecore/'):
-        return
-    if model_id in allowed:
+    if model_is_allowed(model_id, allowed):
         return
     raise ValueError(
         f"{kind} model {model_id!r} is not in the vetted allow-list. "

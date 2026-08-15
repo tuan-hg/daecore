@@ -168,15 +168,6 @@ CREATE TABLE IF NOT EXISTS conversations (
 )
 """
 
-ARCHON_PER_PROJECT_DDL = """
-CREATE TABLE IF NOT EXISTS archon_per_project (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp  TEXT NOT NULL,
-    kind       TEXT NOT NULL,
-    payload    TEXT NOT NULL
-)
-"""
-
 META_DDL = """
 CREATE TABLE IF NOT EXISTS daecore_meta (
     key   TEXT PRIMARY KEY,
@@ -335,7 +326,6 @@ CURRENT_DDL = (
     EVENTS_DDL,
     BINDINGS_DDL,
     CONVERSATIONS_DDL,
-    ARCHON_PER_PROJECT_DDL,
     META_DDL,
     PROJECTION_OUTBOX_DDL,
     STAMP_LEDGER_DDL,
@@ -363,12 +353,8 @@ INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target_endpoint_id)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)",
-    "CREATE INDEX IF NOT EXISTS idx_archon_per_project_timestamp ON archon_per_project(timestamp)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",
     "CREATE INDEX IF NOT EXISTS idx_stamp_ledger_record_id ON stamp_ledger(record_id)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_archon_per_project_decision_id "
-    "ON archon_per_project(json_extract(payload, '$._archon_meta.decision_id')) "
-    "WHERE json_extract(payload, '$._archon_meta.decision_id') IS NOT NULL",
 )
 
 EXPECTED_ENCRYPTED_TABLES = frozenset(
@@ -377,7 +363,6 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "events",
         "memory_source_bindings",
         "conversations",
-        "archon_per_project",
         "daecore_meta",
         "projection_outbox",
         "stamp_ledger",
@@ -487,7 +472,6 @@ def init_encrypted_schema(conn: Any) -> None:
 
 
 __all__ = [
-    "ARCHON_PER_PROJECT_DDL",
     "ATTENTION_EVENTS_DDL",
     "ATTENTION_QUERY_REPRESENTATIVES_DDL",
     "BINDINGS_DDL",

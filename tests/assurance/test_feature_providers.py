@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+
+
+def _health(provider_id: str):
+    from daecore.assurance.builtin import build_builtin_catalog
+
+    return next(
+        health
+        for health in build_builtin_catalog().health_contracts.values()
+        if health.provider_id == provider_id
+    )
+
+
+def test_default_internal_reranker_satisfies_the_runtime_model_policy() -> None:
+    from types import SimpleNamespace
+
+    from daecore.inference.assurance_provider import inspect_model_inventory
+    from daecore.storage import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
+
+    inventory = inspect_model_inventory(
+        SimpleNamespace(
+            embedder_model=DEFAULT_EMBED_MODEL,
+            reranker_model=DEFAULT_RERANKER_MODEL,
+        )
+    )
+
+    assert inventory.valid_policy is True
+
+
+def _operation_event(correlation_id: str) -> str:
+    return json.dumps({
+        "timestamp": "2026-08-15T00:00:00+00:00",
+        "kind": "operation.started",
+        "level": "info",
+        "operation_type": "daecore.cli.doctor.deep",
+        "operation_correlation_id": correlation_id,
+        "operation_initiator": "cli",
+        "operation_posture": "restricted-read",
+    }) + "\n"
+
+
+def test_deep_event_identity_allows_append_only_growth_but_detects_prefix_change(
+    tmp_path,
+) -> None:
+    from daecore.observability.assurance_provider import (
+        EventSchemaDeepProvider,
+        EventSchemaProvider,
+    )
+    from daecore.observability.rotate import append_with_rotation
+
+    path = tmp_path / "daemon_events.jsonl"
+    append_with_rotation(path, _operation_event("before"))
+    health = _health("observability.event-schema.provider")
+    provider = EventSchemaDeepProvider(EventSchemaProvider(tmp_path), tmp_path)
+    plan = provider.plan(health)
+
+    append_with_rotation(path, _operation_event("after"))
+    advanced = []
+    result = provider.observe_deep(
+        health,
+        plan,
+        lambda done, action=None: advanced.append((done, action)),
+    )
+
+    assert result.verdict.value == "pass"
+    assert provider.identity_digest(health) == plan.identity_digest
+    assert advanced == [(plan.work_units, None)]
+
+    original = path.read_bytes()
+    path.write_bytes(b"[" + original[1:])
+    assert provider.identity_digest(health) != plan.identity_digest
+
+
+def test_deep_event_identity_follows_a_planned_segment_across_rotation(
+    tmp_path,
+) -> None:
+    from daecore.observability.assurance_provider import (
+        EventSchemaDeepProvider,
+        EventSchemaProvider,
+    )
+    from daecore.observability.rotate import append_with_rotation
+
+    path = tmp_path / "daemon_events.jsonl"
+    first = _operation_event("before")
+    append_with_rotation(path, first)
+    health = _health("observability.event-schema.provider")
+    provider = EventSchemaDeepProvider(EventSchemaProvider(tmp_path), tmp_path)
+    plan = provider.plan(health)
+
+    append_with_rotation(
+        path,
+        _operation_event("after"),
+        max_bytes=len(first.encode("utf-8")) + 1,
+    )
+
+    assert (tmp_path / "daemon_events.jsonl.1").is_file()
+    assert provider.identity_digest(health) == plan.identity_digest
+
+
+def test_model_provider_does_not_count_optional_classifier_as_required_model() -> None:
+    from daecore.inference.assurance_provider import (
+        ModelInferenceProvider,
+        ModelInventory,
+    )
+
+    inventory = ModelInventory(
+        configured_models=3,
+        required_models=2,
+        required_ready_models=1,
+        ready_models=2,
+        artifact_ready_models=2,
+        classifier_ready=True,
+        valid_policy=True,
+        identity_digest="a" * 64,
+        work_bytes=1,
+    )
+    provider = ModelInferenceProvider(
+        object(),
+        inventory_supplier=lambda: inventory,
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    assert result.verdict.value == "fail"
+    assert result.reason_code == "required_model_missing"
+
+
+def test_model_deep_provider_requires_functional_execution() -> None:
+    from daecore.inference.assurance_provider import (
+        ModelExecutionReport,
+        ModelInferenceProvider,
+        ModelInventory,
+    )
+
+    inventory = ModelInventory(
+        configured_models=3,
+        required_models=2,
+        required_ready_models=2,
+        ready_models=3,
+        artifact_ready_models=3,
+        classifier_ready=True,
+        valid_policy=True,
+        identity_digest="a" * 64,
+        work_bytes=1,
+    )
+    provider = ModelInferenceProvider(
+        object(),
+        inventory_supplier=lambda: inventory,
+        execution_supplier=lambda _inventory: ModelExecutionReport(3, 1),
+    )
+
+    result = provider.observe_deep(_health(provider.provider_id), None)
+
+    assert result.verdict.value == "fail"
+    assert result.reason_code == "model_functional_probe_failed"
+    assert result.counts["failed_model_probes"] == 1
+
+
+def test_acceleration_provider_distinguishes_absence_from_broken_runtime() -> None:
+    from types import SimpleNamespace
+
+    from daecore.inference.assurance_provider import AccelerationProvider
+
+    no_hardware = AccelerationProvider(
+        status_supplier=lambda: SimpleNamespace(
+            providers=("CPUExecutionProvider",),
+            gpu_hardware_detected=False,
+            import_error=None,
+            shadowed_provider_package=False,
+            platform="test",
+        )
+    )
+    broken = AccelerationProvider(
+        status_supplier=lambda: SimpleNamespace(
+            providers=(),
+            gpu_hardware_detected=True,
+            import_error="onnxruntime import failed",
+            shadowed_provider_package=False,
+            platform="test",
+        )
+    )
+
+    assert no_hardware.observe(
+        _health(no_hardware.provider_id)
+    ).verdict.value == "not_applicable"
+    broken_result = broken.observe(_health(broken.provider_id))
+    assert broken_result.verdict.value == "fail"
+    assert broken_result.reason_code == "runtime_provider_unavailable"
+
+
+def test_acceleration_deep_provider_executes_the_selected_route() -> None:
+    from types import SimpleNamespace
+
+    from daecore.inference.assurance_provider import AccelerationProvider
+
+    status = SimpleNamespace(
+        providers=("CPUExecutionProvider",),
+        gpu_hardware_detected=False,
+        import_error=None,
+        shadowed_provider_package=False,
+        platform="test",
+    )
+    provider = AccelerationProvider(
+        status_supplier=lambda: status,
+        runtime_verifier=lambda _status: False,
+    )
+
+    result = provider.observe_deep(_health(provider.provider_id), None)
+
+    assert result.verdict.value == "fail"
+    assert result.reason_code == "runtime_provider_execution_failed"
+
+
+def test_memory_provider_prioritizes_consistency_faults_over_projection_lag() -> None:
+    from daecore.memory.assurance_provider import (
+        MemoryInspection,
+        MemoryLifecycleProvider,
+    )
+
+    provider = MemoryLifecycleProvider(
+        ".",
+        b"m" * 32,
+        inspector=lambda: MemoryInspection(
+            present=True,
+            record_count=3,
+            projection_outbox_count=2,
+            consistency_faults=1,
+        ),
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    assert result.verdict.value == "fail"
+    assert result.reason_code == "memory_consistency_failed"
+
+
+def test_retrieval_provider_requires_generation_when_workspaces_exist() -> None:
+    from daecore.retrieval.assurance_provider import (
+        RetrievalInspection,
+        RetrievalProvider,
+    )
+
+    provider = RetrievalProvider(
+        object(),
+        b"r" * 32,
+        workspace_count=1,
+        inspector=lambda: RetrievalInspection(present=False),
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    assert result.verdict.value == "fail"
+    assert result.reason_code == "retrieval_generation_missing"
+
+
+def test_host_provider_keeps_customization_visible_as_attention() -> None:
+    from daecore.setup.assurance_provider import (
+        HostInspection,
+        HostIntegrationsProvider,
+    )
+
+    provider = HostIntegrationsProvider(
+        (),
+        inspector=lambda: HostInspection(
+            managed_hosts=1,
+            targets=2,
+            drifted_targets=0,
+            customized_targets=1,
+            planning_failures=0,
+            identity_digest="b" * 64,
+        ),
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    assert result.verdict.value == "warn"
+    assert result.reason_code == "host_integration_drift"
+
+
+def test_retrieval_source_coverage_requires_a_report_on_both_sides() -> None:
+    from daecore.retrieval.assurance_provider import _source_coverage_faults
+
+    connection = sqlite3.connect(":memory:")
+    connection.executescript(
+        """
+        CREATE TABLE chunks (
+            id TEXT,
+            memory_id TEXT,
+            workspace_id TEXT,
+            source TEXT,
+            source_path TEXT
+        );
+        CREATE TABLE ingestion_report_entries (
+            workspace_id TEXT,
+            entry_kind TEXT,
+            source_name TEXT,
+            source_path TEXT,
+            chunk_count INTEGER
+        );
+        INSERT INTO chunks VALUES ('c1', NULL, 'w1', 'docs', 'a.md');
+        INSERT INTO ingestion_report_entries
+        VALUES ('w1', 'parser', 'docs', 'a.md', 1);
+        """
+    )
+    assert _source_coverage_faults(connection) == 0
+
+    connection.execute("DELETE FROM ingestion_report_entries")
+    assert _source_coverage_faults(connection) == 1
+
+    connection.execute("DELETE FROM chunks")
+    connection.execute(
+        "INSERT INTO ingestion_report_entries VALUES ('w1', 'parser', 'docs', 'a.md', 1)"
+    )
+    assert _source_coverage_faults(connection) == 1
+    connection.close()
+
+
+def test_retrieval_functional_probe_executes_fts_and_dense_lanes() -> None:
+    from daecore.retrieval.assurance_provider import _functional_retrieval_probe
+
+    connection = sqlite3.connect(":memory:")
+    connection.create_function(
+        "vec_distance_cosine",
+        2,
+        lambda left, right: 0.0 if bytes(left) == bytes(right) else 1.0,
+    )
+    connection.executescript(
+        """
+        CREATE TABLE chunks (
+            id TEXT,
+            content TEXT,
+            memory_id TEXT
+        );
+        CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
+        CREATE VIRTUAL TABLE chunks_fts USING fts5(content);
+        INSERT INTO chunks(rowid, id, content, memory_id)
+        VALUES (1, 'c1', 'assurance probe token', NULL);
+        INSERT INTO vec_chunks(rowid, embedding) VALUES (1, x'00010203');
+        INSERT INTO chunks_fts(rowid, content)
+        VALUES (1, 'assurance probe token');
+        """
+    )
+
+    assert _functional_retrieval_probe(connection) == (2, 0)
+
+    connection.execute("DELETE FROM chunks_fts")
+    assert _functional_retrieval_probe(connection) == (2, 1)
+    connection.close()

@@ -296,25 +296,6 @@ def test_full_terminal_disposition_mismatch_fails_closed(
     assert 'disposition' in result.reason
 
 
-def test_doctor_reads_failed_recovery_outside_an_absent_home(tmp_path: Path) -> None:
-    from daecore.doctor.checks import _check_uninstall_recovery
-
-    transaction = begin_uninstall_transaction(_intent(tmp_path))
-    commit_uninstall_transaction(transaction)
-    recover_uninstall_transaction(
-        executor=lambda _record, _checkpoint: (1, 'injected divergence'),
-    )
-    assert not (tmp_path / 'system-home').exists()
-
-    finding = _check_uninstall_recovery()
-
-    assert finding.status == 'FAIL'
-    assert 'recovery' in finding.message
-    assert 'injected divergence' in finding.message
-    assert 'do not delete' in finding.message
-    assert uninstall_journal_path().exists()
-
-
 def test_completed_uninstall_can_only_be_cleared_after_install_rebuilds_home(
     tmp_path: Path,
 ) -> None:

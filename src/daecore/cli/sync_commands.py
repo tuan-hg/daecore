@@ -64,7 +64,7 @@ def _catch_up(args) -> _SyncFailure | None:
 
 def _daemon_running() -> bool:
     try:
-        from daecore.doctor.live_status import build_snapshot
+        from daecore.daemon.status import build_snapshot
 
         return bool(build_snapshot().get('alive'))
     except Exception:  # noqa: BLE001 - a status probe never blocks policy writes
@@ -103,7 +103,7 @@ def _render_status() -> int:
     live_updates = None
     alive = False
     try:
-        from daecore.doctor.live_status import build_snapshot
+        from daecore.daemon.status import build_snapshot
 
         snapshot = build_snapshot()
         alive = bool(snapshot.get('alive'))

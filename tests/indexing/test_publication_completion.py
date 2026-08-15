@@ -200,27 +200,25 @@ def _completion_evidence(cfg) -> dict | None:
         conn.close()
 
 
-class _DoctorCfg:
-    """The attribute contract doctor passes its generation checks.
+def _retrieval_inspection(cfg):
+    """Inspect the served generation through Doctor Deep's production owner."""
+    from daecore.retrieval.assurance_provider import (
+        inspect_retrieval_generation_deep,
+    )
+    from daecore.security.sqlcipher_keystore import resolve_key
 
-    Doctor pins ``index_path`` to the RESOLVED generation file for the run and
-    carries the logical base separately, so a check reading the wrong one would
-    search beside ``index.db.gen-0007`` and conclude the home is
-    pre-generational.
-    """
-
-    def __init__(self, resolved: Path, base: Path) -> None:
-        self.index_path = resolved
-        self._doctor_index_base = base
-
-
-def _publication_finding(cfg):
-    """The doctor row for the served generation, read exactly as doctor reads it."""
-    from daecore.doctor.checks import generations as checks
-    from daecore.storage.index_generations import resolve_index_path
-
-    doctor_cfg = _DoctorCfg(resolve_index_path(cfg.index_path), Path(cfg.index_path))
-    return checks._generation_publication_finding(doctor_cfg, checks._snapshot(doctor_cfg))
+    verdict = resolve_key(
+        config=cfg,
+        encryption_required=False,
+        create=False,
+        existing_store=True,
+    )
+    assert verdict.key is not None
+    return inspect_retrieval_generation_deep(
+        cfg,
+        verdict.key,
+        workspace_count=1,
+    )
 
 
 def _interrupt_publication(cfg) -> None:
@@ -869,10 +867,9 @@ def test_a_scoped_builds_generation_carries_no_earned_attestation(tmp_path):
     # Not falsely crashed either: recovery declines rather than trying to
     # complete a generation that never began a publication of its own...
     assert indexer.complete_interrupted_publication(cfg, load_registry()) is None
-    # ...and the doctor row, which reads the phase WITHOUT the binding, is quiet
-    # too: what rode along is a COMPLETE phase, so nothing reports a crash that
-    # never happened.
-    assert _publication_finding(cfg).status == "OK"
+    # Deep's publication arm must also stay quiet. The stale caller config in
+    # this fixture means unrelated config-revision evidence is not asserted.
+    assert _retrieval_inspection(cfg).publication_faults == 0
 
 
 def test_an_interrupted_predecessor_is_not_reported_as_this_generations_crash(
@@ -910,6 +907,8 @@ def test_an_interrupted_predecessor_is_not_reported_as_this_generations_crash(
     finally:
         conn.close()
     assert earned is None
+    inspection = _retrieval_inspection(cfg)
+    assert inspection.publication_faults == 0, inspection
 
 
 def test_a_foreign_shaped_publication_row_reads_as_no_attestation(tmp_path):
@@ -941,48 +940,38 @@ def test_a_foreign_shaped_publication_row_reads_as_no_attestation(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Doctor interlock
+# Doctor Deep interlock
 # ---------------------------------------------------------------------------
 
-def test_the_doctor_publication_row_tracks_a_real_build_through_interruption(
+def test_doctor_deep_tracks_a_real_build_through_publication_interruption(
     tmp_path,
 ):
-    # The interlock the `generation-publication` check depends on: it FAILs a
-    # served generation carrying any phase other than `complete`, so a real
-    # healthy build must end at `complete` or every healthy home reports a
-    # failed doctor row. The same loop proves the check is not merely silent --
-    # it catches the interrupted state, and clears once recovery completes it.
+    # Doctor Deep owns publication completeness. A served generation carrying
+    # any phase other than `complete` must contribute a consistency fault, and
+    # the fault must clear once recovery completes the same generation.
     _root, cfg = _one_workspace(tmp_path)
     _build(cfg)
 
-    def _finding():
-        return _publication_finding(cfg)
+    def _inspection():
+        return _retrieval_inspection(cfg)
 
-    healthy = _finding()
-    assert healthy.status == "OK", healthy
-    assert "completed publication" in healthy.message
-    # The sibling row must not degrade either: completion writes to the SERVED
-    # generation after the build's own checkpoint, and an uncheckpointed WAL
-    # tail makes the evidence-only integrity prober refuse the file -- turning a
-    # healthy home's `generation-integrity` row from OK into a permanent SKIP.
-    from daecore.doctor.checks import generations as checks
-    from daecore.storage.index_generations import resolve_index_path
-
-    doctor_cfg = _DoctorCfg(resolve_index_path(cfg.index_path), Path(cfg.index_path))
-    integrity = checks._generation_integrity_finding(doctor_cfg, checks._snapshot(doctor_cfg))
-    assert integrity.status == "OK", integrity
+    healthy = _inspection()
+    assert healthy.publication_faults == 0, healthy
+    assert healthy.consistency_faults == 0, healthy
 
     _interrupt_publication(cfg)
-    interrupted = _finding()
-    assert interrupted.status == "FAIL", interrupted
-    assert "daecore refresh" in interrupted.message
+    interrupted = _inspection()
+    assert interrupted.publication_faults > 0, interrupted
+    assert interrupted.consistency_faults > 0, interrupted
 
     with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
         assert indexer.complete_interrupted_publication(
             cfg, load_registry()
         ).complete is True
 
-    assert _finding().status == "OK"
+    recovered = _inspection()
+    assert recovered.publication_faults == 0, recovered
+    assert recovered.consistency_faults == 0, recovered
 
 
 def test_publication_evidence_and_completion_evidence_are_separate_records(

@@ -6,13 +6,16 @@ from pathlib import Path
 
 from daecore.operations.contract import Authority, Effect, Idempotency
 from daecore.operations.registry import (
+    _REPAIR_RESOURCE_CLASS,
     BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
     CLI_ENTRYPOINT_OPERATION_TYPES,
     HTTP_ENTRYPOINT_OPERATION_TYPES,
     INTERNAL_OPERATION_TYPES,
     MCP_ENTRYPOINT_OPERATION_TYPES,
     OPERATION_REGISTRY,
+    REPAIR_OPERATION_TYPES,
 )
+from tests.architecture import _census
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "daecore"
@@ -40,24 +43,12 @@ def _cli_leaves() -> set[str]:
     return leaves
 
 
-def _literal_calls(function_name: str) -> set[str]:
+def _static_string_calls(function_name: str) -> set[str]:
     found: set[str] = set()
     for path in SRC.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not node.args:
-                continue
-            func = node.func
-            name = (
-                func.id if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute)
-                else None
-            )
-            if name != function_name:
-                continue
-            first = node.args[0]
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                found.add(first.value)
+        found.update(
+            _census.static_string_call_arguments(path, frozenset({function_name}))
+        )
     return found
 
 
@@ -115,8 +106,8 @@ def test_public_mcp_idempotency_matches_enforced_replay_contract() -> None:
 
 def test_background_mutation_census_matches_registry() -> None:
     registered_producers = (
-        _literal_calls("background_mutation_unit")
-        | _literal_calls("_admitted_task")
+        _static_string_calls("background_mutation_unit")
+        | _static_string_calls("_admitted_task")
     )
     assert registered_producers == set(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -135,8 +126,13 @@ def test_every_entrypoint_variant_has_exactly_one_descriptor() -> None:
     expected.update(BACKGROUND_ENTRYPOINT_OPERATION_TYPES.values())
     expected.update(HTTP_ENTRYPOINT_OPERATION_TYPES.values())
     expected.update(INTERNAL_OPERATION_TYPES.values())
+    expected.update(REPAIR_OPERATION_TYPES.values())
 
     assert set(OPERATION_REGISTRY) == expected
+
+
+def test_every_repair_recipe_declares_its_resource_class_explicitly() -> None:
+    assert set(_REPAIR_RESOURCE_CLASS) == set(REPAIR_OPERATION_TYPES)
 
 
 def test_every_non_safe_descriptor_declares_cross_process_exclusion() -> None:
@@ -146,18 +142,16 @@ def test_every_non_safe_descriptor_declares_cross_process_exclusion() -> None:
         assert descriptor.lock_plan
         assert descriptor.lock_plan[0] in {
             "operation-admission-shared",
+            "operation-admission-exclusive",
             "maintenance-fence",
         }
 
 
 def test_background_durable_writers_declare_their_actual_authority() -> None:
     expected = {
-        'archon-reconcilers': (
+        'assurance-monitor': (
             (Authority.CANONICAL_STORE, Effect.MUTATE),
             (Authority.CONTROL_PLANE, Effect.MUTATE),
-        ),
-        'archon-bus-drain': (
-            (Authority.CANONICAL_STORE, Effect.MUTATE),
         ),
         'cli-activation-drift-capture': (
             (Authority.CONTROL_PLANE, Effect.MUTATE),

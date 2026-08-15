@@ -108,10 +108,8 @@ class DoctorSmokeTests(unittest.TestCase):
 
     Invariant: doctor must exit with structured check output and no AttributeError.
 
-    Before the lifecycle fix, `envconf.get()` returned bool but lifecycle.py
-    called `.lower()` on it, producing AttributeError on default env vars.
-    doctor exercises that path through: cmd_doctor → run_all_checks →
-    _check_runtime_current → runtime.health() → lifecycle imports.
+    This invokes the real source Doctor boundary so provider loading and
+    configuration parsing cannot regress into an unhandled exception.
     """
 
     def setUp(self):
@@ -153,15 +151,13 @@ class DoctorSmokeTests(unittest.TestCase):
             f"ImportError in doctor. stderr={stderr!r}",
         )
         combined = result.stdout + result.stderr
-        # The flat human render now goes through daecore.term (header + per-check
-        # term.step + term.summary). On a captured/non-TTY stream term degrades
-        # to ASCII glyphs without the OK/WARN/FAIL/SKIP status WORDS, so the
-        # stable structural anchor is the "daecore doctor" header (always emitted
-        # in the flat path, never in the three-state report). The legacy status
-        # tokens stay accepted for any pre-restyle or three-state output.
+        # The flat human render now goes through daecore.term (area checklist +
+        # summary). The command already names Doctor, so the ordinary report
+        # starts directly with its first stable area instead of repeating a
+        # title. Legacy tokens remain accepted for older diagnostic branches.
         has_marker = any(
             marker in combined
-            for marker in ("daecore doctor",
+            for marker in ("Runtime & configuration",
                            "[ OK]", "[WARN]", "[FAIL]", "[SKIP]", "[INFO]",
                            "OK  ", "WARN", "FAIL", "SKIP", "summary:",
                            "HEALTHY:", "BREACH SIGNAL", "ESCALATION")

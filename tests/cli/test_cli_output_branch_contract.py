@@ -11,9 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import term
 from daecore.cli import (
-    archon_commands,
     daemon_commands,
     event_commands,
     exit_codes,
@@ -48,78 +46,6 @@ def _assert_data_channel(rendered: str, *, fmt: str, title: str) -> None:
         assert rendered.startswith(f"# {title}\n\n- status: ")
 
 
-@pytest.mark.parametrize(
-    ("leaf", "fmt", "title"),
-    [
-        ("log", "markdown", "Archon decision log"),
-        ("log", "json", "Archon decision log"),
-        ("breach", "markdown", "Breach status"),
-        ("breach", "json", "Breach status"),
-    ],
-)
-def test_archon_read_zero_state_uses_exact_data_channel(
-    tmp_path, capsys, leaf, fmt, title,
-):
-    handlers = {
-        "log": (
-            archon_commands.cmd_archon_log,
-            SimpleNamespace(
-                home=str(tmp_path), kind=None, since=None, limit=None, format=fmt,
-            ),
-        ),
-        "breach": (
-            archon_commands.cmd_breach_status,
-            SimpleNamespace(home=str(tmp_path), format=fmt),
-        ),
-    }
-    handler, args = handlers[leaf]
-
-    assert handler(args) == exit_codes.OK
-
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    _assert_data_channel(captured.out, fmt=fmt, title=title)
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_archon_acknowledge_success_uses_exact_requested_channel(
-    tmp_path, monkeypatch, capsys, fmt,
-):
-    from daecore.archon.breach import BreachWatcher
-    from daecore.storage.meta_store import open_meta_store
-
-    master = b"\xa4" * 32
-    watcher = BreachWatcher(tmp_path)
-    watcher.check_page_checksum(conn=None, verifier=lambda _conn: False)
-    with _store_scope():
-        meta = open_meta_store(tmp_path, master)
-        meta.read_archon_global()
-        meta.close()
-    monkeypatch.setattr(archon_commands, "_resolve_master_key", lambda _home: master)
-
-    with _store_scope('daecore.cli.archon.acknowledge'):
-        code = archon_commands.cmd_breach_acknowledge(
-            SimpleNamespace(
-                home=str(tmp_path),
-                reason="operator verified the restored chain",
-                acknowledge_breach=True,
-                non_interactive=True,
-                confirm_sentence=archon_commands.BREACH_ACKNOWLEDGE_SENTENCE,
-                format=fmt,
-            )
-        )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ""
-    assert not BreachWatcher(tmp_path).current_state().active
-    if fmt == "json":
-        assert json.loads(captured.out)["ok"] is True
-        assert "lifecycle:" not in captured.out
-    else:
-        assert captured.out.count("lifecycle: Breach acknowledgment") == 1
-        assert captured.out.count("  Success! —") == 1
-
 
 @pytest.mark.parametrize(
     ("leaf", "fmt", "title"),
@@ -147,32 +73,44 @@ def test_verify_zero_state_uses_exact_data_channel(
 
 
 def _seed_checkpoint(home, master: bytes):
-    from daecore.archon.chain import ChainRow
-    from daecore.archon.transparency import (
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.integrity.transparency import (
         derive_signing_seed,
-        write_checkpoint_over_streams,
+        write_signed_checkpoint,
     )
     from daecore.storage.meta_store import open_meta_store
 
     with _store_scope():
         meta = open_meta_store(home, master)
-        rows = [
-            ChainRow(
-                i,
-                f"AD-{i}",
-                f"2026-07-13T12:0{i}:00Z",
-                "0" * 64,
-                f"{i:064d}",
-                {"i": i},
+        ledger = meta.assurance_ledger()
+        event_ids = []
+        for index in range(3):
+            event = ledger.append(
+                AssuranceEventType.DECISION_COMMITTED,
+                {"decision_kind": f"output_test_{index}", "outcome": "accepted"},
+                event_id=f"AE-output-{index}",
+                correlation_id="output-test",
             )
-            for i in range(3)
-        ]
-        write_checkpoint_over_streams(
+            event_ids.append(event.event_id)
+        write_signed_checkpoint(
             meta_store=meta,
+            ledger=ledger,
             signing_seed=derive_signing_seed(master),
-            streams={"archon_global.seg-001": rows},
         )
         meta.close()
+    return tuple(event_ids)
+
+
+def _patch_assurance_authority(monkeypatch, master: bytes) -> None:
+    from daecore.assurance.access import open_assurance_authority
+
+    def opener(*, home_dir):
+        return open_assurance_authority(
+            home_dir=home_dir,
+            key_resolver=lambda **_kwargs: SimpleNamespace(key=master),
+        )
+
+    monkeypatch.setattr(verify_commands, "open_assurance_authority", opener)
 
 
 @pytest.mark.parametrize("fmt", ["markdown", "json"])
@@ -181,7 +119,7 @@ def test_verify_anchor_success_uses_exact_data_channel(
 ):
     master = b"\xa6" * 32
     _seed_checkpoint(tmp_path, master)
-    monkeypatch.setattr(verify_commands, "_resolve_master_key", lambda _home: master)
+    _patch_assurance_authority(monkeypatch, master)
     destination = tmp_path / f"anchor-{fmt}.json"
 
     code = verify_commands.cmd_anchor_export(
@@ -201,37 +139,13 @@ def test_verify_anchor_success_uses_exact_data_channel(
 def test_verify_inclusion_success_uses_exact_data_channel(
     tmp_path, monkeypatch, capsys, fmt,
 ):
-    from daecore.archon.chain import read_global_chain
-    from daecore.archon.decisions import ArchonAction, DecisionLog, make_decision
-    from daecore.archon.transparency import (
-        derive_signing_seed,
-        write_checkpoint_over_streams,
-    )
-    from daecore.storage.meta_store import open_meta_store
-
     master = b"\xa7" * 32
-    with _store_scope():
-        meta = open_meta_store(tmp_path, master)
-        log = DecisionLog(meta)
-        decisions = [
-            make_decision(action=ArchonAction.REPAIR_LAYER, rationale=f"repair-{i}")
-            for i in range(3)
-        ]
-        for decision in decisions:
-            log.record(decision)
-        rows = read_global_chain(meta)
-        write_checkpoint_over_streams(
-            meta_store=meta,
-            signing_seed=derive_signing_seed(master),
-            streams={"archon_global.seg-001": rows},
-        )
-        meta.close()
-    monkeypatch.setattr(verify_commands, "_resolve_master_key", lambda _home: master)
+    event_ids = _seed_checkpoint(tmp_path, master)
+    _patch_assurance_authority(monkeypatch, master)
 
     code = verify_commands.cmd_verify_inclusion(
         SimpleNamespace(
-            home=str(tmp_path), decision_id=decisions[1].decision_id,
-            segment=None, against=None, format=fmt,
+            home=str(tmp_path), event_id=event_ids[1], against=None, format=fmt,
         )
     )
 
@@ -516,7 +430,7 @@ def test_status_human_snapshot_is_flat_and_closes_with_timed_verdict(
     )
     monkeypatch.setattr("daecore.sentinel.lifecycle.status", lambda **_kw: report)
     monkeypatch.setattr(
-        "daecore.doctor.live_status.build_snapshot",
+        "daecore.daemon.status.build_snapshot",
         lambda: {"alive": False},
     )
 
@@ -547,80 +461,41 @@ def _doctor_args(**overrides):
 
 
 def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
-    tmp_path, monkeypatch, capsys,
+    monkeypatch, capsys,
 ):
-    from daecore.doctor.signals import DoctorFinding
-
-    config = SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / "memory")
-    monkeypatch.setattr(daemon_commands, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.doctor.checks.run_all_checks",
-        lambda *_args, **_kwargs: ([DoctorFinding("python", "OK", "3.12")], {}),
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.contracts import (
+        AreaResult,
+        DoctorResult,
+        DoctorVerdict,
     )
 
-    code = daemon_commands.cmd_doctor(_doctor_args(project_root=tmp_path))
+    result = DoctorResult(
+        completed=True,
+        verdict=DoctorVerdict.PASS,
+        evidence_persisted=True,
+        areas=tuple(
+            AreaResult(area.value, DoctorVerdict.PASS, ())
+            for area in AssuranceArea
+        ),
+        repairs=(),
+        duration_ms=0,
+    )
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: result,
+    )
+
+    code = daemon_commands.cmd_doctor(_doctor_args())
 
     rendered = capsys.readouterr().out
     assert code == exit_codes.OK
-    assert "Health check" in rendered
+    assert "Daecore Doctor" not in rendered
+    assert "Runtime & configuration " in rendered
+    assert "..." in rendered
     assert "lifecycle:" not in rendered
-    assert "all 1 checks passed" in rendered
+    assert "All 9 areas passed" in rendered
     assert "0.0s" in rendered
-
-
-def test_doctor_fix_uses_one_connected_lifecycle_verdict(
-    tmp_path, monkeypatch, capsys,
-):
-    from daecore.doctor.signals import DoctorFinding
-
-    config = SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / "memory")
-    monkeypatch.setattr(daemon_commands, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.doctor.checks.run_all_checks",
-        lambda *_args, **_kwargs: (
-            [DoctorFinding("runtime", "WARN", "repair available")],
-            {},
-        ),
-    )
-    monkeypatch.setattr(
-        "daecore.doctor.checks.run_fix", lambda **_kwargs: exit_codes.OK
-    )
-
-    code = daemon_commands.cmd_doctor(
-        _doctor_args(fix=True, yes=True, project_root=tmp_path)
-    )
-
-    rendered = capsys.readouterr().out
-    assert code == exit_codes.OK
-    assert rendered.count("lifecycle: Health repair") == 1
-    assert rendered.count("  Success! —") == 1
-
-
-def test_connected_doctor_keeps_required_next_action_in_parent_lifecycle(
-    tmp_path, monkeypatch, capsys,
-):
-    from daecore.doctor.signals import DoctorFinding
-
-    config = SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / "memory")
-    monkeypatch.setattr(daemon_commands, "_load_config", lambda _args: config)
-    monkeypatch.setattr(
-        "daecore.doctor.checks.run_all_checks",
-        lambda *_args, **_kwargs: (
-            [DoctorFinding("host", "ACTIVATION", "host integration is inactive")],
-            {},
-        ),
-    )
-
-    with term.lifecycle("daecore install") as flow:
-        code = daemon_commands.cmd_doctor(
-            _doctor_args(project_root=tmp_path), connected=True,
-        )
-        flow.finish("failed", detail="doctor requires operator action")
-
-    rendered = capsys.readouterr().out
-    assert code == exit_codes.FAILED
-    assert "next action" in rendered
-    assert "resolve the actions named above, then rerun daecore doctor" in rendered
 
 
 @pytest.mark.parametrize("verb", ["enable", "disable"])

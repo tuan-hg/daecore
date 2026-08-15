@@ -1,4 +1,4 @@
-"""Noun-group wiring: store, reports, runtime, maintenance, verify, archon, memory.
+"""Noun-group wiring: store, reports, runtime, maintenance, verify, and memory.
 
 Each function attaches one group's subcommands to its subparsers handle in the
 group's canonical registration order (the order its help inventory renders in).
@@ -15,7 +15,7 @@ from daecore.cli.parser.visibility import _help_for, _unstable_json_help
 
 def _wire_group_parents(sub):
     """Create the noun-group parent parsers (top-level order: store, reports,
-    runtime, maintenance, verify, archon) and the maintenance leaves."""
+    runtime, maintenance, and verify) and the maintenance leaves."""
     store_p = sub.add_parser(
         'store',
         help='Back up, restore, export/import, forget, and prune the memory store',
@@ -26,7 +26,7 @@ def _wire_group_parents(sub):
         # Names only what the default help lists; `telemetry` and
         # `near-dup-shadow` are DEV_ONLY, so advertising them here would point
         # at rows the operator cannot see.
-        help='Read-only reports: index health, ingestion evidence, retrieval provenance',
+        help='Read-only reports: health, audit history, ingestion, and retrieval evidence',
     )
     reports_sub = reports_p.add_subparsers(dest='reports_cmd')
     reports_p.add_argument(
@@ -91,15 +91,7 @@ def _wire_group_parents(sub):
         ),
     )
     verify_sub = verify_p.add_subparsers(dest='verify_cmd', required=True)
-    archon_p = sub.add_parser(
-        'archon',
-        help=_help_for(
-            'archon',
-            'Browse the Archon decision log; inspect and acknowledge breaches',
-        ),
-    )
-    archon_sub = archon_p.add_subparsers(dest='archon_cmd', required=True)
-    return store_sub, reports_sub, runtime_sub, maintenance_sub, verify_sub, archon_sub
+    return store_sub, reports_sub, runtime_sub, maintenance_sub, verify_sub
 
 
 def _wire_store(store_sub):
@@ -220,29 +212,24 @@ def _wire_store(store_sub):
     )
     backup_p = store_sub.add_parser(
         'backup',
-        help='Create a WAL-safe same-host Daecore backup directory',
+        help='Create an encrypted canonical-state checkpoint directory',
     )
     backup_p.add_argument(
         '--force',
         action='store_true',
-        help='Replace an existing non-empty backup directory',
+        help='Replace an existing verified checkpoint directory',
     )
     backup_p.add_argument('path', help='Output backup directory path')
     backup_p.set_defaults(store_func=lazy('backup_commands', 'cmd_backup'))
     restore_p = store_sub.add_parser(
         'restore',
-        help='Restore a full same-host Daecore backup directory',
+        help='Restore an encrypted canonical-state checkpoint directory',
     )
-    restore_p.add_argument('path', help='Backup directory path')
+    restore_p.add_argument('path', help='Checkpoint directory path')
     restore_p.add_argument(
         '--force',
         action='store_true',
-        help='Replace existing generated-memory records',
-    )
-    restore_p.add_argument(
-        '--confirm-key-migration',
-        action='store_true',
-        help='Confirm local key migration for a backup created on another machine',
+        help='Replace existing canonical state',
     )
     restore_p.set_defaults(store_func=lazy('backup_commands', 'cmd_restore'))
     forget_p = store_sub.add_parser(
@@ -307,8 +294,7 @@ def _wire_store(store_sub):
 
 
 def _wire_reports(reports_sub):
-    """Reports group, internal order: stats, ingestion, telemetry,
-    near-dup-shadow, inspect, explain."""
+    """Reports group, internal order: stats, audit, monitoring, then domain views."""
     stats_p = reports_sub.add_parser(
         'stats',
         help='Index health, active retrieval behavior, and strategy advice',
@@ -327,6 +313,43 @@ def _wire_reports(reports_sub):
     )
     stats_p.set_defaults(
         reports_func=lazy('retrieval_commands.reports', 'cmd_stats'),
+    )
+    audit_p = reports_sub.add_parser(
+        'audit',
+        help='Read the verified assurance and governance event history',
+    )
+    audit_range = audit_p.add_mutually_exclusive_group()
+    audit_range.add_argument(
+        '--limit',
+        type=int,
+        default=100,
+        help='Show the newest N events after verifying the complete chain (default: 100)',
+    )
+    audit_range.add_argument(
+        '--complete',
+        action='store_true',
+        help='Emit the complete verified history instead of the bounded recent view',
+    )
+    audit_p.add_argument(
+        '--format',
+        choices=('text', 'json', 'jsonl'),
+        default='text',
+        help='Output format (default: text)',
+    )
+    audit_p.set_defaults(
+        reports_func=lazy('report_commands.assurance', 'cmd_audit'),
+    )
+    monitoring_p = reports_sub.add_parser(
+        'monitoring',
+        help='Read provider freshness, findings, repairs, and breach state',
+    )
+    monitoring_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable monitoring report',
+    )
+    monitoring_p.set_defaults(
+        reports_func=lazy('report_commands.assurance', 'cmd_monitoring'),
     )
     ingestion_p = reports_sub.add_parser(
         'ingestion',
@@ -408,10 +431,8 @@ def _wire_reports(reports_sub):
     inspect_p.add_argument(
         'inspect_target',
         help=(
-            'Inspection target: "record" (record <memory_id>), '
-            '"reconcilers" (show live reconciler state from the daemon '
-            'snapshot file), "salience" (recent salience fire/nudge/skip '
-            'decisions), or a memory id shortcut'
+            'Inspection target: "record" (record <memory_id>), "salience" '
+            '(recent salience fire/nudge/skip decisions), or a memory id shortcut'
         ),
     )
     inspect_p.add_argument(
@@ -526,7 +547,7 @@ def _wire_verify(verify_sub):
 
     verify_chain_p = verify_sub.add_parser(
         'chain',
-        help='Walk the Archon SHA chain; report breaks',
+        help='Verify the encrypted assurance ledger and its projections',
     )
     verify_chain_p.add_argument('--home', help='Daecore home directory (default: DAECORE_HOME or ~/.daecore)')
     verify_chain_p.add_argument(
@@ -539,14 +560,10 @@ def _wire_verify(verify_sub):
 
     verify_inclusion_p = verify_sub.add_parser(
         'inclusion',
-        help='Build + verify a Merkle inclusion proof for one decision_id',
+        help='Verify that one assurance event is covered by a signed checkpoint',
     )
-    verify_inclusion_p.add_argument('--decision-id', required=True, help='Decision id (AD-<uuid>)')
+    verify_inclusion_p.add_argument('--event-id', required=True, help='Assurance event id')
     verify_inclusion_p.add_argument('--home', help='Daecore home directory')
-    verify_inclusion_p.add_argument(
-        '--segment',
-        help='Segment id whose anchored Merkle root the proof must match (default: archon_global.seg-001)',
-    )
     verify_inclusion_p.add_argument(
         '--against',
         help='Path to an exported offline anchor JSON to cross-verify the proof root against',
@@ -591,58 +608,6 @@ def _wire_verify(verify_sub):
     )
     verify_anchor_p.set_defaults(
         verify_func=lazy('verify_commands', 'cmd_anchor_export'),
-    )
-
-
-def _wire_archon(archon_sub):
-    """Archon group, internal order: log, breach, acknowledge."""
-    archon_log_p = archon_sub.add_parser('log', help='Browse the cross-project Archon decision log')
-    archon_log_p.add_argument('--home', help='Daecore home directory')
-    archon_log_p.add_argument('--kind', help='Filter by decision kind')
-    archon_log_p.add_argument('--since', help='Filter to entries with timestamp >= since (ISO-8601)')
-    archon_log_p.add_argument('--limit', type=int, help='Cap rows returned')
-    archon_log_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    archon_log_p.set_defaults(
-        archon_func=lazy('archon_commands', 'cmd_archon_log'),
-    )
-
-    archon_breach_p = archon_sub.add_parser('breach', help='Show current breach state')
-    archon_breach_p.add_argument('--home', help='Daecore home directory')
-    archon_breach_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    archon_breach_p.set_defaults(
-        archon_func=lazy('archon_commands', 'cmd_breach_status'),
-    )
-
-    archon_ack_p = archon_sub.add_parser(
-        'acknowledge',
-        help='Acknowledge an active breach (TTY + sentence + flag pair gated)',
-    )
-    archon_ack_p.add_argument('--home', help='Daecore home directory')
-    archon_ack_p.add_argument('--reason', required=True, help='Operator-supplied reason (non-empty)')
-    archon_ack_p.add_argument(
-        '--acknowledge-breach', dest='acknowledge_breach', action='store_true',
-        help='Mandatory flag confirming intent to acknowledge breach',
-    )
-    archon_ack_p.add_argument(
-        '--non-interactive', dest='non_interactive', action='store_true',
-        help='Skip TTY check; --confirm-sentence MUST match the locked sentence',
-    )
-    archon_ack_p.add_argument(
-        '--confirm-sentence', dest='confirm_sentence',
-        help='Confirmation sentence (required when --non-interactive is set)',
-    )
-    archon_ack_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    archon_ack_p.set_defaults(
-        archon_func=lazy('archon_commands', 'cmd_breach_acknowledge'),
     )
 
 

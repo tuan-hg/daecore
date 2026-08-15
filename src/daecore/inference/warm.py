@@ -130,7 +130,7 @@ def model_cache_candidates(name: str) -> list[Path]:
 
     Heuristic across both cache roots — existence of any one means the model is
     available locally and a re-download is unnecessary. This is the single
-    source of truth for the probe; ``daecore.doctor.checks`` delegates here.
+    source of truth for the assurance repair probe.
     """
     name_dash = name.replace('/', '--')
     name_path = name.replace('/', os.sep)
@@ -191,13 +191,20 @@ def _reranker_present(name: str, bundle_dir: Path | None) -> bool:
         return _model_present(name, lora_dir=bundle_dir)
     from daecore.inference.lora_reranker import (
         RERANK_BUNDLE_SPECS,
+        RerankerProviderUnavailable,
         _bundle_staged_ok,
+        _select_serving_realization,
     )
+    from daecore.inference.providers import rerank_providers
 
     spec = RERANK_BUNDLE_SPECS.get(name)
     if spec is None:
         return _model_present(name, lora_dir=bundle_dir)
-    return _bundle_staged_ok(bundle_dir, spec)
+    try:
+        active_spec = _select_serving_realization(spec, rerank_providers())
+    except RerankerProviderUnavailable:
+        return False
+    return _bundle_staged_ok(bundle_dir, active_spec)
 
 
 def _embedder_present(name: str) -> bool:

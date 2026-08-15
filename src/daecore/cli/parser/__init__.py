@@ -22,7 +22,6 @@ import sys  # noqa: F401
 from daecore.cli.parser.builder import build_parser  # noqa: F401
 from daecore.cli.parser.dispatch import (  # noqa: F401
     _build_command_handlers,
-    _cmd_archon,
     _cmd_maintenance,
     _cmd_reports,
     _cmd_store,
@@ -47,7 +46,6 @@ from daecore.cli.parser.suggest import (  # noqa: F401
     _SuggestiveParser,
 )
 from daecore.cli.parser.visibility import (  # noqa: F401
-    _ARCHON_COMMAND_VISIBILITY,
     _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
     _REPORTS_COMMAND_VISIBILITY,

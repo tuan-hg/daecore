@@ -70,7 +70,7 @@ class TestHealthSnapshot:
         monkeypatch.setattr(
             server_daemon,
             '_read_last_index_duration_ms',
-            lambda: 5432.1,
+            lambda **_kwargs: 5432.1,
             raising=False,
         )
 
@@ -108,6 +108,49 @@ class TestHealthSnapshot:
 
         assert server_daemon._read_last_index_duration_ms() == pytest.approx(1234.5)
         assert not index_path.with_name(f'{index_path.name}-wal').exists()
+
+    def test_last_index_duration_is_read_once_per_served_generation(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore import storage
+        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+        from daecore.server import transport as server_daemon
+
+        index_path = tmp_path / 'index.db'
+        conn = storage.open_db(index_path)
+        try:
+            conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
+            conn.execute(
+                'INSERT INTO daecore_meta (key, value) VALUES (?, ?)',
+                (LAST_INDEX_DURATION_MS_META, '1234.500'),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        monkeypatch.setattr(
+            server,
+            '_get_config',
+            lambda: types.SimpleNamespace(index_path=index_path),
+        )
+        real_open = storage.open_db_readonly
+        opens: list[Path] = []
+
+        def _counting_open(path):
+            opens.append(Path(path))
+            return real_open(path)
+
+        monkeypatch.setattr(storage, 'open_db_readonly', _counting_open)
+        monkeypatch.setattr(server_daemon, '_LAST_INDEX_DURATION_CACHE_KEY', None)
+        monkeypatch.setattr(server_daemon, '_LAST_INDEX_DURATION_CACHE_VALUE', None)
+
+        first = server_daemon._read_last_index_duration_ms(served_generation=7)
+        second = server_daemon._read_last_index_duration_ms(served_generation=7)
+        changed = server_daemon._read_last_index_duration_ms(served_generation=8)
+
+        assert first == second == changed == pytest.approx(1234.5)
+        assert opens == [index_path, index_path]
 
     def test_last_index_duration_reader_ignores_invalid_metadata(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

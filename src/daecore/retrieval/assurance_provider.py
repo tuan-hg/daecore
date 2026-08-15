@@ -1,0 +1,428 @@
+"""Feature-owned assurance provider for the served retrieval generation."""
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from daecore.assurance.contracts import HealthContract
+from daecore.assurance.deep import DeepEstimate, digest_identity, path_identity
+from daecore.assurance.providers import (
+    ObservationVerdict,
+    ProviderResult,
+    digest_evidence,
+)
+from daecore.time_utils import utc_now
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalInspection:
+    present: bool
+    generation: int | None = None
+    chunk_count: int = 0
+    source_count: int = 0
+    consistency_faults: int = 0
+    report_count: int = 0
+    source_coverage_faults: int = 0
+    functional_probe_faults: int = 0
+    publication_faults: int = 0
+
+
+def _read_meta(connection: Any, key: str) -> str | None:
+    row = connection.execute(
+        "SELECT value FROM daecore_meta WHERE key=?",
+        (key,),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def inspect_retrieval_generation(
+    config: Any,
+    master_key: bytes,
+    *,
+    workspace_count: int,
+) -> RetrievalInspection:
+    """Validate one stable served generation without query-side telemetry."""
+    from daecore import storage
+    from daecore.security.keys import derive_index_key
+    from daecore.sqlite_identity import require_database_integrity
+    from daecore.storage.index_generations import capture_generation_snapshot
+
+    snapshot = capture_generation_snapshot(config.index_path)
+    if not snapshot.path.is_file():
+        return RetrievalInspection(
+            present=False,
+            consistency_faults=int(workspace_count > 0),
+        )
+    connection = storage.open_db_readonly(
+        snapshot.path,
+        encryption_key=derive_index_key(bytes(master_key)),
+        allow_wal=True,
+    )
+    try:
+        require_database_integrity(connection)
+        storage.verify_schema(
+            connection,
+            embed_dim=storage.infer_embed_dim(config.embedder_model),
+            embedder_model=config.embedder_model,
+        )
+        chunk_count = int(
+            connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        )
+        source_count = int(
+            connection.execute(
+                "SELECT COUNT(DISTINCT source) FROM chunks"
+            ).fetchone()[0]
+        )
+        fts_count = int(
+            connection.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0]
+        )
+        expected_hash = (
+            config.registry_signature
+            if bool(getattr(config, "is_global", False))
+            else config.index_signature()
+        )
+        faults = int(_read_meta(connection, "config_hash") != expected_hash)
+        faults += int(fts_count != chunk_count)
+        authority_hash = getattr(config, "authority_geometry_hash", None)
+        if authority_hash:
+            from daecore.config.application import AUTHORITY_GEOMETRY_HASH_META
+
+            faults += int(
+                _read_meta(connection, AUTHORITY_GEOMETRY_HASH_META)
+                != authority_hash
+            )
+        return RetrievalInspection(
+            present=True,
+            generation=snapshot.generation,
+            chunk_count=chunk_count,
+            source_count=source_count,
+            consistency_faults=faults,
+        )
+    finally:
+        connection.close()
+
+
+def _source_coverage_faults(connection: Any) -> int:
+    """Count source/report identities that have no matching opposite side."""
+    parser_without_chunks = int(
+        connection.execute(
+            "SELECT COUNT(*) FROM ingestion_report_entries p "
+            "WHERE p.entry_kind='parser' AND COALESCE(p.chunk_count, 0) > 0 "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM chunks c WHERE c.memory_id IS NULL "
+            "  AND COALESCE(c.workspace_id, '')=p.workspace_id "
+            "  AND c.source=p.source_name "
+            "  AND COALESCE(c.source_path, '')=p.source_path"
+            ")"
+        ).fetchone()[0]
+    )
+    chunks_without_parser = int(
+        connection.execute(
+            "SELECT COUNT(*) FROM ("
+            "  SELECT DISTINCT COALESCE(c.workspace_id, '') AS workspace_id, "
+            "         c.source, COALESCE(c.source_path, '') AS source_path "
+            "  FROM chunks c WHERE c.memory_id IS NULL "
+            "  AND NOT EXISTS ("
+            "    SELECT 1 FROM ingestion_report_entries p "
+            "    WHERE p.entry_kind='parser' AND COALESCE(p.chunk_count, 0) > 0 "
+            "    AND p.workspace_id=COALESCE(c.workspace_id, '') "
+            "    AND p.source_name=c.source "
+            "    AND p.source_path=COALESCE(c.source_path, '')"
+            "  )"
+            ")"
+        ).fetchone()[0]
+    )
+    return parser_without_chunks + chunks_without_parser
+
+
+_PROBE_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
+    """Exercise lexical and dense SQLite lanes without serving or telemetry."""
+    rows = connection.execute(
+        "SELECT c.rowid, c.content, v.embedding FROM chunks c "
+        "JOIN vec_chunks v ON v.rowid=c.rowid "
+        "WHERE c.memory_id IS NULL ORDER BY c.id LIMIT 64"
+    ).fetchall()
+    if not rows:
+        return 0, 0
+
+    selected = None
+    tokens: tuple[str, ...] = ()
+    for row in rows:
+        unique = dict.fromkeys(
+            token.casefold()
+            for token in _PROBE_TOKEN.findall(str(row[1]))
+            if len(token) >= 2
+        )
+        if unique:
+            selected = row
+            tokens = tuple(unique)[:16]
+            break
+    if selected is None:
+        return 0, 2
+
+    rowid = int(selected[0])
+    lexical_ok = False
+    for token in tokens:
+        query = '"' + token.replace('"', '""') + '"'
+        match = connection.execute(
+            "SELECT 1 FROM chunks_fts "
+            "WHERE chunks_fts MATCH ? AND rowid=? LIMIT 1",
+            (query, rowid),
+        ).fetchone()
+        if match is not None:
+            lexical_ok = True
+            break
+
+    distance_row = connection.execute(
+        "SELECT vec_distance_cosine(embedding, ?) FROM vec_chunks WHERE rowid=?",
+        (bytes(selected[2]), rowid),
+    ).fetchone()
+    distance = None if distance_row is None else distance_row[0]
+    dense_ok = (
+        isinstance(distance, int | float)
+        and math.isfinite(float(distance))
+        and abs(float(distance)) <= 1e-6
+    )
+    return 2, int(not lexical_ok) + int(not dense_ok)
+
+
+def inspect_retrieval_generation_deep(
+    config: Any,
+    master_key: bytes,
+    *,
+    workspace_count: int,
+) -> RetrievalInspection:
+    """Seal publication, source coverage, and both retrieval execution lanes."""
+    from daecore import storage
+    from daecore.retrieval.build.reconcile import PUBLICATION_COMPLETE
+    from daecore.retrieval.build.state import (
+        read_publication_inventory_json,
+        read_publication_state,
+    )
+    from daecore.security.keys import derive_index_key
+    from daecore.sqlite_identity import require_database_integrity
+    from daecore.storage.index_generations import capture_generation_snapshot
+    from daecore.storage.ingestion_reports import read_ingestion_report_summaries
+
+    snapshot = capture_generation_snapshot(config.index_path)
+    if not snapshot.path.is_file():
+        return RetrievalInspection(
+            present=False,
+            consistency_faults=int(workspace_count > 0),
+        )
+    connection = storage.open_db_readonly(
+        snapshot.path,
+        encryption_key=derive_index_key(bytes(master_key)),
+        allow_wal=True,
+    )
+    try:
+        require_database_integrity(connection)
+        storage.verify_schema(
+            connection,
+            embed_dim=storage.infer_embed_dim(config.embedder_model),
+            embedder_model=config.embedder_model,
+        )
+        chunk_count = int(connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+        source_count = int(
+            connection.execute("SELECT COUNT(DISTINCT source) FROM chunks").fetchone()[0]
+        )
+        fts_count = int(
+            connection.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0]
+        )
+        expected_hash = (
+            config.registry_signature
+            if bool(getattr(config, "is_global", False))
+            else config.index_signature()
+        )
+        base_faults = int(_read_meta(connection, "config_hash") != expected_hash)
+        base_faults += int(fts_count != chunk_count)
+        authority_hash = getattr(config, "authority_geometry_hash", None)
+        if authority_hash:
+            from daecore.config.application import AUTHORITY_GEOMETRY_HASH_META
+
+            base_faults += int(
+                _read_meta(connection, AUTHORITY_GEOMETRY_HASH_META) != authority_hash
+            )
+
+        report_faults = 0
+        try:
+            reports = read_ingestion_report_summaries(connection, verify=True)
+        except Exception:  # report code exposes several version-specific errors
+            reports = []
+            report_faults = 1
+        source_faults = _source_coverage_faults(connection)
+        functional_probes, functional_faults = _functional_retrieval_probe(connection)
+
+        publication_faults = 0
+        if snapshot.generation is None:
+            publication_faults = 1
+        else:
+            state = read_publication_state(connection)
+            # Publication state is copied with the database by scoped builds.
+            # A missing row, or one bound to the predecessor, makes no claim
+            # about this generation and is therefore not crash evidence. Only
+            # a row earned by the served generation can prove either a clean
+            # completion or an interrupted publication.
+            if state is not None and state.generation == snapshot.generation:
+                publication_faults += int(
+                    state.phase != PUBLICATION_COMPLETE
+                    or state.completed_at is None
+                )
+                publication_faults += int(
+                    read_publication_inventory_json(connection) is None
+                )
+
+        return RetrievalInspection(
+            present=True,
+            generation=snapshot.generation,
+            chunk_count=chunk_count,
+            source_count=source_count,
+            consistency_faults=(
+                base_faults
+                + report_faults
+                + source_faults
+                + functional_faults
+                + publication_faults
+            ),
+            report_count=len(reports),
+            source_coverage_faults=source_faults,
+            functional_probe_faults=functional_faults,
+            publication_faults=publication_faults,
+        )
+    finally:
+        connection.close()
+
+
+class RetrievalProvider:
+    provider_id = "index.retrieval.provider"
+    provider_version = "1"
+
+    def __init__(
+        self,
+        config: Any,
+        master_key: bytes,
+        *,
+        workspace_count: int,
+        inspector: Callable[[], RetrievalInspection] | None = None,
+        deep_inspector: Callable[[], RetrievalInspection] | None = None,
+        clock=utc_now,
+    ) -> None:
+        self._config = config
+        self._master_key = bytes(master_key)
+        self._workspace_count = workspace_count
+        self._inspector = inspector or (
+            lambda: inspect_retrieval_generation(
+                self._config,
+                self._master_key,
+                workspace_count=self._workspace_count,
+            )
+        )
+        self._deep_inspector = deep_inspector or (
+            lambda: inspect_retrieval_generation_deep(
+                self._config,
+                self._master_key,
+                workspace_count=self._workspace_count,
+            )
+        )
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        self._require_health(health)
+        return self._result_for(self._inspector())
+
+    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+        self._require_health(health)
+        return self._result_for(self._deep_inspector())
+
+    def _result_for(self, inspection: RetrievalInspection) -> ProviderResult:
+        counts = {
+            "chunks": inspection.chunk_count,
+            "consistency_faults": inspection.consistency_faults,
+            "functional_probe_faults": inspection.functional_probe_faults,
+            "publication_faults": inspection.publication_faults,
+            "reports": inspection.report_count,
+            "sources": inspection.source_count,
+            "source_coverage_faults": inspection.source_coverage_faults,
+            "workspaces": self._workspace_count,
+        }
+        if not inspection.present:
+            verdict = (
+                ObservationVerdict.FAIL
+                if self._workspace_count
+                else ObservationVerdict.NOT_APPLICABLE
+            )
+            reason = (
+                "retrieval_generation_missing"
+                if self._workspace_count
+                else "retrieval_not_initialized"
+            )
+            return self._result(verdict, reason, counts)
+        if inspection.consistency_faults:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "retrieval_generation_inconsistent",
+                counts,
+            )
+        return self._result(
+            ObservationVerdict.PASS,
+            "retrieval_generation_verified",
+            counts,
+        )
+
+    def deep_estimate(self, health: HealthContract) -> DeepEstimate:
+        self._require_health(health)
+        from daecore.storage.index_generations import capture_generation_snapshot
+
+        snapshot = capture_generation_snapshot(self._config.index_path)
+        main = path_identity(snapshot.path)
+        wal = path_identity(snapshot.path.with_name(snapshot.path.name + "-wal"))
+        work = sum(
+            int(item.get("size", 0))
+            for item in (main, wal)
+            if item.get("state") == "file"
+        )
+        return DeepEstimate(
+            identity_digest=digest_identity(
+                {
+                    "schema": "daecore.retrieval-assurance-subject.v1",
+                    "generation": snapshot.generation,
+                    "token": list(snapshot.token),
+                    "main": main,
+                    "wal": wal,
+                }
+            ),
+            work_units=max(1, work),
+            work_unit="bytes",
+        )
+
+    def _require_health(self, health: HealthContract) -> None:
+        if health.provider_id != self.provider_id:
+            raise ValueError("retrieval provider received the wrong health contract")
+
+    def _result(
+        self,
+        verdict: ObservationVerdict,
+        reason: str,
+        counts: dict[str, int],
+    ) -> ProviderResult:
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, counts),
+            reason_code=reason,
+            counts=counts,
+            observed_at=self._clock(),
+        )
+
+
+__all__ = [
+    "RetrievalInspection",
+    "RetrievalProvider",
+    "inspect_retrieval_generation",
+    "inspect_retrieval_generation_deep",
+]

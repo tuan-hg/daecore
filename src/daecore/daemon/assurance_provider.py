@@ -1,0 +1,475 @@
+"""Feature-owned providers for daemon and transport continuity."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import socket
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from daecore.assurance.contracts import HealthContract
+from daecore.assurance.events import validate_opaque_ref
+from daecore.assurance.providers import (
+    ObservationVerdict,
+    ProviderResult,
+    digest_evidence,
+)
+from daecore.observability.rotate import read_rotated_lines
+from daecore.time_utils import parse_time, utc_now
+
+_EVENT_LOG = "mcp_events.jsonl"
+_EVENT_TAIL_LIMIT = 4_096
+_KINDS = frozenset({
+    "mcp_continuity.detached",
+    "mcp_continuity.outage",
+    "mcp_continuity.planned",
+    "mcp_continuity.recovered",
+})
+_BASE_FIELDS = frozenset({"timestamp", "kind", "level", "correlation_id"})
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceProbe:
+    listening: bool
+    health_valid: bool = False
+    pidfile_valid: bool = False
+    version_current: bool = True
+    live_update_faults: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundStateInspection:
+    scheduler_tasks: int = 0
+    paused_scopes: int = 0
+    state_faults: int = 0
+
+
+def inspect_background_state(home: Path | str) -> BackgroundStateInspection:
+    """Validate durable watcher and scheduler state without repairing either."""
+    root = Path(home)
+    faults = 0
+    paused = 0
+    scheduler_tasks = 0
+
+    watcher_path = root / "watcher-state.json"
+    if watcher_path.exists():
+        try:
+            from daecore.server.watcher_state import SCHEMA_VERSION
+
+            payload = json.loads(watcher_path.read_text(encoding="utf-8"))
+            pauses = payload.get("corpus_pauses")
+            if payload.get("schema_version") != SCHEMA_VERSION or not isinstance(
+                pauses, dict
+            ):
+                raise ValueError("watcher state schema is invalid")
+            if any(not isinstance(value, dict) for value in pauses.values()):
+                raise ValueError("watcher pause is invalid")
+            paused = len(pauses)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            faults += 1
+
+    scheduler_path = root / "scheduler_state.json"
+    if scheduler_path.exists():
+        try:
+            from daecore.daemon.scheduler import SCHEDULER_STATE_VERSION
+
+            payload = json.loads(scheduler_path.read_text(encoding="utf-8"))
+            tasks = payload.get("tasks")
+            if payload.get("version") != SCHEDULER_STATE_VERSION or not isinstance(
+                tasks, dict
+            ):
+                raise ValueError("scheduler state schema is invalid")
+            for name, timestamp in tasks.items():
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or isinstance(timestamp, bool)
+                    or not isinstance(timestamp, int | float)
+                    or not math.isfinite(float(timestamp))
+                    or float(timestamp) < 0
+                ):
+                    raise ValueError("scheduler task state is invalid")
+            scheduler_tasks = len(tasks)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            faults += 1
+    return BackgroundStateInspection(
+        scheduler_tasks=scheduler_tasks,
+        paused_scopes=paused,
+        state_faults=faults,
+    )
+
+
+def _live_update_faults(payload: object) -> int:
+    if not isinstance(payload, dict):
+        return 1
+    faults = 0
+    for key in ("corpus", "native_memory"):
+        section = payload.get(key)
+        if not isinstance(section, dict):
+            faults += 1
+            continue
+        requested = section.get("requested_watch_count")
+        watched = section.get("watch_count")
+        if not isinstance(requested, int) or not isinstance(watched, int):
+            faults += 1
+            continue
+        if watched < requested:
+            faults += 1
+        if section.get("state") in {"paused", "policy_error"}:
+            faults += 1
+        blocked = section.get("blocked_scopes", 0)
+        depth = section.get("queue_depth", 0)
+        inflight = section.get("inflight", 0)
+        if any(
+            isinstance(value, bool) or not isinstance(value, int)
+            for value in (blocked, depth, inflight)
+        ):
+            faults += 1
+            continue
+        if blocked > 0:
+            faults += 1
+        pending = depth + inflight
+        if pending and section.get("worker_running") is not True:
+            faults += 1
+    configuration = payload.get("configuration")
+    if not isinstance(configuration, dict) or configuration.get("valid") is not True:
+        faults += 1
+    return faults
+
+
+class BackgroundServicesProvider:
+    """Bounded localhost/pidfile service check for ordinary Doctor."""
+
+    provider_id = "background.services.provider"
+    provider_version = "1"
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        probe: Callable[[], ServiceProbe] | None = None,
+        state_inspector: Callable[[], BackgroundStateInspection] | None = None,
+        clock=utc_now,
+    ) -> None:
+        self._home = Path(home)
+        self._probe = probe or self._probe_local_service
+        self._state_inspector = state_inspector or (
+            lambda: inspect_background_state(self._home)
+        )
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("background provider received the wrong health contract")
+        try:
+            probe = self._probe()
+        except Exception:  # noqa: BLE001 - service transport is health evidence
+            return self._result(
+                ObservationVerdict.WARN,
+                "service_probe_failed",
+                {"listeners": 0, "responsive_services": 0},
+            )
+        return self._result_for(probe)
+
+    def observe_deep(self, health: HealthContract, _plan: Any) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("background provider received the wrong health contract")
+        try:
+            probe = self._probe()
+            state = self._state_inspector()
+        except Exception:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "background_state_unavailable",
+                {"state_faults": 1},
+            )
+        base = self._result_for(probe)
+        counts = dict(base.counts)
+        counts.update(
+            {
+                "paused_scopes": state.paused_scopes,
+                "scheduler_tasks": state.scheduler_tasks,
+                "state_faults": state.state_faults,
+            }
+        )
+        if state.state_faults:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "background_state_invalid",
+                counts,
+            )
+        if state.paused_scopes or probe.live_update_faults:
+            return self._result(
+                ObservationVerdict.WARN,
+                "background_work_degraded",
+                counts,
+            )
+        return self._result(base.verdict, base.reason_code, counts)
+
+    def _result_for(self, probe: ServiceProbe) -> ProviderResult:
+        counts = {
+            "live_update_faults": probe.live_update_faults,
+            "listeners": int(probe.listening),
+            "responsive_services": int(probe.health_valid),
+        }
+        if not probe.listening:
+            return self._result(ObservationVerdict.PASS, "service_on_demand", counts)
+        if not probe.health_valid:
+            return self._result(ObservationVerdict.WARN, "service_unresponsive", counts)
+        if not probe.version_current:
+            return self._result(ObservationVerdict.FAIL, "service_runtime_stale", counts)
+        if not probe.pidfile_valid:
+            return self._result(ObservationVerdict.WARN, "service_identity_missing", counts)
+        if probe.live_update_faults:
+            return self._result(ObservationVerdict.WARN, "background_work_degraded", counts)
+        return self._result(ObservationVerdict.PASS, "service_continuity_verified", counts)
+
+    def _probe_local_service(self) -> ServiceProbe:
+        from http.client import HTTPConnection
+
+        from daecore import __version__
+
+        try:
+            port = int(os.environ.get("DAECORE_DAEMON_PORT", "7424"))
+        except ValueError:
+            port = 7424
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                pass
+        except OSError:
+            return ServiceProbe(listening=False)
+
+        payload: object = None
+        connection = HTTPConnection("127.0.0.1", port, timeout=0.5)
+        try:
+            connection.request("GET", "/health")
+            response = connection.getresponse()
+            payload = json.loads(response.read(65_536).decode("utf-8"))
+        except (OSError, TimeoutError, UnicodeError, ValueError):
+            return ServiceProbe(listening=True)
+        finally:
+            connection.close()
+        health_valid = (
+            isinstance(payload, dict)
+            and isinstance(payload.get("version"), str)
+            and isinstance(payload.get("drain"), dict)
+        )
+        pidfile_valid = self._valid_pidfile(self._home / "daemon.pid")
+        return ServiceProbe(
+            listening=True,
+            health_valid=health_valid,
+            pidfile_valid=pidfile_valid,
+            version_current=(
+                not health_valid or str(payload.get("version")) == str(__version__)
+            ),
+            live_update_faults=(
+                _live_update_faults(payload.get("live_updates"))
+                if health_valid
+                else 0
+            ),
+        )
+
+    @staticmethod
+    def _valid_pidfile(path: Path) -> bool:
+        try:
+            raw = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        try:
+            return int(raw) > 0
+        except ValueError:
+            try:
+                payload = json.loads(raw)
+                return isinstance(payload, dict) and int(payload.get("pid", 0)) > 0
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return False
+
+    def _result(
+        self,
+        verdict: ObservationVerdict,
+        reason: str,
+        counts: Mapping[str, int],
+    ) -> ProviderResult:
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, counts),
+            reason_code=reason,
+            counts=counts,
+            observed_at=self._clock(),
+        )
+
+
+class ContinuityEvidenceError(ValueError):
+    """The persisted continuity stream cannot support a health claim."""
+
+
+class McpContinuityProvider:
+    """Project raw proxy lifecycle facts into content-free shadow evidence."""
+
+    provider_id = "background.mcp-continuity.provider"
+    provider_version = "1"
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        event_source: Callable[[], Iterable[Mapping[str, Any]]] | None = None,
+        clock=utc_now,
+    ) -> None:
+        self._home = Path(home)
+        self._event_source = event_source or self._read_events
+        self._clock = clock
+
+    def observe(self, health: HealthContract) -> ProviderResult:
+        if health.provider_id != self.provider_id:
+            raise ValueError("continuity provider received the wrong health contract")
+        try:
+            counts = self._summarize(tuple(self._event_source()))
+        except ContinuityEvidenceError:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "continuity_evidence_invalid",
+                {"invalid_records": 1},
+            )
+        except (OSError, TimeoutError, UnicodeError):
+            return self._result(
+                ObservationVerdict.FAIL,
+                "continuity_evidence_unavailable",
+                {"unavailable_sources": 1},
+            )
+
+        if counts["pending_episodes"]:
+            reason = "continuity_shadow_pending"
+        elif counts["continuity_events"]:
+            reason = "continuity_correlated"
+        else:
+            reason = "continuity_idle"
+        # Pending episodes remain measurement-only until a separately governed
+        # false-positive review authorizes an enforcement policy.
+        return self._result(ObservationVerdict.PASS, reason, counts)
+
+    def _read_events(self) -> tuple[Mapping[str, Any], ...]:
+        rows: list[Mapping[str, Any]] = []
+        for _path, _line_number, line in read_rotated_lines(
+            self._home / _EVENT_LOG,
+            tail=_EVENT_TAIL_LIMIT,
+            errors="strict",
+        ):
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ContinuityEvidenceError("continuity log contains invalid JSON") from exc
+            if not isinstance(row, dict):
+                raise ContinuityEvidenceError("continuity log row must be an object")
+            rows.append(row)
+        return tuple(rows)
+
+    @staticmethod
+    def _summarize(rows: tuple[Mapping[str, Any], ...]) -> dict[str, int]:
+        detached_sessions = 0
+        raw_close_events = 0
+        planned: dict[str, str] = {}
+        outages: set[str] = set()
+        recovered: set[str] = set()
+        abandoned: set[str] = set()
+
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise ContinuityEvidenceError("continuity source row must be a mapping")
+            kind = row.get("kind")
+            if kind not in _KINDS:
+                continue
+            if parse_time(row.get("timestamp")) is None or row.get("level") != "info":
+                raise ContinuityEvidenceError("continuity source has an invalid event base")
+
+            allowed = set(_BASE_FIELDS)
+            if kind in {"mcp_continuity.outage", "mcp_continuity.planned"}:
+                allowed.add("reason")
+            if kind == "mcp_continuity.planned":
+                allowed.add("maintenance_correlation_id")
+            if set(row) - allowed:
+                raise ContinuityEvidenceError("continuity event contains undeclared evidence")
+
+            correlation = row.get("correlation_id")
+            if kind == "mcp_continuity.detached":
+                detached_sessions += 1
+                if correlation is not None:
+                    abandoned.add(_identity(correlation, "continuity correlation"))
+                continue
+
+            episode_id = _identity(correlation, "continuity correlation")
+            if kind == "mcp_continuity.recovered":
+                recovered.add(episode_id)
+                continue
+
+            reason = row.get("reason")
+            if not isinstance(reason, str) or not reason:
+                raise ContinuityEvidenceError("continuity close is missing its reason")
+            raw_close_events += 1
+            if kind == "mcp_continuity.outage":
+                if episode_id in planned:
+                    raise ContinuityEvidenceError("continuity episode changed classification")
+                outages.add(episode_id)
+                continue
+
+            maintenance_id = _identity(
+                row.get("maintenance_correlation_id"),
+                "maintenance correlation",
+            )
+            if episode_id in outages:
+                raise ContinuityEvidenceError("continuity episode changed classification")
+            prior = planned.setdefault(episode_id, maintenance_id)
+            if prior != maintenance_id:
+                raise ContinuityEvidenceError("planned episode changed maintenance identity")
+
+        episodes = set(planned) | outages
+        correlated_recoveries = recovered & episodes
+        abandoned_episodes = abandoned & episodes
+        pending = episodes - correlated_recoveries - abandoned_episodes
+        return {
+            "abandoned_episodes": len(abandoned_episodes),
+            "continuity_events": sum(
+                (detached_sessions, raw_close_events, len(recovered))
+            ),
+            "detached_sessions": detached_sessions,
+            "orphan_recoveries": len(recovered - episodes),
+            "outage_episodes": len(outages),
+            "pending_episodes": len(pending),
+            "planned_episodes": len(planned),
+            "raw_close_events": raw_close_events,
+            "recovered_episodes": len(correlated_recoveries),
+        }
+
+    def _result(
+        self,
+        verdict: ObservationVerdict,
+        reason: str,
+        counts: Mapping[str, int],
+    ) -> ProviderResult:
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, counts),
+            reason_code=reason,
+            counts=counts,
+            observed_at=self._clock(),
+        )
+
+
+def _identity(value: object, field: str) -> str:
+    try:
+        return validate_opaque_ref(value, field=field)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ContinuityEvidenceError(f"{field} is invalid") from exc
+
+
+__all__ = [
+    "BackgroundServicesProvider",
+    "BackgroundStateInspection",
+    "ContinuityEvidenceError",
+    "McpContinuityProvider",
+    "ServiceProbe",
+    "inspect_background_state",
+]

@@ -4,7 +4,6 @@ import ast
 import re
 from pathlib import Path
 
-from daecore.cli.archon_commands import BREACH_ACKNOWLEDGE_SENTENCE
 from daecore.cli.portable_commands import (
     EXPORT_CONFIRMATION_SENTENCE,
     IMPORT_CONFIRMATION_SENTENCE,
@@ -81,10 +80,6 @@ def _public_markdown_paths(root: Path) -> list[Path]:
 
 
 def test_destructive_confirmation_phrases_are_explicit_operator_acknowledgements() -> None:
-    assert BREACH_ACKNOWLEDGE_SENTENCE == (
-        'ACKNOWLEDGE potential tampering and unlock recall from a possibly '
-        'mutated chain'
-    )
     assert EXPORT_CONFIRMATION_SENTENCE == (
         'I understand this archive contains decrypted memory content'
     )

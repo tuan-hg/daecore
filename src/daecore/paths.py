@@ -105,9 +105,8 @@ def memory_store_dirs(home: Path) -> list[Path]:
     """Conservatively enumerate encrypted store directories.
 
     Generated memory has one authority at ``projects/default/store.enc``.
-    Other project directories can hold Archon audit stores; this conservative
-    helper retains them because uninstall and integrity checks must not delete
-    or overlook encrypted governance artifacts.
+    Unknown project directories may contain operator-owned encrypted artifacts;
+    this conservative helper retains them during uninstall and integrity checks.
 
     Pure path probing — no decryption, key derivation, or store
     construction — so it is safe in the ``status`` hot path and cannot
@@ -132,9 +131,8 @@ def memory_store_dirs(home: Path) -> list[Path]:
 def memory_store_present(home: Path) -> bool:
     """True when the canonical generated-memory store exists under ``home``.
 
-    Other ``projects/*/store.enc`` files may be project-scoped Archon stores,
-    so they do not prove that the installation-global generated-memory
-    authority has been provisioned.
+    Other ``projects/*/store.enc`` files are not the installation-global
+    generated-memory authority.
     """
     return (home / "projects" / "default" / "store.enc").exists()
 

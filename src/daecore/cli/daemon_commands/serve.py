@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 
 from daecore import term
+from daecore.assurance.access import resolve_assurance_home
 from daecore.cli import data, exit_codes
-from daecore.cli.daemon_commands.doctor import _resolve_doctor_home
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.security.keys import validate_master_key_against_existing_artifacts
@@ -504,33 +504,29 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                         stream=sys.stderr,
                     )
 
-            # Reconciler loop — dispatches every registered reconciler
-            # at the cadence resolved from env or default. The chain
-            # integrity reconciler routes through BreachWatcher so any
-            # detected break persists the recall-refuse sentinel; the
-            # recall path reads the sentinel on every request, so the
-            # writer side must run in production for the breach gate to
-            # carry meaning. Startup failure must not block serve.
+            # Durable assurance monitoring. Feature cadences come from the
+            # validated catalog; the short loop interval is only a wake-up
+            # poll and never changes those schedules.
             if not _lock_state.snapshot().locked:
                 try:
-                    from daecore.paths import home as _resolve_daecore_home
-                    _reconciler_home = (
-                        _resolve_doctor_home(_daemon_cfg or _pkg._load_config(args))
-                        or _resolve_daecore_home()
+                    _assurance_config = _daemon_cfg or _pkg._load_config(args)
+                    _assurance_home = resolve_assurance_home(
+                        config_override=_assurance_config
                     )
-                    _pkg._start_reconciler_loop(
-                        home=_reconciler_home,
+                    _pkg._start_assurance_monitor_loop(
+                        home=_assurance_home,
                         master_key=_master_key,
+                        config=_assurance_config,
                     )
                 except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
                     term.step(
-                        'warn', 'reconciler loop startup skipped', detail=str(exc),
+                        'warn', 'assurance monitor startup skipped', detail=str(exc),
                         stream=sys.stderr,
                     )
 
-            # Auto-reconcile executor — converges drift the boot pass detected
+            # Automatic convergence executor — applies drift work the boot pass detected
             # (schema/embedder/classifier), daemon-side and serialized under
-            # `reconcile.lock`. Always-on (a core lifecycle guarantee, not a
+            # its own held lock. Always-on (a core lifecycle guarantee, not a
             # maintenance opt-in); best-effort startup like the loops above.
             if not _lock_state.snapshot().locked:
                 try:

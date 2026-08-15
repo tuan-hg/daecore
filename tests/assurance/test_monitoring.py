@@ -1,0 +1,691 @@
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+pytestmark = pytest.mark.usefixtures("canonical_store_authority")
+
+
+class StubProvider:
+    provider_version = "1"
+
+    def __init__(self, provider_id, result=None, error: Exception | None = None):
+        self.provider_id = provider_id
+        self.result = result
+        self.error = error
+        self.calls = 0
+
+    def observe(self, _health):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def _catalog(*, fast_cadence=10.0, slow_cadence=30.0, freshness=None):
+    from daecore.assurance.catalog import AssuranceCatalog
+    from daecore.assurance.contracts import (
+        ApplicabilityPolicy,
+        AssuranceArea,
+        CapabilityContract,
+        DeepRequirement,
+        EvidencePrivacyClass,
+        FindingPolicy,
+        FreshnessPolicy,
+        HealthContract,
+        MonitorPolicy,
+        StandardEvidencePolicy,
+    )
+
+    capability = CapabilityContract(
+        capability_id="test.feature",
+        owner="tests",
+        declaration_version=1,
+        applicability=ApplicabilityPolicy.REQUIRED,
+        allowed_disabled_reasons=frozenset(),
+        activation_probe_id="test.provider.fast",
+        entrypoint_refs=(),
+        persisted_authority_refs=(),
+    )
+    evidence_freshness = freshness or FreshnessPolicy(60.0, 30.0, 20.0)
+
+    def health(suffix, cadence):
+        return HealthContract(
+            health_id=f"test.health.{suffix}",
+            capability_id=capability.capability_id,
+            owner=capability.owner,
+            public_name=f"Test {suffix}",
+            area=AssuranceArea.RUNTIME_CONFIGURATION,
+            provider_id=f"test.provider.{suffix}",
+            standard_evidence=StandardEvidencePolicy.PERSISTED,
+            deep_requirement=DeepRequirement.REQUIRED,
+            monitor_policy=MonitorPolicy(cadence, (f"test.{suffix}.changed",)),
+            freshness=evidence_freshness,
+            finding_policy=FindingPolicy(f"test.{suffix}"),
+            repair_recipe_ids=(),
+            privacy_class=EvidencePrivacyClass.CONTENT_FREE,
+        )
+
+    health_contracts = (health("fast", fast_cadence), health("slow", slow_cadence))
+    return AssuranceCatalog.build(
+        capabilities=(capability,),
+        health_contracts=health_contracts,
+        provider_ids=tuple(item.provider_id for item in health_contracts),
+        recipe_ids=(),
+    )
+
+
+def _clock(start=None):
+    current = [start or datetime(2026, 8, 14, tzinfo=UTC)]
+    return current, lambda: current[0]
+
+
+def _open(tmp_path):
+    from daecore.storage.meta_store import open_meta_store
+
+    return open_meta_store(tmp_path, b"m" * 32)
+
+
+def _pass_result(digest="a" * 64):
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    return ProviderResult(ObservationVerdict.PASS, evidence_digest=digest)
+
+
+def _registry(*providers):
+    from daecore.assurance.providers import ProviderRegistry
+
+    return ProviderRegistry(providers)
+
+
+def test_each_declared_cadence_is_scheduled_independently(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog(fast_cadence=10.0, slow_cadence=30.0)
+    providers = _registry(
+        StubProvider("test.provider.fast", _pass_result()),
+        StubProvider("test.provider.slow", _pass_result("b" * 64)),
+    )
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(catalog, providers, store.assurance_ledger(), clock=clock)
+        assert monitor.due_health_ids() == ("test.health.fast", "test.health.slow")
+        assert {item.health_id for item in monitor.run_due()} == {
+            "test.health.fast",
+            "test.health.slow",
+        }
+
+        now[0] += timedelta(seconds=15)
+        assert monitor.due_health_ids() == ("test.health.fast",)
+    finally:
+        store.close()
+
+
+def test_due_work_can_be_bounded_without_starving_later_health_checks(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog()
+    fast = StubProvider("test.provider.fast", _pass_result())
+    slow = StubProvider("test.provider.slow", _pass_result("b" * 64))
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(
+            catalog,
+            _registry(fast, slow),
+            store.assurance_ledger(),
+        )
+
+        first = monitor.run_due(max_checks=1)
+        second = monitor.run_due(max_checks=1)
+
+        assert tuple(item.health_id for item in first) == ("test.health.fast",)
+        assert tuple(item.health_id for item in second) == ("test.health.slow",)
+        assert fast.calls == slow.calls == 1
+        with pytest.raises(ValueError, match="max_checks must be positive"):
+            monitor.run_due(max_checks=0)
+    finally:
+        store.close()
+
+
+def test_missing_required_provider_fails_immediately_and_opens_finding(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict
+
+    catalog = _catalog()
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(catalog, _registry(), store.assurance_ledger())
+        result = monitor.run_health("test.health.fast")
+
+        assert result.verdict is ObservationVerdict.FAIL
+        assert result.reason_code == "provider_missing"
+        assert store.assurance_ledger().monitor_states()[0]["verdict"] == "fail"
+        finding = store.assurance_ledger().findings()[0]
+        assert finding["issue_key"] == "test.fast:global"
+        assert finding["state"] == "open"
+    finally:
+        store.close()
+
+
+def test_non_green_observation_routes_only_after_finding_is_durable(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.repair.engine import RepairSource
+
+    catalog = _catalog()
+    store = _open(tmp_path)
+    ledger = store.assurance_ledger()
+    calls: list[tuple[str, str, str, str, RepairSource]] = []
+
+    class RecordingRepairEngine:
+        def admit_automatic(
+            self,
+            *,
+            issue_key,
+            occurrence_id,
+            health_id,
+            reason_code,
+            scope_ref,
+            source,
+        ):
+            assert any(
+                row["occurrence_id"] == occurrence_id
+                for row in ledger.findings()
+            )
+            calls.append(
+                (issue_key, occurrence_id, health_id, reason_code, source)
+            )
+            return ()
+
+    try:
+        monitor = AssuranceMonitor(
+            catalog,
+            _registry(),
+            ledger,
+            repair_engine=RecordingRepairEngine(),
+            repair_source=RepairSource.MONITOR,
+        )
+        monitor.run_health("test.health.fast")
+
+        assert len(calls) == 1
+        assert calls[0][0] == "test.fast:global"
+        assert calls[0][2:] == (
+            "test.health.fast",
+            "provider_missing",
+            RepairSource.MONITOR,
+        )
+    finally:
+        store.close()
+
+
+def test_repair_routing_can_be_deferred_until_a_result_batch_is_sealed(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.repair.engine import RepairSource
+
+    catalog = _catalog()
+    store = _open(tmp_path)
+    calls: list[str] = []
+
+    class RecordingRepairEngine:
+        def admit_automatic(self, **kwargs):
+            calls.append(kwargs["health_id"])
+            return ()
+
+    try:
+        monitor = AssuranceMonitor(
+            catalog,
+            _registry(),
+            store.assurance_ledger(),
+            repair_engine=RecordingRepairEngine(),
+            repair_source=RepairSource.STANDARD,
+        )
+        snapshot = monitor.run_health("test.health.fast", admit_repairs=False)
+        assert calls == []
+
+        monitor.admit_automatic_repairs(snapshot)
+        assert calls == ["test.health.fast"]
+    finally:
+        store.close()
+
+
+def test_precomputed_observation_can_seal_without_reexecuting_provider(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    catalog = _catalog()
+    provider = StubProvider("test.provider.fast", error=AssertionError("must not run"))
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        monitor = AssuranceMonitor(catalog, _registry(provider), ledger)
+        result = ProviderResult(
+            ObservationVerdict.WARN,
+            "f" * 64,
+            reason_code="deep_warning",
+            observed_at=datetime(2026, 8, 14, tzinfo=UTC),
+        )
+
+        snapshot = monitor.seal_observation(
+            "test.health.fast",
+            result,
+            provider_version="deep-2",
+        )
+
+        assert provider.calls == 0
+        assert snapshot.verdict is ObservationVerdict.WARN
+        event = next(
+            item for item in ledger.events()
+            if item.event_type.value == "observation.recorded"
+        )
+        assert event.payload["provider_version"] == "deep-2"
+        assert ledger.findings()[0]["state"] == "warning"
+    finally:
+        store.close()
+
+
+def test_content_free_provider_counts_survive_persistence_and_snapshot_reads(
+    tmp_path,
+) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    catalog = _catalog()
+    provider = StubProvider(
+        "test.provider.fast",
+        ProviderResult(
+            ObservationVerdict.FAIL,
+            "e" * 64,
+            reason_code="probe_failed",
+            counts={"faults": 2, "records": 31},
+        ),
+    )
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(
+            catalog,
+            _registry(provider),
+            store.assurance_ledger(),
+        )
+
+        observed = monitor.run_health("test.health.fast")
+        reread = monitor.snapshot("test.health.fast")
+
+        assert dict(observed.counts) == {"faults": 2, "records": 31}
+        assert dict(reread.counts) == {"faults": 2, "records": 31}
+    finally:
+        store.close()
+
+
+def test_provider_state_reconciliation_runs_only_after_evidence_and_finding_seal(
+    tmp_path,
+) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    catalog = _catalog()
+    store = _open(tmp_path)
+    ledger = store.assurance_ledger()
+    hook_events: list[tuple[AssuranceEventType, ...]] = []
+
+    class StatefulProvider(StubProvider):
+        def reconcile_observation(self, _result):
+            hook_events.append(tuple(event.event_type for event in ledger.events()))
+
+    provider = StatefulProvider("test.provider.fast")
+    result = ProviderResult(
+        ObservationVerdict.FAIL,
+        "d" * 64,
+        reason_code="deep_failure",
+        observed_at=datetime(2026, 8, 14, tzinfo=UTC),
+    )
+    try:
+        monitor = AssuranceMonitor(catalog, _registry(provider), ledger)
+
+        monitor.seal_observation(
+            "test.health.fast",
+            result,
+            provider_version="deep-1",
+        )
+
+        assert hook_events == [
+            (
+                AssuranceEventType.OBSERVATION_RECORDED,
+                AssuranceEventType.FINDING_OPENED,
+            )
+        ]
+    finally:
+        store.close()
+
+
+def test_stale_evidence_warns_only_during_finite_grace_then_fails(tmp_path) -> None:
+    from daecore.assurance.contracts import FreshnessPolicy
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog(
+        fast_cadence=100.0,
+        slow_cadence=100.0,
+        freshness=FreshnessPolicy(10.0, 5.0, 5.0),
+    )
+    provider = StubProvider("test.provider.fast", _pass_result())
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(catalog, _registry(provider), store.assurance_ledger(), clock=clock)
+        monitor.run_health("test.health.fast")
+        observed_at = store.assurance_ledger().monitor_states()[0]["observed_at"]
+
+        now[0] += timedelta(seconds=11)
+        warning = monitor.reconcile_freshness("test.health.fast")
+        assert warning.verdict.value == "warn"
+        assert warning.reason_code == "evidence_stale_grace"
+        assert store.assurance_ledger().monitor_states()[0]["observed_at"] == observed_at
+
+        now[0] += timedelta(seconds=5)
+        failed = monitor.reconcile_freshness("test.health.fast")
+        assert failed.verdict.value == "fail"
+        assert failed.reason_code == "evidence_stale"
+    finally:
+        store.close()
+
+
+def test_resolved_recurrence_opens_a_new_immutable_occurrence(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    catalog = _catalog()
+    provider = StubProvider(
+        "test.provider.fast",
+        ProviderResult(ObservationVerdict.FAIL, "c" * 64, reason_code="probe_failed"),
+    )
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(catalog, _registry(provider), store.assurance_ledger(), clock=clock)
+        monitor.run_health("test.health.fast")
+        first = store.assurance_ledger().findings()[0]
+        assert json.loads(first["payload"])["reason_code"] == "probe_failed"
+
+        now[0] += timedelta(seconds=1)
+        provider.result = _pass_result()
+        monitor.run_health("test.health.fast")
+        now[0] += timedelta(seconds=1)
+        provider.result = replace(provider.result, verdict=ObservationVerdict.FAIL, reason_code="probe_failed")
+        monitor.run_health("test.health.fast")
+
+        occurrences = store.assurance_ledger().findings()
+        assert len(occurrences) == 2
+        assert {item["state"] for item in occurrences} == {"open", "resolved"}
+        assert len({item["occurrence_id"] for item in occurrences}) == 2
+        assert next(item for item in occurrences if item["occurrence_id"] == first["occurrence_id"])[
+            "state"
+        ] == "resolved"
+    finally:
+        store.close()
+
+
+def test_unchanged_evaluations_compact_into_bounded_heartbeats(tmp_path) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog(fast_cadence=1.0, slow_cadence=1.0)
+    provider = StubProvider("test.provider.fast", _pass_result())
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(catalog, _registry(provider), store.assurance_ledger(), clock=clock)
+        monitor.run_health("test.health.fast")
+        now[0] += timedelta(seconds=1)
+        monitor.run_health("test.health.fast")
+        assert len(store.assurance_ledger().events()) == 1
+
+        now[0] += timedelta(seconds=20)
+        monitor.run_health("test.health.fast")
+        ledger = store.assurance_ledger()
+        assert [item.event_type for item in ledger.events()] == [
+            AssuranceEventType.OBSERVATION_RECORDED,
+        ]
+        assert ledger.heartbeat_journal_size() == 1
+        first_evaluated_at = ledger.monitor_states()[0]["evaluated_at"]
+
+        now[0] += timedelta(hours=6)
+        monitor.run_health("test.health.fast")
+
+        events = ledger.events()
+        assert [item.event_type for item in events] == [
+            AssuranceEventType.OBSERVATION_RECORDED,
+            AssuranceEventType.OBSERVATION_HEARTBEAT,
+        ]
+        assert events[-1].payload["evaluation_count"] == 2
+        assert len(events[-1].payload["observations"]) == 1
+        assert ledger.heartbeat_journal_size() == 0
+        assert ledger.monitor_states()[0]["evaluated_at"] > first_evaluated_at
+        ledger.verify_integrity()
+        ledger.verify_projection_consistency()
+    finally:
+        store.close()
+
+
+def test_provider_version_change_is_a_durable_observation_not_a_heartbeat(
+    tmp_path,
+) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog(fast_cadence=1.0, slow_cadence=1.0)
+    provider = StubProvider("test.provider.fast", _pass_result())
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        monitor = AssuranceMonitor(catalog, _registry(provider), ledger, clock=clock)
+        monitor.run_health("test.health.fast")
+
+        provider.provider_version = "2"
+        now[0] += timedelta(seconds=20)
+        monitor.run_health("test.health.fast")
+
+        assert [event.event_type for event in ledger.events()] == [
+            AssuranceEventType.OBSERVATION_RECORDED,
+            AssuranceEventType.OBSERVATION_RECORDED,
+        ]
+        assert ledger.heartbeat_journal_size() == 0
+        assert json.loads(ledger.monitor_states()[0]["payload"])[
+            "provider_version"
+        ] == "2"
+    finally:
+        store.close()
+
+
+def test_heartbeat_row_cap_seals_before_the_journal_can_grow_unbounded(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.assurance import ledger as ledger_module
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    monkeypatch.setattr(ledger_module, "MAX_HEARTBEAT_JOURNAL_ROWS", 3)
+    catalog = _catalog(fast_cadence=1.0, slow_cadence=1.0)
+    provider = StubProvider("test.provider.fast", _pass_result())
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        monitor = AssuranceMonitor(catalog, _registry(provider), ledger, clock=clock)
+        monitor.run_health("test.health.fast")
+        for _ in range(3):
+            now[0] += timedelta(seconds=20)
+            monitor.run_health("test.health.fast")
+
+        assert ledger.heartbeat_journal_size() == 0
+        anchor = ledger.events()[-1]
+        assert anchor.event_type is AssuranceEventType.OBSERVATION_HEARTBEAT
+        assert anchor.payload["evaluation_count"] == 3
+    finally:
+        store.close()
+
+
+def test_hot_integrity_detects_tampering_inside_the_bounded_journal(tmp_path) -> None:
+    from daecore.assurance.ledger import LedgerIntegrityError
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog(fast_cadence=1.0, slow_cadence=1.0)
+    provider = StubProvider("test.provider.fast", _pass_result())
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        monitor = AssuranceMonitor(catalog, _registry(provider), ledger, clock=clock)
+        monitor.run_health("test.health.fast")
+        now[0] += timedelta(seconds=20)
+        monitor.run_health("test.health.fast")
+
+        connection = store._connection()
+        connection.execute(
+            "UPDATE assurance_heartbeat_journal SET payload='{}' WHERE sequence=1"
+        )
+        connection.commit()
+
+        with pytest.raises(LedgerIntegrityError, match="heartbeat"):
+            ledger.verify_hot_integrity()
+    finally:
+        store.close()
+
+
+def test_durable_event_trigger_survives_restart_and_clears_only_after_observation(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog(fast_cadence=1_000.0, slow_cadence=1_000.0)
+    provider = StubProvider("test.provider.fast", _pass_result())
+    now, clock = _clock()
+    store = _open(tmp_path)
+    try:
+        first = AssuranceMonitor(catalog, _registry(provider), store.assurance_ledger(), clock=clock)
+        first.run_health("test.health.fast")
+        now[0] += timedelta(seconds=1)
+        assert first.record_event("test.fast.changed") == ("test.health.fast",)
+        assert store.assurance_ledger().schedule_states()[0]["state"] == "pending"
+
+        restarted = AssuranceMonitor(catalog, _registry(provider), store.assurance_ledger(), clock=clock)
+        assert restarted.due_health_ids() == ("test.health.fast", "test.health.slow")
+        restarted.run_health("test.health.fast")
+        assert store.assurance_ledger().schedule_states()[0]["state"] == "idle"
+    finally:
+        store.close()
+
+
+def test_provider_crash_is_content_free_durable_truth_after_restart(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog()
+    crashed = StubProvider("test.provider.fast", error=RuntimeError("private path C:\\secret"))
+    store = _open(tmp_path)
+    try:
+        first = AssuranceMonitor(catalog, _registry(crashed), store.assurance_ledger())
+        result = first.run_health("test.health.fast")
+        assert result.reason_code == "provider_crashed"
+
+        restarted = AssuranceMonitor(catalog, _registry(), store.assurance_ledger())
+        snapshot = restarted.snapshot("test.health.fast")
+        assert snapshot.verdict.value == "fail"
+        assert snapshot.reason_code == "provider_missing"
+        assert "secret" not in str(store.assurance_ledger().events())
+    finally:
+        store.close()
+
+
+def test_provider_completion_timestamp_is_not_compared_to_attempt_start(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    catalog = _catalog()
+    now, clock = _clock()
+
+    class CompletingProvider:
+        provider_id = "test.provider.fast"
+        provider_version = "1"
+
+        @staticmethod
+        def observe(_health):
+            now[0] += timedelta(milliseconds=10)
+            return ProviderResult(
+                ObservationVerdict.PASS,
+                "e" * 64,
+                observed_at=now[0],
+            )
+
+    store = _open(tmp_path)
+    try:
+        result = AssuranceMonitor(
+            catalog,
+            _registry(CompletingProvider()),
+            store.assurance_ledger(),
+            clock=clock,
+        ).run_health("test.health.fast")
+
+        assert result.verdict is ObservationVerdict.PASS
+        assert result.observed_at == now[0]
+        assert result.evaluated_at == now[0]
+    finally:
+        store.close()
+
+
+def test_provider_cannot_extend_freshness_with_future_dated_evidence(tmp_path) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    catalog = _catalog()
+    now, clock = _clock()
+    provider = StubProvider(
+        "test.provider.fast",
+        ProviderResult(
+            ObservationVerdict.PASS,
+            "e" * 64,
+            observed_at=now[0] + timedelta(seconds=1),
+        ),
+    )
+    store = _open(tmp_path)
+    try:
+        result = AssuranceMonitor(
+            catalog,
+            _registry(provider),
+            store.assurance_ledger(),
+            clock=clock,
+        ).run_health("test.health.fast")
+
+        assert result.verdict is ObservationVerdict.FAIL
+        assert result.reason_code == "provider_invalid"
+    finally:
+        store.close()
+
+
+def test_active_breach_cannot_be_hidden_by_healthy_observation(tmp_path) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.monitoring import AssuranceMonitor
+
+    catalog = _catalog()
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        ledger.append(
+            AssuranceEventType.BREACH_OPENED,
+            {"issue_key": "ledger:global", "state": "open"},
+            correlation_id="corr-breach",
+        )
+        monitor = AssuranceMonitor(
+            catalog,
+            _registry(StubProvider("test.provider.fast", _pass_result())),
+            ledger,
+        )
+
+        result = monitor.run_health("test.health.fast")
+
+        assert result.verdict.value == "fail"
+        assert result.reason_code == "breach_active"
+        assert ledger.findings()[0]["state"] == "open"
+    finally:
+        store.close()

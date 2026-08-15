@@ -86,8 +86,8 @@ def write_inspection_audit(
     subcommand: str,
     args: dict[str, Any],
 ) -> Path:
-    """Append an operator inspection audit event to ``archon.jsonl``."""
-    log_path = _daecore_home(config) / 'archon.jsonl'
+    """Append an operator inspection audit event to ``audit.jsonl``."""
+    log_path = _daecore_home(config) / 'audit.jsonl'
     log_path.parent.mkdir(parents=True, exist_ok=True)
     event = {
         'schema_version': INSPECTION_SCHEMA_VERSION,
@@ -98,7 +98,7 @@ def write_inspection_audit(
         'operator': getpass.getuser(),
         'cwd': str(Path.cwd()),
     }
-    if validate_event_record('archon', event, file=log_path.name):
+    if validate_event_record('audit', event, file=log_path.name):
         return log_path
     line = json.dumps(event, sort_keys=True) + '\n'
     with serialized_path(log_path):

@@ -1,0 +1,432 @@
+from __future__ import annotations
+
+import hashlib
+from datetime import UTC, datetime, timedelta
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+class _Provider:
+    provider_version = "1"
+
+    def __init__(
+        self,
+        provider_id,
+        *,
+        outcome="pass",
+        error=None,
+        calls=None,
+        deferred_events=(),
+        scratch_bytes=0,
+    ):
+        self.provider_id = provider_id
+        self.outcome = outcome
+        self.error = error
+        self.calls = calls if calls is not None else []
+        self.deferred_events = deferred_events
+        self.scratch_bytes = scratch_bytes
+
+    def plan(self, health):
+        from daecore.doctor.deep.contracts import DeepWorkPlan
+
+        self.calls.append(("plan", health.health_id))
+        return DeepWorkPlan(
+            provider_id=self.provider_id,
+            provider_version=self.provider_version,
+            work_units=3,
+            work_unit="artifacts",
+            scratch_bytes=self.scratch_bytes,
+            identity_digest=_digest(f"identity:{self.provider_id}"),
+            action=f"Checking {health.public_name.lower()} . . .",
+        )
+
+    def observe_deep(self, health, plan, advance):
+        from daecore.assurance.providers import (
+            ObservationVerdict,
+            ProviderResult,
+            digest_evidence,
+        )
+
+        self.calls.append(("observe", health.health_id))
+        if self.error is not None:
+            raise self.error
+        advance(plan.work_units, plan.action)
+        verdict = ObservationVerdict(self.outcome)
+        reason = "verified" if verdict is ObservationVerdict.PASS else "proof_failed"
+        return ProviderResult(
+            verdict,
+            digest_evidence(self.provider_id, verdict, reason, {"artifacts": 3}),
+            reason_code=reason,
+            counts={"artifacts": 3},
+            observed_at=datetime(2026, 8, 14, tzinfo=UTC),
+            deferred_events=self.deferred_events,
+        )
+
+    def identity_digest(self, _health):
+        return _digest(f"identity:{self.provider_id}")
+
+
+class _Store:
+    def __init__(self):
+        self.actions = []
+        self.quiet = True
+
+    def begin(self, scan_id, catalog_digest):
+        self.actions.append(("begin", scan_id, catalog_digest))
+        return "ledger-watermark"
+
+    def ledger_unchanged(self, watermark):
+        assert watermark == "ledger-watermark"
+        return self.quiet
+
+    def seal_observation(self, health, result, provider_version):
+        from daecore.assurance.monitoring import HealthSnapshot
+
+        self.actions.append(("observation", health.health_id))
+        return HealthSnapshot(
+            health_id=health.health_id,
+            provider_id=health.provider_id,
+            scope_ref="global",
+            verdict=result.verdict,
+            evidence_digest=result.evidence_digest,
+            reason_code=result.reason_code,
+            observed_at=result.observed_at,
+            evaluated_at=result.observed_at,
+            event_sequence=len(self.actions),
+        )
+
+    def seal_deferred(self, events):
+        self.actions.append(("deferred", len(tuple(events))))
+
+    def anchor(self):
+        self.actions.append(("anchor",))
+
+    def seal_terminal(self, scan, *, reason_code=None):
+        self.actions.append(("terminal", scan.completeness.value, reason_code))
+
+    def admit_repairs(self, snapshot):
+        self.actions.append(("repair", snapshot.health_id))
+
+
+class _Identity:
+    def __init__(self, *values):
+        self.values = iter(values or ("a" * 64, "a" * 64))
+
+    def capture(self):
+        return next(self.values)
+
+
+def _runner(
+    *,
+    missing=(),
+    errors=None,
+    identity=None,
+    store=None,
+    deferred_events=(),
+    scratch_bytes=0,
+    **runner_kwargs,
+):
+    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance.providers import ProviderRegistry
+    from daecore.doctor.deep.runner import DeepCampaignRunner
+
+    catalog = build_builtin_catalog()
+    calls = []
+    error_map = errors or {}
+    providers = (
+        _Provider(
+            provider_id,
+            error=error_map.get(provider_id),
+            calls=calls,
+            deferred_events=deferred_events,
+            scratch_bytes=scratch_bytes,
+        )
+        for provider_id in catalog.provider_ids
+        if provider_id not in missing
+    )
+    return (
+        DeepCampaignRunner(
+            catalog,
+            ProviderRegistry(providers),
+            store or _Store(),
+            identity=identity or _Identity(),
+            clock=iter(
+                (
+                    datetime(2026, 8, 14, tzinfo=UTC),
+                    datetime(2026, 8, 14, tzinfo=UTC) + timedelta(seconds=1),
+                )
+            ).__next__,
+            scan_id_factory=lambda: "DS-test",
+            **runner_kwargs,
+        ),
+        catalog,
+        calls,
+    )
+
+
+def test_complete_campaign_runs_catalog_order_and_repairs_only_after_receipt() -> None:
+    runner, catalog, calls = _runner()
+
+    result = runner.run(repair_admission_enabled=True)
+
+    expected = [
+        health.health_id
+        for health in sorted(
+            catalog.health_contracts.values(),
+            key=lambda item: (tuple(catalog.public_areas).index(item.area), item.health_id),
+        )
+    ]
+    assert [health_id for action, health_id in calls if action == "observe"] == expected
+    assert result.scan.completeness.value == "complete"
+    terminal_index = next(
+        index for index, action in enumerate(runner.store.actions) if action[0] == "terminal"
+    )
+    repair_indexes = [
+        index for index, action in enumerate(runner.store.actions) if action[0] == "repair"
+    ]
+    assert repair_indexes
+    assert all(index > terminal_index for index in repair_indexes)
+    assert all(dict(record.counts) == {"artifacts": 3} for record in result.scan.providers)
+    assert all(
+        dict(check.counts) == {"artifacts": 3}
+        for area in result.areas
+        for check in area.checks
+    )
+
+
+def test_partial_campaign_seals_valid_observations_before_receipt() -> None:
+    from daecore.assurance.builtin import build_builtin_catalog
+
+    missing = build_builtin_catalog().provider_ids[0]
+    runner, catalog, _calls = _runner(missing=(missing,))
+
+    result = runner.run(repair_admission_enabled=False)
+
+    assert result.scan.completeness.value == "partial"
+    assert result.completed is True
+    assert result.evidence_persisted is True
+    assert result.verdict.value == "failed"
+    observed = [action[1] for action in runner.store.actions if action[0] == "observation"]
+    expected_observed = [
+        health.health_id
+        for health in catalog.health_contracts.values()
+        if health.provider_id != missing
+    ]
+    assert set(observed) == set(expected_observed)
+    assert not any(action[0] == "repair" for action in runner.store.actions)
+
+
+def test_changed_identity_invalidates_without_sealing_observation_or_repair() -> None:
+    runner, _catalog, _calls = _runner(identity=_Identity("a" * 64, "b" * 64))
+
+    result = runner.run(repair_admission_enabled=True)
+
+    assert result.scan.completeness.value == "invalidated"
+    assert result.completed is False
+    assert result.evidence_persisted is False
+    assert not any(
+        action[0] in {"observation", "repair", "anchor"}
+        for action in runner.store.actions
+    )
+    assert runner.store.actions[-1] == (
+        "terminal",
+        "invalidated",
+        "subject_identity_changed",
+    )
+
+
+def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence() -> None:
+    from daecore.assurance.builtin import build_builtin_catalog
+
+    failed = build_builtin_catalog().provider_ids[0]
+    runner, _catalog, _calls = _runner(errors={failed: RuntimeError("boom")})
+
+    result = runner.run(repair_admission_enabled=True)
+
+    record = next(item for item in result.scan.providers if item.provider_id == failed)
+    assert result.scan.completeness.value == "partial"
+    assert record.terminal.value == "failed"
+    assert record.evidence_digest is None
+    assert record.reason_code == "provider_crashed"
+    assert not any(
+        action == ("observation", record.health_id) for action in runner.store.actions
+    )
+
+
+def test_keyboard_interrupt_seals_interrupted_receipt_without_evidence_or_repair() -> None:
+    from daecore.assurance.builtin import build_builtin_catalog
+
+    interrupted = build_builtin_catalog().provider_ids[0]
+    runner, _catalog, _calls = _runner(errors={interrupted: KeyboardInterrupt()})
+
+    result = runner.run(repair_admission_enabled=True)
+
+    assert result.scan.completeness.value == "interrupted"
+    assert result.completed is False
+    assert result.evidence_persisted is False
+    assert all(record.evidence_digest is None for record in result.scan.providers)
+    assert not any(
+        action[0] in {"observation", "repair", "anchor"}
+        for action in runner.store.actions
+    )
+    assert runner.store.actions[-1] == (
+        "terminal",
+        "interrupted",
+        "operator_interrupted",
+    )
+
+
+def test_progress_is_created_after_all_plans_with_exact_total_work() -> None:
+    runner, catalog, calls = _runner()
+    progress_calls = []
+
+    class Progress:
+        def __enter__(self):
+            progress_calls.append(("enter",))
+            return self
+
+        def __exit__(self, *_exc):
+            progress_calls.append(("exit",))
+
+        def set_note(self, note):
+            progress_calls.append(("note", note))
+
+        def update(self, done):
+            progress_calls.append(("update", done))
+
+    def factory(total):
+        assert all(action == "plan" for action, _health_id in calls)
+        progress_calls.append(("factory", total))
+        return Progress()
+
+    runner.run(repair_admission_enabled=False, progress_factory=factory)
+
+    assert progress_calls[0] == (
+        "factory",
+        3 * len(catalog.health_contracts),
+    )
+    assert progress_calls[1] == ("enter",)
+    assert progress_calls[-1] == ("exit",)
+
+
+def test_deferred_provider_events_seal_before_campaign_receipt() -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.providers import DeferredAssuranceEvent
+
+    event = DeferredAssuranceEvent(
+        AssuranceEventType.CHECKPOINT_VERIFIED,
+        {
+            "checkpoint_id": "managed-1",
+            "state": "verified",
+            "evidence_digest": "e" * 64,
+        },
+        correlation_id="checkpoint-managed-1",
+    )
+    runner, catalog, _calls = _runner(deferred_events=(event,))
+
+    runner.run(repair_admission_enabled=False)
+
+    deferred = ("deferred", len(catalog.health_contracts))
+    assert deferred in runner.store.actions
+    assert runner.store.actions.index(deferred) < next(
+        index
+        for index, action in enumerate(runner.store.actions)
+        if action[0] == "terminal"
+    )
+
+
+def test_observation_leases_release_after_receipt_and_before_repair() -> None:
+    actions = []
+    store = _Store()
+
+    def release_leases() -> None:
+        actions.append("released")
+        store.actions.append(("leases-released",))
+
+    runner, _catalog, _calls = _runner(
+        store=store,
+        before_repair=release_leases,
+    )
+
+    runner.run(repair_admission_enabled=True)
+
+    terminal = next(
+        index for index, action in enumerate(store.actions) if action[0] == "terminal"
+    )
+    released = store.actions.index(("leases-released",))
+    repair = next(
+        index for index, action in enumerate(store.actions) if action[0] == "repair"
+    )
+    assert actions == ["released"]
+    assert terminal < released < repair
+
+
+def test_insufficient_scratch_fails_before_any_provider_runs() -> None:
+    runner, catalog, calls = _runner(
+        scratch_bytes=1,
+        scratch_capacity=lambda: 0,
+    )
+
+    result = runner.run(repair_admission_enabled=True)
+
+    assert result.scan.completeness.value == "partial"
+    assert result.evidence_persisted is True
+    assert not [item for item in calls if item[0] == "observe"]
+    assert all(
+        record.reason_code == "insufficient_scratch_space"
+        for record in result.scan.providers
+    )
+    assert len(result.scan.providers) == len(catalog.health_contracts)
+    assert not any(action[0] == "repair" for action in runner.store.actions)
+
+
+def test_receipt_write_failure_returns_interrupted_unsealed_result() -> None:
+    class FailingStore(_Store):
+        def seal_observation(self, health, result, provider_version):
+            raise OSError("ledger unavailable")
+
+    runner, _catalog, _calls = _runner(store=FailingStore())
+
+    result = runner.run(repair_admission_enabled=True)
+
+    assert result.scan.completeness.value == "interrupted"
+    assert result.completed is False
+    assert result.evidence_persisted is False
+    assert not any(action[0] == "repair" for action in runner.store.actions)
+    assert runner.store.actions[-1] == (
+        "terminal",
+        "interrupted",
+        "proof_persistence_failed",
+    )
+
+
+def test_pending_required_proof_is_explicit_without_polluting_catalog() -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.deep.contracts import PendingDeepProof
+
+    pending = PendingDeepProof(
+        health_id="membrane.lifecycle.health",
+        provider_id="membrane.assurance.provider",
+        public_name="Membrane isolation and re-entry",
+        area=AssuranceArea.MEMORY_LIFECYCLE,
+        reason_code="membrane_proof_not_implemented",
+    )
+    runner, catalog, _calls = _runner(pending_proofs=(pending,))
+
+    result = runner.run(repair_admission_enabled=False)
+
+    assert result.scan.completeness.value == "partial"
+    record = next(
+        item
+        for item in result.scan.providers
+        if item.health_id == pending.health_id
+    )
+    assert record.terminal.value == "missing"
+    assert record.reason_code == "membrane_proof_not_implemented"
+    memory_area = next(
+        area for area in result.areas if area.name == AssuranceArea.MEMORY_LIFECYCLE.value
+    )
+    assert any(check.check_id == pending.health_id for check in memory_area.checks)
+    assert pending.provider_id not in catalog.provider_ids

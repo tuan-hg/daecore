@@ -64,13 +64,13 @@ def _remember(store: MemoryStore, content: str, *, now: datetime, workspace_id=N
     )
 
 
-def _archon_rows(config) -> list[dict]:
-    archon = config.memory_root.parent / 'archon.jsonl'
-    if not archon.exists():
+def _audit_rows(config) -> list[dict]:
+    audit = config.memory_root.parent / 'audit.jsonl'
+    if not audit.exists():
         return []
     return [
         json.loads(line)
-        for line in archon.read_text(encoding='utf-8').splitlines()
+        for line in audit.read_text(encoding='utf-8').splitlines()
         if line.strip()
     ]
 
@@ -168,14 +168,14 @@ def test_autonomous_sweep_deletes_and_audits_with_trigger(tmp_path):
     assert len(results) == 1
     assert MemoryStore(config).get(record_id) is None
 
-    executed = [r for r in _archon_rows(config) if r['kind'] == 'forget_executed']
+    executed = [r for r in _audit_rows(config) if r['kind'] == 'forget_executed']
     assert len(executed) == 1
     assert executed[0]['trigger'] == 'autonomous'
 
-    # The audit row must VALIDATE (silent-drop guard): _append_archon_event
+    # The audit row must VALIDATE (silent-drop guard): _append_audit_event
     # skips the write when validate_event_record returns issues.
     from daecore.observability.semconv import validate_event_record
-    assert validate_event_record('archon', executed[0], file='archon.jsonl') == []
+    assert validate_event_record('audit', executed[0], file='audit.jsonl') == []
 
 
 def test_operator_trigger_is_default(tmp_path):
@@ -185,7 +185,7 @@ def test_operator_trigger_is_default(tmp_path):
     _schedule_one(config, store, now=now, delay_hours=1)
 
     execute_due_forgets(config, now=now + timedelta(hours=1, seconds=1))
-    executed = [r for r in _archon_rows(config) if r['kind'] == 'forget_executed']
+    executed = [r for r in _audit_rows(config) if r['kind'] == 'forget_executed']
     assert len(executed) == 1
     assert executed[0]['trigger'] == 'operator'
 
@@ -210,7 +210,7 @@ def test_cancelled_forget_not_swept(tmp_path):
     assert maybe_sweep_due(config, trigger='autonomous', now=due_at) == []
 
     assert MemoryStore(config).get(record_id) is not None
-    assert [r for r in _archon_rows(config) if r['kind'] == 'forget_executed'] == []
+    assert [r for r in _audit_rows(config) if r['kind'] == 'forget_executed'] == []
 
 
 def test_double_invocation_idempotent(tmp_path):
@@ -234,7 +234,7 @@ def test_double_invocation_idempotent(tmp_path):
     assert second == []  # second call: nothing due, no work
     assert MemoryStore(config).get(record_id) is None
 
-    executed = [r for r in _archon_rows(config) if r['kind'] == 'forget_executed']
+    executed = [r for r in _audit_rows(config) if r['kind'] == 'forget_executed']
     assert len(executed) == 1  # exactly one audit row
 
 
@@ -282,7 +282,7 @@ def test_concurrent_sweeps_single_effect(tmp_path):
     assert len(nonempty) == 1
     assert MemoryStore(config).get(record_id) is None
 
-    executed = [r for r in _archon_rows(config) if r['kind'] == 'forget_executed']
+    executed = [r for r in _audit_rows(config) if r['kind'] == 'forget_executed']
     assert len(executed) == 1
 
     # Exactly one snapshot directory.
@@ -345,7 +345,7 @@ def test_cancel_vs_sweep_consistent(tmp_path):
 
     assert errors == [], f'cancel-vs-sweep raised unexpectedly: {errors}'
     final_status = list_forgets_status(config, sched.forget_id)
-    executed_rows = [r for r in _archon_rows(config) if r['kind'] == 'forget_executed']
+    executed_rows = [r for r in _audit_rows(config) if r['kind'] == 'forget_executed']
     record_present = MemoryStore(config).get(record_id) is not None
     cancel_result = cancel_outcome[0]
 
@@ -428,7 +428,7 @@ def test_schedule_vs_sweep_no_resurrection(tmp_path):
     # Op A stays executed (never reverted to pending) with exactly one audit row.
     assert list_forgets_status(config, sched_a.forget_id) == 'executed'
     assert MemoryStore(config).get(rec_a) is None
-    executed_rows = [r for r in _archon_rows(config) if r['kind'] == 'forget_executed']
+    executed_rows = [r for r in _audit_rows(config) if r['kind'] == 'forget_executed']
     assert len(executed_rows) == 1
     # The newly scheduled op B survived the race as a pending journal entry.
     assert len(sched_b_out) == 1

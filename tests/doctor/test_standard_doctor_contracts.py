@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import io
+
+import pytest
+
+
+class _Utf8Stream(io.StringIO):
+    encoding = "utf-8"
+
+    def isatty(self) -> bool:
+        return False
+
+
+class _Utf8Tty(_Utf8Stream):
+    def isatty(self) -> bool:
+        return True
+
+
+def _check(
+    area,
+    *,
+    verdict="pass",
+    check_id="test.health",
+    name="Test proof",
+    reason_code=None,
+    message=None,
+    counts=None,
+    observed_at=None,
+    evidence_digest=None,
+):
+    from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
+
+    return CheckResult(
+        check_id=check_id,
+        name=name,
+        area=area,
+        verdict=DoctorVerdict(verdict),
+        reason_code=reason_code,
+        message=message,
+        counts=counts or {},
+        observed_at=observed_at,
+        evidence_digest=evidence_digest,
+    )
+
+
+def test_standard_result_always_projects_the_catalogs_nine_areas_in_order() -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+
+    checks = tuple(
+        _check(area, check_id=f"test.health.{index}") for index, area in enumerate(AssuranceArea)
+    )
+
+    result = assemble_standard_result(
+        checks,
+        completed=True,
+        evidence_persisted=True,
+        duration_ms=17,
+    )
+
+    assert tuple(area.name for area in result.areas) == tuple(area.value for area in AssuranceArea)
+    assert len(result.areas) == 9
+    assert result.verdict.value == "pass"
+
+
+def test_area_rollup_is_fail_then_attention_then_pass_then_not_applicable() -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.contracts import DoctorVerdict
+    from daecore.doctor.standard.engine import roll_up_area
+
+    area = AssuranceArea.RUNTIME_CONFIGURATION
+    assert roll_up_area((_check(area, verdict="failed"), _check(area))) is DoctorVerdict.FAILED
+    assert (
+        roll_up_area((_check(area, verdict="attention"), _check(area))) is DoctorVerdict.ATTENTION
+    )
+    assert (
+        roll_up_area((_check(area), _check(area, verdict="not_applicable"))) is DoctorVerdict.PASS
+    )
+    assert (
+        roll_up_area(
+            (_check(area, verdict="not_applicable"), _check(area, verdict="not_applicable"))
+        )
+        is DoctorVerdict.NOT_APPLICABLE
+    )
+
+
+def test_human_renderer_aligns_explicit_verdicts_and_marks_non_green_checks(
+    monkeypatch,
+) -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_human
+
+    checks = []
+    for index, area in enumerate(AssuranceArea):
+        if area is AssuranceArea.MODELS_ACCELERATION:
+            checks.append(
+                _check(
+                    area,
+                    verdict="attention",
+                    check_id="models.inference.health",
+                    name="Model inference",
+                    reason_code="model_evidence_aging",
+                    message="Model evidence is approaching its freshness limit.",
+                )
+            )
+        else:
+            checks.append(_check(area, check_id=f"test.health.{index}"))
+    result = assemble_standard_result(
+        checks,
+        completed=True,
+        evidence_persisted=True,
+        duration_ms=21,
+    )
+    stream = _Utf8Stream()
+    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 72)
+
+    render_human(result, stream=stream)
+
+    lines = stream.getvalue().splitlines()
+    area_lines = [
+        line
+        for line in lines
+        if line.rstrip().endswith(("✓ PASS", "▲ ATTENTION", "✗ FAILED", "– N/A"))
+    ]
+    assert len(area_lines) == 9
+    assert len({len(line) for line in area_lines}) == 1
+    assert area_lines[0] == ("Runtime & configuration " + "." * 41 + " ✓ PASS")
+    assert "Daecore Doctor" not in stream.getvalue()
+    assert "  ▲ Model inference" in stream.getvalue()
+    assert "Model evidence is approaching its freshness limit." in stream.getvalue()
+    assert "Test proof" not in stream.getvalue()
+    assert "healthy" not in stream.getvalue().lower()
+    assert "▲ 1 area needs attention" in stream.getvalue()
+    assert "✗ 1 area needs attention" not in stream.getvalue()
+
+
+def test_human_renderer_keeps_area_labels_bold_and_child_labels_subdued(
+    monkeypatch,
+) -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_human
+
+    checks = tuple(
+        _check(
+            area,
+            verdict=("failed" if area is AssuranceArea.MODELS_ACCELERATION else "pass"),
+            check_id=f"test.health.{index}",
+            name=("Model inference" if area is AssuranceArea.MODELS_ACCELERATION else "Test proof"),
+            reason_code=("provider_invalid" if area is AssuranceArea.MODELS_ACCELERATION else None),
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(
+        checks,
+        completed=True,
+        evidence_persisted=True,
+        duration_ms=21,
+    )
+    stream = _Utf8Tty()
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 72)
+
+    render_human(result, stream=stream)
+
+    rendered = stream.getvalue()
+    assert "\x1b[1mModels & acceleration\x1b[0m" in rendered
+    assert "\x1b[1mRuntime & configuration\x1b[0m" in rendered
+    assert "\x1b[2m..." in rendered
+    assert "\x1b[31;1m✗ FAILED\x1b[0m" in rendered
+    assert "\x1b[2mModel inference\x1b[0m" in rendered
+    assert "The health proof returned invalid evidence." in rendered
+
+
+def test_verbose_is_the_only_human_surface_that_shows_bounded_evidence(
+    monkeypatch,
+) -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_human
+
+    checks = tuple(
+        _check(
+            area,
+            verdict=("attention" if index == 0 else "pass"),
+            check_id=f"test.health.{index}",
+            name=("Runtime proof" if index == 0 else "Test proof"),
+            observed_at="2026-08-15T12:34:56+00:00",
+            evidence_digest="a" * 64,
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(
+        checks,
+        completed=True,
+        evidence_persisted=True,
+        duration_ms=21,
+    )
+    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
+
+    ordinary = _Utf8Stream()
+    render_human(result, stream=ordinary)
+    assert "observed 2026-08-15" not in ordinary.getvalue()
+    assert "evidence aaaaaaaaaaaa" not in ordinary.getvalue()
+
+    verbose = _Utf8Stream()
+    render_human(result, verbose=True, stream=verbose)
+    assert "observed 2026-08-15T12:34:56+00:00" in verbose.getvalue()
+    assert "evidence aaaaaaaaaaaa" in verbose.getvalue()
+    assert "a" * 13 not in verbose.getvalue()
+
+
+def test_real_health_reasons_render_as_plain_operator_guidance() -> None:
+    from daecore.doctor.rendering import message_for_reason
+
+    assert message_for_reason("memory_consistency_failed") == (
+        "Stored memory links reference data that no longer exists."
+    )
+    assert message_for_reason("host_integration_drift") == (
+        "Managed host files differ from the current Daecore templates."
+    )
+    assert message_for_reason("service_unresponsive") == (
+        "The background service is running but did not answer its health probe."
+    )
+
+
+def test_non_green_checks_show_only_reason_relevant_diagnostic_counts(
+    monkeypatch,
+) -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+    from daecore.doctor.standard.render import render_human
+
+    checks = tuple(
+        _check(
+            area,
+            verdict=("failed" if area is AssuranceArea.MEMORY_LIFECYCLE else "pass"),
+            check_id=f"test.health.{index}",
+            name=("Memory lifecycle" if area is AssuranceArea.MEMORY_LIFECYCLE else "Test proof"),
+            reason_code=(
+                "memory_consistency_failed" if area is AssuranceArea.MEMORY_LIFECYCLE else None
+            ),
+            counts=(
+                {
+                    "consistency_faults": 1,
+                    "records": 1_953,
+                    "relations": 208,
+                    "events": 67_328,
+                }
+                if area is AssuranceArea.MEMORY_LIFECYCLE
+                else None
+            ),
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(
+        checks,
+        completed=True,
+        evidence_persisted=True,
+        duration_ms=21,
+    )
+    stream = _Utf8Stream()
+    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
+
+    render_human(result, stream=stream)
+
+    rendered = stream.getvalue()
+    assert "1 consistency fault · 1,953 records · 208 relations" in rendered
+    assert "67,328" not in rendered
+    memory_check = next(
+        check
+        for area in result.as_dict()["areas"]
+        for check in area["checks"]
+        if check["id"] == "test.health.3"
+    )
+    assert memory_check["counts"]["consistency_faults"] == 1
+
+
+def test_host_drift_counts_stay_compact_enough_for_one_detail_row() -> None:
+    from daecore.doctor.rendering import detail_for_counts
+
+    detail = detail_for_counts(
+        "host_integration_drift",
+        {
+            "drifted_targets": 9,
+            "customized_targets": 2,
+            "targets": 30,
+            "managed_hosts": 6,
+        },
+    )
+
+    assert detail == ("9 outdated files · 2 customized files · 30 managed files · 6 hosts")
+    assert len(detail) <= 76
+
+
+def test_narrow_area_truncation_uses_spaced_dots(monkeypatch) -> None:
+    from daecore.doctor.rendering import area_line
+    from daecore.doctor.standard.contracts import DoctorVerdict
+
+    stream = _Utf8Tty()
+    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 24)
+
+    rendered = area_line(
+        "An intentionally long diagnostic area name",
+        DoctorVerdict.FAILED,
+        stream=stream,
+    )
+
+    assert " . . ." in rendered
+    assert "..." in rendered
+    assert "…" not in rendered
+
+
+def test_schema_three_separates_completion_verdict_and_persistence() -> None:
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.standard.engine import assemble_standard_result
+
+    checks = tuple(
+        _check(
+            area,
+            verdict="failed" if area is AssuranceArea.RECOVERY else "pass",
+            check_id=f"test.health.{index}",
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(
+        checks,
+        completed=True,
+        evidence_persisted=False,
+        duration_ms=814,
+    )
+
+    payload = result.as_dict()
+    assert tuple(payload) == (
+        "schema_version",
+        "command",
+        "tier",
+        "completed",
+        "verdict",
+        "evidence_persisted",
+        "areas",
+        "repairs",
+        "duration_ms",
+    )
+    assert payload["schema_version"] == 3
+    assert payload["command"] == "doctor"
+    assert payload["tier"] == "standard"
+    assert payload["completed"] is True
+    assert payload["verdict"] == "failed"
+    assert payload["evidence_persisted"] is False
+    assert len(payload["areas"]) == 9
+    assert "ok" not in payload
+
+
+@pytest.mark.parametrize("retired_option", ["--all", "--three-state"])
+def test_parser_rejects_retired_modes_and_suppresses_unrelated_housekeeping(
+    retired_option,
+) -> None:
+    from daecore.cli.parser.builder import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(["doctor"])
+
+    assert args._skip_autonomous_housekeeping is True
+    assert not hasattr(args, "all")
+    with pytest.raises(SystemExit) as raised:
+        parser.parse_args(["doctor", retired_option])
+    assert raised.value.code == 2
+
+
+def test_parser_exposes_one_deep_mode_and_rejects_fix_combination() -> None:
+    from daecore.cli.parser.builder import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(["doctor", "--deep", "--no-repair"])
+
+    assert args.deep is True
+    assert args.no_repair is True
+    with pytest.raises(SystemExit) as raised:
+        parser.parse_args(["doctor", "--deep", "--fix"])
+    assert raised.value.code == 2

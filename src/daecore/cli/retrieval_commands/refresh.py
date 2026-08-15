@@ -1025,7 +1025,7 @@ def _cmd_refresh(
     if chunk_count > 0 and not bool(getattr(args, '_skip_daemon_restart', False)):
         alive = False
         try:
-            from daecore.doctor.live_status import build_snapshot as _build_snap
+            from daecore.daemon.status import build_snapshot as _build_snap
             alive = bool(_build_snap().get('alive'))
         except Exception:  # noqa: BLE001 — liveness probe is best-effort
             pass

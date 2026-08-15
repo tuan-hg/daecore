@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 
 from daecore.cli.parser.groups import (
-    _wire_archon,
     _wire_group_parents,
     _wire_memory,
     _wire_reports,
@@ -29,7 +28,6 @@ from daecore.cli.parser.verbs import (
     _wire_workspace_verbs,
 )
 from daecore.cli.parser.visibility import (
-    _ARCHON_COMMAND_VISIBILITY,
     _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
     _REPORTS_COMMAND_VISIBILITY,
@@ -121,7 +119,6 @@ def build_parser() -> argparse.ArgumentParser:
         runtime_sub,
         maintenance_sub,
         verify_sub,
-        archon_sub,
     ) = _wire_group_parents(sub)
 
     # --- Standalone verbs + group members (top-level order lives here) --------
@@ -132,7 +129,6 @@ def build_parser() -> argparse.ArgumentParser:
     _wire_lifecycle_verbs(sub)
     _wire_versioning_verbs(sub)
     _wire_verify(verify_sub)
-    _wire_archon(archon_sub)
     _wire_daemon_verbs(sub)
     _wire_memory_root_verbs(sub)
 
@@ -154,7 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
         _MAINTENANCE_COMMAND_VISIBILITY,
     )
     _finalize_help_surface(verify_sub, show_dev, _VERIFY_COMMAND_VISIBILITY)
-    _finalize_help_surface(archon_sub, show_dev, _ARCHON_COMMAND_VISIBILITY)
     _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
 
     # Screen routing: print_help() and the bare-invocation intercept pick a

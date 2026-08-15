@@ -500,11 +500,13 @@ def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
-    """Reserved for future per-DB metadata (e.g. embedder model id).
-
-    Stored in a key/value table created on first set.
-    """
-    _ensure_meta_table(conn)
+    """Read one metadata value without provisioning schema on a read path."""
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master "
+        "WHERE type='table' AND name='daecore_meta'"
+    ).fetchone()
+    if table is None:
+        return None
     row = conn.execute('SELECT value FROM daecore_meta WHERE key = ?', (key,)).fetchone()
     return row['value'] if row else None
 

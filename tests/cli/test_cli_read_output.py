@@ -410,11 +410,10 @@ def test_report_stats_existing_empty_index_is_a_designed_state(
     assert "ERROR:" not in captured.err
 
 
-def test_report_stats_and_doctor_surface_unvalidated_scale(
+def test_report_stats_surfaces_unvalidated_scale(
     monkeypatch, tmp_path, capsys,
 ):
     from daecore import storage
-    from daecore.doctor.checks.index import _check_index
     from daecore.retrieval import strategy
 
     _enable_test_index_key(monkeypatch)
@@ -432,23 +431,18 @@ def test_report_stats_and_doctor_surface_unvalidated_scale(
     monkeypatch.setattr(strategy, "TIER1_SCALE_PROBE_CHUNKS", 0)
 
     code = retrieval.cmd_stats(SimpleNamespace())
-    finding = _check_index(config)
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
     assert "scale evidence required" in captured.out
     assert "Exact scan latency and space are not validated" in captured.out
-    assert finding.status == "WARN"
-    assert finding.payload["scale_status"] == "evidence_required"
-    assert "not validated" in finding.message
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
-def test_report_stats_reads_the_same_active_generation_as_doctor_and_storage(
+def test_report_stats_reads_the_same_active_generation_as_storage(
     monkeypatch, tmp_path, capsys,
 ):
     from daecore import storage
-    from daecore.doctor.checks.index import _check_index
     from daecore.storage.index_generations import begin_generation, commit_generation
 
     _enable_test_index_key(monkeypatch)
@@ -470,7 +464,6 @@ def test_report_stats_reads_the_same_active_generation_as_doctor_and_storage(
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: config)
 
     code = retrieval.cmd_stats(SimpleNamespace())
-    doctor_finding = _check_index(config)
     serving_conn = storage.open_db(index_base)
     try:
         serving_model = storage.get_meta(serving_conn, "embedder_model")
@@ -482,9 +475,6 @@ def test_report_stats_reads_the_same_active_generation_as_doctor_and_storage(
     assert str(generation) in captured.out
     assert "index config hash" in captured.out
     assert "build-config-abc123" in captured.out
-    assert str(generation) in doctor_finding.message
-    assert doctor_finding.payload["generation"] == 1
-    assert doctor_finding.payload["index_config_hash"] == "build-config-abc123"
     assert serving_model == "test/embedder"
 
 

@@ -98,6 +98,13 @@ class TestStatusHelpers:
         text = out.getvalue()
         assert "done" in text and "3.2s" in text
 
+    def test_summary_attention_footer_is_not_rendered_as_failure(self):
+        out = io.StringIO()
+        term.summary("1 area needs attention", elapsed="0.3s", ok=None, stream=out)
+        text = out.getvalue()
+        assert "! 1 area needs attention" in text
+        assert "x 1 area needs attention" not in text
+
     def test_panel_is_borderless_flat_block(self):
         out = io.StringIO()
         index_version = f"v{SCHEMA_VERSION}"

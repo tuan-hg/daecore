@@ -1224,19 +1224,37 @@ class TestLegacyRegistryGuard:
 # ---------------------------------------------------------------------------
 
 class TestSetActiveWorkspaceTool:
+    @pytest.fixture(autouse=True)
+    def _tool_authority(self, _home):
+        from daecore.server import _state
+
+        Path(os.environ["DAECORE_HOME"]).mkdir(parents=True, exist_ok=True)
+        sync_authority_with_registry()
+        _state._config = None
+        yield
+        _state._config = None
+
+    @staticmethod
+    def _register(entry: WorkspaceEntry) -> None:
+        from daecore.server import _state
+
+        register_workspace(entry)
+        sync_authority_with_registry()
+        _state._config = None
+
     def test_sets_registered_workspace(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
         out = server.set_active_workspace("ws-a")
         assert "ws-a" in out
         assert read_active_workspace() == "ws-a"
 
     def test_resolves_display_name(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
         server.set_active_workspace("repo-a")
         assert read_active_workspace() == "ws-a"
 
     def test_rejects_unknown(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
         out = server.set_active_workspace("ws-z")
         assert out.startswith("ERROR")
         assert "ws-a" in out  # lists the available set
@@ -1248,7 +1266,7 @@ class TestSetActiveWorkspaceTool:
         assert read_active_workspace() is None
 
     def test_rejects_empty(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
         assert server.set_active_workspace("  ").startswith("ERROR")
 
 

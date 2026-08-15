@@ -1,0 +1,90 @@
+"""Human and machine rendering for the fixed Doctor checklist."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+from daecore import term
+from daecore.doctor.rendering import area_line, check_lines, tally
+from daecore.doctor.standard.contracts import DoctorResult, DoctorVerdict
+
+
+def _detail_lines(
+    result: DoctorResult,
+    *,
+    verbose: bool,
+    stream,
+) -> list[str]:
+    width = min(term.term_width(stream), 80)
+    lines: list[str] = []
+    for area in result.areas:
+        lines.append(area_line(area.name, area.verdict, stream=stream))
+        if area.verdict is DoctorVerdict.PASS:
+            continue
+        for check in area.checks:
+            if check.verdict is DoctorVerdict.PASS:
+                continue
+            lines.extend(
+                check_lines(
+                    check,
+                    width=width,
+                    verbose=verbose,
+                    stream=stream,
+                )
+            )
+    return lines
+
+
+def render_human(
+    result: DoctorResult,
+    *,
+    verbose: bool = False,
+    stream=None,
+) -> None:
+    output = stream or sys.stdout
+    term.block(
+        "\n".join(_detail_lines(result, verbose=verbose, stream=output)),
+        stream=output,
+    )
+    term.summary(
+        tally(result.areas),
+        elapsed=term._fmt_secs(result.duration_ms / 1000),
+        ok=(
+            None
+            if result.verdict is DoctorVerdict.ATTENTION
+            else result.verdict
+            in {
+                DoctorVerdict.PASS,
+                DoctorVerdict.NOT_APPLICABLE,
+            }
+        ),
+        stream=output,
+    )
+
+
+def render_json(result: DoctorResult, *, stream=None) -> None:
+    output = stream or sys.stdout
+    print(json.dumps(result.as_dict(), indent=2, sort_keys=False), file=output)
+
+
+def render_connected(result: DoctorResult, *, stream=None) -> None:
+    """Render Doctor as one subordinate row inside another lifecycle."""
+    output = stream or sys.stdout
+    status = (
+        "fail"
+        if result.verdict is DoctorVerdict.FAILED or not result.completed
+        else "warn"
+        if result.verdict is DoctorVerdict.ATTENTION
+        else "ok"
+    )
+    term.step(
+        status,
+        "doctor",
+        detail=tally(result.areas),
+        elapsed=term._fmt_secs(result.duration_ms / 1000),
+        stream=output,
+    )
+
+
+__all__ = ["render_connected", "render_human", "render_json"]

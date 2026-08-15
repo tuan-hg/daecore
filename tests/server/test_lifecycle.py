@@ -185,7 +185,7 @@ def test_status_detects_present_memory_store(fake_daecore_home, tmp_path):
     assert not any('No memory store' in note for note in report.notes)
 
 
-def test_status_does_not_treat_archon_store_as_generated_memory(
+def test_status_does_not_treat_unrelated_project_store_as_generated_memory(
     fake_daecore_home, tmp_path,
 ):
     """Only projects/default is the generated-memory authority."""

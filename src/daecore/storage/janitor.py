@@ -161,7 +161,7 @@ class PruneAction:
 _NEVER_TOUCH_NAMES = frozenset({
     # Telemetry/event logs -- retention belongs to the owning subsystem.
     'queries.jsonl',
-    'archon.jsonl',
+    'audit.jsonl',
     'forget_operations.jsonl',
     # Quarantine tombstone ledger (security/scanner.py) -- never a
     # quarantine_body candidate anyway (that policy only matches *.md),

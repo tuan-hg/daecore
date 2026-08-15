@@ -1,0 +1,471 @@
+"""Offline, rollback-protected restore for canonical-state checkpoints."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any
+
+from daecore.backup import core as backup_core
+from daecore.backup.core import BackupRestoreError, backup_encrypted_store
+from daecore.daemon.maintenance.manifest import MaintenancePhase
+from daecore.operations.contract import Authority, Effect
+from daecore.storage.meta_store import derive_meta_key
+from daecore.storage.schema import sha256_file
+
+from .contracts import CheckpointError, CheckpointRestoreResult
+from .verify import _verify_checkpoint, load_manifest
+
+
+def _canonical_state_exists(home: Path) -> bool:
+    if (home / "meta.enc").is_file():
+        return True
+    projects = home / "projects"
+    if not projects.is_dir():
+        return False
+    return any(path.is_file() for path in projects.glob("*/store.enc"))
+
+
+def _same_home_identity(home: Path, manifest: dict[str, Any]) -> None:
+    declared = manifest["identity"]
+    live = home / ".keystore" / "home-id.json"
+    if not declared["included"] or not live.is_file():
+        return
+    try:
+        payload = json.loads(live.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CheckpointError("current installation identity is unreadable") from exc
+    if not isinstance(payload, dict) or payload.get("home_id") != declared["home_id"]:
+        raise CheckpointError(
+            "checkpoint belongs to a different installation identity"
+        )
+
+
+def _copy_declared_file(source: Path, target: Path, expected_sha256: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    if sha256_file(target) != expected_sha256:
+        raise CheckpointError(f"checkpoint copy changed while staging: {source.name}")
+
+
+def _prepare_stage(
+    checkpoint: Path,
+    stage: Path,
+    manifest: dict[str, Any],
+    master_key: bytes | None,
+) -> None:
+    if stage.exists():
+        raise CheckpointError("restore staging path already exists")
+    stage.mkdir(parents=True)
+    meta = manifest["canonical"]["meta"]
+    projects = manifest["canonical"]["projects"]
+    if (meta["included"] or projects) and master_key is None:
+        raise CheckpointError("a master key is required to restore canonical state")
+
+    if meta["included"]:
+        assert master_key is not None
+        backup_encrypted_store(
+            checkpoint / meta["path"],
+            stage / "meta.enc",
+            derive_meta_key(master_key),
+        )
+
+    from daecore.security.keys import derive_project_key
+
+    staged_projects = stage / "projects"
+    staged_projects.mkdir()
+    for project in projects:
+        assert master_key is not None
+        backup_encrypted_store(
+            checkpoint / project["path"],
+            staged_projects / project["id"] / "store.enc",
+            derive_project_key(master_key, project["id"]),
+        )
+
+    for envelope in manifest["key_envelopes"]:
+        _copy_declared_file(
+            checkpoint / envelope["path"],
+            stage / "key-envelopes" / envelope["name"],
+            envelope["ciphertext_sha256"],
+        )
+    identity = manifest["identity"]
+    if identity["included"]:
+        _copy_declared_file(
+            checkpoint / identity["path"],
+            stage / "identity" / "home-id.json",
+            identity["ciphertext_sha256"],
+        )
+
+
+def _remove_database(path: Path) -> None:
+    for candidate in (
+        path,
+        Path(str(path) + "-wal"),
+        Path(str(path) + "-shm"),
+    ):
+        candidate.unlink(missing_ok=True)
+
+
+def _publish_stage(
+    home: Path,
+    stage: Path,
+    manifest: dict[str, Any],
+) -> None:
+    meta = manifest["canonical"]["meta"]
+    live_meta = home / "meta.enc"
+    _remove_database(live_meta)
+    if meta["included"]:
+        live_meta.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(stage / "meta.enc", live_meta)
+
+    live_projects = home / "projects"
+    if live_projects.exists():
+        if not live_projects.is_dir() or live_projects.is_symlink():
+            raise CheckpointError("canonical projects target is not a trusted directory")
+        shutil.rmtree(live_projects)
+    os.replace(stage / "projects", live_projects)
+
+    keystore = home / ".keystore"
+    if keystore.exists() and (not keystore.is_dir() or keystore.is_symlink()):
+        raise CheckpointError("canonical keystore target is not a trusted directory")
+    keystore.mkdir(parents=True, exist_ok=True)
+    staged_envelopes = stage / "key-envelopes"
+    if staged_envelopes.is_dir():
+        for source in sorted(staged_envelopes.iterdir(), key=lambda item: item.name):
+            target = keystore / source.name
+            # Preserve a working live envelope. The checkpoint copy is recovery
+            # material for a missing envelope, not authority to replace an
+            # already-resolved platform key handle.
+            if not target.exists():
+                os.replace(source, target)
+    staged_identity = stage / "identity" / "home-id.json"
+    live_identity = keystore / "home-id.json"
+    if staged_identity.is_file() and not live_identity.exists():
+        os.replace(staged_identity, live_identity)
+
+
+def _verify_live_state(
+    home: Path,
+    manifest: dict[str, Any],
+    master_key: bytes | None,
+) -> int:
+    from .engine import _inspect_meta, _inspect_project
+
+    meta = manifest["canonical"]["meta"]
+    if meta["included"]:
+        assert master_key is not None
+        observed = _inspect_meta(home / "meta.enc", master_key)
+        expected = (
+            str(meta["schema_version"]),
+            str(meta["semantic_sha256"]),
+            int(meta["governed_row_count"]),
+            int(meta["ledger_sequence"]),
+            str(meta["ledger_event_hash"]),
+            str(meta["projection_digest"]),
+        )
+        actual = (
+            observed.schema_version,
+            observed.semantic_sha256,
+            observed.governed_row_count,
+            observed.ledger_sequence,
+            observed.ledger_event_hash,
+            observed.projection_digest,
+        )
+        if actual != expected:
+            raise CheckpointError("restored meta-store differs from its checkpoint")
+    elif (home / "meta.enc").exists():
+        raise CheckpointError("empty checkpoint left an undeclared meta-store")
+
+    declared_projects = {
+        str(project["id"]): project
+        for project in manifest["canonical"]["projects"]
+    }
+    live_projects = {
+        path.parent.name
+        for path in (home / "projects").glob("*/store.enc")
+        if path.is_file()
+    }
+    if live_projects != set(declared_projects):
+        raise CheckpointError("restored project inventory differs from its checkpoint")
+    record_count = 0
+    for project_id, expected_project in declared_projects.items():
+        assert master_key is not None
+        observed = _inspect_project(
+            home / "projects" / project_id / "store.enc",
+            project_id,
+            master_key,
+        )
+        expected = (
+            str(expected_project["schema_version"]),
+            str(expected_project["semantic_sha256"]),
+            int(expected_project["record_count"]),
+            int(expected_project["canonical_row_count"]),
+            int(expected_project["projection_outbox_count"]),
+            int(expected_project["projection_outbox_max_seq"]),
+        )
+        actual = (
+            observed.schema_version,
+            observed.semantic_sha256,
+            observed.record_count,
+            observed.canonical_row_count,
+            observed.projection_outbox_count,
+            observed.projection_outbox_max_seq,
+        )
+        if actual != expected:
+            raise CheckpointError(
+                f"restored project {project_id} differs from its checkpoint"
+            )
+        record_count += observed.record_count
+
+    for envelope in manifest["key_envelopes"]:
+        live = home / ".keystore" / envelope["name"]
+        if not live.is_file():
+            raise CheckpointError("restored key envelope is missing")
+    return record_count
+
+
+def _derived_index_artifacts_exist(config: Any) -> bool:
+    value = getattr(config, "index_path", None)
+    if value is None:
+        return False
+    from daecore.storage.index_generations import (
+        generation_activation_marker,
+        pointer_path,
+    )
+
+    base = Path(value)
+    fixed = (
+        base,
+        Path(str(base) + "-wal"),
+        Path(str(base) + "-shm"),
+        pointer_path(base),
+        generation_activation_marker(base),
+    )
+    if any(path.exists() for path in fixed):
+        return True
+    return any(path.is_file() for path in base.parent.glob(base.name + ".gen-*"))
+
+
+def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
+    """Build one clean derived generation from restored canonical state."""
+    from daecore.retrieval.indexer import build_global_index
+    from daecore.storage.index_generations import manual_build_priority
+    from daecore.workspace.registry import load_registry
+
+    registry = load_registry()
+    if registry is None or not registry.workspaces:
+        if not required:
+            return None
+        raise CheckpointError(
+            "restored canonical state cannot be projected because no workspace "
+            "is registered"
+        )
+    if not registry.enabled_workspaces():
+        if not required:
+            return None
+        raise CheckpointError(
+            "restored canonical state cannot be projected because every "
+            "registered workspace is disabled"
+        )
+    with manual_build_priority("checkpoint restore"):
+        result = build_global_index(config, registry, cold=True)
+    incomplete = result.get("publication_incomplete")
+    if incomplete:
+        raise CheckpointError(
+            f"restored index publication did not complete: {incomplete}"
+        )
+    return int(result.get("chunk_count", 0) or 0)
+
+
+def _discard_restore_artifacts(rollback_dir: Path, stage: Path) -> None:
+    backup_core._discard_rollback_dir(rollback_dir)
+    shutil.rmtree(stage, ignore_errors=True)
+
+
+def _restore_checkpoint_owned(
+    config: Any,
+    checkpoint: Path,
+    *,
+    home: Path,
+    master_key: bytes | None,
+    force: bool,
+    journal_id: str,
+    fence: Any,
+) -> CheckpointRestoreResult:
+    manifest, manifest_digest = load_manifest(checkpoint)
+    _verify_checkpoint(checkpoint, master_key=master_key, scratch_root=None)
+    _same_home_identity(home, manifest)
+    replaced_existing = _canonical_state_exists(home)
+    if replaced_existing and not force:
+        raise CheckpointError(
+            "canonical state already exists; rerun restore with --force to replace it"
+        )
+
+    from daecore.setup.fs_probe import read_virtualization_ack
+    from daecore.storage.fs_safety import ensure_active_store_fs
+
+    ensure_active_store_fs(home, ack_present=read_virtualization_ack() is not None)
+    rollback_dir = backup_core._restore_rollback_dir(config, journal_id)
+    stage = backup_core._restore_stage_dir_path(config, journal_id)
+    try:
+        with backup_core._store_access_for(config, operation="store restore"):
+            try:
+                backup_core._snapshot_restore_targets(
+                    config,
+                    rollback_dir,
+                    journal_id=journal_id,
+                )
+                _prepare_stage(checkpoint, stage, manifest, master_key)
+                fence.mark_cutover()
+                fence.operation_context.require(
+                    Authority.CANONICAL_STORE,
+                    Effect.REPLACE,
+                )
+                fence.operation_context.require(Authority.KEY_MATERIAL, Effect.MUTATE)
+                _publish_stage(home, stage, manifest)
+                record_count = _verify_live_state(home, manifest, master_key)
+                index_chunk_count = _rebuild_derived_index(
+                    config,
+                    required=(
+                        record_count > 0 or _derived_index_artifacts_exist(config)
+                    ),
+                )
+            except BaseException as exc:
+                try:
+                    if (rollback_dir / "manifest.json").exists():
+                        fence.begin_rollback(
+                            reason=f"{type(exc).__name__}: restore did not commit"
+                        )
+                        backup_core._restore_rollback(
+                            config,
+                            rollback_dir,
+                            journal_id=journal_id,
+                        )
+                except BaseException as rollback_exc:
+                    from daecore.storage.recovery import rollback_preserved_message
+
+                    raise backup_core._RestoreRecoveryRequired(
+                        rollback_preserved_message(
+                            "restore",
+                            exc,
+                            rollback_exc,
+                            rollback_dir,
+                        )
+                    ) from rollback_exc
+                if not isinstance(exc, Exception):
+                    raise
+                if isinstance(exc, CheckpointError):
+                    raise
+                raise CheckpointError(f"checkpoint restore failed and rolled back: {exc}") from exc
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+    return CheckpointRestoreResult(
+        path=checkpoint,
+        checkpoint_id=str(manifest["checkpoint_id"]),
+        manifest_digest=manifest_digest,
+        meta_restored=bool(manifest["canonical"]["meta"]["included"]),
+        project_count=len(manifest["canonical"]["projects"]),
+        record_count=record_count,
+        key_envelope_count=len(manifest["key_envelopes"]),
+        replaced_existing=replaced_existing,
+        index_rebuilt=index_chunk_count is not None,
+        index_chunk_count=index_chunk_count or 0,
+    )
+
+
+def restore_checkpoint(
+    config: Any,
+    checkpoint: Path | str,
+    *,
+    home: Path | str,
+    master_key: bytes | None,
+    force: bool = False,
+) -> CheckpointRestoreResult:
+    """Restore one checkpoint through the installation's offline fence."""
+    from daecore.assurance.access import resolve_assurance_home
+    from daecore.daemon.maintenance.fence import (
+        MaintenanceFenceError,
+        enter_offline_maintenance,
+    )
+    from daecore.operations.errors import OperationAuthorityError, OperationRefusedError
+    from daecore.operations.runtime import domain_operation_scope
+
+    root = Path(home)
+    configured_home = resolve_assurance_home(config_override=config)
+    if root.resolve(strict=False) != configured_home.resolve(strict=False):
+        raise CheckpointError("checkpoint restore home differs from configuration")
+    source = Path(checkpoint)
+    operation_type = "daecore.cli.store.restore"
+    journal_id = uuid.uuid4().hex
+    rollback_dir = backup_core._restore_rollback_dir_path(config, journal_id)
+    stage = backup_core._restore_stage_dir_path(config, journal_id)
+    try:
+        with domain_operation_scope(operation_type) as operation:
+            fence = enter_offline_maintenance(
+                config,
+                operation_context=operation,
+                operation_journal_kind="store-restore-v1",
+                operation_journal_id=journal_id,
+            )
+            with fence:
+                try:
+                    result = _restore_checkpoint_owned(
+                        config,
+                        source,
+                        home=root,
+                        master_key=master_key,
+                        force=force,
+                        journal_id=journal_id,
+                        fence=fence,
+                    )
+                except BaseException as exc:
+                    if (
+                        fence.manifest.phase
+                        in {MaintenancePhase.FENCED, MaintenancePhase.ROLLBACK}
+                        and not isinstance(exc, backup_core._RestoreRecoveryRequired)
+                    ):
+                        fence.verify_frozen_and_reopen(
+                            evidence={
+                                "schema_version": 1,
+                                "operation_type": operation_type,
+                                "journal_id": journal_id,
+                                "outcome": (
+                                    "preflight-refused"
+                                    if fence.manifest.phase is MaintenancePhase.FENCED
+                                    else "rolled-back"
+                                ),
+                                "error_type": type(exc).__name__,
+                            },
+                            finalize=lambda: _discard_restore_artifacts(
+                                rollback_dir,
+                                stage,
+                            ),
+                        )
+                    raise
+                fence.verify_current_and_reopen(
+                    evidence={
+                        "schema_version": 1,
+                        "operation_type": operation_type,
+                        "journal_id": journal_id,
+                        "outcome": "restored",
+                        "checkpoint_id": result.checkpoint_id,
+                        "manifest_digest": result.manifest_digest,
+                        "project_count": result.project_count,
+                        "record_count": result.record_count,
+                    },
+                    finalize=lambda: _discard_restore_artifacts(
+                        rollback_dir,
+                        stage,
+                    ),
+                )
+                return result
+    except (MaintenanceFenceError, OperationAuthorityError, OperationRefusedError) as exc:
+        raise CheckpointError(str(exc)) from exc
+    except BackupRestoreError as exc:
+        raise CheckpointError(str(exc)) from exc
+
+
+__all__ = ["restore_checkpoint"]

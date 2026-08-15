@@ -6,6 +6,7 @@ explicit operator override.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from unittest import mock
 
@@ -127,6 +128,47 @@ def test_while_disabled_bypasses_the_gate(disabled_home, monkeypatch):
 
     assert reached == ['refresh']
     assert code == exit_codes.OK
+
+
+def test_while_disabled_is_scoped_to_the_invocation_and_forwarded_to_children(
+    disabled_home,
+    monkeypatch,
+) -> None:
+    from daecore.cli.parser import dispatch
+
+    observed = []
+    handlers = _parser._build_command_handlers()
+    handlers['update'] = lambda _args: observed.append(
+        os.environ.get(dispatch._CHILD_DISABLED_OVERRIDE_ENV)
+    ) or exit_codes.OK
+    monkeypatch.delenv(dispatch._CHILD_DISABLED_OVERRIDE_ENV, raising=False)
+
+    code = _run(
+        ['daecore', '--while-disabled', 'update'],
+        monkeypatch,
+        handlers=handlers,
+    )
+
+    assert code == exit_codes.OK
+    assert observed == ['1']
+    assert dispatch._CHILD_DISABLED_OVERRIDE_ENV not in os.environ
+
+
+def test_child_override_inherits_the_parent_invocations_authority(
+    disabled_home,
+    monkeypatch,
+) -> None:
+    from daecore.cli.parser import dispatch
+
+    reached = []
+    handlers = _parser._build_command_handlers()
+    handlers['refresh'] = lambda _args: reached.append('refresh') or exit_codes.OK
+    monkeypatch.setenv(dispatch._CHILD_DISABLED_OVERRIDE_ENV, '1')
+
+    code = _run(['daecore', 'refresh'], monkeypatch, handlers=handlers)
+
+    assert code == exit_codes.OK
+    assert reached == ['refresh']
 
 
 def test_while_disabled_is_position_independent_and_never_reaches_argparse(

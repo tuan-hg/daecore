@@ -65,13 +65,16 @@ class OperationContext:
     def bind_admission_lease(self, lease: OperationAdmissionLease) -> None:
         if not self._active or self._lease is not None:
             raise OperationAuthorityError("operation context cannot bind another lease")
-        if self.descriptor.minimum_posture is Posture.OFFLINE and not lease.exclusive:
-            raise OperationAuthorityError("offline operation requires an exclusive lease")
-        if self.descriptor.minimum_posture is not Posture.OFFLINE and lease.exclusive:
+        posture = self.descriptor.minimum_posture
+        if posture in {Posture.OFFLINE, Posture.RESTRICTED_READ} and not lease.exclusive:
+            raise OperationAuthorityError(
+                f"{posture.value} operation requires an exclusive lease"
+            )
+        if posture is Posture.LIVE and lease.exclusive:
             raise OperationAuthorityError("live operation cannot bind an exclusive lease")
         self._lease = lease
-        self._offline_ready = lease.exclusive
-        if lease.exclusive:
+        self._offline_ready = posture is Posture.OFFLINE and lease.exclusive
+        if self._offline_ready:
             self._offline_phase = "entering"
 
     def release_admission_lease(self) -> None:

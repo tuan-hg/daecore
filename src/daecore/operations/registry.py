@@ -40,12 +40,13 @@ _CLI_PATHS = (
     "store prune", "store export", "store import archive", "store import list",
     "store import detach", "store backup", "store restore",
     "store forget", "store recover",
-    "store relocate", "reports stats", "reports ingestion", "reports telemetry",
+    "store relocate", "reports stats", "reports audit", "reports monitoring",
+    "reports ingestion", "reports telemetry",
     "reports inspect", "reports explain",
     "reports near-dup-shadow",
     "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
-    "verify anchor", "archon log", "archon breach", "archon acknowledge",
+    "verify anchor",
     "sync", "refresh", "absorb",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
@@ -62,7 +63,7 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "memory reclassify": ("preview", "apply"),
     "memory decay": ("preview", "apply"),
     "memory maintain": ("preview", "apply"),
-    "doctor": ("inspect", "fix"),
+    "doctor": ("standard", "deep", "fix"),
     "maintenance recover": ("preview", "apply"),
     "uninstall": ("preview", "host", "system"),
     # Telemetry views read the query log; `--reset` truncates it.
@@ -102,8 +103,8 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
 BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("background", name)
     for name in (
-        "daemon-scheduler", "package-convergence", "archon-reconcilers",
-        "archon-bus-drain", "automatic-index-build", "due-forget-sweep",
+        "daemon-scheduler", "package-convergence", "assurance-monitor",
+        "automatic-index-build", "due-forget-sweep",
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
         "release-notice", "memory-decay", "artifact-prune",
@@ -121,11 +122,31 @@ HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
 }
 
 INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
+    "assurance-repair-admission": _op("internal", "assurance repair admission"),
     "canonical-store-mutation": _op("internal", "canonical store mutation"),
     "configuration-mutation": _op("internal", "configuration mutation"),
     "host-configuration-mutation": _op("internal", "host configuration mutation"),
     "key-material-provision": _op("internal", "key material provision"),
     "key-material-management": _op("internal", "key material management"),
+    "recovery-checkpoint-create": _op("internal", "recovery checkpoint create"),
+    "recovery-checkpoint-verify": _op("internal", "recovery checkpoint verify"),
+}
+
+_REPAIR_RECIPE_IDS = (
+    "runtime.current-pointer.repair",
+    "daemon.pidfile.recover",
+    "daemon.stale-runtime.replace",
+    "host.sentinel-orphans.repair",
+    "host.templates.refresh",
+    "models.reranker.warm",
+    "models.classifier.warm",
+    "models.accelerator.promote",
+    "storage.plaintext-residue.purge",
+    "monitoring.breach.acknowledge",
+)
+
+REPAIR_OPERATION_TYPES: Mapping[str, str] = {
+    recipe_id: _op("repair", recipe_id) for recipe_id in _REPAIR_RECIPE_IDS
 }
 
 
@@ -148,6 +169,73 @@ _INDEX_WRITE_CLAIMS = _claims(
     (Authority.CANONICAL_STORE, Effect.OBSERVE),
     (Authority.INDEX_GENERATION, Effect.REPLACE),
 )
+
+_REPAIR_AUTHORITY: Mapping[str, tuple[AuthorityClaim, ...]] = {
+    "runtime.current-pointer.repair": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.RUNTIME, Effect.REPLACE),
+    ),
+    "daemon.pidfile.recover": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.CONTROL_PLANE, Effect.MUTATE),
+    ),
+    "daemon.stale-runtime.replace": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.CONTROL_PLANE, Effect.MUTATE),
+        (Authority.CONFIGURATION, Effect.MUTATE),
+        (Authority.RUNTIME, Effect.REPLACE),
+        (Authority.HOST_INTEGRATION, Effect.MUTATE),
+    ),
+    "host.sentinel-orphans.repair": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.CONFIGURATION, Effect.MUTATE),
+        (Authority.HOST_INTEGRATION, Effect.DESTROY),
+    ),
+    "host.templates.refresh": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.CONFIGURATION, Effect.MUTATE),
+        (Authority.HOST_INTEGRATION, Effect.MUTATE),
+    ),
+    "models.reranker.warm": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.RUNTIME, Effect.MUTATE),
+    ),
+    "models.classifier.warm": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.RUNTIME, Effect.MUTATE),
+    ),
+    "models.accelerator.promote": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.CONTROL_PLANE, Effect.MUTATE),
+        (Authority.CONFIGURATION, Effect.MUTATE),
+        (Authority.INDEX_GENERATION, Effect.REPLACE),
+        (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+        (Authority.RUNTIME, Effect.REPLACE),
+        (Authority.KEY_MATERIAL, Effect.OBSERVE),
+        (Authority.HOST_INTEGRATION, Effect.MUTATE),
+    ),
+    "storage.plaintext-residue.purge": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+    ),
+    "monitoring.breach.acknowledge": _claims(
+        (Authority.CANONICAL_STORE, Effect.MUTATE),
+        (Authority.CONTROL_PLANE, Effect.MUTATE),
+    ),
+}
+
+_REPAIR_RESOURCE_CLASS: Mapping[str, str] = {
+    "runtime.current-pointer.repair": "light",
+    "daemon.pidfile.recover": "light",
+    "daemon.stale-runtime.replace": "heavy-io",
+    "host.sentinel-orphans.repair": "heavy-io",
+    "host.templates.refresh": "heavy-io",
+    "models.reranker.warm": "model-heavy",
+    "models.classifier.warm": "model-heavy",
+    "models.accelerator.promote": "model-heavy",
+    "storage.plaintext-residue.purge": "heavy-io",
+    "monitoring.breach.acknowledge": "light",
+}
 _OFFLINE_REPLACE_CLAIMS = _claims(
     (Authority.CONFIGURATION, Effect.OBSERVE),
     (Authority.CANONICAL_STORE, Effect.REPLACE),
@@ -329,20 +417,22 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "store export": _READ,
     "store import list": _READ,
     "reports stats": _READ,
+    "reports audit": _READ,
+    "reports monitoring": _READ,
     "reports ingestion": _READ,
     "reports inspect": _READ,
     "reports explain": _READ,
     "reports near-dup-shadow": _READ,
     "runtime versions": _READ,
-    # Not read-only despite their reporting/runtime framing: backup writes
-    # recovery artifacts, the telemetry reset truncates the durable local
-    # query log, and warming materializes model caches.
+    # Not read-only despite their reporting/runtime framing: backup seals a
+    # recovery artifact and appends its assurance receipt, telemetry reset
+    # truncates the durable local query log, and warming materializes caches.
     "store backup": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
-            (Authority.CANONICAL_STORE, Effect.OBSERVE),
-            (Authority.INDEX_GENERATION, Effect.OBSERVE),
-            (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
+            (Authority.CANONICAL_STORE, Effect.MUTATE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+            (Authority.KEY_MATERIAL, Effect.OBSERVE),
         ),
     },
     "reports telemetry": {
@@ -360,8 +450,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "verify inclusion": _READ,
     "verify checkpoint": _READ,
     "verify anchor": _READ,
-    "archon log": _READ,
-    "archon breach": _READ,
     "search": _READ,
     "memory search": _READ,
     "memory map": _READ,
@@ -379,7 +467,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
     },
     "memory revert-correction": _STORE_WRITE,
-    "archon acknowledge": _STORE_WRITE,
     "memory decay": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     "memory maintain": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
@@ -484,7 +571,28 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
     },
     "doctor": {
-        "inspect": _READ,
+        "standard": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+                (Authority.INDEX_GENERATION, Effect.OBSERVE),
+                (Authority.RUNTIME, Effect.OBSERVE),
+                (Authority.HOST_INTEGRATION, Effect.OBSERVE),
+            ),
+        },
+        "deep": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+                (Authority.INDEX_GENERATION, Effect.OBSERVE),
+                (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
+                (Authority.RUNTIME, Effect.OBSERVE),
+                (Authority.KEY_MATERIAL, Effect.OBSERVE),
+                (Authority.HOST_INTEGRATION, Effect.OBSERVE),
+            ),
+            "posture": Posture.RESTRICTED_READ,
+            "resource": "heavy-io",
+        },
         "fix": {
             "claims": _claims(
                 (Authority.CONTROL_PLANE, Effect.MUTATE),
@@ -498,7 +606,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     },
     # Offline fenced operations.
     "store import archive": _offline_spec("store import archive"),
-    "store restore": _offline_spec("store restore"),
+    "store restore": _offline_spec("store restore", resource="model-heavy"),
     "store recover": _offline_spec("store recover"),
     "store relocate": {
         "preview": _READ,
@@ -541,6 +649,8 @@ def _descriptor(
     lock_plan = (
         ("maintenance-fence", "generation-lease", "store-access", "transaction")
         if posture is Posture.OFFLINE
+        else ("operation-admission-exclusive",)
+        if posture is Posture.RESTRICTED_READ
         else ("operation-admission-shared",)
         if not safe
         else ()
@@ -632,7 +742,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         "package-convergence",
         "memory-decay",
         "coactivation-synthesis",
-        "archon-bus-drain",
         "memory-store-initialize",
     }
     for name, operation_type in BACKGROUND_ENTRYPOINT_OPERATION_TYPES.items():
@@ -646,8 +755,10 @@ def _build_registry() -> dict[str, OperationDescriptor]:
                 (Authority.CONFIGURATION, Effect.OBSERVE),
                 (Authority.CANONICAL_STORE, Effect.MUTATE),
                 (Authority.CONTROL_PLANE, Effect.MUTATE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+                (Authority.KEY_MATERIAL, Effect.OBSERVE),
             )
-            if name == "archon-reconcilers"
+            if name == "assurance-monitor"
             else _claims(
                 (Authority.CONTROL_PLANE, Effect.MUTATE),
                 (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -720,6 +831,15 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         initiator=Initiator.INTERNAL,
         claims=_STORE_WRITE_CLAIMS,
     )
+    descriptors[INTERNAL_OPERATION_TYPES["assurance-repair-admission"]] = _descriptor(
+        INTERNAL_OPERATION_TYPES["assurance-repair-admission"],
+        initiator=Initiator.INTERNAL,
+        claims=_claims(
+            (Authority.CANONICAL_STORE, Effect.MUTATE),
+            (Authority.CONTROL_PLANE, Effect.MUTATE),
+        ),
+        idempotency=Idempotency.KEYED,
+    )
     descriptors[INTERNAL_OPERATION_TYPES["key-material-provision"]] = _descriptor(
         INTERNAL_OPERATION_TYPES["key-material-provision"],
         initiator=Initiator.INTERNAL,
@@ -729,6 +849,32 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         INTERNAL_OPERATION_TYPES["key-material-management"],
         initiator=Initiator.INTERNAL,
         claims=_claims((Authority.KEY_MATERIAL, Effect.DESTROY)),
+    )
+    descriptors[INTERNAL_OPERATION_TYPES["recovery-checkpoint-create"]] = _descriptor(
+        INTERNAL_OPERATION_TYPES["recovery-checkpoint-create"],
+        initiator=Initiator.INTERNAL,
+        claims=_claims(
+            (Authority.CANONICAL_STORE, Effect.MUTATE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+            (Authority.KEY_MATERIAL, Effect.OBSERVE),
+        ),
+        recovery=RecoveryKind.CHECKPOINT_RESUME,
+        recovery_owner="backup.checkpoint.engine",
+        resource="heavy-io",
+        idempotency=Idempotency.KEYED,
+    )
+    descriptors[INTERNAL_OPERATION_TYPES["recovery-checkpoint-verify"]] = _descriptor(
+        INTERNAL_OPERATION_TYPES["recovery-checkpoint-verify"],
+        initiator=Initiator.INTERNAL,
+        claims=_claims(
+            (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
+            (Authority.KEY_MATERIAL, Effect.OBSERVE),
+        ),
+        recovery=RecoveryKind.RETRY_FROM_START,
+        recovery_owner="backup.checkpoint.verify",
+        resource="heavy-io",
+        idempotency=Idempotency.KEYED,
     )
     descriptors[INTERNAL_OPERATION_TYPES["configuration-mutation"]] = _descriptor(
         INTERNAL_OPERATION_TYPES["configuration-mutation"],
@@ -745,6 +891,16 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             (Authority.HOST_INTEGRATION, Effect.MUTATE),
         ),
     )
+    for recipe_id, operation_type in REPAIR_OPERATION_TYPES.items():
+        descriptors[operation_type] = _descriptor(
+            operation_type,
+            initiator=Initiator.INTERNAL,
+            claims=_REPAIR_AUTHORITY[recipe_id],
+            recovery=RecoveryKind.CHECKPOINT_RESUME,
+            recovery_owner="assurance.repair-engine",
+            resource=_REPAIR_RESOURCE_CLASS[recipe_id],
+            idempotency=Idempotency.KEYED,
+        )
     return descriptors
 
 
@@ -800,7 +956,6 @@ def cli_entrypoint_path(args: Any) -> str:
         "runtime",
         "maintenance",
         "verify",
-        "archon",
         "memory",
     }:
         child = getattr(args, f"{cmd}_cmd", None)
@@ -830,7 +985,11 @@ def operation_type_for_cli(args: Any) -> str:
     if path == "memory maintain":
         return f"{base}.apply" if bool(getattr(args, "apply_safe", False)) else f"{base}.preview"
     if path == "doctor":
-        return f"{base}.fix" if bool(getattr(args, "fix", False)) else f"{base}.inspect"
+        if bool(getattr(args, "fix", False)):
+            return f"{base}.fix"
+        if bool(getattr(args, "deep", False)):
+            return f"{base}.deep"
+        return f"{base}.standard"
     if path == "maintenance recover":
         return f"{base}.apply" if bool(getattr(args, "apply", False)) else f"{base}.preview"
     if path == "uninstall":
@@ -848,6 +1007,7 @@ __all__ = [
     "INTERNAL_OPERATION_TYPES",
     "MCP_ENTRYPOINT_OPERATION_TYPES",
     "OPERATION_REGISTRY",
+    "REPAIR_OPERATION_TYPES",
     "REFRESH_OFFLINE_OPERATION_TYPE",
     "REFRESH_OPERATION_TYPE",
     "REGISTRY_SCHEMA_VERSION",

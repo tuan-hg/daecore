@@ -857,6 +857,28 @@ def _apply_setup_plan_locked(
         render_verdict=not connected,
     )
     rc = 0 if report.all_ok and not relay_failed else 1
+    if rc == 0:
+        try:
+            from daecore.assurance.intent import reconcile_builtin_intents
+
+            reconcile_builtin_intents(
+                source="setup",
+                source_version=_version.__version__,
+                managed_capability_ids=frozenset({"host.integrations"}),
+                enabled_capability_ids=(
+                    frozenset({"host.integrations"})
+                    if plan.selected_hosts
+                    else frozenset()
+                ),
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            term.step(
+                'fail',
+                'assurance intent registry',
+                detail=f'{type(exc).__name__}: {exc}',
+                stream=sys.stderr,
+            )
+            rc = 1
     if rc == 0 and plan.setup_hash is not None:
         from daecore.config.application import write_setup_config_stamp
 

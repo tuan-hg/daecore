@@ -1,0 +1,519 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+pytestmark = pytest.mark.usefixtures("canonical_store_authority")
+
+MASTER_KEY = b"c" * 32
+
+
+def _write_empty_managed_checkpoint(path, checkpoint_id, created_at, source_digest):
+    from daecore.backup.checkpoint.contracts import canonical_json_bytes
+
+    path.mkdir(parents=True)
+    manifest = {
+        "kind": "daecore_canonical_checkpoint",
+        "schema_version": 1,
+        "checkpoint_id": checkpoint_id,
+        "created_at": created_at.isoformat().replace("+00:00", "Z"),
+        "trigger": "managed",
+        "expires_at": None,
+        "source_digest": source_digest,
+        "canonical": {"meta": {"included": False}, "projects": []},
+        "key_envelopes": [],
+        "identity": {"included": False},
+    }
+    body = canonical_json_bytes(manifest)
+    (path / "manifest.json").write_bytes(body)
+    (path / "manifest.sha256").write_text(
+        hashlib.sha256(body).hexdigest() + "\n",
+        encoding="ascii",
+    )
+
+
+def test_successful_replacement_ignores_old_checkpoint_cleanup_failure(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.backup import checkpoint
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    target = tmp_path / "checkpoint"
+    stage = tmp_path / ".checkpoint.stage-test"
+    _write_empty_managed_checkpoint(target, "old", now, "a" * 64)
+    _write_empty_managed_checkpoint(stage, "new", now, "b" * 64)
+    real_rmtree = checkpoint.engine.shutil.rmtree
+
+    def _windows_cleanup(path, *args, **kwargs):
+        if ".replace-" in path.name and not kwargs.get("ignore_errors", False):
+            raise OSError("checkpoint directory is still open")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(checkpoint.engine.shutil, "rmtree", _windows_cleanup)
+
+    CanonicalCheckpointEngine._publish(stage, target, force=True)
+
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["checkpoint_id"] == "new"
+    assert not tuple(tmp_path.glob(".checkpoint.replace-*"))
+
+
+def test_interrupted_replacement_restores_the_sealed_predecessor(tmp_path) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    target = tmp_path / "checkpoint"
+    rollback = tmp_path / (".checkpoint.replace-" + "a" * 32)
+    _write_empty_managed_checkpoint(rollback, "old", now, "a" * 64)
+
+    recovered = CanonicalCheckpointEngine._recover_interrupted_replacement(target)
+
+    assert recovered is True
+    assert target.is_dir()
+    assert not rollback.exists()
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["checkpoint_id"] == "old"
+
+
+def test_managed_publication_recovery_discovers_hidden_predecessors(tmp_path) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    home = tmp_path / "home"
+    managed_root = home / "recovery" / "checkpoints"
+    checkpoint_id = "m-20260815T000000Z-test"
+    rollback = managed_root / f".{checkpoint_id}.replace-{'a' * 32}"
+    _write_empty_managed_checkpoint(
+        rollback,
+        checkpoint_id,
+        datetime(2026, 8, 15, tzinfo=UTC),
+        "b" * 64,
+    )
+
+    recovered = CanonicalCheckpointEngine(
+        home,
+        MASTER_KEY,
+    ).recover_managed_publications()
+
+    assert recovered == 1
+    assert (managed_root / checkpoint_id).is_dir()
+    assert not rollback.exists()
+
+
+def _record(record_id: str):
+    from daecore.memory.coordinates import Attention, Origin
+    from daecore.memory.schema import MemoryRecord, MemoryTier
+
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    return MemoryRecord(
+        id=record_id,
+        content=f"checkpoint content {record_id}",
+        tier=MemoryTier.LONG,
+        attention=Attention.ESTABLISHED,
+        origin=Origin.AUTHORED,
+        origin_subtype="test",
+        content_types=["observation"],
+        facet_posteriors={"observation": 1.0},
+        classifier_version="checkpoint-test",
+        tau_version="checkpoint-test",
+        workspace_id="ws-checkpoint",
+        created_at=now,
+        updated_at=now,
+        observed_at=now,
+        zone="unanchored",
+    )
+
+
+def _seed_project(home, record_id: str = "memory-1"):
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
+
+    backend = SqlcipherBackend(
+        home / "projects" / "ws-checkpoint",
+        derive_project_key(MASTER_KEY, "ws-checkpoint"),
+    )
+    backend.write_records({record_id: _record(record_id)})
+    return backend
+
+
+def _seed_governed_state(home) -> None:
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.storage.meta_store import open_meta_store
+
+    store = open_meta_store(home, MASTER_KEY)
+    try:
+        store.assurance_ledger().append(
+            AssuranceEventType.DECISION_COMMITTED,
+            {"decision_kind": "fixture", "outcome": "accepted"},
+            correlation_id="checkpoint-fixture",
+        )
+    finally:
+        store.close()
+
+
+def test_explicit_empty_genesis_is_non_provisioning_and_excludes_derived_state(
+    tmp_path,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+
+    home = tmp_path / "absent-home"
+    target = tmp_path / "empty-checkpoint"
+    result = CanonicalCheckpointEngine(home, None).create_explicit(target)
+
+    assert not home.exists()
+    assert result.empty is True
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["kind"] == "daecore_canonical_checkpoint"
+    assert manifest["canonical"]["meta"]["included"] is False
+    assert manifest["canonical"]["projects"] == []
+    assert sorted(path.name for path in target.iterdir()) == [
+        "manifest.json",
+        "manifest.sha256",
+    ]
+
+    verification = verify_checkpoint(target, home=home, master_key=None)
+    assert verification.empty is True
+    assert verification.index_rebuild_plannable is True
+    assert verification.scratch_removed is True
+
+
+def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
+    tmp_path,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
+    from daecore.storage.meta_store import open_meta_store
+
+    home = tmp_path / "home"
+    meta = open_meta_store(home, MASTER_KEY)
+    meta.assurance_ledger().verify_integrity()
+    meta.close()
+    project = SqlcipherBackend(
+        home / "projects" / "ws-checkpoint",
+        derive_project_key(MASTER_KEY, "ws-checkpoint"),
+    )
+    project.read_identity_snapshot()
+    project.close()
+
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+    assert engine.refresh_applicability() is False
+    result = engine.create_explicit(tmp_path / "empty-provisioned")
+
+    assert result.empty is True
+    assert result.meta_included is True
+    assert result.project_count == 1
+    assert verify_checkpoint(
+        result.path, home=home, master_key=MASTER_KEY
+    ).empty is True
+
+
+def test_first_governed_state_without_memory_sets_latch_and_managed_checkpoint(
+    tmp_path,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+
+    assert engine.refresh_applicability() is True
+    result = engine.maybe_create_managed(changed=True, idle=True)
+
+    assert result is not None
+    assert result.record_count == 0
+    assert result.empty is False
+
+
+def test_checkpoint_captures_only_canonical_encrypted_state_and_key_envelopes(
+    tmp_path,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _seed_governed_state(home)
+    backend = _seed_project(home)
+    backend.close()
+    keystore = home / ".keystore"
+    keystore.mkdir()
+    (keystore / "operator.sealed").write_bytes(b"sealed-envelope")
+    (keystore / "home-id.json").write_text(
+        '{"version":1,"home_id":"0123456789abcdef0123456789abcdef"}\n',
+        encoding="utf-8",
+    )
+    (keystore / "foreign.txt").write_text("do not copy", encoding="utf-8")
+    for relative in (
+        "index.db",
+        "events.jsonl",
+        "models/model.bin",
+        "corpus/source.md",
+        "scratch/transient.bin",
+    ):
+        path = home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"derived-or-source")
+
+    target = tmp_path / "checkpoint"
+    result = CanonicalCheckpointEngine(home, MASTER_KEY).create_explicit(target)
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+
+    assert result.empty is False
+    assert manifest["canonical"]["meta"]["included"] is True
+    assert manifest["canonical"]["projects"][0]["record_count"] == 1
+    assert (target / "canonical" / "meta.enc").is_file()
+    assert (
+        target / "canonical" / "projects" / "ws-checkpoint" / "store.enc"
+    ).is_file()
+    assert (target / "key-envelopes" / "operator.sealed").read_bytes() == b"sealed-envelope"
+    assert (target / "identity" / "home-id.json").is_file()
+    assert not (target / "key-envelopes" / "foreign.txt").exists()
+    copied_names = {path.name for path in target.rglob("*") if path.is_file()}
+    assert copied_names.isdisjoint(
+        {"index.db", "events.jsonl", "model.bin", "source.md", "transient.bin"}
+    )
+
+    verification = verify_checkpoint(target, home=home, master_key=MASTER_KEY)
+    assert verification.project_count == 1
+    assert verification.record_count == 1
+    assert verification.index_rebuild_plannable is True
+    assert verification.scratch_removed is True
+
+
+def test_recovery_applicability_latches_after_first_restorable_state(tmp_path) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.storage.meta_store import open_meta_store
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    backend = _seed_project(home)
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+
+    assert engine.refresh_applicability() is True
+    conn = backend._connection()  # noqa: SLF001 - exact zero-record fixture
+    conn.execute("DELETE FROM records")
+    conn.commit()
+    backend.close()
+
+    assert CanonicalCheckpointEngine(home, MASTER_KEY).refresh_applicability() is True
+    meta = open_meta_store(home, MASTER_KEY)
+    try:
+        policy = meta.assurance_ledger().recovery_policy()
+        assert policy is not None
+        assert policy["state"] == "applicable"
+    finally:
+        meta.close()
+
+
+def test_latched_recovery_applicability_avoids_full_store_inspection(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.backup import checkpoint
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY)
+    assert engine.refresh_applicability() is True
+
+    monkeypatch.setattr(
+        checkpoint.engine,
+        "_inspect_source",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("latched applicability must not rescan canonical stores")
+        ),
+    )
+
+    assert engine.refresh_applicability() is True
+
+
+def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    backend = _seed_project(home)
+    backend.close()
+    current = [datetime(2026, 1, 1, tzinfo=UTC)]
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
+
+    assert engine.maybe_create_managed(changed=True, idle=False) is None
+    first = engine.maybe_create_managed(changed=True, idle=True)
+    assert first is not None
+
+    current[0] += timedelta(hours=6)
+    assert engine.maybe_create_managed(changed=True, idle=True) is None
+
+    backend = _seed_project(home, "memory-2")
+    backend.close()
+    second = engine.maybe_create_managed(changed=True, idle=True)
+    assert second is not None
+    assert second.checkpoint_id != first.checkpoint_id
+
+
+def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.assurance import ledger as ledger_module
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.storage.meta_store import open_meta_store
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    observation = {
+        "health_id": "runtime.configuration.health",
+        "provider_id": "runtime.configuration.provider",
+        "provider_version": "1",
+        "verdict": "pass",
+        "evidence_digest": "d" * 64,
+        "observed_at": "2026-01-01T00:00:00Z",
+    }
+    store = open_meta_store(home, MASTER_KEY)
+    try:
+        store.assurance_ledger().append(
+            AssuranceEventType.OBSERVATION_RECORDED,
+            observation,
+            correlation_id="initial-observation",
+            timestamp="2026-01-01T00:00:00Z",
+        )
+    finally:
+        store.close()
+
+    current = [datetime(2026, 1, 1, tzinfo=UTC)]
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
+    assert engine.maybe_create_managed(changed=True, idle=True) is not None
+
+    monkeypatch.setattr(ledger_module, "MAX_HEARTBEAT_JOURNAL_ROWS", 1)
+    store = open_meta_store(home, MASTER_KEY)
+    try:
+        receipt = store.assurance_ledger().record_heartbeat(
+            {**observation, "observed_at": "2026-01-01T00:01:00Z"},
+            timestamp="2026-01-01T00:01:00Z",
+        )
+        assert receipt.anchor_event is not None
+        assert (
+            receipt.anchor_event.event_type
+            is AssuranceEventType.OBSERVATION_HEARTBEAT
+        )
+    finally:
+        store.close()
+
+    current[0] += timedelta(hours=6)
+    assert engine.maybe_create_managed(changed=True, idle=True) is None
+
+
+def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.backup import checkpoint
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    backend = _seed_project(home)
+    backend.close()
+    current = [datetime(2026, 1, 1, tzinfo=UTC)]
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
+    first = engine.maybe_create_managed(changed=True, idle=True)
+    assert first is not None
+
+    current[0] += timedelta(hours=6)
+    backend = _seed_project(home, "memory-2")
+    backend.close()
+    monkeypatch.setattr(
+        checkpoint.engine,
+        "backup_encrypted_store",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(CheckpointError("corrupt source")),
+    )
+    with pytest.raises(CheckpointError, match="corrupt source"):
+        engine.maybe_create_managed(changed=True, idle=True)
+
+    inventory = engine.managed_inventory()
+    assert [item.checkpoint_id for item in inventory] == [first.checkpoint_id]
+    assert inventory[0].path.is_dir()
+
+
+def test_pre_mutation_checkpoint_keeps_expiry_and_privacy_erase_creates_none(
+    tmp_path,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    backend = _seed_project(home)
+    backend.close()
+    current = datetime(2026, 1, 1, tzinfo=UTC)
+    expiry = current + timedelta(days=30)
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current)
+
+    result = engine.ensure_pre_mutation(expires_at=expiry)
+    assert result is not None
+    manifest = json.loads((result.path / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["trigger"] == "pre-mutation"
+    assert manifest["expires_at"] == "2026-01-31T00:00:00Z"
+
+    before = engine.managed_inventory()
+    assert engine.ensure_pre_mutation(privacy_erase=True) is None
+    assert engine.managed_inventory() == before
+
+
+def test_verifier_rejects_an_undeclared_derived_file(tmp_path) -> None:
+    from daecore.backup.checkpoint import (
+        CanonicalCheckpointEngine,
+        CheckpointError,
+        verify_checkpoint,
+    )
+
+    target = tmp_path / "checkpoint"
+    CanonicalCheckpointEngine(tmp_path / "home", None).create_explicit(target)
+    (target / "index.db").write_bytes(b"derived")
+
+    with pytest.raises(CheckpointError, match="sealed manifest"):
+        verify_checkpoint(target, master_key=None)
+
+
+def test_prune_failure_restores_every_renamed_verified_checkpoint(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.backup import checkpoint
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    managed_root = tmp_path / "managed"
+    for index, age in enumerate((0, 1, 2, 8, 40, 70)):
+        checkpoint_id = f"cp-{index}"
+        _write_empty_managed_checkpoint(
+            managed_root / checkpoint_id,
+            checkpoint_id,
+            now - timedelta(days=age),
+            f"{index + 1:064x}",
+        )
+    engine = CanonicalCheckpointEngine(
+        tmp_path / "home",
+        None,
+        managed_root=managed_root,
+    )
+    real_rmtree = checkpoint.engine.shutil.rmtree
+
+    def _fail_prune(path, *args, **kwargs):
+        if ".prune-" in path.name:
+            raise OSError("injected prune failure")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(checkpoint.engine.shutil, "rmtree", _fail_prune)
+    with pytest.raises(OSError, match="injected prune failure"):
+        engine._prune_managed(now=now)  # noqa: SLF001 - crash-boundary fixture
+
+    assert len(engine.managed_inventory()) == 6
+    assert not tuple(managed_root.glob(".*.prune-*"))

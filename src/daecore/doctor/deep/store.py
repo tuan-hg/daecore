@@ -1,0 +1,160 @@
+"""Durable observation and campaign receipts for Deep Doctor."""
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from daecore.assurance.events import AssuranceEventType
+from daecore.assurance.integrity.transparency import (
+    canonical_checkpoint_digest,
+    derive_signing_seed,
+    write_signed_checkpoint,
+)
+from daecore.assurance.ledger import LedgerHead
+from daecore.assurance.providers import (
+    DeferredAssuranceEvent,
+    ObservationVerdict,
+    ProviderResult,
+)
+from daecore.doctor.deep.contracts import DeepScanResult, ScanCompleteness, ScanTerminal
+
+_TERMINAL_EVENT = {
+    ScanCompleteness.COMPLETE: AssuranceEventType.DEEP_COMPLETED,
+    ScanCompleteness.PARTIAL: AssuranceEventType.DEEP_PARTIAL,
+    ScanCompleteness.INVALIDATED: AssuranceEventType.DEEP_INVALIDATED,
+    ScanCompleteness.INTERRUPTED: AssuranceEventType.DEEP_INTERRUPTED,
+}
+
+
+def _correlation_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4()}"
+
+
+class DeepReceiptStore:
+    """Seal accepted proof without re-running providers or admitting repair."""
+
+    def __init__(
+        self,
+        meta_store: Any,
+        ledger: Any,
+        monitor: Any,
+        *,
+        master_key: bytes,
+        checkpoint_writer: Callable[..., dict[str, Any]] = write_signed_checkpoint,
+    ) -> None:
+        self._meta_store = meta_store
+        self._ledger = ledger
+        self._monitor = monitor
+        self._signing_seed = derive_signing_seed(bytes(master_key))
+        self._checkpoint_writer = checkpoint_writer
+        self._scan_id: str | None = None
+        self._catalog_digest: str | None = None
+
+    def begin(self, scan_id: str, catalog_digest: str) -> LedgerHead:
+        if self._scan_id is not None:
+            raise RuntimeError("Deep receipt store already has an active campaign")
+        self._ledger.verify_integrity()
+        self._ledger.append(
+            AssuranceEventType.DEEP_STARTED,
+            {
+                "scan_id": scan_id,
+                "completeness": "started",
+                "catalog_digest": catalog_digest,
+            },
+            correlation_id=scan_id,
+        )
+        self._scan_id = scan_id
+        self._catalog_digest = catalog_digest
+        return self._ledger.head()
+
+    def ledger_unchanged(self, watermark: LedgerHead) -> bool:
+        return self._ledger.verify_integrity() == watermark
+
+    def seal_observation(
+        self,
+        health: Any,
+        result: ProviderResult,
+        provider_version: str,
+    ) -> Any:
+        return self._monitor.seal_observation(
+            health.health_id,
+            result,
+            provider_version=provider_version,
+        )
+
+    def seal_deferred(self, events: Iterable[DeferredAssuranceEvent]) -> None:
+        for event in events:
+            if not isinstance(event, DeferredAssuranceEvent):
+                raise TypeError("Deep deferred evidence uses an unsupported event")
+            self._ledger.append(
+                event.event_type,
+                dict(event.payload),
+                correlation_id=event.correlation_id,
+                scope_ref=event.scope_ref,
+            )
+
+    def anchor(self) -> dict[str, Any]:
+        latest = self._meta_store.latest_checkpoint()
+        previous = None if latest is None else canonical_checkpoint_digest(latest)
+        return self._checkpoint_writer(
+            meta_store=self._meta_store,
+            ledger=self._ledger,
+            signing_seed=self._signing_seed,
+            previous_checkpoint_hash=previous,
+        )
+
+    def seal_terminal(
+        self,
+        scan: DeepScanResult,
+        *,
+        reason_code: str | None = None,
+    ) -> None:
+        if self._scan_id != scan.scan_id:
+            raise ValueError("Deep terminal receipt does not match the active campaign")
+        passed = sum(
+            record.verdict is ObservationVerdict.PASS
+            for record in scan.providers
+        )
+        warning = sum(
+            record.verdict is ObservationVerdict.WARN
+            for record in scan.providers
+        )
+        skipped = sum(
+            record.terminal is ScanTerminal.NOT_APPLICABLE
+            for record in scan.providers
+        )
+        failed = sum(
+            record.verdict is ObservationVerdict.FAIL
+            or record.terminal
+            not in {ScanTerminal.OBSERVED, ScanTerminal.NOT_APPLICABLE}
+            for record in scan.providers
+        )
+        payload: dict[str, object] = {
+            "scan_id": scan.scan_id,
+            "completeness": scan.completeness.value,
+            "catalog_digest": self._catalog_digest,
+            "baseline_digest": scan.baseline_digest,
+            "provider_count": len(scan.providers),
+            "passed_count": passed,
+            "failed_count": failed,
+            "warning_count": warning,
+            "skipped_count": skipped,
+            "finding_count": len(self._ledger.active_findings()),
+        }
+        if scan.seal_digest is not None:
+            payload["seal_digest"] = scan.seal_digest
+        if reason_code is not None:
+            payload["reason_code"] = reason_code
+        self._ledger.append(
+            _TERMINAL_EVENT[scan.completeness],
+            payload,
+            correlation_id=scan.scan_id,
+        )
+        self._scan_id = None
+
+    def admit_repairs(self, snapshot: Any) -> None:
+        self._monitor.admit_automatic_repairs(snapshot)
+
+
+__all__ = ["DeepReceiptStore"]

@@ -137,13 +137,16 @@ def scan_content(content: str) -> ScanResult:
 # ---------------------------------------------------------------------------
 
 
-def _quarantine_dir() -> Path:
-    from daecore.paths import home
-    return home() / "quarantine"
+def _quarantine_dir(home_dir: Path | None = None) -> Path:
+    if home_dir is None:
+        from daecore.paths import home
+
+        home_dir = home()
+    return Path(home_dir) / "quarantine"
 
 
-def _tombstone_path() -> Path:
-    return _quarantine_dir() / "tombstones.jsonl"
+def _tombstone_path(home_dir: Path | None = None) -> Path:
+    return _quarantine_dir(home_dir) / "tombstones.jsonl"
 
 
 _TOMBSTONES_LOAD_PARTIAL: bool = False
@@ -154,10 +157,10 @@ def tombstones_load_partial() -> bool:
     return _TOMBSTONES_LOAD_PARTIAL
 
 
-def _load_tombstones() -> list[dict]:
+def _load_tombstones(home_dir: Path | None = None) -> list[dict]:
     global _TOMBSTONES_LOAD_PARTIAL
     _TOMBSTONES_LOAD_PARTIAL = False
-    tp = _tombstone_path()
+    tp = _tombstone_path(home_dir)
     if not tp.exists():
         return []
     records: list[dict] = []
@@ -177,7 +180,7 @@ def _load_tombstones() -> list[dict]:
             except json.JSONDecodeError:
                 pass
     except OSError:
-        pass
+        _TOMBSTONES_LOAD_PARTIAL = True
     if total and parsed != total:
         _TOMBSTONES_LOAD_PARTIAL = True
     return records
@@ -299,10 +302,12 @@ def quarantine_record(
     return qfile
 
 
-def get_flagged_count() -> int:
+def get_flagged_count(home_dir: Path | None = None) -> int:
     """Return count of distinct active quarantine tombstones."""
     now = datetime.now(tz=UTC)
-    return sum(1 for r in _load_tombstones() if _is_live_tombstone(r, now))
+    return sum(
+        1 for record in _load_tombstones(home_dir) if _is_live_tombstone(record, now)
+    )
 
 
 __all__ = [
@@ -311,4 +316,5 @@ __all__ = [
     "scan_content",
     "quarantine_record",
     "get_flagged_count",
+    "tombstones_load_partial",
 ]

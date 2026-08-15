@@ -260,8 +260,8 @@ class RowShapeParityTests(unittest.TestCase):
     what the writer stores and what the reader deserialises would be a
     contract break even if both sides are consistent internally.
 
-    Mutation-lite: replacing read_archon_global / read_chain_anchors /
-    read_merkle_root with ``return []`` / ``return None`` would fail
+    Mutation-lite: replacing assurance-ledger events / read_chain_anchors /
+    read_merkle_root with empty results would fail
     all non-None / len assertions immediately.
     """
 
@@ -273,21 +273,19 @@ class RowShapeParityTests(unittest.TestCase):
         # Ensure no open handles remain before rmtree on Windows.
         shutil.rmtree(self._tmp, ignore_errors=True)
 
-    # Expected key sets — derived from reading read_archon_global,
-    # read_chain_anchors, read_merkle_root source and crosschecked against
-    # append_* callers.
-    _ARCHON_GLOBAL_KEYS = frozenset({
-        'decision_id',
+    # Expected fields are derived from the public read models and
+    # cross-checked against their writers.
+    _ASSURANCE_EVENT_FIELDS = frozenset({
+        'sequence',
+        'event_id',
+        'schema_version',
+        'event_type',
         'timestamp',
-        'kind',
-        'severity',
         'correlation_id',
-        'causality_parent_event_id',
-        'trigger_event_ids',
-        'project_id',
+        'scope_ref',
         'payload',
         'prev_hash',
-        'row_hash',
+        'event_hash',
     })
 
     _CHAIN_ANCHOR_KEYS = frozenset({
@@ -309,48 +307,47 @@ class RowShapeParityTests(unittest.TestCase):
         'leaf_strategy',
     })
 
-    def test_archon_global_row_has_exactly_documented_keys(self) -> None:
+    def test_assurance_event_has_exactly_documented_fields(self) -> None:
+        from dataclasses import fields
+
+        from daecore.assurance.events import AssuranceEventType
         from daecore.storage.meta_store import open_meta_store
 
         store = open_meta_store(self._tmp, self._master)
         try:
-            store.append_archon_global(
-                decision_id='AD-shape-001',
-                kind='archon.decision.committed',
-                severity='info',
-                payload={'k': 'v'},
-                correlation_id='corr-x',
-                trigger_event_ids=['e1'],
-                project_id='proj-test',
+            store.assurance_ledger().append(
+                AssuranceEventType.DECISION_COMMITTED,
+                {'decision_kind': 'shape_test', 'outcome': 'accepted'},
+                correlation_id='corr-shape',
             )
-            rows = store.read_archon_global()
+            rows = store.assurance_ledger().events()
             self.assertEqual(len(rows), 1)
-            actual_keys = frozenset(rows[0].keys())
+            actual_keys = frozenset(field.name for field in fields(rows[0]))
             self.assertEqual(
                 actual_keys,
-                self._ARCHON_GLOBAL_KEYS,
-                f'Extra keys: {actual_keys - self._ARCHON_GLOBAL_KEYS}; '
-                f'Missing keys: {self._ARCHON_GLOBAL_KEYS - actual_keys}',
+                self._ASSURANCE_EVENT_FIELDS,
+                f'Extra fields: {actual_keys - self._ASSURANCE_EVENT_FIELDS}; '
+                f'Missing fields: {self._ASSURANCE_EVENT_FIELDS - actual_keys}',
             )
         finally:
             store.close()
 
-    def test_archon_global_payload_is_deserialized_dict(self) -> None:
+    def test_assurance_event_payload_is_deserialized_dict(self) -> None:
         """payload field is a dict (deserialized JSON), not a raw string."""
+        from daecore.assurance.events import AssuranceEventType
         from daecore.storage.meta_store import open_meta_store
 
         store = open_meta_store(self._tmp, self._master)
         try:
-            store.append_archon_global(
-                decision_id='AD-payload-001',
-                kind='archon.repair.started',
-                severity='warn',
-                payload={'action': 'repair', 'layer': 'conv_specialist'},
+            store.assurance_ledger().append(
+                AssuranceEventType.DECISION_COMMITTED,
+                {'decision_kind': 'payload_test', 'outcome': 'accepted'},
+                correlation_id='corr-payload',
             )
-            rows = store.read_archon_global()
-            self.assertIsInstance(rows[0]['payload'], dict,
-                                  'payload must be deserialized dict, not JSON string')
-            self.assertEqual(rows[0]['payload']['action'], 'repair')
+            rows = store.assurance_ledger().events()
+            self.assertIsInstance(rows[0].payload, dict,
+                                   'payload must be deserialized dict, not JSON string')
+            self.assertEqual(rows[0].payload['decision_kind'], 'payload_test')
         finally:
             store.close()
 

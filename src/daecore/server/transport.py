@@ -968,6 +968,9 @@ _ACCEL_INFO_DONE = False
 # Serializes first-call detection: without it, concurrent /health GETs during
 # startup each spawn the (blocking, subprocess-heavy) accelerator probe.
 _ACCEL_INFO_LOCK = threading.Lock()
+_LAST_INDEX_DURATION_CACHE_LOCK = threading.Lock()
+_LAST_INDEX_DURATION_CACHE_KEY: tuple[str, int] | None = None
+_LAST_INDEX_DURATION_CACHE_VALUE: float | None = None
 _ACCEL_LABELS = {
     'DmlExecutionProvider': 'DirectML',
     'CUDAExecutionProvider': 'CUDA',
@@ -1181,7 +1184,9 @@ def _build_health_snapshot() -> dict:
         'last_request_at': last_request_at_wall,
         'drain': drain_block,
         'last_update': last_update,
-        'last_index_duration_ms': _read_last_index_duration_ms(),
+        'last_index_duration_ms': _read_last_index_duration_ms(
+            served_generation=generation,
+        ),
         'models_warm': models_warm,
         'model_residency': model_residency,
         'accelerator': accelerator_info,
@@ -1203,8 +1208,45 @@ def _build_health_snapshot() -> dict:
     }
 
 
-def _read_last_index_duration_ms() -> float | None:
-    """Read the most recent full-index duration without mutating SQLite state."""
+def _load_last_index_duration_ms(index_path: Path) -> tuple[bool, float | None]:
+    """Return ``(stable_read, value)`` from one read-only index open."""
+    try:
+        from daecore import storage
+        from daecore.storage.index_generations import index_exists
+
+        if not index_exists(index_path):
+            return True, None
+        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+
+        conn = storage.open_db_readonly(index_path)
+        try:
+            row = conn.execute(
+                'SELECT value FROM daecore_meta WHERE key = ?',
+                (LAST_INDEX_DURATION_MS_META,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return True, None
+        try:
+            return True, float(row[0])
+        except (TypeError, ValueError):
+            return True, None
+    except Exception:  # noqa: BLE001 - health remains available on an index fault
+        return False, None
+
+
+def _read_last_index_duration_ms(
+    *,
+    served_generation: int | None = None,
+) -> float | None:
+    """Read one immutable generation's build duration without SQLite writes.
+
+    Opening an encrypted index is too expensive for every ``/health`` poll.
+    A published generation is immutable, so its duration can be retained until
+    the generation pointer changes. Reads without a generation remain
+    uncached because they lack that invalidation proof.
+    """
     from daecore.security.lock_state import snapshot as _lock_snapshot
 
     if _lock_snapshot().locked:
@@ -1212,28 +1254,26 @@ def _read_last_index_duration_ms() -> float | None:
     try:
         mod = _server_mod()
         config = mod._get_config()
-        from daecore import storage
-        from daecore.storage.index_generations import index_exists
-        if not index_exists(Path(config.index_path)):
-            return None
-        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
-
-        conn = storage.open_db_readonly(config.index_path)
-        try:
-            row = conn.execute(
-                'SELECT value FROM daecore_meta WHERE key = ?',
-                (LAST_INDEX_DURATION_MS_META,),
-            ).fetchone()
-            if row is None:
-                return None
-            try:
-                return float(row[0])
-            except (TypeError, ValueError):
-                return None
-        finally:
-            conn.close()
+        index_path = Path(config.index_path)
     except Exception:  # noqa: BLE001 — /health must survive broken index/config state.
         return None
+
+    if served_generation is None:
+        return _load_last_index_duration_ms(index_path)[1]
+
+    cache_key = (
+        os.path.normcase(str(index_path.absolute())),
+        int(served_generation),
+    )
+    global _LAST_INDEX_DURATION_CACHE_KEY, _LAST_INDEX_DURATION_CACHE_VALUE
+    with _LAST_INDEX_DURATION_CACHE_LOCK:
+        if _LAST_INDEX_DURATION_CACHE_KEY == cache_key:
+            return _LAST_INDEX_DURATION_CACHE_VALUE
+        stable_read, value = _load_last_index_duration_ms(index_path)
+        if stable_read:
+            _LAST_INDEX_DURATION_CACHE_KEY = cache_key
+            _LAST_INDEX_DURATION_CACHE_VALUE = value
+        return value
 
 
 # ---------------------------------------------------------------------------

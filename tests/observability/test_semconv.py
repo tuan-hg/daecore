@@ -389,7 +389,7 @@ def test_retired_native_prune_event_is_tolerated_only_as_history(tmp_path) -> No
             'retention_days': 3,
         }
 
-    (tmp_path / 'archon.jsonl').write_text(
+    (tmp_path / 'audit.jsonl').write_text(
         '\n'.join([
             json.dumps(_row('2026-05-27T03:00:47Z')),
             json.dumps(_row('2026-07-25T03:00:47Z')),

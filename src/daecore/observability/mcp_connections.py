@@ -10,6 +10,7 @@ import json
 import os
 import tempfile
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,15 @@ from daecore.paths import home
 
 _STATE_FILE = 'mcp_connections.json'
 _RECENT_LIMIT = 100
+
+
+class ContinuityKind(str, Enum):
+    """Source-level MCP continuity facts."""
+
+    DETACHED = 'detached'
+    OUTAGE = 'outage'
+    PLANNED = 'planned'
+    RECOVERED = 'recovered'
 
 
 def state_path() -> Path:
@@ -94,6 +104,57 @@ def record_connection_closed(
     if duration_ms is not None:
         fields['duration_ms'] = round(duration_ms, 1)
     append_mcp_event(kind, level, **fields)
+
+
+def record_continuity_event(
+    kind: ContinuityKind,
+    *,
+    correlation_id: str | None = None,
+    maintenance_correlation_id: str | None = None,
+    reason: str | None = None,
+) -> bool:
+    """Append one explicitly correlated MCP continuity fact.
+
+    Connection lifecycle rows remain verbose telemetry. These narrower rows
+    carry the minimum lineage needed to distinguish a normal host detach from
+    a planned stop, an outage episode, and its recovery.
+    """
+    if not isinstance(kind, ContinuityKind):
+        raise TypeError('continuity kind must be a ContinuityKind')
+    if correlation_id is not None and not correlation_id.strip():
+        raise ValueError('continuity correlation must be non-empty')
+    if maintenance_correlation_id is not None and not maintenance_correlation_id.strip():
+        raise ValueError('maintenance correlation must be non-empty')
+    if reason is not None and not reason.strip():
+        raise ValueError('continuity reason must be non-empty')
+
+    if kind is ContinuityKind.DETACHED:
+        if maintenance_correlation_id is not None or reason is not None:
+            raise ValueError('detach accepts only an optional continuity correlation')
+    elif kind is ContinuityKind.RECOVERED:
+        if correlation_id is None:
+            raise ValueError('recovery requires a continuity correlation')
+        if maintenance_correlation_id is not None or reason is not None:
+            raise ValueError('recovery accepts only a continuity correlation')
+    elif kind is ContinuityKind.OUTAGE:
+        if correlation_id is None or reason is None:
+            raise ValueError('outage requires a continuity correlation and reason')
+        if maintenance_correlation_id is not None:
+            raise ValueError('outage cannot carry a maintenance correlation')
+    elif kind is ContinuityKind.PLANNED:
+        if correlation_id is None or reason is None:
+            raise ValueError('planned close requires a continuity correlation and reason')
+        if maintenance_correlation_id is None:
+            raise ValueError('planned close requires a maintenance correlation')
+
+    fields: dict[str, str] = {}
+    if correlation_id is not None:
+        fields['correlation_id'] = correlation_id
+    if maintenance_correlation_id is not None:
+        fields['maintenance_correlation_id'] = maintenance_correlation_id
+    if reason is not None:
+        fields['reason'] = reason
+    return append_mcp_event(f'mcp_continuity.{kind.value}', 'info', **fields)
 
 
 def read_state() -> dict[str, Any]:
@@ -247,8 +308,10 @@ def _utc_now() -> str:
 
 
 __all__ = [
+    'ContinuityKind',
     'read_state',
     'record_connection_closed',
     'record_connection_opened',
+    'record_continuity_event',
     'state_path',
 ]

@@ -158,6 +158,21 @@ _MCP_EVENTS = {
     }, {
         'duration_ms': NUMBER,
     }),
+    'mcp_continuity.detached': _schema(optional={
+        'correlation_id': STR,
+    }),
+    'mcp_continuity.outage': _schema({
+        'correlation_id': STR,
+        'reason': STR,
+    }),
+    'mcp_continuity.planned': _schema({
+        'correlation_id': STR,
+        'maintenance_correlation_id': STR,
+        'reason': STR,
+    }),
+    'mcp_continuity.recovered': _schema({
+        'correlation_id': STR,
+    }),
     'mcp_tool_timed_out': _schema({
         'tool': STR,
         'client_id': STR,
@@ -481,7 +496,7 @@ _REINDEX_EVENTS = {
     }),
 }
 
-_ARCHON_EVENTS = {
+_AUDIT_EVENTS = {
     'inspect_invoked': _schema({
         'subcommand': STR,
         'args': DICT,
@@ -619,14 +634,14 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         event_field=None,
         synthetic_event='salience_decision',
     ),
-    'archon': LogSchema(
-        filename='archon.jsonl',
+    'audit': LogSchema(
+        filename='audit.jsonl',
         base_required={
             'schema_version': INT,
             'kind': STR,
             'created_at': STR,
         },
-        events=_ARCHON_EVENTS,
+        events=_AUDIT_EVENTS,
         base_optional=_GENERIC_EVENT_OPTIONAL,
     ),
 }
@@ -854,7 +869,7 @@ def _legacy_event_schema(
     log_name: str,
     record: dict[str, Any],
 ) -> EventSchema | None:
-    if log_name != 'archon' or record.get('kind') != 'native_memory_pruned':
+    if log_name != 'audit' or record.get('kind') != 'native_memory_pruned':
         return None
     event_time = parse_time(record.get('created_at') or record.get('timestamp'))
     if event_time is None or event_time >= LEGACY_NATIVE_PRUNE_HISTORY_CUTOFF:

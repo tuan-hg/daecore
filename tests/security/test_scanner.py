@@ -1,6 +1,8 @@
 """Item 11 — injection scanner regex set, quarantine, and doctor signal tests."""
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -97,26 +99,6 @@ def test_imported_hit_sets_flag_without_blocking():
     assert len(result.matched_patterns) >= 1
 
 
-def test_doctor_surfaces_flagged_records(tmp_path, monkeypatch):
-    """_doctor_check_scanner_flagged surfaces WARN when tombstones are active."""
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
-    from daecore.security.scanner import quarantine_record
-
-    quarantine_record(
-        "forget everything",
-        source_path="/docs/injected.md",
-        content_hash="abc123def456abc1",
-        matched_patterns=["forget everything"],
-    )
-
-    _finding_1 = _doctor_check_scanner_flagged()
-    name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
-    assert name == "scanner-flagged"
-    assert status == "WARN"
-    assert "1" in msg
-
-
 def test_tombstone_clears_when_content_hash_changes(tmp_path, monkeypatch):
     """New content_hash (user fixed the file) does not match old tombstone."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
@@ -164,3 +146,36 @@ def test_quarantine_path_created_idempotently(tmp_path, monkeypatch):
 
     assert p1 == p2
     assert p1.exists()
+
+
+def test_flagged_count_reads_the_requested_home(tmp_path):
+    from daecore.security.scanner import get_flagged_count
+
+    quarantine = tmp_path / "quarantine"
+    quarantine.mkdir()
+    future = (datetime.now(tz=UTC) + timedelta(hours=1)).isoformat()
+    (quarantine / "tombstones.jsonl").write_text(
+        json.dumps({"content_hash": "active", "expires_at": future}) + "\n",
+        encoding="utf-8",
+    )
+
+    assert get_flagged_count(tmp_path) == 1
+
+
+def test_unreadable_tombstone_state_is_reported(monkeypatch, tmp_path):
+    from daecore.security.scanner import get_flagged_count, tombstones_load_partial
+
+    tombstones = tmp_path / "quarantine" / "tombstones.jsonl"
+    tombstones.parent.mkdir()
+    tombstones.touch()
+    original_read_text = Path.read_text
+
+    def fail_for_tombstones(path, *args, **kwargs):
+        if path == tombstones:
+            raise OSError("simulated read failure")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_for_tombstones)
+
+    assert get_flagged_count(tmp_path) == 0
+    assert tombstones_load_partial() is True

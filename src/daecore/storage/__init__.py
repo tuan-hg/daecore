@@ -100,6 +100,7 @@ from daecore.storage.model_policy import (  # noqa: F401
     RERANKER_MODEL,
     _check_model_allowed,
     infer_embed_dim,
+    model_is_allowed,
 )
 from daecore.storage.profiles import (  # noqa: F401
     _OK_REPORT,

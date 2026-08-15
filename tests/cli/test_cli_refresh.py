@@ -1263,7 +1263,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
     _patch_build_global(monkeypatch)
 
     monkeypatch.setattr(
-        "daecore.doctor.live_status.build_snapshot",
+        "daecore.daemon.status.build_snapshot",
         lambda **_kw: _make_alive_snap(accel_label='DirectML', port=7424),
     )
     from daecore.cli import restart_commands
@@ -1289,7 +1289,7 @@ def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, c
     _patch_build_global(monkeypatch)
 
     monkeypatch.setattr(
-        "daecore.doctor.live_status.build_snapshot",
+        "daecore.daemon.status.build_snapshot",
         lambda **_kw: _make_alive_snap(),
     )
     from daecore.cli import restart_commands
@@ -1319,7 +1319,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     _patch_build_global(monkeypatch)
     monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
     monkeypatch.setattr(
-        "daecore.doctor.live_status.build_snapshot",
+        "daecore.daemon.status.build_snapshot",
         lambda **_kw: _make_alive_snap(),
     )
     monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda: None)
@@ -1362,7 +1362,7 @@ def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys)
     _patch_build_global(monkeypatch)
 
     monkeypatch.setattr(
-        "daecore.doctor.live_status.build_snapshot",
+        "daecore.daemon.status.build_snapshot",
         lambda **_kw: {'alive': False},
     )
 
@@ -1385,7 +1385,7 @@ def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_pa
     def _boom(**_kw):
         raise ConnectionRefusedError("daemon unreachable")
 
-    monkeypatch.setattr("daecore.doctor.live_status.build_snapshot", _boom)
+    monkeypatch.setattr("daecore.daemon.status.build_snapshot", _boom)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
     assert rc == 0

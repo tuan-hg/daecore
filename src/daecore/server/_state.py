@@ -41,7 +41,7 @@ _first_build_in_progress: bool = False
 _background_rebuild_in_progress: bool = False
 
 # Salience firing engine singleton; built lazily by
-# _get_salience_engine() and shared by the /salience route + the reconciler.
+# _get_salience_engine() and shared by the /salience route and monitor provider.
 _salience_engine = None
 
 # Single-start guard so a `daemon_cold` skip starts at most one background

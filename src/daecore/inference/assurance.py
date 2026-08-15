@@ -1,0 +1,112 @@
+"""Assurance declarations owned by model inference and acceleration."""
+from __future__ import annotations
+
+from daecore.assurance.catalog import SurfaceOwnership
+from daecore.assurance.contracts import (
+    ApplicabilityPolicy,
+    AssuranceArea,
+    CapabilityContract,
+    DeepRequirement,
+    EvidencePrivacyClass,
+    FindingPolicy,
+    FreshnessPolicy,
+    HealthContract,
+    MonitorPolicy,
+    StandardEvidencePolicy,
+)
+from daecore.assurance.declarations import FeatureDeclarations
+from daecore.inference.model_registry import EMBED_MODEL_SPECS
+from daecore.storage.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
+
+_MODELS_ID = "models.inference"
+_ACCELERATION_ID = "models.acceleration"
+_MODEL_PROVIDER = "models.inference.provider"
+_ACCELERATION_PROVIDER = "models.acceleration.provider"
+
+
+def _health(
+    capability: CapabilityContract,
+    *,
+    health_id: str,
+    provider_id: str,
+    repair_recipe_ids: tuple[str, ...],
+) -> HealthContract:
+    return HealthContract(
+        health_id=health_id,
+        capability_id=capability.capability_id,
+        owner=capability.owner,
+        public_name=(
+            "Model inference"
+            if health_id == "models.inference.health"
+            else "Hardware acceleration"
+        ),
+        area=AssuranceArea.MODELS_ACCELERATION,
+        provider_id=provider_id,
+        # Model/provider inspection can import runtimes or touch artifact
+        # inventories. Ordinary Doctor reads its bounded materialized result;
+        # the monitor and Deep own fresh execution.
+        standard_evidence=StandardEvidencePolicy.PERSISTED,
+        deep_requirement=DeepRequirement.REQUIRED,
+        monitor_policy=MonitorPolicy(300.0, ("runtime.changed",)),
+        freshness=FreshnessPolicy(600.0, 300.0, 120.0),
+        finding_policy=FindingPolicy(capability.capability_id),
+        repair_recipe_ids=repair_recipe_ids,
+        privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
+    )
+
+
+def assurance_declarations() -> FeatureDeclarations:
+    models = CapabilityContract(
+        capability_id=_MODELS_ID,
+        owner="daecore.inference",
+        declaration_version=1,
+        applicability=ApplicabilityPolicy.REQUIRED,
+        allowed_disabled_reasons=frozenset(),
+        activation_probe_id=_MODEL_PROVIDER,
+        entrypoint_refs=("cli:runtime warm",),
+        persisted_authority_refs=(),
+    )
+    acceleration = CapabilityContract(
+        capability_id=_ACCELERATION_ID,
+        owner="daecore.inference",
+        declaration_version=1,
+        applicability=ApplicabilityPolicy.OPTIONAL_EXPLICIT,
+        allowed_disabled_reasons=frozenset({"hardware_unavailable", "operator_disabled"}),
+        activation_probe_id=_ACCELERATION_PROVIDER,
+        entrypoint_refs=(),
+        persisted_authority_refs=(),
+    )
+    model_ids = set(EMBED_MODEL_SPECS) | set(ALLOWED_EMBEDDER_MODELS) | set(ALLOWED_RERANKER_MODELS)
+    return FeatureDeclarations(
+        capabilities=(models, acceleration),
+        health_contracts=(
+            _health(
+                models,
+                health_id="models.inference.health",
+                provider_id=_MODEL_PROVIDER,
+                repair_recipe_ids=(
+                    "models.reranker.warm",
+                    "models.classifier.warm",
+                ),
+            ),
+            _health(
+                acceleration,
+                health_id="models.acceleration.health",
+                provider_id=_ACCELERATION_PROVIDER,
+                repair_recipe_ids=("models.accelerator.promote",),
+            ),
+        ),
+        provider_ids=(_MODEL_PROVIDER, _ACCELERATION_PROVIDER),
+        recipe_ids=(
+            "models.reranker.warm",
+            "models.classifier.warm",
+            "models.accelerator.promote",
+        ),
+        surface_ownership=tuple(
+            SurfaceOwnership(f"model:{model_id}", _MODELS_ID)
+            for model_id in sorted(model_ids)
+        ),
+    )
+
+
+__all__ = ["assurance_declarations"]
