@@ -22,6 +22,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.subprocesses import no_window_kwargs
+
 _PREFIX = "ws-"
 
 
@@ -50,6 +52,7 @@ def _run_git(root: Path, *args: str) -> str | None:
             text=True,
             timeout=5,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

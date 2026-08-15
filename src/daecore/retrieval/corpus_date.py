@@ -21,6 +21,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from daecore.subprocesses import no_window_kwargs
+
 # Anchored YYYY-MM-DD. Used to validate frontmatter/marker values and to slice
 # the date out of a git ISO-8601 committer timestamp (which leads with the
 # date). Not a full calendar check — a structurally-valid date is enough for
@@ -113,6 +115,7 @@ def _git_head(root: Path) -> str | None:
             text=True,
             timeout=_GIT_TIMEOUT_SECONDS,
             check=True,
+            **no_window_kwargs(),
         )
         lines = probe.stdout.split()
         if lines and lines[0] == "true" and len(lines) > 1:
@@ -146,6 +149,7 @@ def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
             errors="replace",
             timeout=_GIT_BATCH_TIMEOUT_SECONDS,
             check=True,
+            **no_window_kwargs(),
         )
     except Exception:
         _REPO_DATES_CACHE[key] = None
@@ -171,6 +175,7 @@ def _git_commit_date_single(source_path: str, root: Path) -> str | None:
             text=True,
             timeout=_GIT_TIMEOUT_SECONDS,
             check=True,
+            **no_window_kwargs(),
         )
     except Exception:
         return None

@@ -18,6 +18,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from daecore.subprocesses import no_window_kwargs
+
 _CPU_PROVIDER = "CPUExecutionProvider"
 ONNX_RUNTIME_VERSION = "1.24.4"
 ONNX_RUNTIME_BASE_REQUIREMENT = f"onnxruntime=={ONNX_RUNTIME_VERSION}"
@@ -178,6 +180,7 @@ def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
                 text=True,
                 timeout=30.0,
                 check=False,
+                **no_window_kwargs(),
             )
             if probe.returncode == 0:
                 return tuple(json.loads(probe.stdout.strip())), None
@@ -208,6 +211,7 @@ def _nvidia_smi_gpu() -> str | None:
             text=True,
             timeout=3.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -241,6 +245,7 @@ def _windows_video_controller() -> str | None:
             text=True,
             timeout=5.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -276,6 +281,7 @@ def _nvidia_smi_vram_gb() -> float | None:
             text=True,
             timeout=3.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -317,6 +323,7 @@ def _windows_registry_vram_gb() -> float | None:
             text=True,
             timeout=5.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -387,6 +394,7 @@ def _nvidia_smi_vram_mb() -> tuple[float, float] | None:
             text=True,
             timeout=3.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -581,6 +589,7 @@ def detect_runtime_mode(python_executable: str) -> str:
             text=True,
             timeout=30.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"could not inspect the active ONNX runtime: {exc}") from exc
@@ -704,6 +713,7 @@ def verify_runtime_provider(
             text=True,
             timeout=120.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
@@ -761,6 +771,7 @@ def probe_graph_native_placement(
             text=True,
             timeout=180.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
@@ -801,6 +812,7 @@ def ensure_runtime_provider(
             text=True,
             timeout=900.0,
             check=False,
+            **no_window_kwargs(),
         )
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout).strip()[-1000:]

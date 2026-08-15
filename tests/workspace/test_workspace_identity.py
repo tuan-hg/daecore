@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from daecore.workspace import identity as ident_mod
 from daecore.workspace.identity import (
@@ -17,6 +18,25 @@ from daecore.workspace.identity import (
 def _force_git(monkeypatch, *, remote, commit):
     monkeypatch.setattr(ident_mod, "_git_remote_url", lambda _root: remote)
     monkeypatch.setattr(ident_mod, "_git_first_commit", lambda _root: commit)
+
+
+def test_workspace_git_probe_does_not_allocate_a_console(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="value\n")
+
+    monkeypatch.setattr(
+        ident_mod,
+        "no_window_kwargs",
+        lambda: {"creationflags": 77},
+        raising=False,
+    )
+    monkeypatch.setattr(ident_mod.subprocess, "run", fake_run)
+
+    assert ident_mod._run_git(tmp_path, "rev-parse", "HEAD") == "value"
+    assert calls[0][1]["creationflags"] == 77
 
 
 class TestNormalizeRemote:

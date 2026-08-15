@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
@@ -183,6 +185,26 @@ def test_missing_cpu_runtime_notice_names_the_managed_repair():
 
     assert notice is not None
     assert "daecore update --accelerator cpu" in notice
+
+
+def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
+    from daecore import subprocesses
+    from daecore.inference import accelerator
+
+    calls = []
+    monkeypatch.setattr(accelerator.sys, "platform", "win32")
+    monkeypatch.setattr(subprocesses.sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(accelerator.shutil, "which", lambda _name: "powershell.exe")
+
+    def _run(*args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout="Example GPU\n", stderr="")
+
+    monkeypatch.setattr(accelerator.subprocess, "run", _run)
+
+    assert accelerator._windows_video_controller() == "Example GPU"
+    assert calls[0][1]["creationflags"] == subprocess.CREATE_NO_WINDOW
 
 
 def test_gpu_ready_notice_names_embedder_demotion_on_cuda():

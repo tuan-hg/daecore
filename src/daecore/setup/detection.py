@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.paths import paths_equal
+from daecore.subprocesses import no_window_kwargs
 
 # AGENTS.md detection is case-insensitive AND singular/plural-aware.
 # Matches: AGENT.md, AGENTS.md, Agent.md, Agents.md, agent.md, agents.md.
@@ -230,6 +231,7 @@ def _git_visible_claude_md_paths(root: Path) -> list[Path] | None:
                 capture_output=True,
                 timeout=_remaining(),
                 check=False,
+                **no_window_kwargs(),
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -253,6 +255,7 @@ def _git_visible_claude_md_paths(root: Path) -> list[Path] | None:
             capture_output=True,
             timeout=_remaining(),
             check=False,
+            **no_window_kwargs(),
         )
         if result.returncode == 0:
             outputs.append(result.stdout)

@@ -111,9 +111,15 @@ class TestGitTier:
         inner = _fake_git("\x012026-04-15T13:22:01+00:00\ndocs/x.md\n")
 
         def fake_run(cmd, **kwargs):
-            calls.append(cmd)
+            calls.append((cmd, kwargs))
             return inner(cmd, **kwargs)
 
+        monkeypatch.setattr(
+            cd,
+            "no_window_kwargs",
+            lambda: {"creationflags": 77},
+            raising=False,
+        )
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         out = cd.resolve_corpus_date(
             "docs/x.md", "no fm, no marker", {}, repo_root="/fake/repo",
@@ -121,8 +127,9 @@ class TestGitTier:
         # Only the date portion of the committer ISO timestamp is taken.
         assert out == "2026-04-15"
         # The git tier actually ran (both probe + batched walk).
-        assert any("rev-parse" in c for c in calls)
-        assert any("log" in c for c in calls)
+        assert any("rev-parse" in command for command, _kwargs in calls)
+        assert any("log" in command for command, _kwargs in calls)
+        assert all(kwargs["creationflags"] == 77 for _command, kwargs in calls)
 
     def test_non_git_root_returns_none(self, monkeypatch):
         # rev-parse exits non-zero outside a work tree → CalledProcessError.
