@@ -23,8 +23,9 @@ only when their config names an entailment class, so a direct or otherwise
 unsupported head cannot be silently served through the pairwise path.
 
 Two engines serve these contracts. The PREFERRED engine is ONNX: a model
-directory containing `model.onnx` + `tokenizer.json` (produced by
-scripts/export_classifier_onnx.py) runs on onnxruntime + tokenizers — both
+directory containing `model.onnx` + `tokenizer.json` (produced by the
+classifier candidate qualification workflow) runs on onnxruntime +
+tokenizers — both
 already installed with the base package — so users need no extra
 dependencies and inherit GPU acceleration through the same provider
 selection as the embedder. The torch/transformers engine remains for
