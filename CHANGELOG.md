@@ -52,14 +52,17 @@ Notable changes to Daecore are recorded here. The format follows
   default-model replacement, and complete restamping remain separate pending
   work.
 
-- **Changed: classifier evaluation now has one plainly named working surface
-  (2026-08-13).** The misleading `facet_routing` workspace name is retired:
+- **Changed: classifier evaluation now has one domain-owned working surface
+  (2026-08-15).** The misleading `facet_routing` workspace name is retired:
   facets provide soft ranking evidence and do not route or filter default
   recall. Current contracts, scripts, compact experiment history, and results
-  now live under `eval/classifier`, `eval/scripts/classifier`, and
-  `eval/results/classifier`. Rejected objectives, preflight harnesses, legacy
-  classifier builders, and their obsolete tests were removed after their
-  measured outcomes were summarized. The inference owner is now
+  now live under `eval/classifier`, with reusable mechanisms grouped under
+  `eval/classifier/scripts` and immutable conclusions under
+  `eval/classifier/history`. Private data and retained local results live under
+  `eval/private`, including `eval/private/classifier/results`. Rejected
+  objectives, preflight harnesses, recovery-only tools, legacy classifier
+  builders, and their obsolete tests were removed after their measured
+  outcomes were summarized. The inference owner is now
   `daecore.inference.classifier`, the local model root is `models/classifier`,
   and the explicit override is `DAECORE_CLASSIFIER_DIR`; no legacy aliases are
   retained.

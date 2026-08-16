@@ -54,7 +54,7 @@ AUTO_PROVENANCE_REGISTER = frozenset({
 # Manual section: composed (non-literal) source-identity references that the
 # path-literal harvest cannot see, each with its citation.
 MANUAL_PROVENANCE_REGISTER = frozenset({
-    # eval/scripts/classifier/throughput_probe.py — binds the literal
+    # eval/classifier/scripts/qualification/throughput.py — binds the literal
     # classifier.py path, checks runtime.__file__ against it,
     # and hashes the file before and after execution.
     'src/daecore/inference/classifier.py',
