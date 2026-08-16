@@ -23,11 +23,9 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
     assert result.evidence_persisted is False
     assert result.verdict.value == "failed"
     assert not home.exists()
+    assert result.scan.providers
     assert all(
-        record.reason_code in {
-            "authority_absent",
-            "membrane_proof_not_implemented",
-        }
+        record.reason_code == "authority_absent"
         for record in result.scan.providers
     )
 

@@ -459,73 +459,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path.cwd(),
         help='Project root (defaults to CWD).',
     )
-    p.add_argument(
-        '--check-records',
-        action='store_true',
-        help=(
-            'Scan the canonical memory store for flagged and scanner-unavailable '
-            'records. Exits 0 when none are found, 1 if any.'
-        ),
-    )
     return p
-
-
-def _record_safety_counts() -> tuple[int, int]:
-    """Return scanner-flagged/unavailable counts from the canonical store."""
-    try:
-        from daecore.memory.inspection import record_safety_counts
-
-        return record_safety_counts()
-    except Exception:  # noqa: BLE001 — install/doctor reporting stays best-effort
-        return 0, 0
-
-
-def _count_flagged_records() -> int:
-    return _record_safety_counts()[0]
-
-
-def _count_unavailable_records() -> int:
-    return _record_safety_counts()[1]
-
-
-def cmd_check_records(argv: list[str] | None = None) -> int:
-    """Scan the canonical store for scanner safety markers.
-
-    Exits 0 when neither flagged nor unscanned records are found, 1 if any
-    are found. Unscanned records were admitted while the security extras were
-    not installed; they carry `_daecore_scanner_unavailable` / `metadata.scanner_unavailable`.
-    """
-    flagged, unavailable = _record_safety_counts()
-    if flagged == 0 and unavailable == 0:
-        term.step(
-            'ok',
-            'check-records',
-            detail='0 flagged records, 0 unscanned records -- OK',
-            stream=sys.stdout,
-        )
-        return 0
-    parts = []
-    if flagged:
-        parts.append(f'{flagged} flagged record(s) found — review ~/.daecore/quarantine/')
-    if unavailable:
-        parts.append(
-            f'{unavailable} unscanned record(s) found — install security extras '
-            'and re-index or re-remember affected content'
-        )
-    term.step(
-        'warn',
-        'check-records',
-        detail=f'{"; ".join(parts)}.',
-        stream=sys.stdout,
-    )
-    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry — parses argv and runs the orchestrator."""
     args = build_parser().parse_args(argv)
-    if args.check_records:
-        return cmd_check_records()
     interactive_host_selection = (
         sys.stdin.isatty()
         and not args.yes
@@ -1284,25 +1223,6 @@ def _print_banner(opts: InstallOptions) -> None:
                'set a multilingual model config for non-English corpora',
         stream=sys.stdout,
     )
-    # Layer 4 injection scanner disclosure.
-    # Static disclosure (scanner always ships); the flagged-records warning
-    # is elevated to a fail line once the workspace has flagged records.
-    flagged = _count_flagged_records()
-    if flagged > 0:
-        term.step(
-            'fail',
-            'Layer 4 injection scanner: flagged records',
-            detail=f'review canonical memory paths · '
-                   f'`daecore install --check-records` ({flagged} flagged)',
-            stream=sys.stdout,
-        )
-    else:
-        term.step(
-            'ok',
-            'Layer 4 injection scanner active',
-            detail='no flagged records detected',
-            stream=sys.stdout,
-        )
 
 
 def _print_step_header(name: str) -> None:

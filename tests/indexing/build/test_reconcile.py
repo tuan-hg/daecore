@@ -304,8 +304,7 @@ def test_quiescent_reconcile_leaves_the_sealed_revision_matching_the_inventory(
 
         sealed = read_source_revision(conn)
         expected = SourceRevision.from_items(
-            capture_current_inventory([cfg]).as_source_revision_items(),
-            workspace_postures=sealed.workspace_postures,
+            capture_current_inventory([cfg]).as_source_revision_items()
         )
         assert sealed.sha256 == expected.sha256
     finally:

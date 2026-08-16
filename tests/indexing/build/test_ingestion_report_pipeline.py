@@ -96,16 +96,11 @@ def test_workspace_window_reports_typed_zero_chunk_outcome(
     caplog,
 ) -> None:
     source_file, source, config = _source_config(tmp_path, "empty.txt", "")
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer._scan_and_filter_auto_chunks",
-        lambda chunks: chunks,
-    )
     parsed = []
 
     with caplog.at_level(logging.WARNING, logger="daecore.retrieval.indexer"):
         windows = list(build_source.iter_workspace_chunk_windows(
             config,
-            include_auto=True,
             enrich=False,
             max_groups=10,
             on_parsed=lambda *args: parsed.append(args),
@@ -122,7 +117,7 @@ def test_workspace_window_reports_typed_zero_chunk_outcome(
     assert parsed[0][3] == []
 
 
-def test_workspace_window_reports_auto_sources_skipped_by_policy(tmp_path) -> None:
+def test_workspace_window_includes_configured_auto_sources(tmp_path) -> None:
     source_file, source, config = _source_config(
         tmp_path,
         "guide.md",
@@ -132,11 +127,14 @@ def test_workspace_window_reports_auto_sources_skipped_by_policy(tmp_path) -> No
 
     windows = list(build_source.iter_workspace_chunk_windows(
         config,
-        include_auto=False,
         enrich=False,
         max_groups=10,
         on_parsed=lambda *args: parsed.append(args),
     ))
 
     assert windows == []
-    assert parsed == [(source, source_file, None, [])]
+    assert len(parsed) == 1
+    assert parsed[0][0] is source
+    assert parsed[0][1] == source_file
+    assert parsed[0][2].disposition == "empty"
+    assert parsed[0][3] == []

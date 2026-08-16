@@ -7,7 +7,6 @@ from datetime import datetime
 
 from daecore.memory.coordinates import Attention
 from daecore.memory.decay import current_strength
-from daecore.memory.policy import is_scanner_flagged
 from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.time_utils import utc_now
 
@@ -123,13 +122,6 @@ def search_memory(
         if not include_dormant and record.attention is Attention.DORMANT:
             continue
         if tier_filter and record.tier != tier_filter:
-            continue
-        if is_scanner_flagged(record):
-            # Content-safety: a scanner-flagged body is withheld from every
-            # agent-facing recall surface. This is the source-level gate for the
-            # lexical paths that bypass the composer filter — the CLI
-            # `memory search` / `brief` renderers and the as_of / eval scans — so
-            # a flagged record is neither returned nor (in `brief`) reinforced.
             continue
         hit = score_memory(record, query, now=now, include_retired=include_retired)
         if hit:

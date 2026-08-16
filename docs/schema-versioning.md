@@ -20,12 +20,22 @@ Protocol envelopes, backups, portable archives, and evaluation artifacts own
 their own versions near their serializers. They are not aliases for the live
 storage schemas above.
 
-The current retrieval-index `SCHEMA_VERSION` is **15**. Schema 15 adds
-generation-scoped `ingestion_reports` and `ingestion_report_entries` tables,
-plus a workspace/path lookup index, so the chunks and their discovery,
-admission, and parser evidence are selected as one immutable generation.
-Existing index generations are not altered in place; `daecore refresh --all`
-builds a fresh schema-15 generation before the pointer changes.
+The current runtime declares retrieval-index `SCHEMA_VERSION` **18** and
+canonical-store `ENCRYPTED_SCHEMA_VERSION` **5**. Both moved together when an
+unreleased content-mediation experiment was retired: index membership now
+follows record currency alone, and canonical records no longer carry the
+experiment's system metadata. `MEMORY_SCHEMA_VERSION` did not move — the
+record and event payload contracts are unchanged, and that constant also
+identifies the record-hold validator, so bumping it would re-identify every
+existing structural hold.
+
+A constant names what the runtime reads and writes, not what an installation
+already holds on disk. Installed state changes only when an upgrade acts on it:
+a store stamped with an earlier encrypted schema is refused without mutation
+until its data is brought to the current schema, and the served index keeps its
+generation until a rebuild publishes a new one. Existing index generations are
+never altered in place — `daecore refresh --all` builds a fresh schema-18
+generation before the pointer changes.
 
 ## Steady-state rule: one schema per surface
 

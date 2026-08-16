@@ -17,10 +17,6 @@ from daecore.memory.coordinates import (
     Origin,
     primary_content_type,
 )
-from daecore.memory.import_safety import (
-    scan_imported_content,
-    stamp_import_scan_metadata,
-)
 from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
@@ -202,7 +198,6 @@ def _import_chunk(
         chunk.content, classifier,
     )
     memory_tier = tier_for_content_types(routing_types)
-    scan = scan_imported_content(stored_content)
     source_uid = _native_source_uid(source, item, chunk)
     metadata = {
         'type': item.memory_type,
@@ -228,12 +223,6 @@ def _import_chunk(
         metadata['_daecore_parser_date'] = chunk.date
     if chunk.parser_type:
         metadata['_daecore_parser_type'] = chunk.parser_type
-    metadata, flagged, unavailable = stamp_import_scan_metadata(metadata, scan)
-    if flagged:
-        report.scanner_flagged += 1
-    if unavailable:
-        report.scanner_unavailable += 1
-
     record_id = _native_record_id(source, item, chunk)
     existing = store.get(record_id)
     prior = existing
@@ -252,7 +241,6 @@ def _import_chunk(
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
         and existing.workspace_id == source.workspace_id
         and existing.content == stored_content
-        and bool(existing.metadata.get('scanner_flagged')) == flagged
     ):
         report.skipped_unchanged += 1
         return

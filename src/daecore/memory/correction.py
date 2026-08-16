@@ -937,21 +937,11 @@ def _append_annotation(record: MemoryRecord, entry: dict[str, Any]) -> None:
 def annotation_summary(record: MemoryRecord) -> list[dict[str, Any]]:
     """Compact per-record annotation signals for recall surfacing — class +
     content (already capped) + when, oldest→newest. Empty list when none.
-
-    A scanner-flagged annotation is redacted here — content dropped, class and
-    timestamp kept. Its body matched the content-safety scanner, so it must be
-    withheld from recall even when the parent record is clean: the parent-level
-    recall gate only inspects the parent's own scanner verdict, so a flagged
-    annotation riding a clean record would otherwise leak through this summary.
     """
-    out: list[dict[str, Any]] = []
-    for a in annotations_for(record):
-        entry = {'class': a.get('class'), 'content': a.get('content'), 'at': a.get('at')}
-        if a.get('scanner_flagged') is True:
-            entry['content'] = None
-            entry['redacted'] = 'scanner_flagged'
-        out.append(entry)
-    return out
+    return [
+        {'class': a.get('class'), 'content': a.get('content'), 'at': a.get('at')}
+        for a in annotations_for(record)
+    ]
 
 
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
@@ -989,8 +979,6 @@ def annotate_record(
     evidence_refs: list[str] | None = None,
     runtime: str | None = None,
     session: str | None = None,
-    scanner_flagged: bool = False,
-    scanner_unavailable: bool = False,
     evidence_ref_exists: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -1039,13 +1027,6 @@ def annotate_record(
             'runtime': runtime or 'unknown',
             'at': format_time(now),
         }
-        if scanner_flagged:
-            entry['scanner_flagged'] = True
-        if scanner_unavailable:
-            # The membrane was down when this signal was minted: its content
-            # surfaces in recall (annotation_summary) with no scan verdict, so
-            # mark it unscanned for the same provenance reason supersede/remember do.
-            entry['scanner_unavailable'] = True
         _append_annotation(target, entry)
         target.updated_at = now
         event = MemoryEvent(
@@ -1059,8 +1040,6 @@ def annotate_record(
                 'evidence_refs': list(evidence_refs or []),
                 'runtime': runtime,
                 'session': session,
-                'scanner_flagged': scanner_flagged,
-                'scanner_unavailable': scanner_unavailable,
             },
         )
         result = {

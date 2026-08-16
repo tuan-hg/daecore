@@ -60,7 +60,6 @@ def test_file_completion_follows_its_last_durable_window(monkeypatch, tmp_path):
 
     windows = build_source.iter_workspace_chunk_windows(
         config,
-        include_auto=True,
         enrich=False,
         max_groups=1,
         on_started=lambda *_: events.append("started"),
@@ -129,7 +128,6 @@ def test_induction_preserves_existing_sidecar_when_no_chunk_has_parser_trace(
 
     changed = build_source.run_incremental_induction(
         config,
-        include_auto=True,
         max_groups=10,
     )
 
@@ -206,7 +204,6 @@ def test_induction_signature_and_parse_use_the_same_frozen_revision(
     try:
         assert build_source.run_incremental_induction(
             config,
-            include_auto=True,
             max_groups=10,
         ) is True
     finally:

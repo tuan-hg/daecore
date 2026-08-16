@@ -256,16 +256,6 @@ def _apply_native_memory_plan(
         ),
         stream=sys.stdout,
     )
-    if report.scanner_flagged or report.scanner_unavailable:
-        term.step(
-            'warn',
-            'external memory scanner',
-            detail=(
-                f'{report.scanner_flagged} flagged, '
-                f'{report.scanner_unavailable} admitted unscanned'
-            ),
-            stream=sys.stdout,
-        )
     if report.errors:
         term.step(
             'warn',

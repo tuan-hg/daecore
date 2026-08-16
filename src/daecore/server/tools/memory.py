@@ -90,7 +90,6 @@ def _format_remember_success_body(
         f"workspace: {workspace_label}",
         f"source: {agent_runtime or 'unknown'}",
     ]
-    metadata = getattr(stored_record, 'metadata', None) or {}
     from daecore.memory.schema import has_complete_facet_stamp
 
     # A complete stamp is the normal case and needs no per-write commentary;
@@ -105,10 +104,6 @@ def _format_remember_success_body(
             'classification: unavailable; restamp pending '
             '(daecore memory reclassify)'
         )
-    if metadata.get('scanner_flagged'):
-        lines.append('scan: flagged for review')
-    elif metadata.get('scanner_unavailable'):
-        lines.append('scan: unavailable; stored with review marker')
     return '\n'.join(lines)
 
 
@@ -450,31 +445,12 @@ def remember(
     _request_cwd = _s._extract_request_cwd(ctx)
     resolved_workspace_id = _s._resolve_active_workspace(cwd=_request_cwd)
 
-    scanner_flagged = False
-    scanner_unavailable = False
-
-    # Fail-open w.r.t. blocking WRITES; two provenance markers let
-    # the scanner surface results without preventing the write:
-    #   _daecore_scanner_flagged = True     -- scanner matched a pattern
-    #   _daecore_scanner_unavailable = True -- scanner absent; admitted UNSCANNED
-    try:
-        from daecore.security.scanner import scan_content as _scan_content
-        _scan_result = _scan_content(content)
-        if _scan_result.flagged:
-            scanner_flagged = True
-    except ImportError:
-        scanner_unavailable = True
-    except Exception:  # noqa: BLE001 — unexpected scan failure; flag and continue
-        scanner_flagged = True
-
     store = _s._get_memory_store()
     remember_kwargs = {
         'attention': 'candidate',
         'workspace_id': resolved_workspace_id,
         'producer_kind': 'agent_write',
         'producer_id': agent_runtime,
-        'scanner_flagged': scanner_flagged,
-        'scanner_unavailable': scanner_unavailable,
     }
     prepared = prepare_memory_action(
         MemoryActionIntent.REMEMBER,

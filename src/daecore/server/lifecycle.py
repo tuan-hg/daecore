@@ -278,11 +278,6 @@ def _project_record_into_index(record) -> None:
     # index_exists resolves the pointer: the generational layout retires the
     # bare index.db, so a raw Path(db_path).exists() gate would always be False
     # once a build has gone generational.
-    # A scanner-flagged record is withheld from the index entirely (project_record
-    # enforces the same gate); skip before embedding so flagged content is neither
-    # embedded nor projected on the incremental write path.
-    if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
-        return
     # parallel=None → embed in-process on the drainer thread, reusing the
     # daemon's already-loaded model. parallel=1 spawned a fastembed worker
     # PER record (subprocess + ONNX reload each time) and — fatally for custom
@@ -344,12 +339,9 @@ def _remove_record_from_index(memory_id: str) -> None:
 
 
 def _sync_record_index(record) -> None:
-    """Keep current, scanner-clean memory projected for query-time filtering."""
+    """Keep current memory projected for query-time filtering."""
 
-    if (
-        not record.is_current
-        or (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True
-    ):
+    if not record.is_current:
         _remove_record_from_index(record.id)
     else:
         _project_record_into_index(record)

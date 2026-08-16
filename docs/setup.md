@@ -81,9 +81,8 @@ records with parser source path, section path, title/date, chunk index, raw
 file hash, and chunk hash metadata. Records also carry
 `_daecore_provenance` values such as `imported:claude-code` or
 `imported:codex` and the native-import type mapping. Stored chunk content is
-constrained to the target generated-memory tier budget before scanner review
-and persistence; the raw file hash remains metadata for idempotency and
-tombstone checks. Claude Code imports discovered from `daecore install` resolve the
+constrained to the target generated-memory tier budget before persistence;
+the raw file hash remains metadata for idempotency and tombstone checks. Claude Code imports discovered from `daecore install` resolve the
 `workspace_id` from the current project root, while Codex imports are
 unattributed (no workspace_id, visible everywhere). Claude Code consent is stored per project; Codex consent is
 user-wide in `~/.daecore/external_imports.json`.

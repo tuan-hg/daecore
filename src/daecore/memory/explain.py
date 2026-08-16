@@ -6,7 +6,7 @@ from typing import Any
 from daecore.memory.coordinates import governance, standing
 from daecore.memory.store import MemoryStore
 
-EXPLAIN_SCHEMA_VERSION = "2.0"
+EXPLAIN_SCHEMA_VERSION = "3.0"
 
 
 class MemoryExplainError(ValueError):
@@ -20,7 +20,6 @@ def explain_memory_record(store: MemoryStore, memory_id: str) -> dict[str, Any]:
         raise MemoryExplainError(f"memory record not found: {memory_id}")
 
     metadata = dict(record.metadata or {})
-    evidence = dict(record.evidence or {})
     used_entities = _used_entities(record)
     causal_parents = sorted(set(record.linked_memory_ids) | set(metadata.get("causal_parents") or []))
 
@@ -41,7 +40,6 @@ def explain_memory_record(store: MemoryStore, memory_id: str) -> dict[str, Any]:
         "origin_subtype": record.origin_subtype,
         "standing": standing(record.origin, record.origin_subtype).value,
         "governance": governance(record.origin).value,
-        "pssf_outcome": metadata.get("pssf_outcome") or evidence.get("pssf_outcome"),
         "causal_parents": causal_parents,
         "supersedes": metadata.get("supersedes"),
         "superseded_by": record.superseded_by,

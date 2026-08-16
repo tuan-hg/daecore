@@ -54,7 +54,7 @@ _CLI_PATHS = (
     "maintenance status", "maintenance recover", "_context-bind",
     "search", "remember", "brief", "memory search", "memory activate",
     "memory decay",
-    "memory map", "memory clear-flag", "memory sync-native",
+    "memory map", "memory sync-native",
     "memory reclassify", "memory revert-correction", "memory maintain",
 )
 
@@ -457,7 +457,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "remember": _STORE_WRITE,
     "brief": _STORE_WRITE,
     "memory activate": _STORE_WRITE,
-    "memory clear-flag": _STORE_WRITE,
     "memory sync-native": _STORE_WRITE,
     "store import detach": {
         "claims": _claims(
@@ -470,7 +469,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "memory decay": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     "memory maintain": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
-    # superseded generations, quarantine bodies, and crash orphans:
+    # superseded generations, pre-forget snapshots, and crash orphans:
     # recovery-artifact destruction is the command's entire purpose,
     # alongside the store-side expiry sweep. Executing a due forget writes
     # the pre-forget recovery snapshot before touching the canonical store.

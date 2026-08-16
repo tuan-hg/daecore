@@ -23,21 +23,6 @@ def logical_windows(chunks: list[dict], *, max_groups: int):
         ]
 
 
-def auto_sources_enabled(config, *, allow_scanner_fallback: bool) -> bool:
-    """Resolve the scanner fail-closed posture before any source is yielded."""
-    if not any(getattr(source, "parser", None) == "auto" for source in config.sources):
-        return False
-    from daecore.retrieval import indexer as ix
-
-    try:
-        ix._scan_and_filter_auto_chunks([])
-    except ix.ScannerUnavailableError:
-        if not allow_scanner_fallback:
-            raise
-        return False
-    return True
-
-
 def _planned_paths(config, source):
     snapshot_store = getattr(config, "discovery_content_snapshot_store", None)
     if snapshot_store is not None:
@@ -71,7 +56,6 @@ def count_planned_source_files(config, *, source_plan=None) -> int:
 def iter_workspace_chunk_windows(
     config,
     *,
-    include_auto: bool,
     enrich: bool,
     max_groups: int,
     projector=None,
@@ -94,25 +78,12 @@ def iter_workspace_chunk_windows(
     plan = source_plan or plan_workspace_source_files(config)
     with source_text_overrides(source_overrides):
         for source, planned_paths in plan:
-            is_auto = getattr(source, "parser", None) == "auto"
-            if is_auto and not include_auto:
-                if any((on_started, on_parsed, on_completed)):
-                    for path in planned_paths:
-                        if on_started is not None:
-                            on_started(source, path)
-                        if on_parsed is not None:
-                            on_parsed(source, path, None, [])
-                        if on_completed is not None:
-                            on_completed(source, path, None, [])
-                continue
             for path in planned_paths:
                 if on_started is not None:
                     on_started(source, path)
                 chunks, outcome = ix._parse_source_path(
                     source, path, config.repo_root,
                 )
-                if is_auto:
-                    chunks = ix._scan_and_filter_auto_chunks(chunks)
                 if enrich:
                     chunks = ix._enrich_chunks_after_parse(config, chunks, full_corpus=False)
                 if on_parsed is not None:
@@ -134,7 +105,6 @@ def iter_workspace_chunk_windows(
 def run_incremental_induction(
     config,
     *,
-    include_auto: bool,
     max_groups: int,
 ) -> bool:
     """Regenerate an induction sidecar from bounded parsing windows."""
@@ -153,7 +123,6 @@ def run_incremental_induction(
             str(fingerprint.sha256),
         )
         for source in config.sources
-        if include_auto or getattr(source, "parser", None) != "auto"
         for fingerprint in snapshot_store.source_inventory_for(source.name)
     ]
     signature_payload = json.dumps(
@@ -178,7 +147,6 @@ def run_incremental_induction(
     saw_shape = False
     for window in iter_workspace_chunk_windows(
         config,
-        include_auto=include_auto,
         enrich=False,
         max_groups=max_groups,
     ):
@@ -204,7 +172,6 @@ def run_incremental_induction(
 
 
 __all__ = [
-    "auto_sources_enabled",
     "count_planned_source_files",
     "iter_workspace_chunk_windows",
     "logical_windows",

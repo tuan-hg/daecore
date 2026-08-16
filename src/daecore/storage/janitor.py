@@ -43,17 +43,6 @@ Policies (kind -> what is pruned and when):
       avoid forget.py's MemoryStore import chain) ``forget.py``'s
       ``_recovery_days``.
 
-  quarantine_body
-      Prompt-injection quarantine bodies (security/scanner.py:
-      quarantine_record, ``<hash>.md`` files under a ``quarantine/``
-      directory). The tombstone ledger (``tombstones.jsonl`` in the same
-      directory) is already self-pruning at read time
-      (scanner.py:_write_tombstone drops expired rows on every write); a
-      body whose hash has no LIVE tombstone entry is orphaned. Orphaned
-      bodies get a 7-day mtime grace before they are actually planned for
-      deletion, so a body written moments before its tombstone write
-      lands (or during a transient tombstone-write failure) is not raced.
-
   quarantined_generation
       Rejected resumable index candidates moved out of the numeric generation
       namespace as ``*.gen-NNNN.quarantined-<time_ns>`` sets. Older complete
@@ -120,9 +109,6 @@ _FAMILY_KEEP_UNCONDITIONAL = 1
 _FAMILY_KEEP_CONDITIONAL = 3  # sets 1..3 (0-indexed 0..2) are keepable at all
 _FAMILY_AGE_PRUNE_DAYS = 30.0
 
-# Quarantine body orphan grace -- see module docstring, quarantine_body.
-_QUARANTINE_BODY_GRACE_DAYS = 7.0
-
 # Rejected candidate forensics -- see module docstring, quarantined_generation.
 _QUARANTINED_GENERATION_GRACE_DAYS = 7.0
 _QUARANTINED_GENERATION_MAX_RETENTION_DAYS = 30.0
@@ -148,8 +134,7 @@ class PruneAction:
 
     path: Path
     kind: str  # 'reclassify_backup' | 'pre_forget_snapshot'
-    #           | 'quarantine_body' | 'quarantined_generation'
-    #           | 'crash_orphan'
+    #           | 'quarantined_generation' | 'crash_orphan'
     reason: str
     bytes: int
 
@@ -163,10 +148,6 @@ _NEVER_TOUCH_NAMES = frozenset({
     'queries.jsonl',
     'audit.jsonl',
     'forget_operations.jsonl',
-    # Quarantine tombstone ledger (security/scanner.py) -- never a
-    # quarantine_body candidate anyway (that policy only matches *.md),
-    # named here as a belt-and-suspenders safety net.
-    'tombstones.jsonl',
     # Encrypted store + sidecars, cross-process locks, operator config.
     'store.enc',
     'store.enc-wal',
@@ -409,76 +390,6 @@ def _plan_pre_forget_snapshots(
 
 
 # ---------------------------------------------------------------------------
-# Quarantine bodies (security/scanner.py orphans)
-# ---------------------------------------------------------------------------
-
-
-def _load_live_tombstone_hashes(path: Path, now_dt: datetime) -> set[str]:
-    """Mirror security/scanner.py's ``_is_live_tombstone`` filter.
-
-    Tombstone timestamps are plain ``datetime.isoformat()`` (explicit UTC
-    tzinfo already baked in by the writer), NOT the 'Z'-suffixed
-    ``format_time`` shape forget.py manifests use -- these are two
-    genuinely different serializations in this codebase, so the two
-    parsers are kept separate rather than sharing one.
-    """
-    hashes: set[str] = set()
-    try:
-        text = path.read_text(encoding='utf-8')
-    except OSError:
-        return hashes
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        content_hash = rec.get('content_hash')
-        if not content_hash:
-            continue
-        try:
-            expires = datetime.fromisoformat(rec.get('expires_at', ''))
-        except ValueError:
-            continue
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=UTC)
-        if now_dt < expires:
-            hashes.add(content_hash)
-    return hashes
-
-
-def _plan_quarantine_bodies(
-    qdir: Path, now: float, now_dt: datetime,
-) -> list[PruneAction]:
-    live_hashes = _load_live_tombstone_hashes(qdir / 'tombstones.jsonl', now_dt)
-    actions = []
-    for f in qdir.iterdir():
-        if not f.is_file() or f.suffix != '.md':
-            continue
-        if f.stem in live_hashes:
-            continue
-        try:
-            st = f.stat()
-        except OSError:
-            continue
-        age_days = (now - st.st_mtime) / SECONDS_PER_DAY
-        if age_days < _QUARANTINE_BODY_GRACE_DAYS:
-            continue
-        actions.append(PruneAction(
-            path=f,
-            kind='quarantine_body',
-            reason=(
-                f'orphaned quarantine body, no live tombstone entry, '
-                f'{age_days:.0f}d old (>{_QUARANTINE_BODY_GRACE_DAYS:.0f}d grace)'
-            ),
-            bytes=st.st_size,
-        ))
-    return actions
-
-
-# ---------------------------------------------------------------------------
 # Crash orphans
 # ---------------------------------------------------------------------------
 
@@ -637,11 +548,9 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
             dirnames[:] = [d for d in dirnames if not _RECLASSIFY_DIR_RE.match(d)]
 
         if root_path.name == 'quarantine':
-            # Pre-forget snapshots (memory/forget.py) and scanner quarantine
-            # bodies (security/scanner.py) can share one physical directory
-            # -- both policies run against the same qdir.
+            # Pre-forget snapshots (memory/forget.py) live here; the
+            # directory is fully handled by that one policy.
             actions.extend(_plan_pre_forget_snapshots(root_path, now, now_dt))
-            actions.extend(_plan_quarantine_bodies(root_path, now, now_dt))
             dirnames[:] = []  # fully handled -- never independently walked
             continue
 

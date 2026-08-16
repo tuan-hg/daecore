@@ -2,7 +2,7 @@
 
 Covers: family retention (keep-3/30d) for reclassify backups,
 pre-forget snapshot expiry (manifest-driven and mtime-fallback),
-quarantine-body orphan detection, crash-orphan pid-liveness gating, the
+crash-orphan pid-liveness gating, the
 hard-exclusion safety net, plan/execute purity, and execute_prune's
 partial-failure + audit-trail behavior.
 """
@@ -137,57 +137,18 @@ def test_pre_forget_snapshot_fallback_uses_mtime_and_env_recovery_days(tmp_path,
 
 
 # ---------------------------------------------------------------------------
-# Quarantine body orphan detection
+# Quarantine directory: pre-forget snapshots only
 # ---------------------------------------------------------------------------
 
 
-def test_quarantine_body_referenced_by_live_tombstone_is_kept(tmp_path):
+def test_expired_pre_forget_snapshot_in_shared_quarantine_dir_is_pruned(tmp_path):
+    """The quarantine directory holds recovery snapshots. An unrelated file
+    left beside one is not a janitor candidate: no policy claims it, so the
+    sweep must leave it alone."""
     now = 1_800_000_000.0
     qdir = tmp_path / 'quarantine'
-    live_hash = 'a' * 64
-    future = datetime.fromtimestamp(now + 3600, tz=UTC).isoformat()
-    tombstones = [{'source_path': None, 'content_hash': live_hash,
-                   'quarantined_at': 'x', 'expires_at': future}]
-    _write(qdir / 'tombstones.jsonl', '\n'.join(json.dumps(r) for r in tombstones) + '\n')
-    body = _write(qdir / f'{live_hash}.md', 'quarantined content')
-    _age_mtime(body, now, age_days=30)  # old, but still referenced
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    assert body not in {a.path for a in actions}
-
-
-def test_quarantine_body_orphaned_past_grace_is_pruned(tmp_path):
-    now = 1_800_000_000.0
-    qdir = tmp_path / 'quarantine'
-    _write(qdir / 'tombstones.jsonl', '')  # no live entries at all
-    orphan = _write(qdir / f'{"b" * 64}.md', 'orphan content')
-    _age_mtime(orphan, now, age_days=8)  # past the 7d grace
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    matches = [a for a in actions if a.path == orphan]
-    assert len(matches) == 1
-    assert matches[0].kind == 'quarantine_body'
-    assert matches[0].bytes == len('orphan content')
-
-
-def test_quarantine_body_orphaned_within_grace_is_kept(tmp_path):
-    now = 1_800_000_000.0
-    qdir = tmp_path / 'quarantine'
-    orphan = _write(qdir / f'{"c" * 64}.md', 'orphan content')
-    _age_mtime(orphan, now, age_days=2)  # within the 7d grace, no tombstones file at all
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    assert orphan not in {a.path for a in actions}
-
-
-def test_quarantine_body_and_pre_forget_snapshot_coexist_in_one_dir(tmp_path):
-    """The global scanner quarantine dir and a project's pre-forget quarantine
-    dir can be the SAME physical directory (default single-project memory
-    root) -- both policies must run against it without interfering."""
-    now = 1_800_000_000.0
-    qdir = tmp_path / 'quarantine'
-    orphan = _write(qdir / f'{"d" * 64}.md', 'orphan')
-    _age_mtime(orphan, now, age_days=8)
+    stray = _write(qdir / f'{"d" * 64}.md', 'stray operator file')
+    _age_mtime(stray, now, age_days=90)
 
     snap = qdir / 'pre-forget-20200101T000000Z-shared'
     past_expiry = format_time(datetime.fromtimestamp(now - 10 * janitor.SECONDS_PER_DAY, tz=UTC))
@@ -195,8 +156,8 @@ def test_quarantine_body_and_pre_forget_snapshot_coexist_in_one_dir(tmp_path):
 
     actions = janitor.plan_prune(tmp_path, now=now)
     pruned_paths = {a.path for a in actions}
-    assert orphan in pruned_paths
     assert snap in pruned_paths
+    assert stray not in pruned_paths
 
 
 # ---------------------------------------------------------------------------
@@ -380,13 +341,6 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
         _age_mtime(p, now, age_days=400)
         protected_paths.append(p)
 
-    # Also protect the tombstone ledger sitting inside a quarantine dir
-    # (defense-in-depth; the quarantine_body policy would never touch a
-    # non-.md file anyway, but the exclusion applies at the choke point too).
-    tombstones = _write(tmp_path / 'quarantine' / 'tombstones.jsonl', '')
-    _age_mtime(tombstones, now, age_days=400)
-    protected_paths.append(tombstones)
-
     actions = janitor.plan_prune(tmp_path, now=now)
     pruned_paths = {a.path for a in actions}
     for p in protected_paths:
@@ -415,8 +369,8 @@ def test_is_hard_excluded_direct_assertions(tmp_path):
 
 def test_plan_prune_never_deletes_anything(tmp_path):
     now = 1_800_000_000.0
-    first = _write(tmp_path / 'quarantine' / f'{"e" * 64}.md', 'first')
-    second = _write(tmp_path / 'quarantine' / f'{"f" * 64}.md', 'second')
+    first = _write(tmp_path / 'store.enc.partial', 'first')
+    second = _write(tmp_path / 'store.enc.partial-wal', 'second')
     _age_mtime(first, now, age_days=30)
     _age_mtime(second, now, age_days=30)
 
@@ -435,9 +389,9 @@ def test_plan_prune_never_deletes_anything(tmp_path):
 
 def test_execute_prune_reports_counts_and_reclaims_bytes(tmp_path):
     now = 1_800_000_000.0
-    file_a = _write(tmp_path / 'quarantine' / f'{"a" * 64}.md', 'x' * 10)
+    file_a = _write(tmp_path / 'store.enc.partial', 'x' * 10)
     _age_mtime(file_a, now, age_days=60)
-    file_b = _write(tmp_path / 'quarantine' / f'{"b" * 64}.md', 'y' * 7)
+    file_b = _write(tmp_path / 'store.enc.partial-wal', 'y' * 7)
     _age_mtime(file_b, now, age_days=60)
 
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -452,9 +406,9 @@ def test_execute_prune_reports_counts_and_reclaims_bytes(tmp_path):
 
 def test_execute_prune_skips_on_permission_error_and_continues(tmp_path, monkeypatch):
     now = 1_800_000_000.0
-    locked = _write(tmp_path / 'quarantine' / f'{"c" * 64}.md', 'x' * 4)
+    locked = _write(tmp_path / 'store.enc.partial', 'x' * 4)
     _age_mtime(locked, now, age_days=60)
-    normal = _write(tmp_path / 'quarantine' / f'{"d" * 64}.md', 'y' * 4)
+    normal = _write(tmp_path / 'store.enc.partial-wal', 'y' * 4)
     _age_mtime(normal, now, age_days=60)
 
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -510,9 +464,9 @@ def test_execute_prune_skips_directory_on_rmtree_error(tmp_path, monkeypatch):
 
 def test_execute_prune_writes_one_audit_line_per_deleted_path(tmp_path):
     now = 1_800_000_000.0
-    a = _write(tmp_path / 'quarantine' / f'{"1" * 64}.md', 'x' * 3)
+    a = _write(tmp_path / 'store.enc.partial', 'x' * 3)
     _age_mtime(a, now, age_days=45)
-    b = _write(tmp_path / 'quarantine' / f'{"2" * 64}.md', 'y' * 6)
+    b = _write(tmp_path / 'store.enc.partial-wal', 'y' * 6)
     _age_mtime(b, now, age_days=45)
 
     actions = janitor.plan_prune(tmp_path, now=now)
@@ -529,7 +483,7 @@ def test_execute_prune_writes_one_audit_line_per_deleted_path(tmp_path):
     assert paths_logged == {str(a), str(b)}
     for line in lines:
         assert set(line.keys()) == {'ts', 'path', 'kind', 'reason', 'bytes'}
-        assert line['kind'] == 'quarantine_body'
+        assert line['kind'] == 'crash_orphan'
         assert line['bytes'] > 0
 
 
@@ -539,7 +493,7 @@ def test_execute_prune_default_audit_path_uses_daecore_home(tmp_path, monkeypatc
     monkeypatch.setattr(janitor, 'default_home', lambda: fake_home)
 
     target_root = tmp_path / 'target'
-    old = _write(target_root / 'quarantine' / f'{"3" * 64}.md', 'z' * 2)
+    old = _write(target_root / 'store.enc.partial', 'z' * 2)
     now = 1_800_000_000.0
     _age_mtime(old, now, age_days=45)
 

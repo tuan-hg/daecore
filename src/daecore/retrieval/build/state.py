@@ -14,7 +14,6 @@ from daecore.retrieval.build.contract import (
     BuildSemanticContract,
     SourceRevision,
     SourceSnapshotItem,
-    WorkspaceSourcePosture,
     _is_sha256,
 )
 from daecore.storage.schema import CHUNK_COLUMNS
@@ -213,11 +212,6 @@ CREATE TABLE IF NOT EXISTS build_sources (
     PRIMARY KEY (workspace_id, source_name, normalized_path)
 );
 
-CREATE TABLE IF NOT EXISTS build_workspace_postures (
-    workspace_id TEXT PRIMARY KEY,
-    include_auto INTEGER NOT NULL CHECK (include_auto IN (0, 1))
-);
-
 CREATE TABLE IF NOT EXISTS build_stages (
     stage TEXT PRIMARY KEY,
     item_count INTEGER NOT NULL,
@@ -270,14 +264,6 @@ def _insert_sources(conn: sqlite3.Connection, revision: SourceRevision) -> None:
                 item.content_sha256,
             )
             for item in revision.items
-        ),
-    )
-    conn.executemany(
-        "INSERT INTO build_workspace_postures(workspace_id, include_auto) "
-        "VALUES (?, ?)",
-        (
-            (posture.workspace_id, int(posture.include_auto))
-            for posture in revision.workspace_postures
         ),
     )
 
@@ -370,28 +356,15 @@ def read_source_revision(conn: sqlite3.Connection) -> SourceRevision:
         "SELECT workspace_id, source_name, normalized_path, content_sha256 "
         "FROM build_sources ORDER BY workspace_id, source_name, normalized_path"
     ).fetchall()
-    posture_rows = conn.execute(
-        "SELECT workspace_id, include_auto FROM build_workspace_postures "
-        "ORDER BY workspace_id"
-    ).fetchall()
     try:
         revision = SourceRevision.from_items(
-            (
-                SourceSnapshotItem(
-                    workspace_id=str(row[0]),
-                    source_name=str(row[1]),
-                    normalized_path=str(row[2]),
-                    content_sha256=str(row[3]),
-                )
-                for row in rows
-            ),
-            workspace_postures=(
-                WorkspaceSourcePosture(
-                    workspace_id=str(row[0]),
-                    include_auto=bool(row[1]),
-                )
-                for row in posture_rows
-            ),
+            SourceSnapshotItem(
+                workspace_id=str(row[0]),
+                source_name=str(row[1]),
+                normalized_path=str(row[2]),
+                content_sha256=str(row[3]),
+            )
+            for row in rows
         )
     except ValueError as exc:
         raise BuildStateIntegrityError(
@@ -1086,7 +1059,6 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     for table in (
         "build_desired_chunks",
         "build_desired_chunk_parents",
-        "build_workspace_postures",
         "build_sources",
         "build_stages",
         "build_event_hints",
@@ -1198,7 +1170,6 @@ def rebase_source_revision(
     conn.execute("DELETE FROM build_desired_chunks")
     conn.execute("DELETE FROM build_desired_chunk_parents")
     conn.execute("DELETE FROM build_sources")
-    conn.execute("DELETE FROM build_workspace_postures")
     _insert_sources(conn, source_revision)
     conn.execute(
         "UPDATE build_manifest SET source_revision_sha256 = ?, "

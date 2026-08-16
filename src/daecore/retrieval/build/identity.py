@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,7 +16,6 @@ from daecore.retrieval.build.contract import (
     BuildSemanticContract,
     SourceRevision,
     SourceSnapshotItem,
-    WorkspaceSourcePosture,
     embedding_semantic_sha256,
 )
 
@@ -68,36 +67,13 @@ def select_build_classifier(classifiers: Iterable[object | None]) -> object | No
     return selected
 
 
-def source_revision_from_configs(
-    configs: Iterable[object],
-    *,
-    include_auto_by_workspace: Mapping[str, bool] | None = None,
-) -> SourceRevision:
+def source_revision_from_configs(configs: Iterable[object]) -> SourceRevision:
     """Derive exact source membership from admission-frozen content bytes."""
     items: list[SourceSnapshotItem] = []
-    postures: list[WorkspaceSourcePosture] = []
     for config in configs:
         workspace_id = str(getattr(config, "workspace_id", "") or "")
         if not workspace_id:
             raise ValueError("resolved build config has no workspace id")
-        has_auto = any(
-            getattr(source, "parser", None) == "auto"
-            for source in getattr(config, "sources", ())
-        )
-        if has_auto and include_auto_by_workspace is None:
-            raise ValueError(
-                f"workspace {workspace_id!r} has auto sources without an "
-                "effective scanner posture"
-            )
-        postures.append(
-            WorkspaceSourcePosture(
-                workspace_id=workspace_id,
-                include_auto=bool(
-                    include_auto_by_workspace
-                    and include_auto_by_workspace.get(workspace_id, False)
-                ),
-            )
-        )
         store = getattr(config, "discovery_content_snapshot_store", None)
         if store is None:
             raise ValueError(
@@ -118,7 +94,7 @@ def source_revision_from_configs(
                         content_sha256=str(fingerprint.sha256),
                     )
                 )
-    return SourceRevision.from_items(items, workspace_postures=postures)
+    return SourceRevision.from_items(items)
 
 
 def resolved_config_sha256_from_configs(configs: Iterable[object]) -> str:

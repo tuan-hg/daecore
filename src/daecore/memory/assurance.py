@@ -29,7 +29,6 @@ def assurance_declarations() -> FeatureDeclarations:
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
             "cli:memory activate",
-            "cli:memory clear-flag",
             "cli:memory decay",
             "cli:memory maintain",
             "cli:memory map",

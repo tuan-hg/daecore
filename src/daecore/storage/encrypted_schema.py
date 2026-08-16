@@ -13,7 +13,7 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
-ENCRYPTED_SCHEMA_VERSION = 4
+ENCRYPTED_SCHEMA_VERSION = 5
 
 
 def _table_name(value: str) -> str:

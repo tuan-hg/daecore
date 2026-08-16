@@ -116,7 +116,6 @@ class PreparedWorkspace:
     entry: object
     config: Config
     classifier: object | None
-    include_auto: bool
 
 
 def _open_serving_cache(path: Path):
@@ -225,8 +224,8 @@ def _project_memories(
             conn,
             serving=cache_source,
             # `include_inactive=True` hands the projector EVERY record and lets
-            # `_projectable` decide — it admits exactly `is_current and not
-            # scanner_flagged`, which is the index's membership contract.
+            # `_projectable` decide — it admits exactly `is_current`, which is
+            # the index's membership contract.
             # The reader's default drops DORMANT records, and dormancy is an
             # attention state, not a liveness one: recall exposes dormant rows
             # through `include_dormant=True`, so filtering them out here left
@@ -541,7 +540,6 @@ def run_candidate_pipeline(
                 windows = iter(
                     iter_workspace_chunk_windows(
                         pcfg,
-                        include_auto=prepared.include_auto,
                         enrich=True,
                         max_groups=FACET_WINDOW_GROUPS,
                         projector=projector,

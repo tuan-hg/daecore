@@ -141,7 +141,6 @@ def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) ->
                 record_id=record_id,
                 raw_hash=payload_sha256(raw_payload),
                 current_runtime_identity="runtime-a",
-                scanner_flagged=False,
             )
             assert create_hold(
                 conn,

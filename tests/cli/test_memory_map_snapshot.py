@@ -34,7 +34,7 @@ def test_memory_map_reads_records_and_edges_once(monkeypatch, tmp_path, capsys):
     )
     args = types.SimpleNamespace(
         type=None, tier=None, attention=None, workspace=None,
-        flagged=False, all=False, limit=50, json=True,
+        all=False, limit=50, json=True,
     )
 
     assert cmd_memory_map(args) == 0

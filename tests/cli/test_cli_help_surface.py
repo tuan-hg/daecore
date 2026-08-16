@@ -120,7 +120,7 @@ def test_default_memory_help_hides_dev_only_subcommands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert {'search', 'reclassify', 'map', 'clear-flag'} <= commands
+    assert {'search', 'reclassify', 'map'} <= commands
     for hidden in (
         'revert-correction',
         'maintain',
@@ -139,8 +139,6 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
         'maintain',
     ):
         assert visible in commands
-
-
 
 
 def test_retired_store_attribute_is_not_registered() -> None:

@@ -28,8 +28,7 @@ def cmd_explain_memory(args) -> int:
                     f"# Memory provenance: {payload['entity']}",
                     f"- generated_by_activity: {payload['generated_by_activity']}",
                     f"- responsible_agent: {payload['responsible_agent']}",
-                    f"- project_id: {payload['project_id']}",
-                    f"- pssf_outcome: {payload['pssf_outcome']}",
+                    f"- workspace_id: {payload['workspace_id']}",
                 )
             )
         )

@@ -26,62 +26,11 @@ class MemoryInspection:
     consistency_faults: int = 0
     event_count: int = 0
     hold_count: int = 0
-    flagged_count: int = 0
-    unscanned_count: int = 0
     payload_faults: int = 0
     event_faults: int = 0
     projection_faults: int = 0
     hold_faults: int = 0
     correction_faults: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class ContentSafetyInspection:
-    scanner_available: bool = True
-    quarantine_count: int = 0
-    state_faults: int = 0
-
-
-def inspect_content_safety(home: Path) -> ContentSafetyInspection:
-    """Inspect bounded scanner availability and quarantine metadata."""
-    try:
-        from daecore.security.scanner import (
-            get_flagged_count,
-            tombstones_load_partial,
-        )
-    except Exception:  # noqa: BLE001 - unavailable scanner is the evidence
-        return ContentSafetyInspection(scanner_available=False, state_faults=1)
-    try:
-        quarantine_count = get_flagged_count(Path(home))
-        partial = tombstones_load_partial()
-    except Exception:  # noqa: BLE001 - unreadable quarantine state is the evidence
-        return ContentSafetyInspection(state_faults=1)
-    return ContentSafetyInspection(
-        quarantine_count=quarantine_count,
-        state_faults=int(partial),
-    )
-
-
-def _record_content_safety_counts(connection: Any) -> tuple[int, int]:
-    """Count exact scanner metadata without decoding unrelated record bodies."""
-    flagged = 0
-    unscanned = 0
-    rows = connection.execute(
-        "SELECT payload FROM records "
-        "WHERE payload LIKE '%\"scanner_flagged\"%' "
-        "OR payload LIKE '%\"scanner_unavailable\"%'"
-    )
-    for row in rows:
-        try:
-            payload = json.loads(row["payload"])
-            metadata = payload.get("metadata") if isinstance(payload, dict) else None
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-        if not isinstance(metadata, dict):
-            continue
-        flagged += metadata.get("scanner_flagged") is True
-        unscanned += metadata.get("scanner_unavailable") is True
-    return flagged, unscanned
 
 
 def inspect_memory_connection(
@@ -187,11 +136,7 @@ def inspect_memory_connection(
         record_id = str(row["record_id"])
         record = records.get(record_id)
         held = record_id in holds
-        flagged = bool(
-            record is not None
-            and (record.metadata or {}).get("scanner_flagged") is True
-        )
-        eligible = bool(record is not None and record.is_current and not held and not flagged)
+        eligible = bool(record is not None and record.is_current and not held)
         if (row["op"] == "upsert" and not eligible) or (
             row["op"] == "delete" and eligible
         ):
@@ -314,14 +259,6 @@ def inspect_memory_connection(
         )
     )
     relation_count = int(connection.execute("SELECT COUNT(*) FROM relations").fetchone()[0])
-    flagged_count = sum(
-        (record.metadata or {}).get("scanner_flagged") is True
-        for record in records.values()
-    )
-    unscanned_count = sum(
-        (record.metadata or {}).get("scanner_unavailable") is True
-        for record in records.values()
-    )
     total_faults = sum(
         (
             payload_faults,
@@ -340,8 +277,6 @@ def inspect_memory_connection(
         consistency_faults=total_faults,
         event_count=len(parsed_events),
         hold_count=len(holds),
-        flagged_count=flagged_count,
-        unscanned_count=unscanned_count,
         payload_faults=payload_faults,
         event_faults=event_faults,
         projection_faults=projection_faults,
@@ -393,14 +328,11 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
         relation_count = int(
             connection.execute("SELECT COUNT(*) FROM relations").fetchone()[0]
         )
-        flagged_count, unscanned_count = _record_content_safety_counts(connection)
         return MemoryInspection(
             present=True,
             record_count=int(identity["record_count"]),
             projection_outbox_count=int(identity["projection_outbox_count"]),
             relation_count=relation_count,
-            flagged_count=flagged_count,
-            unscanned_count=unscanned_count,
             consistency_faults=(
                 dangling_edges + dangling_relations + missing_superseders
             ),
@@ -436,7 +368,7 @@ def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspec
 
 class MemoryLifecycleProvider:
     provider_id = "memory.lifecycle.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(
         self,
@@ -445,7 +377,6 @@ class MemoryLifecycleProvider:
         *,
         inspector: Callable[[], MemoryInspection] | None = None,
         deep_inspector: Callable[[], MemoryInspection] | None = None,
-        content_safety_inspector: Callable[[], ContentSafetyInspection] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
@@ -455,9 +386,6 @@ class MemoryLifecycleProvider:
         )
         self._deep_inspector = deep_inspector or (
             lambda: inspect_memory_lifecycle_deep(self._home, self._master_key)
-        )
-        self._content_safety_inspector = content_safety_inspector or (
-            lambda: inspect_content_safety(self._home)
         )
         self._clock = clock
 
@@ -470,50 +398,23 @@ class MemoryLifecycleProvider:
         return self._result_for(self._deep_inspector())
 
     def _result_for(self, inspection: MemoryInspection) -> ProviderResult:
-        try:
-            content_safety = self._content_safety_inspector()
-        except Exception:  # noqa: BLE001 - an unverified scanner state is not green
-            content_safety = ContentSafetyInspection(
-                scanner_available=False,
-                state_faults=1,
-            )
         counts = {
             "correction_faults": inspection.correction_faults,
             "consistency_faults": inspection.consistency_faults,
             "event_faults": inspection.event_faults,
             "events": inspection.event_count,
-            "flagged_records": inspection.flagged_count,
             "hold_faults": inspection.hold_faults,
             "holds": inspection.hold_count,
             "payload_faults": inspection.payload_faults,
             "projection_faults": inspection.projection_faults,
             "projection_backlog": inspection.projection_outbox_count,
-            "quarantine_items": content_safety.quarantine_count,
             "records": inspection.record_count,
             "relations": inspection.relation_count,
-            "scanner_state_faults": content_safety.state_faults,
-            "unscanned_records": inspection.unscanned_count,
         }
         if inspection.consistency_faults:
             return self._result(
                 ObservationVerdict.FAIL,
                 "memory_consistency_failed",
-                counts,
-            )
-        if not content_safety.scanner_available or content_safety.state_faults:
-            return self._result(
-                ObservationVerdict.WARN,
-                "memory_scanner_state_unverified",
-                counts,
-            )
-        if (
-            inspection.flagged_count
-            or inspection.unscanned_count
-            or content_safety.quarantine_count
-        ):
-            return self._result(
-                ObservationVerdict.WARN,
-                "memory_content_review_required",
                 counts,
             )
         if not inspection.present:
@@ -576,10 +477,8 @@ class MemoryLifecycleProvider:
 
 
 __all__ = [
-    "ContentSafetyInspection",
     "MemoryInspection",
     "MemoryLifecycleProvider",
-    "inspect_content_safety",
     "inspect_memory_connection",
     "inspect_memory_lifecycle",
     "inspect_memory_lifecycle_deep",

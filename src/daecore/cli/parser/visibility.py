@@ -138,7 +138,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'decay': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
     'map': VisibilityClass.OPERATOR,
-    'clear-flag': VisibilityClass.OPERATOR,
     'sync-native': VisibilityClass.OPERATOR,
     # Agent-protocol + governance-internal surfaces (DEV_ONLY).
     'revert-correction': VisibilityClass.DEV_ONLY,

@@ -60,7 +60,6 @@ from daecore.cli.memory_commands.verbs import (  # noqa: F401
     cmd_correction_revert,
     cmd_maintain,
     cmd_memory_activate,
-    cmd_memory_clear_flag,
     cmd_memory_decay,
     cmd_memory_search,
     cmd_memory_sync_native,

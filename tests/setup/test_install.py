@@ -412,7 +412,7 @@ class OrchestratorTests:
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
-        # Keep records.jsonl reads hermetic — no flagged-records noise.
+        # Keep records.jsonl reads hermetic — no external memory records.
         mem_home = fake_home / '.daecore' / 'memory'
         mem_home.mkdir(parents=True)
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(mem_home))
@@ -1929,8 +1929,6 @@ class InstallPlanApprovalTests:
                 transient_unavailable_sources=0,
                 skipped_unchanged=1,
                 skipped_tombstoned=0,
-                scanner_flagged=0,
-                scanner_unavailable=0,
                 errors=[],
             ),
         )
@@ -3646,64 +3644,6 @@ class DriftAuditTests:
         assert not outcome.ok
         assert 'OSError: locked settings' in outcome.detail
         assert 'drift-audit aborted' in capsys.readouterr().err
-
-
-class CheckRecordsTests:
-    """--check-records scans the encrypted canonical store for safety markers."""
-
-    @staticmethod
-    def _seed_store(tmp_path, monkeypatch, *, flagged=0):
-        from types import SimpleNamespace
-
-        from daecore.memory.store import MemoryStore
-        from daecore.security.sqlcipher_keystore import (
-            KeystoreBackend,
-            KeystoreVerdict,
-        )
-
-        home = tmp_path / 'home'
-        home.mkdir(exist_ok=True)
-        config = SimpleNamespace(
-            repo_root=tmp_path / 'repo',
-            memory_root=home / 'memory',
-        )
-        monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
-        monkeypatch.setenv('DAECORE_HOME', str(home))
-        monkeypatch.setattr('daecore.config.load_config', lambda: config)
-        monkeypatch.setattr(
-            'daecore.security.sqlcipher_keystore.resolve_key',
-            lambda **_kwargs: KeystoreVerdict(
-                backend=KeystoreBackend.OS_KEYCHAIN,
-                key=b'c' * 32,
-            ),
-        )
-        store = MemoryStore(config)
-        try:
-            store.remember('one clean record to anchor the store')
-            for n in range(flagged):
-                store.remember(f'flagged record {n}', scanner_flagged=True)
-        finally:
-            store.backend.close()
-
-    def test_check_records_zero_flagged_exits_0(self, tmp_path, monkeypatch, capsys):
-        """Zero flagged records → exit 0, OK message printed."""
-        self._seed_store(tmp_path, monkeypatch)
-
-        from daecore.setup.install import cmd_check_records
-        rc = cmd_check_records()
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert '0 flagged' in out
-
-    def test_check_records_nonzero_exits_1(self, tmp_path, monkeypatch, capsys):
-        """Flagged records present → exit 1, count surfaced."""
-        self._seed_store(tmp_path, monkeypatch, flagged=1)
-
-        from daecore.setup.install import cmd_check_records
-        rc = cmd_check_records()
-        assert rc == 1
-        out = capsys.readouterr().out
-        assert '1 flagged' in out
 
 
 import unittest  # noqa: E402

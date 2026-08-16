@@ -113,15 +113,9 @@ def record_to_chunk(
 def project_record(conn, record: MemoryRecord, embedding: list[float]) -> int:
     """Upsert one record's index row. Caller owns the transaction/commit.
 
-    A scanner-flagged record is never projected — mirroring project_all_records,
-    a flagged body must not enter the index on the incremental write path either,
-    or an index-backed recall channel could surface it. Clearing the flag and
-    reprojecting restores the record. Returns 0 when the record is skipped.
+    Returns 0 when the record is skipped.
     """
-    if (
-        not record.is_current
-        or (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True
-    ):
+    if not record.is_current:
         remove_record(conn, record.id)
         return 0
     return storage.upsert_memory_chunk(
@@ -147,10 +141,8 @@ def project_all_records(
     """Project every projectable record — the full re-projection used after
     a corpus rebuild and by reconcile paths. Terminal-state records (already
     dead at the runtime axis) are skipped; lifecycle-terminal records are
-    projected and filtered at query time like corpus chunks. Scanner-flagged
-    records are ALSO skipped -- a flagged body never enters the index, so no
-    index-backed recall channel can leak it; clearing the flag and reprojecting
-    restores it. Returns the row count written. Caller commits.
+    projected and filtered at query time like corpus chunks. Returns the row
+    count written. Caller commits.
 
     `embedding_cache` maps raw record content -> a prior embedding (from the
     pre-rebuild index). A record whose content is in the cache reuses that
@@ -163,11 +155,7 @@ def project_all_records(
     passes an empty map then), mirroring the corpus embedding cache.
     """
     served_from = format_time(utc_now())
-    live = [
-        r for r in records
-        if r.is_current
-        and (getattr(r, 'metadata', None) or {}).get('scanner_flagged') is not True
-    ]
+    live = [r for r in records if r.is_current]
     if not live:
         return 0
     cache = embedding_cache or {}

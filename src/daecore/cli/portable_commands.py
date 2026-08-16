@@ -10,9 +10,9 @@ freshly so the keychain re-authentication is the only sanction for the
 decrypt.
 
 ``conversations.jsonl`` is included by default in the encrypted archive.
-``--exclude-conversations`` is the opt-out flag. The
-``sanitization_audit.db.enc`` privacy vault and ``quarantine/``
-recovery-snapshot trees are never exported regardless of any flag.
+``--exclude-conversations`` is the opt-out flag. Export enumerates only
+the installation-global memory store, so recovery-snapshot trees under
+``quarantine/`` are never exported regardless of any flag.
 """
 from __future__ import annotations
 
@@ -33,10 +33,6 @@ from daecore import term
 from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import cmd_refresh
-from daecore.memory.import_safety import (
-    PortableImportError,
-    scan_imported_records,
-)
 from daecore.memory.location import (
     GLOBAL_MEMORY_STORE_ID,
     memory_store_location_for_home,
@@ -50,6 +46,11 @@ from daecore.security.sqlcipher_keystore import (
     KeystoreUnavailableError,
     resolve_key,
 )
+
+
+class PortableImportError(ValueError):
+    """A portable generated-memory archive cannot be admitted."""
+
 
 _IMPORT_ROLLBACK_FAMILY = RollbackSnapshotFamily(
     label='import',
@@ -72,9 +73,15 @@ IMPORT_CONFIRMATION_SENTENCE = (
     'foreign content under my master key'
 )
 
-ARCHIVE_SCHEMA_VERSION = 1
-"""Archive manifest schema version. Bump only on incompatible layout
-changes; consumers (import path) refuse unknown versions."""
+ARCHIVE_SCHEMA_VERSION = 2
+"""Archive manifest schema version. Bump on an incompatible change to the
+layout or to the record payload contract the import path assumes; consumers
+(import path) refuse unknown versions.
+
+Version 2 starts a clean archive epoch after the unreleased content-mediation
+experiment was removed. Version-1 archives predate the current payload
+contract and are deliberately refused rather than supported through a
+permanent conversion path. The current exporter always writes version 2."""
 
 
 def _render_failure(label: str, detail: str, *, fix: str) -> None:
@@ -513,12 +520,9 @@ def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
     id remains ``default`` for the current on-disk layout; it is not
     caller-selectable.
 
-    Private surfaces never appear here:
-      * ``<home>/sanitization_audit.db.enc`` (PSSF vault)
-      * ``<home>/quarantine/`` (recovery snapshots)
-
-    Both fall outside the projects/ subtree by construction; they are never
-    enumerated, and explicit asserts in the tests cover the omission.
+    Recovery snapshots under ``<home>/quarantine/`` fall outside the
+    projects/ subtree by construction; they are never enumerated, and an
+    explicit assert in the tests covers the omission.
     """
     location = memory_store_location_for_home(daecore_home)
     store_path = location.store_dir / 'store.enc'
@@ -634,8 +638,6 @@ def _read_confirmation_line() -> str:
 @dataclass(frozen=True)
 class _EncryptedImportReceipt:
     records_imported: int
-    scanner_flagged: int
-    scanner_unavailable: int
 
 
 class _EncryptedImportRecoveryRequired(PortableImportError):
@@ -815,7 +817,6 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
             with fence:
                 try:
                     receipt = _apply_encrypted_import(
-                        args=args,
                         config=config,
                         flow=flow,
                         archive_path=archive_path,
@@ -860,8 +861,6 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
                         'journal_id': journal_id,
                         'outcome': 'imported',
                         'records_imported': receipt.records_imported,
-                        'scanner_flagged': receipt.scanner_flagged,
-                        'scanner_unavailable': receipt.scanner_unavailable,
                     },
                     finalize=lambda: _cleanup_import_snapshot_path(snapshot_root),
                 )
@@ -896,15 +895,6 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         'Projecting imported memory',
         detail=f'{receipt.records_imported} record(s)',
     )
-    if receipt.scanner_flagged or receipt.scanner_unavailable:
-        term.step(
-            'warn', 'scanner',
-            detail=(
-                f'{receipt.scanner_flagged} flagged, '
-                f'{receipt.scanner_unavailable} admitted unscanned'
-            ),
-            stream=sys.stdout,
-        )
     # Projection is a separate live operation after the canonical-store fence
     # has verified and reopened. It must never extend the destructive window.
     refresh_rc = _post_import_refresh(args)
@@ -920,7 +910,6 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
 
 def _apply_encrypted_import(
     *,
-    args,
     config,
     flow,
     archive_path: Path,
@@ -1038,13 +1027,12 @@ def _apply_encrypted_import(
                         _safe_extract(tar, staging)
                     manifest = _read_archive_manifest(staging)
                     _verify_checksums(staging)
-                    record_count, scanner_flagged, scanner_unavailable = _restore_projects(
+                    record_count = _restore_projects(
                         staging=staging,
                         daecore_home=daecore_home,
                         dest_master=dest_master,
                         manifest=manifest,
                         force=force,
-                        allow_unscanned=bool(getattr(args, 'allow_unscanned', False)),
                     )
                     t.stop(detail=f'{record_count} record(s)')
             except BaseException as exc:
@@ -1076,11 +1064,7 @@ def _apply_encrypted_import(
         ) from exc
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    return _EncryptedImportReceipt(
-        records_imported=record_count,
-        scanner_flagged=scanner_flagged,
-        scanner_unavailable=scanner_unavailable,
-    )
+    return _EncryptedImportReceipt(records_imported=record_count)
 
 
 def _global_memory_store_exists(daecore_home: Path) -> bool:
@@ -1384,35 +1368,25 @@ def _restore_projects(
     dest_master: bytes,
     manifest: dict[str, Any],
     force: bool,
-    allow_unscanned: bool = False,
-) -> tuple[int, int, int]:
+) -> int:
     """Re-encrypt every project's JSONL stream into a destination store.enc.
 
     The destination's project keys are derived from the destination
     master via the same HKDF the daemon uses at runtime; the source master is
     never reused.
 
-    Two phases, deliberately: EVERY project is read and content-scanned
-    before ANY project is written. An archive can carry records authored on
-    another machine, so nothing from it reaches an encrypted store unscanned
-    — and the fail-closed refusal on an unavailable scanner (see
-    :func:`daecore.memory.import_safety.scan_imported_records`) must fire while
-    the destination is still untouched, not after earlier projects were
-    already replaced. ``allow_unscanned`` is the explicit operator override:
-    records are admitted stamped ``scanner_unavailable`` (doctor-visible).
-    The scan mutates the in-memory record objects only, so the caller's
-    snapshot/rollback wrapper around the whole import stays intact.
+    Two phases, deliberately: EVERY project is read and structurally
+    validated before ANY project is written, so a manifest mismatch or a
+    parse failure aborts with the destination pristine rather than after
+    earlier projects were already replaced.
 
-    Returns ``(records, scanner_flagged, scanner_unavailable)``.
+    Returns the imported record count.
     """
-    from daecore.memory.import_safety import refuse_unscanned
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.keys import derive_memory_key
 
     total_records = 0
-    total_scanner_flagged = 0
-    total_scanner_unavailable = 0
     projects_src = staging / 'projects'
     raw_declared_projects = manifest.get('projects')
     if not isinstance(raw_declared_projects, list) or any(
@@ -1431,9 +1405,9 @@ def _restore_projects(
             'only the installation-global default memory store is accepted'
         )
 
-    # Read and scan every project before changing the destination. No
-    # destination byte is touched here, so a manifest mismatch, parse failure, or
-    # the fail-closed unscanned refusal all abort with the store pristine.
+    # Read every project before changing the destination. No destination byte
+    # is touched here, so a manifest mismatch or parse failure aborts with the
+    # store pristine.
     bundles: list[tuple[str, dict, list, dict, list, list]] = []
     project_dirs = sorted(projects_src.iterdir()) if projects_src.is_dir() else []
     seen_projects: set[str] = set()
@@ -1467,14 +1441,6 @@ def _restore_projects(
         conversations = list(
             _iter_jsonl(project_dir / 'conversations.jsonl', _identity)
         )
-        # Stamp with allow_unscanned=True here so the per-call refusal never
-        # fires mid-sweep; the aggregate fail-closed verdict for the WHOLE
-        # archive is applied once after every project has been scanned.
-        project_flagged, project_unavailable = scan_imported_records(
-            list(records_map.values()), allow_unscanned=True,
-        )
-        total_scanner_flagged += project_flagged
-        total_scanner_unavailable += project_unavailable
         bundles.append(
             (project_id, records_map, events, edges_map, bindings, conversations)
         )
@@ -1484,10 +1450,8 @@ def _restore_projects(
             'manifest-declared project(s) missing from archive: '
             + ', '.join(missing_projects)
         )
-    if total_scanner_unavailable and not allow_unscanned:
-        refuse_unscanned(total_scanner_unavailable)
 
-    # Commit only after every project is scanned or the override is recorded.
+    # Commit only after every project has been read and validated.
     # Each archive currently has one installation-global
     # bundle, and every table family lands in one SQLCipher transaction.
     if not bundles:
@@ -1510,7 +1474,7 @@ def _restore_projects(
         finally:
             backend.close()
         total_records += len(records_map)
-    return total_records, total_scanner_flagged, total_scanner_unavailable
+    return total_records
 
 
 def _iter_jsonl(path: Path, build):

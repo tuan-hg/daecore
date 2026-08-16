@@ -961,15 +961,7 @@ def _apply_native_memory_event(abs_path: Path, source) -> bool:
 
 
 def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
-    """One native_memory_sync event, shaped to the reindex_events schema.
-
-    The import report counts flagged/unavailable records (ints); the event
-    schema declares those fields BOOL. Passing the counts through made the
-    validator drop EVERY native sync event silently — the whole stream, since
-    even 0 is not a bool. The signal the event carries is "did this sync admit
-    flagged/unscanned records"; the counts live on the records themselves and
-    surface through doctor.
-    """
+    """One native_memory_sync event, shaped to the reindex_events schema."""
     return {
         'kind': 'native_memory_sync',
         'source_path': source_path,
@@ -982,8 +974,6 @@ def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
         'unchanged': report.skipped_unchanged,
         'chunk_count': report.records_imported + report.records_updated,
         'duration_ms': duration_ms,
-        'scanner_flagged': bool(report.scanner_flagged),
-        'scanner_unavailable': bool(report.scanner_unavailable),
         'errors': list(report.errors),
     }
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 
 from daecore import term
-from daecore.cli import data, exit_codes, machine
+from daecore.cli import data, exit_codes
 from daecore.cli.memory_commands.common import (
     _record_json,
     _registered_workspace_for,
@@ -334,78 +334,6 @@ def cmd_memory_decay(args):
     return exit_codes.OK
 
 
-def cmd_memory_clear_flag(args):
-    """Clear a false-positive content-safety scanner flag on one record.
-
-    Operator-only, one record at a time -- no bulk ``--all``: an override of
-    a safety gate should never be a blanket sweep. The store's atomic
-    predicate-patch performs the mutation and appends the RESTAMPED audit
-    event in one locked call. A record that does not exist and a record that
-    exists but was never flagged are indistinguishable from the match
-    predicate's zero-match result, so both report the same designed failure.
-    """
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory.schema import MemoryEventType, utc_now
-    from daecore.memory.store import MemoryStoreLockTimeout
-
-    try:
-        store = _pkg._memory_store(args)
-        result = store.patch_matching_under_lock(
-            match=lambda r: r.id == args.memory_id and (
-                getattr(r, 'metadata', None) or {}
-            ).get('scanner_flagged') is True,
-            patch=lambda r: (
-                r.metadata.pop('scanner_flagged', None),
-                r.metadata.pop('scanner_matched_patterns', None),
-            ),
-            apply=True,
-            event_type=MemoryEventType.RESTAMPED,
-            reason='operator cleared scanner flag',
-            now=utc_now(),
-        )
-    except KeyboardInterrupt:
-        term.aborted(
-            'completed flag-clear may remain; inspect the record before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, f'daecore memory clear-flag {args.memory_id}')
-    except OSError as exc:
-        return _render_store_io_failure(
-            exc, f'daecore memory clear-flag {args.memory_id}',
-        )
-
-    if result['matched'] == 0:
-        if args.json:
-            machine.emit_error(
-                'memory record not found or not flagged',
-                schema_version=1,
-                memory_id=args.memory_id,
-            )
-        else:
-            term.step(
-                'fail', 'memory record not found or not flagged',
-                detail=args.memory_id, stream=sys.stderr,
-            )
-            term.fix_hint('daecore memory map --flagged', stream=sys.stderr)
-        return exit_codes.FAILED
-
-    if args.json:
-        machine.emit_success(
-            {'memory_id': args.memory_id, 'cleared': True}, schema_version=1,
-        )
-    else:
-        term.header('Scanner flag cleared', stream=sys.stdout)
-        term.step(
-            'info', 'record already visible to direct-read surfaces',
-            detail='daecore refresh --all also restores index-backed recall',
-            stream=sys.stdout,
-        )
-        term.summary(f'cleared scanner flag on {args.memory_id}', stream=sys.stdout)
-    return exit_codes.OK
-
-
 def cmd_memory_sync_native(args):
     """Synchronize consented Claude/Codex native-memory files."""
     import daecore.cli.memory_commands as _pkg
@@ -458,8 +386,6 @@ def cmd_memory_sync_native(args):
             'skipped_unchanged': report.skipped_unchanged,
             'skipped_tombstoned': report.skipped_tombstoned,
             'skipped_oversize': report.skipped_oversize,
-            'scanner_flagged': report.scanner_flagged,
-            'scanner_unavailable': report.scanner_unavailable,
             'errors': list(report.errors),
         }
         data.emit_json(payload)
@@ -534,12 +460,6 @@ def cmd_memory_sync_native(args):
                 ),
                 stream=sys.stdout,
             )
-        if report.scanner_flagged or report.scanner_unavailable:
-            scanner_detail = (
-                f"{report.scanner_flagged} flagged, "
-                f"{report.scanner_unavailable} admitted unscanned"
-            )
-            term.step('warn', 'scanner', detail=scanner_detail, stream=sys.stdout)
         if report.errors:
             term.step(
                 'fail', 'native memory sync failed',

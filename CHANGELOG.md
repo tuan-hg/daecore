@@ -6,6 +6,22 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: the content scanner and its quarantine workflow are retired
+  (2026-08-15).** Daecore performs structural admission and format validation,
+  not semantic content-safety classification of operator-owned corpus or
+  generated memory. The injection-pattern scanner, quarantine bodies and
+  tombstones, record flags, and every read/write/import/projection gate that
+  consumed its verdict are removed, along with `daecore memory clear-flag`,
+  `daecore memory map --flagged`, `daecore store import archive
+  --allow-unscanned`, `daecore install --check-records`, and the scanner rows
+  in `daecore doctor`. No alias, compatibility reader, or renamed successor
+  remains. Retrieved text stays provenance-bearing evidence that cannot grant
+  command, consent, repair, or mutation authority; export, network egress,
+  host consent, encryption, integrity, and typed operation admission are
+  unchanged and independently enforced. The canonical store, retrieval index,
+  and portable archive schemas each advance once, so a store or archive
+  written before this change is refused rather than silently converted.
+
 - **Fixed: managed recall guidance names the required query field
   (2026-08-13).** Targeted recall tools keep one strict input spelling:
   natural-language evidence questions belong in `query`, not `question`.

@@ -87,21 +87,6 @@ class WorkspaceIdOnRowTests:
         assert 'workspace_id' in row
         assert row['workspace_id'] is None
 
-class ScannerFlagPersistenceTests:
-    def test_memory_store_persists_scanner_flagged_to_metadata(self, tmp_path):
-        """MemoryStore.remember(scanner_flagged=True) sets metadata.scanner_flagged=True."""
-        from daecore.memory.store import MemoryStore
-
-        store = MemoryStore(tmp_path)
-        record = store.remember(
-            content='flagged content for persistence test',
-            content_types=['observation'],
-            scanner_flagged=True,
-        )
-
-        assert record.metadata.get('scanner_flagged') is True
-
-
 class WarmupNonBlockingTests:
     def test_cli_source_spawns_warmup_on_thread(self):
         """The delegated serve lifecycle hands warmup to a daemon thread."""

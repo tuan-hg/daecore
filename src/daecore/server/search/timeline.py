@@ -131,11 +131,6 @@ def _memory_timeline_items(
             continue
         if record.attention is Attention.DORMANT and not include_dormant:
             continue
-        if (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True:
-            # Content-safety: a scanner-flagged body is withheld from the timeline
-            # like every other recall surface (see memory.policy.is_scanner_flagged);
-            # it surfaces only through the operator review path.
-            continue
         corpus_date = _memory_timeline_date(record)
         if corpus_date is None:
             continue

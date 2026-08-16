@@ -8,7 +8,7 @@ from typing import Any
 
 from daecore.memory.coordinates import governance, standing
 from daecore.memory.correction import annotation_summary, correction_summary
-from daecore.memory.policy import is_scanner_flagged, memory_context_filter_reason
+from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory, search_memory
 from daecore.memory.store import MemoryStore
 
@@ -125,7 +125,7 @@ def retrieve_memory_context(
     of the memory channel, and retain their attention label. Passing
     ``include_candidates=False`` is the only candidate-state hard filter.
     Overload remains a durability signal rather than an implicit visibility
-    gate. Scanner, dormant, and retired-state gates remain independent.
+    gate. Dormant and retired-state gates remain independent.
 
     When `searcher` + `query_embedding` are supplied, retrieval runs through
     the hybrid index over the written/imported memory rows — a semantic
@@ -243,23 +243,11 @@ def retrieve_memory_context(
             # the PK get regardless of tombstone count — never via retrieval.
             original = store.get(item['correction']['corrected_memory_id'])
             if original is not None:
-                if is_scanner_flagged(original):
-                    # Content-safety: the retired predecessor's body is
-                    # scanner-flagged. The winner passed the recall gate, but its
-                    # predecessor did not — attach a redaction marker so the
-                    # provenance link survives while the flagged body never does.
-                    item['correction']['original'] = {
-                        'memory_id': original.id,
-                        'content': None,
-                        'redacted': 'scanner_flagged',
-                        'attention': original.attention.value,
-                    }
-                else:
-                    item['correction']['original'] = {
-                        'memory_id': original.id,
-                        'content': original.content,
-                        'attention': original.attention.value,
-                    }
+                item['correction']['original'] = {
+                    'memory_id': original.id,
+                    'content': original.content,
+                    'attention': original.attention.value,
+                }
         items.append(item)
     # Rank preservation: the primary order is the retrieval stack's own
     # order — no composite re-sort, no downstream reordering pass. Truncation

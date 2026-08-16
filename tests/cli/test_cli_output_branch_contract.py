@@ -208,8 +208,6 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         skipped_unchanged=1,
         skipped_tombstoned=0,
         skipped_oversize=0,
-        scanner_flagged=0,
-        scanner_unavailable=0,
         errors=(),
     )
     monkeypatch.setattr(
@@ -254,8 +252,6 @@ def test_memory_sync_native_reports_chunks_refused_for_size(monkeypatch, capsys,
         skipped_unchanged=0,
         skipped_tombstoned=0,
         skipped_oversize=4,
-        scanner_flagged=0,
-        scanner_unavailable=0,
         errors=(),
     )
     monkeypatch.setattr(
@@ -303,8 +299,8 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
         "map": (
             memory_commands.cmd_memory_map,
             SimpleNamespace(
-                    json=(fmt == "json"), type=None, tier=None, attention=None,
-                workspace=None, flagged=False, all=False, limit=50,
+                json=(fmt == "json"), type=None, tier=None, attention=None,
+                workspace=None, all=False, limit=50,
             ),
         ),
     }

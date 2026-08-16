@@ -8,7 +8,6 @@ from daecore.retrieval.build.contract import (
     BuildSemanticContract,
     SourceRevision,
     SourceSnapshotItem,
-    WorkspaceSourcePosture,
 )
 from tests._helpers.build_contract import make_build_semantic_contract
 
@@ -97,25 +96,6 @@ def test_source_revision_is_order_independent_but_content_sensitive() -> None:
     assert left.sha256 == right.sha256
     assert edited.sha256 != left.sha256
     assert _semantic_contract().sha256 == _semantic_contract().sha256
-
-
-def test_source_revision_binds_effective_scanner_posture() -> None:
-    item = SourceSnapshotItem(
-        workspace_id="ws-a",
-        source_name="docs",
-        normalized_path="docs/a.md",
-        content_sha256="b" * 64,
-    )
-    excluded = SourceRevision.from_items(
-        [item],
-        workspace_postures=[WorkspaceSourcePosture("ws-a", False)],
-    )
-    included = SourceRevision.from_items(
-        [item],
-        workspace_postures=[WorkspaceSourcePosture("ws-a", True)],
-    )
-
-    assert excluded.sha256 != included.sha256
 
 
 def test_duplicate_source_identity_with_conflicting_hash_is_rejected() -> None:

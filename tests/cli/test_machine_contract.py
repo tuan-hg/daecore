@@ -156,15 +156,15 @@ def test_unstable_json_help_uses_one_shared_notice_and_sentence_boundary():
     assert '(default: markdown) JSON output' not in help_text
 
 
-def test_memory_map_and_clear_flag_json_help_declares_unstable_not_versioned():
-    """`memory map` / `memory clear-flag` are classified UNSTABLE (above); their
+def test_memory_map_json_help_declares_unstable_not_versioned():
+    """`memory map` is classified UNSTABLE (above); its
     `--json` help must carry the same best-effort caveat every sibling
     unstable `memory *` surface uses, not the versioned-contract phrasing that
     belongs to CONTRACTED surfaces only."""
     root = build_parser()
     memory = _subparsers_action(root).choices['memory']
     memory_sub = _subparsers_action(memory)
-    for name in ('map', 'clear-flag'):
+    for name in ('map',):
         leaf = memory_sub.choices[name]
         json_action = next(action for action in leaf._actions if action.dest == 'json')
         assert 'best-effort' in json_action.help

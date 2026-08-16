@@ -17,15 +17,6 @@ def clamp_half_life(tier: MemoryTier, value: float) -> float:
     return max(1.0, min(float(value), max_half_life_hours(tier)))
 
 
-def is_scanner_flagged(record: MemoryRecord) -> bool:
-    """True if the content-safety scanner matched this record's body
-    (``metadata.scanner_flagged``). A flagged body is withheld from EVERY
-    agent-facing recall surface and surfaces only through the operator review
-    path; ``scanner_unavailable`` (the scanner could not run) is a softer signal
-    and is NOT gated here -- only a positive match is withheld."""
-    return (getattr(record, 'metadata', None) or {}).get('scanner_flagged') is True
-
-
 def is_activatable(record: MemoryRecord) -> bool:
     """Return whether ordinary lifecycle events may mutate ``record``."""
 
@@ -51,8 +42,6 @@ def memory_context_filter_reason(
         return 'retired_revision'
     if record.attention is Attention.DORMANT and not include_dormant:
         return 'dormant'
-    if is_scanner_flagged(record):
-        return 'scanner_flagged'
     if record.attention is Attention.CANDIDATE and not include_candidates:
         return 'candidate_filtered'
     return None

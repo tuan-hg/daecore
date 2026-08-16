@@ -595,8 +595,6 @@ class Engine:
         content_byte_limit: int | None = None,
         overload_threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
         overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
-        scanner_flagged: bool = False,
-        scanner_unavailable: bool = False,
         content_type: str | None = None,
         zone: str | None = None,
         code_anchors: list[dict[str, Any]] | None = None,
@@ -684,16 +682,6 @@ class Engine:
         created_at = now or utc_now()
         metadata = dict(metadata or {})
         record_id = memory_id(content)
-        if scanner_flagged:
-            # Persist the scanner verdict on the durable record so
-            # `install --check-records` and doctor can surface flagged
-            # records after the async drainer has run.
-            metadata['scanner_flagged'] = True
-        if scanner_unavailable:
-            # Persist the unavailable marker on the durable record so
-            # `install --check-records` and doctor can surface records
-            # admitted unscanned (scanner absent at write time).
-            metadata['scanner_unavailable'] = True
         # Capture context first, store lock second: context managers exit in
         # reverse order, so the fsync'd shadow append always runs with the store
         # lock already released. Swapping them would move a disk write into the

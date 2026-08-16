@@ -116,7 +116,7 @@ UNSTABLE: frozenset[str] = frozenset({
     'maintenance status', 'maintenance recover',
     'remember', 'brief',
     'memory search',
-    'memory map', 'memory clear-flag',
+    'memory map',
     'memory sync-native',
     'memory maintain',
     'store import list', 'store import detach',

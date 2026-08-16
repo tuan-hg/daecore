@@ -12,7 +12,7 @@ import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
-BUILD_STATE_VERSION = 2
+BUILD_STATE_VERSION = 3
 
 
 def _is_sha256(value: str) -> bool:
@@ -189,31 +189,16 @@ class SourceSnapshotItem:
         return self.workspace_id, self.source_name, self.normalized_path
 
 
-@dataclass(frozen=True, order=True)
-class WorkspaceSourcePosture:
-    """Effective source-admission posture for one workspace snapshot."""
-
-    workspace_id: str
-    include_auto: bool
-
-    def __post_init__(self) -> None:
-        if not self.workspace_id:
-            raise ValueError("workspace source posture requires a workspace id")
-
-
 @dataclass(frozen=True)
 class SourceRevision:
     """Canonical complete source inventory for one build revision."""
 
     items: tuple[SourceSnapshotItem, ...]
-    workspace_postures: tuple[WorkspaceSourcePosture, ...] = ()
 
     @classmethod
     def from_items(
         cls,
         items: Iterable[SourceSnapshotItem],
-        *,
-        workspace_postures: Iterable[WorkspaceSourcePosture] = (),
     ) -> SourceRevision:
         by_identity: dict[tuple[str, str, str], SourceSnapshotItem] = {}
         for item in items:
@@ -224,30 +209,11 @@ class SourceRevision:
                     f"{item.identity!r}"
                 )
             by_identity[item.identity] = item
-        by_workspace: dict[str, WorkspaceSourcePosture] = {}
-        for posture in workspace_postures:
-            previous = by_workspace.get(posture.workspace_id)
-            if previous is not None and previous != posture:
-                raise ValueError(
-                    "conflicting source posture for workspace "
-                    f"{posture.workspace_id!r}"
-                )
-            by_workspace[posture.workspace_id] = posture
-        return cls(
-            items=tuple(sorted(by_identity.values())),
-            workspace_postures=tuple(sorted(by_workspace.values())),
-        )
+        return cls(items=tuple(sorted(by_identity.values())))
 
     @property
     def canonical_json(self) -> str:
-        return _canonical_json(
-            {
-                "items": [asdict(item) for item in self.items],
-                "workspace_postures": [
-                    asdict(posture) for posture in self.workspace_postures
-                ],
-            }
-        )
+        return _canonical_json({"items": [asdict(item) for item in self.items]})
 
     @property
     def sha256(self) -> str:
@@ -260,6 +226,5 @@ __all__ = [
     "BuildSemanticContract",
     "SourceRevision",
     "SourceSnapshotItem",
-    "WorkspaceSourcePosture",
     "embedding_semantic_sha256",
 ]

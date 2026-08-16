@@ -5,7 +5,6 @@ from daecore.doctor.deep.contracts import (
     DeepProviderRecord,
     DeepScanResult,
     DeepWorkPlan,
-    PendingDeepProof,
     ScanCompleteness,
     ScanTerminal,
 )
@@ -26,7 +25,6 @@ __all__ = [
     "DeepProviderRecord",
     "DeepScanResult",
     "DeepWorkPlan",
-    "PendingDeepProof",
     "ScanCompleteness",
     "ScanTerminal",
     "render_human",

@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 
-from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.deep import DeepWorkPlan
 from daecore.assurance.providers import ObservationVerdict, normalize_counts
 from daecore.doctor.standard.contracts import (
@@ -54,32 +53,6 @@ class ScanTerminal(str, Enum):
     TIMED_OUT = "timed_out"
     INVALIDATED = "invalidated"
     INTERRUPTED = "interrupted"
-
-
-@dataclass(frozen=True, slots=True)
-class PendingDeepProof:
-    """A required release-stage proof not yet present in the live catalog.
-
-    Pending proofs block only Deep. Keeping them outside feature declarations
-    avoids making ordinary Doctor and monitoring permanently fail before the
-    owning feature contracts exist.
-    """
-
-    health_id: str
-    provider_id: str
-    public_name: str
-    area: AssuranceArea
-    reason_code: str
-
-    def __post_init__(self) -> None:
-        _require_id(self.health_id, "health_id")
-        _require_id(self.provider_id, "provider_id")
-        _require_id(self.reason_code, "reason_code")
-        if not isinstance(self.public_name, str) or not self.public_name.strip():
-            raise ValueError("pending Deep proof requires a public name")
-        if self.public_name != self.public_name.strip() or "\n" in self.public_name:
-            raise ValueError("pending Deep proof name must be one normalized line")
-        object.__setattr__(self, "area", AssuranceArea(self.area))
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,7 +207,6 @@ __all__ = [
     "DeepProviderRecord",
     "DeepScanResult",
     "DeepWorkPlan",
-    "PendingDeepProof",
     "ScanCompleteness",
     "ScanTerminal",
 ]

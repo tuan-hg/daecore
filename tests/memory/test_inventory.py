@@ -61,10 +61,7 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
         _record(
             "m1",
             content_type="trap",
-            metadata={
-                "scanner_flagged": True,
-                "content_budget": {"truncated": True},
-            },
+            metadata={"content_budget": {"truncated": True}},
             created_at=NOW - timedelta(days=1),
         )
     )
@@ -87,7 +84,6 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
             origin_subtype="coactivation",
             attention=Attention.DORMANT,
             current=False,
-            metadata={"scanner_unavailable": True},
             created_at=NOW - timedelta(days=2),
         )
     )
@@ -109,8 +105,6 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
     assert report["by_origin"] == {"authored": 1, "imported": 1, "derived": 1}
     assert report["by_governance"] == {"owned": 2, "mirrored": 1}
     assert report["safety"] == {
-        "flagged": 1,
-        "unavailable": 1,
         "classification_pending": 3,
         "legacy_content_truncated": 1,
     }
@@ -128,10 +122,7 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
         origin_subtype="claude",
         attention=Attention.CANDIDATE,
         workspace_id=None,
-        metadata={
-            "scanner_flagged": True,
-            "content_budget": {"truncated": True},
-        },
+        metadata={"content_budget": {"truncated": True}},
         created_at=NOW - timedelta(days=1),
     )
     retired = _record(
@@ -139,7 +130,6 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
         content_type="decision",
         attention=Attention.DORMANT,
         current=False,
-        metadata={"scanner_unavailable": True},
         created_at=NOW - timedelta(days=10),
     )
 
@@ -149,8 +139,6 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
     assert report["by_type"] == {"mechanism": 1, "trap": 1, "decision": 1}
     assert report["by_attention"] == {"candidate": 1, "dormant": 1}
     assert report["safety"] == {
-        "flagged": 1,
-        "unavailable": 1,
         "classification_pending": 2,
         "legacy_content_truncated": 1,
     }
@@ -165,8 +153,6 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
         "by_governance": {"mirrored": 1},
         "by_workspace": {"(unattributed)": 1},
         "safety": {
-            "flagged": 1,
-            "unavailable": 0,
             "classification_pending": 1,
             "legacy_content_truncated": 1,
         },
@@ -320,13 +306,10 @@ def test_filters_and_listing_shape_use_current_axes() -> None:
             content="x" * 500,
             content_type="trap",
             attention=Attention.CANDIDATE,
-            metadata={"scanner_flagged": True},
             created_at=NOW - timedelta(days=2),
         ),
     ]
     trap_rows = filter_memory_records(records, content_type="trap", limit=2)
     assert [row["id"] for row in trap_rows] == ["mid", "old"]
-    assert filter_memory_records(records, attention="candidate", flagged=True)[0][
-        "id"
-    ] == "mid"
+    assert filter_memory_records(records, attention="candidate")[0]["id"] == "mid"
     assert len(trap_rows[0]["summary"]) == 160

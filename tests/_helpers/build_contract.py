@@ -3,12 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 from daecore import storage
-from daecore.retrieval.build.contract import BuildSemanticContract
+from daecore.retrieval.build.contract import BUILD_STATE_VERSION, BuildSemanticContract
 
 
 def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
     values: dict[str, Any] = {
-        "build_state_version": 2,
+        "build_state_version": BUILD_STATE_VERSION,
         "index_schema_version": str(storage.SCHEMA_VERSION),
         "resolved_config_sha256": "0" * 64,
         "parser_contract_version": 1,

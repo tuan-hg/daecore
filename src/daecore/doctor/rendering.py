@@ -47,15 +47,6 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("records", "record", "records", False),
         ("relations", "relation", "relations", False),
     ),
-    "memory_content_review_required": (
-        ("quarantine_items", "quarantined item", "quarantined items", False),
-        ("flagged_records", "flagged memory", "flagged memories", False),
-        ("unscanned_records", "unscanned memory", "unscanned memories", False),
-    ),
-    "memory_scanner_state_unverified": (
-        ("scanner_state_faults", "scanner-state fault", "scanner-state faults", False),
-        ("unscanned_records", "unscanned memory", "unscanned memories", False),
-    ),
     "model_functional_probe_failed": (
         ("failed_model_probes", "failed model probe", "failed model probes", False),
         ("probed_models", "model tested", "models tested", False),
@@ -151,11 +142,8 @@ _REASON_MESSAGES = {
     "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
     "invalid_intent": "A saved feature-intent record is invalid.",
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
-    "memory_content_review_required": "Flagged or unscanned content needs operator review.",
     "memory_not_initialized": "The generated-memory store has not been created yet.",
     "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
-    "memory_scanner_state_unverified": "The content-safety scanner state could not be verified.",
-    "membrane_proof_not_implemented": "A required release-stage isolation proof is not implemented.",
     "missing_intent": "A required feature-intent record is missing.",
     "model_functional_probe_failed": "A configured model could not execute a test inference.",
     "model_policy_invalid": "The configured model is not permitted by the active policy.",

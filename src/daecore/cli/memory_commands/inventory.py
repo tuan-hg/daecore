@@ -13,7 +13,7 @@ def cmd_memory_map(args):
 
     No filters/flags renders the current coordinate dashboard — composition,
     working-cap budget, coactivation graph, retrieval activity; any of
-    --type/--tier/--attention/--workspace/--flagged/--all switches to a
+    --type/--tier/--attention/--workspace/--all switches to a
     filtered record listing. The one memory-inspection verb: the budget and
     graph sections absorbed the retired `memory budget` / `memory graph`
     leaves. Index health stays with `reports stats`.
@@ -27,7 +27,7 @@ def cmd_memory_map(args):
     store = _pkg._memory_store(args)
     filters_requested = bool(
         args.type or args.tier or args.attention or args.workspace
-        or args.flagged or args.all
+        or args.all
     )
 
     if not filters_requested:
@@ -66,7 +66,6 @@ def cmd_memory_map(args):
             tier=args.tier,
             attention=args.attention,
             workspace=args.workspace,
-            flagged=args.flagged,
             limit=limit,
         )
         return {
@@ -75,7 +74,6 @@ def cmd_memory_map(args):
                 'tier': args.tier,
                 'attention': args.attention,
                 'workspace': args.workspace,
-                'flagged': args.flagged,
                 'limit': limit,
             },
             'count': len(rows),
@@ -298,19 +296,6 @@ def _inventory_health_rows(
         ))
 
     safety = current['safety']
-    flagged = int(safety.get('flagged') or 0)
-    unavailable = int(safety.get('unavailable') or 0)
-    if flagged or unavailable:
-        details = [
-            *([f'{flagged:,} flagged'] if flagged else []),
-            *([f'{unavailable:,} scans unavailable'] if unavailable else []),
-        ]
-        if flagged:
-            details.append(f'{arrow} daecore memory map --flagged')
-        rows.append(('warn', 'Safety', separator.join(details)))
-    else:
-        rows.append(('ok', 'Safety', 'no scanner flags'))
-
     pending = int(safety.get('classification_pending') or 0)
     if pending:
         rows.append((
@@ -790,14 +775,13 @@ def _render_memory_listing(listing, *, stream) -> None:
         return
     rows = []
     for row in records:
-        flag_note = '  [flagged]' if row['flagged'] else ''
         detail = (
             f"{', '.join(row['content_types'])} · "
             f"{row['tier']} · {row['attention']} · "
             f"{'current' if row['current'] else 'historical'} · "
-            f"{row['workspace']} · {row['created_at']}{flag_note} "
+            f"{row['workspace']} · {row['created_at']} "
             f"{term.arrow(stream)} {row['summary']}"
         )
-        rows.append(('warn' if row['flagged'] else 'info', row['id'], detail))
+        rows.append(('info', row['id'], detail))
     term.report(rows, stream=stream)
     term.block(f"\n  {listing['count']} record(s)", stream=stream)

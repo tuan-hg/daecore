@@ -1484,12 +1484,7 @@ class _BuildEmbedderLease:
 
 
 def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
-    """Walk every [[sources]] entry and return the flat chunk list.
-
-    Chunks from auto-parser sources are scanned for injection patterns.
-    Flagged chunks are routed to quarantine and excluded from the index.
-    Non-auto sources are passed through unchanged.
-    """
+    """Walk every [[sources]] entry and return the flat chunk list."""
     from daecore.parsers import source_text_overrides
 
     raw: list[dict] = []
@@ -1514,8 +1509,6 @@ def _collect_chunks(config: Config, *, on_parsed=None) -> list[dict]:
         if snapshot_store is not None
         else {}
     )
-    if any(getattr(source, 'parser', None) == 'auto' for source in config.sources):
-        _scan_and_filter_auto_chunks([])
     with source_text_overrides(source_overrides):
         for source in config.sources:
             chunks = (
@@ -1951,8 +1944,6 @@ def _collect_source_chunks(config: Config, source, *, on_parsed=None) -> list[di
     chunks: list[dict] = []
     for path in paths:
         parsed, outcome = _parse_source_path(source, path, config.repo_root)
-        if getattr(source, 'parser', None) == 'auto':
-            parsed = _scan_and_filter_auto_chunks(parsed)
         if on_parsed is not None:
             on_parsed(source, path, outcome, parsed)
         chunks.extend(parsed)
@@ -2018,46 +2009,6 @@ def _release_discovery_content_snapshot(config: Config) -> Config:
         return config
     snapshot_store.close()
     return config
-
-
-def _scan_and_filter_auto_chunks(chunks: list[dict]) -> list[dict]:
-    """Scan auto-parser chunks; quarantine hits, return clean chunks only.
-
-    Raises ScannerUnavailableError if the scanner cannot be imported, so
-    callers can surface the failure rather than silently producing a
-    partial or empty index.
-    """
-    try:
-        from daecore.security.scanner import quarantine_record, scan_content
-    except ImportError as exc:
-        logging.getLogger(__name__).error(
-            "Scanner module unavailable — refusing to admit %d chunk(s) to fail-closed. "
-            "Install daecore with security extras to enable injection scanning. "
-            "Error: %s",
-            len(chunks),
-            exc,
-        )
-        raise ScannerUnavailableError(
-            f"daecore.security.scanner could not be imported: {exc}. "
-            f"{len(chunks)} auto-parser chunk(s) would have been admitted unscanned. "
-            "Install daecore with the security extras, or set "
-            "DAECORE_ALLOW_EMPTY_REBUILD=1 to build without scannable sources."
-        ) from exc
-
-    clean: list[dict] = []
-    for chunk in chunks:
-        content = chunk.get('content', '')
-        result = scan_content(content)
-        if result.flagged:
-            quarantine_record(
-                content=content,
-                source_path=chunk.get('source_path'),
-                content_hash=result.content_hash,
-                matched_patterns=result.matched_patterns,
-            )
-        else:
-            clean.append(chunk)
-    return clean
 
 
 def _collect_source_files(config: Config) -> list[Path]:
@@ -3043,8 +2994,6 @@ def delta_update_for_file(
         parsed_chunks, parse_outcome = _parse_source_path(
             source, abs_path, repo_root,
         )
-        if getattr(source, 'parser', None) == 'auto':
-            parsed_chunks = _scan_and_filter_auto_chunks(parsed_chunks)
         # Per-chunk enrichment (LoRA span classifier) must run on the
         # delta path too — otherwise an edit produces a chunk shape that
         # differs from `build_index`. Sidecar rules are already applied
@@ -3696,40 +3645,6 @@ class EmptyRebuildError(RuntimeError):
     """
 
 
-class ScannerUnavailableError(RuntimeError):
-    """Raised when the injection scanner cannot be imported but auto-parser
-    sources require scanning. A rebuild that drops all auto-parser content
-    silently would turn a dependency-install bug into a silent recall outage.
-    Set `DAECORE_ALLOW_EMPTY_REBUILD=1` to explicitly proceed with a build
-    that excludes unscannable auto-parser content (intentional for testing).
-    """
-
-
-def _collect_chunks_no_auto(config: Config) -> list[dict]:
-    """Like _collect_chunks but excludes auto-parser sources entirely.
-
-    Used only by the DAECORE_ALLOW_EMPTY_REBUILD=1 opt-out path when the
-    scanner is unavailable and the user has explicitly chosen to proceed
-    with a partial index (testing / known-broken environments).
-    """
-    from daecore.parsers import source_text_overrides
-
-    raw: list[dict] = []
-    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
-    _validated_build_source_plan(config)
-    source_overrides = (
-        snapshot_store.source_mapping(config.repo_root)
-        if snapshot_store is not None
-        else {}
-    )
-    with source_text_overrides(source_overrides):
-        for source in config.sources:
-            if getattr(source, 'parser', None) == 'auto':
-                continue
-            raw.extend(_collect_source_chunks(config, source))
-    return raw
-
-
 def _read_source_counts(conn) -> dict[str, dict[str, int]]:
     """Per-workspace, per-source CORPUS chunk counts from an open index conn.
 
@@ -3894,8 +3809,8 @@ def build_index(config: Config) -> dict:
 
     The build core owns atomicity (temp-build + atomic swap, strictly safer than
     the old in-place snapshot/restore — the live index is never touched until the
-    swap), the empty-rebuild guard, and the per-workspace fail-closed scanner
-    gate (`DAECORE_ALLOW_EMPTY_REBUILD=1` relaxes both).
+    swap) and the empty-rebuild guard (`DAECORE_ALLOW_EMPTY_REBUILD=1` relaxes
+    it).
 
     Raises if no workspace has been absorbed yet — `daecore absorb` (or the
     confirm-gated `daecore install`) is the deliberate intake that registers the
@@ -4911,10 +4826,7 @@ def _build_global_index_leased(
             PreparedWorkspace,
             run_candidate_pipeline,
         )
-        from daecore.retrieval.build.source import (
-            auto_sources_enabled,
-            run_incremental_induction,
-        )
+        from daecore.retrieval.build.source import run_incremental_induction
 
         build_metrics = BuildMetrics()
         admit_started = time.perf_counter()
@@ -5008,10 +4920,6 @@ def _build_global_index_leased(
                 classifier=_load_ingest_classifier(
                     pcfg, providers=classifier_providers,
                 ),
-                include_auto=auto_sources_enabled(
-                    pcfg,
-                    allow_scanner_fallback=allow_empty,
-                ),
             ))
         # Admission uses a deterministic CPU-only session shared across the
         # workspace loop. Drop it before any dense-provider session can be
@@ -5042,7 +4950,6 @@ def _build_global_index_leased(
             with build_metrics.measure("parse"):
                 run_incremental_induction(
                     item.config,
-                    include_auto=item.include_auto,
                     max_groups=FACET_WINDOW_GROUPS,
                 )
         admit_started = time.perf_counter()
@@ -5061,10 +4968,7 @@ def _build_global_index_leased(
         )
         classifier = select_build_classifier(item.classifier for item in prepared)
         source_revision = source_revision_from_configs(
-            (item.config for item in prepared),
-            include_auto_by_workspace={
-                str(item.entry.workspace_id): item.include_auto for item in prepared
-            },
+            item.config for item in prepared
         )
         def _current_semantic_contract():
             return semantic_contract_for_build(
@@ -5423,7 +5327,6 @@ def build_workspace_index(
     with gens.generation_lease(src_path):
         try:
             _validate_source_preimages(expected_source_preimages)
-            # ScannerUnavailableError propagates fail-closed, as in the full build.
             ingestion_entries = []
 
             def _record_parse(source, path, outcome, chunks):

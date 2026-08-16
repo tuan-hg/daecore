@@ -337,10 +337,7 @@ def _seal_publication(
     the stage seals, and finalization requires them, so they are recomputed from
     the corpus the applies actually produced.
     """
-    final = SourceRevision.from_items(
-        inventory.as_source_revision_items(),
-        workspace_postures=sealed.workspace_postures,
-    )
+    final = SourceRevision.from_items(inventory.as_source_revision_items())
     if mutated or final.sha256 != sealed.sha256:
         rebase_source_revision(conn, final)
         reseal_stages_from_corpus(conn, completed_at=_stamp(captured_at))

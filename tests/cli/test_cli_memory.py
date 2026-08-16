@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
@@ -264,7 +263,7 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
     ns = build_parser().parse_args([
         'memory', 'map', '--type', 'trap', '--tier', 'long',
         '--attention', 'established', '--workspace', 'daecore',
-        '--flagged', '--limit', '5', '--all', '--json',
+        '--limit', '5', '--all', '--json',
     ])
 
     assert ns.memory_func.module == 'memory_commands.inventory'
@@ -274,7 +273,6 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
     assert ns.tier == 'long'
     assert ns.attention == 'established'
     assert ns.workspace == 'daecore'
-    assert ns.flagged is True
     assert ns.limit == 5
     assert ns.all is True
     assert ns.json is True
@@ -288,7 +286,6 @@ def test_memory_map_defaults_have_no_filters_and_json_off() -> None:
     assert ns.memory_cmd == 'map'
     for attr in ('type', 'tier', 'attention', 'workspace'):
         assert getattr(ns, attr) is None
-    assert ns.flagged is False
     assert ns.limit == 50
     assert ns.all is False
     assert ns.json is False
@@ -324,7 +321,7 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     def _args(**overrides):
         base = dict(
             type=None, tier=None, attention=None, workspace=None,
-            flagged=False, limit=50, all=False, json=False,
+            limit=50, all=False, json=False,
         )
         base.update(overrides)
         return types.SimpleNamespace(**base)
@@ -343,223 +340,3 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     assert listing['ok'] is True
     assert listing['count'] == 1
     assert listing['records'][0]['id'] == 'cli_map_test_1'
-
-
-# --- memory clear-flag --------------------------------------------------
-#
-# The parsed namespace carries the exact deferred owner and function.
-
-
-def test_memory_clear_flag_wires_handler_and_parses_flags() -> None:
-    ns = build_parser().parse_args(['memory', 'clear-flag', 'mem_123', '--json'])
-
-    assert ns.memory_func.module == 'memory_commands.verbs'
-    assert ns.memory_func.name == 'cmd_memory_clear_flag'
-    assert ns.memory_cmd == 'clear-flag'
-    assert ns.memory_id == 'mem_123'
-    assert ns.json is True
-
-
-def test_memory_clear_flag_defaults_json_off() -> None:
-    ns = build_parser().parse_args(['memory', 'clear-flag', 'mem_123'])
-
-    assert ns.memory_func.module == 'memory_commands.verbs'
-    assert ns.memory_func.name == 'cmd_memory_clear_flag'
-    assert ns.memory_cmd == 'clear-flag'
-    assert ns.memory_id == 'mem_123'
-    assert ns.json is False
-
-
-def test_memory_clear_flag_requires_memory_id() -> None:
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(['memory', 'clear-flag'])
-
-
-def _clear_flag_store(tmp_path: Path):
-    from daecore.memory.store import MemoryStore
-
-    return MemoryStore(
-        types.SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / 'memory')
-    )
-
-
-def _seed_clear_flag_record(
-    store,
-    *,
-    memory_id: str,
-    flagged: bool = True,
-    matched_patterns: list[str] | None = None,
-):
-    """Seed an established record directly through the backend (mirrors the pattern
-    in tests/server/test_scanner_flagged_recall_gate.py) -- `remember()` would
-    land a candidate, which the recency browse and this handler's real-world
-    targets never are."""
-    from daecore.memory import MemoryTier
-    from daecore.memory.coordinates import Attention, Origin
-    from daecore.memory.schema import MemoryRecord
-
-    metadata: dict[str, object] = {}
-    if flagged:
-        metadata['scanner_flagged'] = True
-        if matched_patterns is not None:
-            metadata['scanner_matched_patterns'] = matched_patterns
-    record = MemoryRecord(
-        id=memory_id,
-        content=f'Content for {memory_id}.',
-        tier=MemoryTier.SHORT,
-        attention=Attention.ESTABLISHED,
-        origin=Origin.AUTHORED,
-        origin_subtype='pytest',
-        metadata=metadata,
-    )
-    with store._locked():
-        existing = store._backend._read_records()
-        existing[record.id] = record
-        store._backend._write_records(existing)
-    return record
-
-
-def test_cmd_memory_clear_flag_clears_flag_and_appends_restamped_event(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from daecore.cli import exit_codes
-    from daecore.cli import memory_commands as memory
-    from daecore.memory.policy import is_scanner_flagged
-    from daecore.memory.schema import MemoryEventType
-
-    store = _clear_flag_store(tmp_path)
-    _seed_clear_flag_record(
-        store, memory_id='mem_clear_1', matched_patterns=['injection marker'],
-    )
-    monkeypatch.setattr(memory, '_memory_store', lambda _args: store)
-
-    code = memory.cmd_memory_clear_flag(
-        types.SimpleNamespace(memory_id='mem_clear_1', json=False)
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert 'cleared scanner flag on mem_clear_1' in captured.out
-    assert 'daecore refresh' in captured.out
-    assert captured.err == ''
-
-    record = store.get('mem_clear_1')
-    assert is_scanner_flagged(record) is False
-    assert 'scanner_matched_patterns' not in record.metadata
-
-    restamped = [
-        event for event in store.list_events()
-        if event.record_id == 'mem_clear_1'
-        and event.event_type == MemoryEventType.RESTAMPED
-    ]
-    assert len(restamped) == 1
-    assert restamped[0].reason == 'operator cleared scanner flag'
-
-
-def test_cmd_memory_clear_flag_json_success_envelope(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    import json
-
-    from daecore.cli import exit_codes
-    from daecore.cli import memory_commands as memory
-
-    store = _clear_flag_store(tmp_path)
-    _seed_clear_flag_record(store, memory_id='mem_clear_json')
-    monkeypatch.setattr(memory, '_memory_store', lambda _args: store)
-
-    code = memory.cmd_memory_clear_flag(
-        types.SimpleNamespace(memory_id='mem_clear_json', json=True)
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ''
-    payload = json.loads(captured.out)
-    assert payload == {
-        'memory_id': 'mem_clear_json',
-        'cleared': True,
-        'ok': True,
-        'schema_version': 1,
-    }
-
-
-@pytest.mark.parametrize('as_json', [False, True])
-@pytest.mark.parametrize('scenario', ['missing', 'unflagged'])
-def test_cmd_memory_clear_flag_missing_or_unflagged_id_fails_cleanly(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    scenario: str,
-    as_json: bool,
-) -> None:
-    import json
-
-    from daecore.cli import exit_codes
-    from daecore.cli import memory_commands as memory
-    from daecore.memory.schema import MemoryEventType
-
-    store = _clear_flag_store(tmp_path)
-    target_id = 'mem_missing_target' if scenario == 'missing' else 'mem_unflagged_target'
-    if scenario == 'unflagged':
-        _seed_clear_flag_record(store, memory_id=target_id, flagged=False)
-    monkeypatch.setattr(memory, '_memory_store', lambda _args: store)
-
-    code = memory.cmd_memory_clear_flag(
-        types.SimpleNamespace(memory_id=target_id, json=as_json)
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    if as_json:
-        assert captured.err == ''
-        payload = json.loads(captured.out)
-        assert payload['ok'] is False
-        assert 'not found or not flagged' in payload['error']
-        assert payload['memory_id'] == target_id
-    else:
-        assert captured.out == ''
-        assert 'memory record not found or not flagged' in captured.err
-        assert target_id in captured.err
-        assert 'fix: daecore memory map --flagged' in captured.err
-
-    # Neither scenario mutates the store.
-    assert not [
-        event for event in store.list_events()
-        if event.event_type == MemoryEventType.RESTAMPED
-    ]
-
-
-def test_cmd_memory_clear_flag_restores_direct_read_visibility(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    import daecore.server as server
-    from daecore.cli import exit_codes
-    from daecore.cli import memory_commands as memory
-    from daecore.memory.store import MemoryStore
-    from daecore.server.search import _recent_memory_items
-
-    # The memory store is installation-global, not config/project-routed. Pin
-    # both CLI and read surfaces to the same isolated authority explicitly so
-    # this test exercises clear-flag visibility rather than server singleton
-    # lifecycle.
-    config = types.SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / 'memory')
-    store = MemoryStore(config)
-    _seed_clear_flag_record(store, memory_id='mem_visibility')
-    monkeypatch.setattr(memory, '_memory_store', lambda _args: store)
-    monkeypatch.setattr(server, '_get_memory_store', lambda: store)
-
-    before_ids = {item['memory_id'] for item in _recent_memory_items(20)}
-    assert 'mem_visibility' not in before_ids
-
-    code = memory.cmd_memory_clear_flag(
-        types.SimpleNamespace(memory_id='mem_visibility', json=True)
-    )
-    assert code == exit_codes.OK
-
-    after_ids = {item['memory_id'] for item in _recent_memory_items(20)}
-    assert 'mem_visibility' in after_ids

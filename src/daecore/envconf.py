@@ -39,7 +39,6 @@ class OwnerCategory(str, Enum):
     CONFIG = 'config'
     SEARCH = 'search'
     DAEMON = 'daemon'
-    SCANNER = 'scanner'
     UI = 'ui'
     OBSERVABILITY = 'observability'
     MEMORY = 'memory'

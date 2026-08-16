@@ -20,18 +20,6 @@ from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
-def _scan_new_content(content: str) -> tuple[bool, bool]:
-    """Membrane on agent-supplied replacement content. Fail-open (flag, never
-    block), mirroring `remember`: returns (flagged, unavailable)."""
-    try:
-        from daecore.security.scanner import scan_content
-        return bool(scan_content(content).flagged), False
-    except ImportError:
-        return False, True
-    except Exception:  # noqa: BLE001 — unexpected scan failure; flag and continue
-        return True, False
-
-
 def _canonical_evidence_ref_exists(ref: str) -> bool:
     """Resolve a corpus evidence id against the currently served generation."""
     try:
@@ -204,7 +192,6 @@ def supersede_memory(
                 "onto a retired record would hide both. Revert that record's correction "
                 "first, or use different content."
             )
-        flagged, unavailable = _scan_new_content(new_content)
         replacement_meta = {
             AUTHORS_KEY: [
                 *author_chain(target),
@@ -235,8 +222,6 @@ def supersede_memory(
             metadata=replacement_meta,
             now=now,
             _defer_visibility=True,
-            scanner_flagged=flagged,
-            scanner_unavailable=unavailable,
             workspace_id=target.workspace_id,
         )
         # Honor winner_created only when the minted id matches the pre-checked id;
@@ -466,7 +451,6 @@ def merge_memories(
             "merging onto a retired record "
             "would hide it. Revert that record's correction first, or use different content."
         )
-    flagged, unavailable = _scan_new_content(new_content)
     replacement_meta = {
         AUTHORS_KEY: [
             # Inherit the primary (first sorted) target's lineage + a fresh authored
@@ -495,8 +479,6 @@ def merge_memories(
         metadata=replacement_meta,
         now=now,
         _defer_visibility=True,
-        scanner_flagged=flagged,
-        scanner_unavailable=unavailable,
         workspace_id=winner_workspace_id,
     )
     winner_created = (not existed_before) and (winner.id == prospective_id)
@@ -723,7 +705,6 @@ def annotate_memory(
         )
 
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-    flagged, unavailable = _scan_new_content(content)
 
     try:
         result = annotate_record(
@@ -734,8 +715,6 @@ def annotate_memory(
             evidence_refs=evidence_refs,
             runtime=agent_runtime,
             session=agent_session,
-            scanner_flagged=flagged,
-            scanner_unavailable=unavailable,
             evidence_ref_exists=_canonical_evidence_ref_exists,
         )
     except CorrectionError as e:

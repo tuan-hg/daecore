@@ -16,7 +16,6 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
         metadata={
             "session_id": "sess-1",
             "write_intent_id": "intent-1",
-            "pssf_outcome": "T3_pass",
         },
         evidence={"source_path": "docs/runbook.md"},
     )
@@ -24,7 +23,7 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
     payload = explain_memory_record(store, record.id)
 
     assert payload["entity"] == record.id
-    assert payload["schema_version"] == "2.0"
+    assert payload["schema_version"] == "3.0"
     assert payload["generated_by_activity"] == "intent-1"
     assert payload["responsible_agent"] == "codex"
     assert payload["session_id"] == "sess-1"
@@ -33,7 +32,6 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
     assert payload["origin_subtype"] == "codex"
     assert payload["standing"] == "provisional"
     assert payload["governance"] == "owned"
-    assert payload["pssf_outcome"] == "T3_pass"
     assert payload["used_entities"] == ["docs/runbook.md"]
 
 

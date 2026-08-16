@@ -14,7 +14,7 @@ pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
 def test_retired_auxiliary_table_does_not_bump_store_schema() -> None:
-    """A v4 store remains current when only the unused controller table remains."""
+    """A current store stays current when only the unused controller table remains."""
     conn = sqlite3.connect(":memory:")
     init_encrypted_schema(conn)
     conn.execute(
@@ -28,5 +28,5 @@ def test_retired_auxiliary_table_does_not_bump_store_schema() -> None:
     )
     conn.commit()
 
-    assert ENCRYPTED_SCHEMA_VERSION == 4
+    assert ENCRYPTED_SCHEMA_VERSION == 5
     validate_encrypted_schema(conn)

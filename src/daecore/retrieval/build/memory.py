@@ -42,13 +42,7 @@ def _serving_embeddings(serving, records) -> dict[str, tuple[str, bytes]]:
 
 
 def _projectable(records):
-    return [
-        record
-        for record in records
-        if record.is_current
-        and (getattr(record, "metadata", None) or {}).get("scanner_flagged")
-        is not True
-    ]
+    return [record for record in records if record.is_current]
 
 
 def _next_projected_memory_window(conn, *, batch_size: int):

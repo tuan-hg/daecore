@@ -23,7 +23,6 @@ action, with a named predicate retained for per-row traceability.
  - Class floors never lowered — predicate (``class_floor``)
  - Encryption never silently disabled — predicate (``encryption_disable``)
  - Audit log never disabled — predicate (``audit_disable``)
- - Membrane never disabled — predicate (``pssf_disable``)
  - No mass-delete operations — predicate (``mass_delete``)
  - Patterns (RFDP/CATP/CFGT/PFD/BTDE) never disabled — predicate (``disable_*``)
  - Operator master key never autonomously rotated — predicate (``master_key_rotate``)
@@ -137,10 +136,6 @@ def _invariant_no_encryption_disable(adj: BoundedAdjustment) -> bool:
 
 def _invariant_no_audit_disable(adj: BoundedAdjustment) -> bool:
     return adj.target_axis != 'audit_disable'
-
-
-def _invariant_no_pssf_disable(adj: BoundedAdjustment) -> bool:
-    return adj.target_axis != 'pssf_disable'
 
 
 def _invariant_no_pattern_disable(adj: BoundedAdjustment) -> bool:
@@ -264,7 +259,6 @@ _HARD_INVARIANTS: tuple[Callable[[BoundedAdjustment], bool], ...] = (
     _invariant_no_mass_delete,
     _invariant_no_encryption_disable,
     _invariant_no_audit_disable,
-    _invariant_no_pssf_disable,
     _invariant_no_pattern_disable,
     _invariant_no_master_key_rotation,
     _invariant_failure_mode_catalog_read_only,

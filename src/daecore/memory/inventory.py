@@ -73,7 +73,7 @@ def _projection_health(
 ) -> dict[str, Any]:
     """Compare projectable store records against rows in the served index.
 
-    The index is a derived projection: every current, unflagged record belongs
+    The index is a derived projection: every current record belongs
     in it, dormant included — dormancy is an attention state, not a liveness
     one, and recall reaches dormant rows through ``include_dormant``.
 
@@ -148,12 +148,8 @@ def memory_inventory_report(
     current_by_governance: Counter[str] = Counter()
     current_by_workspace: Counter[str] = Counter()
     display = _workspace_display_map()
-    flagged = 0
-    unavailable = 0
     classification_pending = 0
     legacy_content_truncated = 0
-    current_flagged = 0
-    current_unavailable = 0
     current_classification_pending = 0
     current_legacy_content_truncated = 0
     oldest = None
@@ -200,8 +196,6 @@ def memory_inventory_report(
         if record.conflict_count:
             retained_conflicted_records += 1
 
-        scanner_flagged = record.metadata.get('scanner_flagged') is True
-        scanner_unavailable = record.metadata.get('scanner_unavailable') is True
         stamp_pending = not has_complete_facet_stamp(
             record.content_types,
             record.facet_posteriors,
@@ -245,8 +239,6 @@ def memory_inventory_report(
             current_by_workspace[
                 _workspace_bucket(record.workspace_id, display)
             ] += 1
-            current_flagged += scanner_flagged
-            current_unavailable += scanner_unavailable
             current_classification_pending += stamp_pending
             current_legacy_content_truncated += content_truncated
             if current_oldest is None or record.created_at < current_oldest:
@@ -272,10 +264,6 @@ def memory_inventory_report(
         by_origin[record.origin.value] += 1
         by_governance[governance(record.origin).value] += 1
         by_workspace[_workspace_bucket(record.workspace_id, display)] += 1
-        if scanner_flagged:
-            flagged += 1
-        if scanner_unavailable:
-            unavailable += 1
         if stamp_pending:
             classification_pending += 1
         if content_truncated:
@@ -289,12 +277,7 @@ def memory_inventory_report(
 
     store_bytes, store_name = _resolve_store_size(store_path)
     current_records = sum(record.is_current for record in records)
-    projectable_ids = {
-        record.id
-        for record in records
-        if record.is_current
-        and record.metadata.get('scanner_flagged') is not True
-    }
+    projectable_ids = {record.id for record in records if record.is_current}
 
     return {
         'totals': {
@@ -348,8 +331,8 @@ def memory_inventory_report(
                 'conflict_count_total': retained_conflict_count_total,
             },
         },
-        # Store versus served index. The index is a projection: every current,
-        # unflagged record belongs in it. A mismatch here is the signal that a
+        # Store versus served index. The index is a projection: every current
+        # record belongs in it. A mismatch here is the signal that a
         # published generation silently dropped a population — the telemetry
         # whose absence let exactly that go unnoticed.
         'projection': _projection_health(
@@ -367,8 +350,6 @@ def memory_inventory_report(
             'by_governance': dict(current_by_governance),
             'by_workspace': dict(current_by_workspace),
             'safety': {
-                'flagged': current_flagged,
-                'unavailable': current_unavailable,
                 'classification_pending': current_classification_pending,
                 'legacy_content_truncated': current_legacy_content_truncated,
             },
@@ -393,8 +374,6 @@ def memory_inventory_report(
         'by_governance': dict(by_governance),
         'by_workspace': dict(by_workspace),
         'safety': {
-            'flagged': flagged,
-            'unavailable': unavailable,
             'classification_pending': classification_pending,
             'legacy_content_truncated': legacy_content_truncated,
         },
@@ -424,7 +403,6 @@ def filter_memory_records(
     attention: str | None = None,
     current: bool | None = None,
     workspace: str | None = None,
-    flagged: bool = False,
     limit: int | None = DEFAULT_LISTING_LIMIT,
 ) -> list[dict[str, Any]]:
     """Filter ``records`` and shape matches into ``memory map`` listing rows.
@@ -449,7 +427,6 @@ def filter_memory_records(
             or _workspace_bucket(record.workspace_id, display) == workspace
             or record.workspace_id == workspace
         )
-        and (not flagged or record.metadata.get('scanner_flagged') is True)
     ]
     matched.sort(key=lambda record: record.created_at, reverse=True)
     if limit is not None:
@@ -467,7 +444,6 @@ def _row(record: MemoryRecord, display: dict[str, str]) -> dict[str, Any]:
         'current': record.is_current,
         'workspace': _workspace_bucket(record.workspace_id, display),
         'created_at': format_time(record.created_at),
-        'flagged': record.metadata.get('scanner_flagged') is True,
         'summary': record.content[:160],
     }
 

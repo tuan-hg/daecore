@@ -70,8 +70,8 @@ def append_event(
     path:
         Destination NDJSON file. Created (with parents) if absent.
     kind:
-        Short camel-case classifier — e.g. ``"read_audit"``,
-        ``"version_mismatch"``, ``"scanner_quarantine"``.
+        Short camel-case classifier — e.g. ``"read_audit"`` or
+        ``"version_mismatch"``.
     level:
         Severity string: ``"debug"``, ``"info"``, ``"warn"``, ``"error"``.
     action_hint:

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from daecore import storage
+from daecore.memory import store as memory_store
 from daecore.memory.coordinates import Attention
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.schema import MemoryRecord, MemoryTier, memory_id
@@ -86,13 +87,11 @@ def test_memory_store_open_failure_clears_resumed_candidate_rows(
     )
     candidate.commit()
 
-    import daecore.memory
-
     class _UnavailableStore:
         def __init__(self, _config):
             raise RuntimeError("store unavailable")
 
-    monkeypatch.setattr(daecore.memory, "MemoryStore", _UnavailableStore)
+    monkeypatch.setattr(memory_store, "MemoryStore", _UnavailableStore)
 
     result = pipeline._project_memories(
         candidate,
@@ -116,8 +115,6 @@ def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path:
     candidate = storage.open_db(tmp_path / "candidate.db")
     storage.init_schema(candidate, embed_dim=3)
 
-    import daecore.memory
-
     class _Store:
         def __init__(self, _config):
             pass
@@ -131,7 +128,7 @@ def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path:
         def close(self):
             pass
 
-    monkeypatch.setattr(daecore.memory, "MemoryStore", _Store)
+    monkeypatch.setattr(memory_store, "MemoryStore", _Store)
     monkeypatch.setattr(
         pipeline,
         "project_memory_records",

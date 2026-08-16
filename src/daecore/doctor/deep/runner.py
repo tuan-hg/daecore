@@ -11,7 +11,6 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.intent import IntentRegistry, resolve_capability_intent
 from daecore.assurance.providers import (
     ObservationVerdict,
@@ -23,7 +22,6 @@ from daecore.doctor.deep.contracts import (
     DeepDoctorResult,
     DeepProviderRecord,
     DeepScanResult,
-    PendingDeepProof,
     ScanCompleteness,
     ScanTerminal,
 )
@@ -75,7 +73,6 @@ class DeepCampaignRunner:
         clock=utc_now,
         monotonic=time.monotonic,
         scan_id_factory=lambda: f"DS-{uuid.uuid4()}",
-        pending_proofs: tuple[PendingDeepProof, ...] = (),
         scratch_capacity: Callable[[], int] | None = None,
         before_repair: Callable[[], None] | None = None,
     ) -> None:
@@ -87,27 +84,11 @@ class DeepCampaignRunner:
         self.clock = clock
         self.monotonic = monotonic
         self.scan_id_factory = scan_id_factory
-        self.pending_proofs = tuple(pending_proofs)
         self.scratch_capacity = scratch_capacity
         self.before_repair = before_repair
-        pending_ids = tuple(proof.health_id for proof in self.pending_proofs)
-        if len(pending_ids) != len(set(pending_ids)):
-            raise ValueError("pending Deep proofs contain duplicate health ids")
-        overlap = set(pending_ids) & set(self.catalog.health_contracts)
-        if overlap:
-            raise ValueError("pending Deep proof already exists in the live catalog")
 
     def _ordered_health(self):
         return self.catalog.ordered_health_contracts
-
-    def _ordered_proofs(self):
-        order = {area: index for index, area in enumerate(AssuranceArea)}
-        return tuple(
-            sorted(
-                (*self._ordered_health(), *self.pending_proofs),
-                key=lambda proof: (order[proof.area], proof.health_id),
-            )
-        )
 
     def _now(self) -> datetime:
         value = self.clock()
@@ -205,7 +186,7 @@ class DeepCampaignRunner:
                 results.get(health.health_id),
                 fallback_observed_at=ended_at,
             )
-            for health in self._ordered_proofs()
+            for health in self._ordered_health()
         )
         standard = assemble_standard_result(
             checks,
@@ -323,22 +304,15 @@ class DeepCampaignRunner:
         scan_id = self.scan_id_factory()
         watermark = self.store.begin(scan_id, self.catalog.digest)
         baseline = self.identity.capture()
-        ordered_health = self._ordered_health()
-        ordered = self._ordered_proofs()
+        ordered = self._ordered_health()
         plans: dict[str, Any] = {}
         records: dict[str, DeepProviderRecord] = {}
         results: dict[str, ProviderResult] = {}
         providers: dict[str, Any] = {}
         terminal_sealed = False
         ended_at: datetime | None = None
-        for proof in self.pending_proofs:
-            records[proof.health_id] = _failed_record(
-                proof,
-                terminal=ScanTerminal.MISSING,
-                reason_code=proof.reason_code,
-            )
         try:
-            for health in ordered_health:
+            for health in ordered:
                 intent_result = self._intent_result(health, started_at)
                 if intent_result is not None:
                     class _IntentPlan:
@@ -391,7 +365,7 @@ class DeepCampaignRunner:
                 except Exception:
                     scratch_failure = "scratch_preflight_failed"
             if scratch_failure is not None:
-                for health in ordered_health:
+                for health in ordered:
                     plan = plans.get(health.health_id)
                     if plan is None or health.health_id in records:
                         continue
@@ -419,7 +393,7 @@ class DeepCampaignRunner:
             )
             completed_work = 0
             with progress_context as progress:
-                for health in ordered_health:
+                for health in ordered:
                     if health.health_id in records:
                         continue
                     provider = providers[health.health_id]
@@ -538,7 +512,7 @@ class DeepCampaignRunner:
 
             snapshots = []
             deferred_events = []
-            for health in ordered_health:
+            for health in ordered:
                 result = results.get(health.health_id)
                 if result is None:
                     continue

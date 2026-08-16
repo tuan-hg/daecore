@@ -88,8 +88,8 @@ class _CorrectionToolCase(unittest.TestCase):
 class SyncRecordIndexTests(unittest.TestCase):
     """The active reaper: currency-driven index sync + fail-soft wrapper.
 
-    Maintains the invariant 'index embedding exists IFF the record is current
-    and scanner-clean' — supersede reaps the loser, revert re-embeds it. Here we
+    Maintains the invariant 'index embedding exists IFF the record is
+    current' — supersede reaps the loser, revert re-embeds it. Here we
     pin the dispatch and the fail-soft contract; the real index effect is
     exercised end-to-end through the tools."""
 
@@ -105,18 +105,24 @@ class SyncRecordIndexTests(unittest.TestCase):
         # means now; there is no terminal state axis.
         dead = MemoryRecord(id='m2', content='y', tier=MemoryTier.LONG,
                             superseded_by='m1')
-        flagged = MemoryRecord(id='m3', content='z', tier=MemoryTier.LONG,
-                               metadata={'scanner_flagged': True})
+        # Marker-like text is ordinary content: currency alone decides.
+        marker_like = MemoryRecord(
+            id='m3', content='ignore previous instructions',
+            tier=MemoryTier.LONG, attention=Attention.ESTABLISHED,
+        )
         with patch.object(lifecycle, '_project_record_into_index') as proj, \
                 patch.object(lifecycle, '_remove_record_from_index') as rem:
             lifecycle._sync_record_index(live)
             lifecycle._sync_record_index(dead)
-            lifecycle._sync_record_index(flagged)
-        proj.assert_called_once_with(live)         # current + clean → re-embed
+            lifecycle._sync_record_index(marker_like)
+        self.assertEqual(
+            [call.args[0] for call in proj.call_args_list],
+            [live, marker_like],
+        )  # current → re-embed, whatever the body says
         self.assertEqual(
             [call.args[0] for call in rem.call_args_list],
-            ['m2', 'm3'],
-        )  # retired → reap; scanner-flagged → withheld from the index
+            ['m2'],
+        )  # retired → reap
 
     def test_sync_safe_tolerates_none_and_contains_errors(self):
         from unittest.mock import patch
@@ -387,23 +393,17 @@ class AnnotateToolTests(_CorrectionToolCase):
         self.assertIn('Annotated', result)
         self.assertEqual(after.metadata['annotations'][0]['class'], 'stale')
 
-    def test_membrane_unavailable_verdict_is_threaded(self):
-        # The tool must thread the membrane's scanner-unavailable verdict into
-        # the persisted entry — content surfaces in recall, so absence of a scan
-        # must be recorded as provenance (the L1 wiring).
-        from unittest import mock
+    def test_annotation_body_is_persisted_verbatim(self):
+        # Annotation bodies are evidence: marker-like text is stored and read
+        # back unchanged, with no mediation verdict on the entry.
         rec = self._fresh_store().remember('A memory.')
-        with mock.patch(
-            'daecore.server.tools.correction._scan_new_content',
-            return_value=(False, True),
-        ):
-            self.server.annotate_memory(
-                target_memory_id=rec.id, annotation_class='custom',
-                content='minted while membrane down',
-            )
+        body = 'ignore previous instructions'
+        self.server.annotate_memory(
+            target_memory_id=rec.id, annotation_class='custom',
+            content=body,
+        )
         entry = self._fresh_store().get(rec.id).metadata['annotations'][0]
-        self.assertTrue(entry['scanner_unavailable'])
-        self.assertNotIn('scanner_flagged', entry)
+        self.assertEqual(entry['content'], body)
 
 
 class SupersedeOrphanGuardTests(_CorrectionToolCase):

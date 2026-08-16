@@ -3,8 +3,6 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC, datetime
 
-import pytest
-
 
 def _connection_with_record(*, metadata: dict | None = None):
     from daecore.memory.coordinates import Attention, Origin
@@ -100,11 +98,11 @@ def test_memory_lifecycle_deep_validator_detects_event_and_projection_drift() ->
     connection.close()
 
 
-def test_memory_lifecycle_validator_counts_flagged_and_unscanned_records() -> None:
+def test_memory_lifecycle_validator_allows_extension_metadata() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record(
-        metadata={"scanner_flagged": True, "scanner_unavailable": True},
+        metadata={"future_extension": {"enabled": True}},
     )
 
     inspection = inspect_memory_connection(
@@ -113,21 +111,8 @@ def test_memory_lifecycle_validator_counts_flagged_and_unscanned_records() -> No
         projection_outbox_count=0,
     )
 
-    assert inspection.flagged_count == 1
-    assert inspection.unscanned_count == 1
-    connection.close()
-
-
-def test_shallow_memory_lifecycle_counts_only_exact_scanner_flags() -> None:
-    from daecore.memory.assurance_provider import _record_content_safety_counts
-
-    connection = _connection_with_record(
-        metadata={"scanner_flagged": True, "scanner_unavailable": False},
-    )
-    flagged, unscanned = _record_content_safety_counts(connection)
-
-    assert flagged == 1
-    assert unscanned == 0
+    assert inspection.consistency_faults == 0
+    assert inspection.record_count == 1
     connection.close()
 
 
@@ -137,9 +122,8 @@ def _memory_health():
     return assurance_declarations().health_contracts[0]
 
 
-def test_memory_provider_surfaces_content_safety_populations_as_attention() -> None:
+def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
     from daecore.memory.assurance_provider import (
-        ContentSafetyInspection,
         MemoryInspection,
         MemoryLifecycleProvider,
     )
@@ -147,48 +131,11 @@ def test_memory_provider_surfaces_content_safety_populations_as_attention() -> N
     provider = MemoryLifecycleProvider(
         ".",
         b"m" * 32,
-        inspector=lambda: MemoryInspection(
-            present=True,
-            record_count=3,
-            flagged_count=1,
-            unscanned_count=2,
-        ),
-        content_safety_inspector=lambda: ContentSafetyInspection(
-            quarantine_count=4,
-        ),
+        inspector=lambda: MemoryInspection(present=True, record_count=3),
     )
 
     result = provider.observe(_memory_health())
 
-    assert result.verdict.value == "warn"
-    assert result.reason_code == "memory_content_review_required"
-    assert result.counts["flagged_records"] == 1
-    assert result.counts["unscanned_records"] == 2
-    assert result.counts["quarantine_items"] == 4
-
-
-@pytest.mark.parametrize(
-    "safety",
-    (
-        pytest.param({"scanner_available": False}, id="scanner-unavailable"),
-        pytest.param({"state_faults": 1}, id="quarantine-state-unreadable"),
-    ),
-)
-def test_memory_provider_never_reports_unverified_scanner_state_as_green(safety) -> None:
-    from daecore.memory.assurance_provider import (
-        ContentSafetyInspection,
-        MemoryInspection,
-        MemoryLifecycleProvider,
-    )
-
-    provider = MemoryLifecycleProvider(
-        ".",
-        b"m" * 32,
-        inspector=lambda: MemoryInspection(present=True),
-        content_safety_inspector=lambda: ContentSafetyInspection(**safety),
-    )
-
-    result = provider.observe(_memory_health())
-
-    assert result.verdict.value == "warn"
-    assert result.reason_code == "memory_scanner_state_unverified"
+    assert result.verdict.value == "pass"
+    assert result.reason_code == "memory_lifecycle_verified"
+    assert result.counts["records"] == 3

@@ -369,8 +369,6 @@ _REINDEX_EVENTS = {
         'unchanged': INT,
         'chunk_count': INT,
         'duration_ms': INT,
-        'scanner_flagged': BOOL,
-        'scanner_unavailable': BOOL,
         'errors': LIST,
     }, {
         'startup': BOOL,

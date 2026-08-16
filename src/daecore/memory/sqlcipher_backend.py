@@ -192,7 +192,7 @@ class SqlcipherBackend:
         return conn
 
     def _revalidate_stale_holds(self, conn: Any) -> None:
-        """Release only exact held bytes that pass the current validator and scanner."""
+        """Release only exact held bytes that pass the current validator."""
 
         from daecore.memory.record_holds import (
             decode_record,
@@ -267,36 +267,16 @@ class SqlcipherBackend:
                             ),
                         )
                         continue
-                    try:
-                        from daecore.security.scanner import scan_content
-
-                        scan = scan_content(record.content)
-                    except Exception:  # noqa: BLE001 - unavailable scanner retains hold
-                        record_revalidation_failure(
-                            conn,
-                            record_id=record_id,
-                            reason_code='hold_scanner_unavailable',
-                            current_runtime_identity=current_runtime,
-                            record_schema_version=record.schema_version,
-                            retry_on_next_open=True,
-                        )
-                        continue
-                    if scan.flagged:
-                        record.metadata = dict(record.metadata)
-                        record.metadata['scanner_flagged'] = True
-                        record.metadata.pop('scanner_unavailable', None)
-                        record.updated_at = utc_now()
-                        conn.execute(_RECORD_INSERT_SQL, _record_row(record))
                     release_hold(
                         conn,
                         record_id=record_id,
                         raw_hash=raw_hash,
                         current_runtime_identity=current_runtime,
-                        scanner_flagged=bool(scan.flagged),
                     )
-                    projectable = record.is_current and not scan.flagged
                     self._enqueue_projection_core(
-                        conn, record_id, 'upsert' if projectable else 'delete'
+                        conn,
+                        record_id,
+                        'upsert' if record.is_current else 'delete',
                     )
                 conn.commit()
             except Exception:

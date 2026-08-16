@@ -2,7 +2,7 @@
 
 All five server test files (test_server.py, test_server_prepare.py,
 test_server_watcher.py, test_server_conflict_validation.py,
-test_server_scanner.py) previously duplicated _stub_deps,
+test_server_memory_tools.py) previously duplicated _stub_deps,
 _load_server_with_config, and _BASIC_TOML verbatim. This module is the
 single authoritative source.
 

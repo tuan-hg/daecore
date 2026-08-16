@@ -153,13 +153,6 @@ def _wire_store(store_sub):
         help='Replace existing generated-memory records',
     )
     import_archive_p.add_argument(
-        '--allow-unscanned',
-        action='store_true',
-        help='Admit archive records the content scanner cannot inspect '
-             '(stamped scanner_unavailable). Default: refuse the import '
-             'when the scanner is unavailable.',
-    )
-    import_archive_p.add_argument(
         '--non-interactive',
         action='store_true',
         help='Skip TTY check + confirmation prompt; must be paired with '
@@ -674,10 +667,6 @@ def _wire_memory(memory_sub):
              "'(unattributed)' selects records with no origin workspace)",
     )
     memory_map_p.add_argument(
-        '--flagged', action='store_true',
-        help='List only records flagged by the content-safety scanner',
-    )
-    memory_map_p.add_argument(
         '--limit', type=int, default=50,
         help='Max records in a filtered listing, newest first (default: 50)',
     )
@@ -691,19 +680,6 @@ def _wire_memory(memory_sub):
     )
     memory_map_p.set_defaults(
         memory_func=lazy('memory_commands.inventory', 'cmd_memory_map'),
-    )
-
-    memory_clear_flag_p = memory_sub.add_parser(
-        'clear-flag',
-        help='Clear a false-positive content-safety scanner flag on one record',
-    )
-    memory_clear_flag_p.add_argument('memory_id', help='Record id to un-flag')
-    memory_clear_flag_p.add_argument(
-        '--json', action='store_true',
-        help=_unstable_json_help(),
-    )
-    memory_clear_flag_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_clear_flag'),
     )
 
     memory_sync_native_p = memory_sub.add_parser(

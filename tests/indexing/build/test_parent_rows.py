@@ -135,10 +135,6 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
         ),
     )
     monkeypatch.setattr(
-        "daecore.retrieval.indexer._scan_and_filter_auto_chunks",
-        lambda chunks: chunks,
-    )
-    monkeypatch.setattr(
         "daecore.retrieval.indexer._enrich_chunks_after_parse",
         lambda _config, chunks, **_kwargs: chunks,
     )
@@ -146,7 +142,6 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
     windows = list(
         build_source.iter_workspace_chunk_windows(
             config,
-            include_auto=True,
             enrich=True,
             max_groups=10,
             projector=_Projector(),

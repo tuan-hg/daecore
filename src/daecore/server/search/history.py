@@ -31,8 +31,6 @@ def _to_utc_iso(dt) -> str:
 def _memory_history_item(rec) -> dict | None:
     """Shape one currently eligible memory record for history/orientation."""
 
-    if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
-        return None
     from daecore.memory.coordinates import Origin, governance, standing
 
     if rec.origin is Origin.DERIVED:

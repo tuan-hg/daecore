@@ -30,7 +30,6 @@ from daecore.doctor.deep.contracts import (
     DeepDoctorResult,
     DeepProviderRecord,
     DeepScanResult,
-    PendingDeepProof,
     ScanCompleteness,
     ScanTerminal,
 )
@@ -41,16 +40,6 @@ from daecore.doctor.deep.store import DeepReceiptStore
 from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 from daecore.doctor.standard.engine import assemble_standard_result
 from daecore.time_utils import utc_now
-
-_PENDING_DEEP_PROOFS = (
-    PendingDeepProof(
-        health_id="membrane.lifecycle.health",
-        provider_id="membrane.assurance.provider",
-        public_name="Membrane isolation, quarantine, and re-entry",
-        area=AssuranceArea.MEMORY_LIFECYCLE,
-        reason_code="membrane_proof_not_implemented",
-    ),
-)
 
 
 def _scratch_capacity(scratch_root: Path | str | None) -> int:
@@ -71,7 +60,6 @@ def _unsealed_result(
     catalog,
     *,
     home: Path,
-    pending_proofs: tuple[PendingDeepProof, ...],
     reason_code: str,
     completeness: ScanCompleteness,
     repair_admission_enabled: bool,
@@ -81,7 +69,7 @@ def _unsealed_result(
     area_order = {area: index for index, area in enumerate(AssuranceArea)}
     proofs = tuple(
         sorted(
-            (*catalog.health_contracts.values(), *pending_proofs),
+            catalog.health_contracts.values(),
             key=lambda proof: (area_order[proof.area], proof.health_id),
         )
     )
@@ -102,11 +90,7 @@ def _unsealed_result(
             work_unit="units",
             identity_digest=None,
             evidence_digest=None,
-            reason_code=(
-                proof.reason_code
-                if isinstance(proof, PendingDeepProof)
-                else reason_code
-            ),
+            reason_code=reason_code,
         )
         for proof in proofs
     )
@@ -116,11 +100,7 @@ def _unsealed_result(
             name=proof.public_name,
             area=proof.area,
             verdict=DoctorVerdict.FAILED,
-            reason_code=(
-                proof.reason_code
-                if isinstance(proof, PendingDeepProof)
-                else reason_code
-            ),
+            reason_code=reason_code,
         )
         for proof in proofs
     )
@@ -175,7 +155,6 @@ def run_deep_doctor(
     started_at = datetime.now(UTC)
     home = resolve_assurance_home(home_dir, config_override)
     catalog = build_builtin_catalog()
-    pending_proofs = _PENDING_DEEP_PROOFS
     runtime_context = load_assurance_runtime_context(config_override)
     config = runtime_context.config
     try:
@@ -193,7 +172,6 @@ def run_deep_doctor(
                 return _unsealed_result(
                     catalog,
                     home=home,
-                    pending_proofs=pending_proofs,
                     reason_code="deep_scan_busy",
                     completeness=ScanCompleteness.INTERRUPTED,
                     repair_admission_enabled=repair_admission_enabled,
@@ -209,7 +187,6 @@ def run_deep_doctor(
                     return _unsealed_result(
                         catalog,
                         home=home,
-                        pending_proofs=pending_proofs,
                         reason_code="repair_execution_active",
                         completeness=ScanCompleteness.INTERRUPTED,
                         repair_admission_enabled=repair_admission_enabled,
@@ -279,7 +256,6 @@ def run_deep_doctor(
                         home,
                         catalog.capabilities.values(),
                     ),
-                    pending_proofs=pending_proofs,
                     scratch_capacity=lambda: _scratch_capacity(scratch_root),
                     before_repair=release_observation_leases,
                 )
@@ -301,7 +277,6 @@ def run_deep_doctor(
         return _unsealed_result(
             catalog,
             home=home,
-            pending_proofs=pending_proofs,
             reason_code=reason_code,
             completeness=ScanCompleteness.PARTIAL,
             repair_admission_enabled=False,

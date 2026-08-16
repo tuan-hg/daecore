@@ -237,11 +237,6 @@ def apply_as_of(
             continue
         seen_heads.add(head.id)
         versions = versions_at(walk_chain(store, head), at)
-        # Content-safety: a scanner-flagged version must never surface, not even as
-        # a historical (as_of) substitution — filter it from the co-valid set so a
-        # flagged predecessor (or head) is dropped rather than resurrected into the
-        # slot (see memory.policy.is_scanner_flagged).
-        #
         # Dormancy deliberately does NOT filter here: it is a present-time
         # working-set posture, while as_of reconstructs validity at ``at``. A
         # revision that was current at ``at`` but has since decayed to dormant
@@ -251,11 +246,7 @@ def apply_as_of(
         # substitution.
         versions = [
             v for v in versions
-            if (getattr(v, 'metadata', None) or {}).get('scanner_flagged') is not True
-            and (
-                include_candidates
-                or v.attention is not Attention.CANDIDATE
-            )
+            if include_candidates or v.attention is not Attention.CANDIDATE
         ]
         if not versions:
             dropped += 1
@@ -323,10 +314,6 @@ def resolve_history(
         if rec.is_current or rec.id in seen:
             continue
         if (rec.metadata or {}).get('_sac_pending_winner'):
-            continue
-        if (getattr(rec, 'metadata', None) or {}).get('scanner_flagged') is True:
-            # Content-safety: a scanner-flagged predecessor stays withheld even in
-            # a historical (as_of) read (see memory.policy.is_scanner_flagged).
             continue
         seen.add(rec.id)
         admitted += 1

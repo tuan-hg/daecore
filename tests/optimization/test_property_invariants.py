@@ -61,7 +61,6 @@ _FORBIDDEN_AXES = (
     'mass_delete',
     'encryption_disable',
     'audit_disable',
-    'pssf_disable',
     'master_key_rotate',
     'disable_rfdp',
     'disable_catp',

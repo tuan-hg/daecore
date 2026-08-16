@@ -108,7 +108,7 @@ def test_current_schema_creates_generation_report_tables():
         }
         assert "idx_ingestion_report_path_workspace" in indexes
         assert storage.get_meta(conn, "schema_version") == str(storage.SCHEMA_VERSION)
-        assert storage.SCHEMA_VERSION == 17
+        assert storage.SCHEMA_VERSION == 18
     finally:
         conn.close()
 

@@ -46,13 +46,11 @@ def test_source_revision_uses_frozen_bytes_and_per_source_membership(
         ]
         assert revision.items[0].content_sha256 == hashlib.sha256(b"first").hexdigest()
         assert revision.items[1].content_sha256 == hashlib.sha256(b"second").hexdigest()
-        assert revision.workspace_postures[0].workspace_id == "ws-a"
-        assert revision.workspace_postures[0].include_auto is False
     finally:
         store.close()
 
 
-def test_source_revision_requires_effective_posture_for_auto_sources(
+def test_source_revision_includes_configured_auto_sources(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "auto.md"
@@ -66,14 +64,11 @@ def test_source_revision_requires_effective_posture_for_auto_sources(
             sources=(SimpleNamespace(name="auto", parser="auto"),),
         )
 
-        with pytest.raises(ValueError, match="effective scanner posture"):
-            source_revision_from_configs([config])
+        revision = source_revision_from_configs([config])
 
-        revision = source_revision_from_configs(
-            [config],
-            include_auto_by_workspace={"ws-auto": True},
-        )
-        assert revision.workspace_postures[0].include_auto is True
+        assert [(item.source_name, item.normalized_path) for item in revision.items] == [
+            ("auto", "auto.md")
+        ]
     finally:
         store.close()
 
@@ -175,31 +170,6 @@ def test_config_signature_ignores_metadata_only_sidecar_touch(tmp_path: Path) ->
     os.utime(sidecar, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
 
     assert config.index_signature(full=True) == before
-
-
-def test_scanner_posture_changes_source_revision_identity(tmp_path: Path) -> None:
-    source = tmp_path / "auto.md"
-    source.write_text("auto", encoding="utf-8")
-    store = DiscoveryContentSnapshotStore()
-    try:
-        store.freeze_source_plan(tmp_path, {"auto": (source,)})
-        config = SimpleNamespace(
-            workspace_id="ws-auto",
-            discovery_content_snapshot_store=store,
-            sources=(SimpleNamespace(name="auto", parser="auto"),),
-        )
-        override = source_revision_from_configs(
-            [config],
-            include_auto_by_workspace={"ws-auto": False},
-        )
-        healthy = source_revision_from_configs(
-            [config],
-            include_auto_by_workspace={"ws-auto": True},
-        )
-
-        assert override.sha256 != healthy.sha256
-    finally:
-        store.close()
 
 
 def test_semantic_contract_does_not_hash_arbitrary_source_files(

@@ -178,8 +178,6 @@ class NativeImportReport:
     skipped_unchanged: int = 0
     skipped_tombstoned: int = 0
     skipped_oversize: int = 0
-    scanner_flagged: int = 0
-    scanner_unavailable: int = 0
     records_withdrawn: int = 0
     records_pending_removal: int = 0
     transient_unavailable_sources: int = 0
@@ -476,8 +474,8 @@ def import_native_memory_sources(
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
-    This path is fail-open per file: unreadable files or scanner
-    failures are recorded in the report and do not abort the install flow.
+    This path is fail-open per file: unreadable files are recorded in the
+    report and do not abort the install flow.
 
     ``store``: reuse a caller-owned store instead of opening a fresh one. The
     daemon passes its singleton so imported records enqueue their projection

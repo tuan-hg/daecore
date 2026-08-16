@@ -194,28 +194,21 @@ def record_revalidation_failure(
     reason_code: str,
     current_runtime_identity: str,
     record_schema_version: int | None,
-    retry_on_next_open: bool = False,
 ) -> None:
     """Audit a retained hold without exposing or rewriting its payload."""
 
     now = utc_now()
-    if retry_on_next_open:
-        conn.execute(
-            "UPDATE record_holds SET last_checked_at = ? WHERE record_id = ?",
-            (format_time(now), record_id),
-        )
-    else:
-        conn.execute(
-            "UPDATE record_holds SET validator_identity = ?, runtime_identity = ?, "
-            "record_schema_version = ?, last_checked_at = ? WHERE record_id = ?",
-            (
-                VALIDATOR_IDENTITY,
-                current_runtime_identity,
-                record_schema_version,
-                format_time(now),
-                record_id,
-            ),
-        )
+    conn.execute(
+        "UPDATE record_holds SET validator_identity = ?, runtime_identity = ?, "
+        "record_schema_version = ?, last_checked_at = ? WHERE record_id = ?",
+        (
+            VALIDATOR_IDENTITY,
+            current_runtime_identity,
+            record_schema_version,
+            format_time(now),
+            record_id,
+        ),
+    )
     _insert_event(
         conn,
         MemoryEvent(
@@ -239,14 +232,12 @@ def release_hold(
     record_id: str,
     raw_hash: str,
     current_runtime_identity: str,
-    scanner_flagged: bool,
 ) -> None:
     """Audit and remove one exact-bytes hold inside the caller transaction."""
 
     now = utc_now()
     metadata = {
         "payload_sha256": raw_hash,
-        "scanner_flagged": scanner_flagged,
         "validator_identity": VALIDATOR_IDENTITY,
         "runtime_identity": current_runtime_identity,
     }

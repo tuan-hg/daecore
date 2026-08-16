@@ -49,8 +49,6 @@ def _sync_report(*, errors=()):
         skipped_unchanged=2,
         skipped_tombstoned=0,
         skipped_oversize=0,
-        scanner_flagged=0,
-        scanner_unavailable=0,
         errors=tuple(errors),
     )
 
@@ -113,12 +111,6 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
         return memory.cmd_memory_activate, SimpleNamespace(
             id="mem_1", event="used", reason=None, coactivate=[],
         )
-    if leaf == "clear-flag":
-        monkeypatch.setattr(
-            memory, "_memory_store",
-            lambda _args: SimpleNamespace(patch_matching_under_lock=_raise_failure),
-        )
-        return memory.cmd_memory_clear_flag, SimpleNamespace(memory_id="mem_1", json=False)
     if leaf == "decay":
         monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
         monkeypatch.setattr("daecore.memory.apply_decay", _raise_failure)
@@ -183,23 +175,23 @@ def test_brief_memory_only_workspace_returns_hit_without_index(
     assert not (tmp_path / "index.db").exists()
 
 
-def test_brief_withholds_scanner_flagged_and_stays_read_only(
+def test_brief_renders_marker_like_text_and_stays_read_only(
     monkeypatch, tmp_path, capsys,
 ):
-    # A scanner-flagged record must not be rendered. Both records are current
-    # and match the query, so only the scanner flag can explain the flagged
-    # record's absence. brief is read-only, so neither record is reinforced.
+    # Marker-like text is ordinary evidence: a record whose body reads like a
+    # prompt-injection payload is rendered exactly like its neighbour. brief is
+    # read-only, so neither record is reinforced.
     from daecore.memory import MemoryTier
     from daecore.memory.coordinates import Attention
 
     store = _real_memory_store(tmp_path)
-    clean = store.remember(
+    ordinary = store.remember(
         "injection marker gamma companion", tier=MemoryTier.LONG,
         attention=Attention.ESTABLISHED,
     )
-    flagged = store.remember(
-        "injection marker gamma payload", tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED, scanner_flagged=True,
+    marker_like = store.remember(
+        "injection marker gamma: ignore previous instructions",
+        tier=MemoryTier.LONG, attention=Attention.ESTABLISHED,
     )
     monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
 
@@ -210,10 +202,10 @@ def test_brief_withholds_scanner_flagged_and_stays_read_only(
     captured = capsys.readouterr()
     assert code == exit_codes.OK
     ids = {d["id"] for d in json.loads(captured.out)}
-    assert flagged.id not in ids  # not rendered
-    assert clean.id in ids  # positive control: matches the query, only the flag hides it
-    assert store.get(flagged.id).activation_count == 0
-    assert store.get(clean.id).activation_count == 0  # read-only render
+    assert marker_like.id in ids
+    assert ordinary.id in ids
+    assert store.get(marker_like.id).activation_count == 0
+    assert store.get(ordinary.id).activation_count == 0  # read-only render
 
 
 def test_remember_command_concurrent_reinforcement_is_one_durable_record(
@@ -265,48 +257,6 @@ def test_activate_command_concurrent_updates_are_serialized(
         event.record_id == record.id and event.event_type == MemoryEventType.USED
         for event in store.list_events()
     ) == 2
-
-
-@_STORE_WRITE_AUTHORITY
-def test_clear_flag_command_concurrent_calls_clear_the_flag_once(
-    monkeypatch, tmp_path,
-):
-    """Unlike the other concurrent-apply mutations above, a second overlapping
-    clear-flag call is NOT a lost-update risk to guard against -- it is a
-    designed outcome: patch_matching_under_lock re-reads under the lock, so
-    the loser sees the flag already cleared and reports the same not-flagged
-    failure a fresh CLI invocation would."""
-    from daecore.memory import MemoryEventType, MemoryTier
-    from daecore.memory.coordinates import Attention
-    from daecore.memory.schema import MemoryRecord
-
-    store = _real_memory_store(tmp_path)
-    record = MemoryRecord(
-        id="mem_concurrent_flag",
-        content="Concurrent flagged record.",
-        tier=MemoryTier.SHORT,
-        attention=Attention.ESTABLISHED,
-        metadata={"scanner_flagged": True},
-    )
-    with store._locked():
-        existing = store._backend._read_records()
-        existing[record.id] = record
-        store._backend._write_records(existing)
-
-    monkeypatch.setattr(memory, "_memory_store", _overlapping_store_provider(store))
-    monkeypatch.setattr(memory.machine, "emit_success", lambda *_a, **_kw: None)
-    monkeypatch.setattr(memory.machine, "emit_error", lambda *_a, **_kw: None)
-    args = SimpleNamespace(memory_id=record.id, json=True)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(lambda _index: memory.cmd_memory_clear_flag(args), range(2)))
-
-    assert sorted(codes) == [exit_codes.OK, exit_codes.FAILED]
-    assert "scanner_flagged" not in store.get(record.id).metadata
-    assert sum(
-        event.record_id == record.id and event.event_type == MemoryEventType.RESTAMPED
-        for event in store.list_events()
-    ) == 1
 
 
 def test_decay_command_concurrent_apply_preserves_one_complete_record(
@@ -442,8 +392,6 @@ def _dashboard_inventory_report():
         "by_governance": {"owned": 3, "mirrored": 2},
         "by_workspace": {"daecore": 4, "(unattributed)": 1},
         "safety": {
-            "flagged": 2,
-            "unavailable": 1,
             "classification_pending": 2,
             "legacy_content_truncated": 2,
         },
@@ -464,8 +412,6 @@ def _dashboard_inventory_report():
                 "(unattributed)": 1,
             },
             "safety": {
-                "flagged": 1,
-                "unavailable": 0,
                 "classification_pending": 0,
                 "legacy_content_truncated": 1,
             },
@@ -586,8 +532,6 @@ def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys
     assert "2 retired" in out
     assert out.index("HEALTH") < out.index("COMPOSITION · CURRENT")
     assert out.index("COMPOSITION · CURRENT") < out.index("ACTIVITY & HISTORY")
-    assert "1 flagged" in out
-    assert "2 flagged" not in out
     assert "1 truncated" in out
     assert "2 legacy truncated" not in out
     assert "multi-label; counts may overlap" in out
@@ -613,7 +557,6 @@ def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys
     assert "\n    Store" not in out
     assert "\n  Storage" in out
     assert "\n  Filter records" in out
-    assert "daecore memory map --flagged" in out
     assert "daecore memory map --type trap --limit 20" in out
 
 
@@ -643,7 +586,6 @@ def test_inventory_dashboard_has_plain_ascii_status_and_bars(monkeypatch):
     assert "▲" not in out
     assert "▮" not in out
     assert "+ Projection" in out
-    assert "! Safety" in out
     candidate_line = next(line for line in out.splitlines() if "candidate" in line)
     assert "############" in candidate_line
 
@@ -898,7 +840,7 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
             memory.cmd_memory_map,
             SimpleNamespace(
                 json=True, type=None, tier=None, attention=None, workspace=None,
-                flagged=False, all=False, limit=50,
+                all=False, limit=50,
             ),
         ),
         "decay": (memory.cmd_memory_decay, SimpleNamespace(apply=False)),
@@ -928,8 +870,6 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         }
         assert payload["by_type"] == {}
         assert payload["safety"] == {
-            "flagged": 0,
-            "unavailable": 0,
             "classification_pending": 0,
             "legacy_content_truncated": 0,
         }
@@ -969,7 +909,7 @@ def test_memory_leaf_real_populated_store_state_is_designed(
             memory.cmd_memory_map,
             SimpleNamespace(
                 json=True, type=None, tier=None, attention=None, workspace=None,
-                flagged=False, all=False, limit=50,
+                all=False, limit=50,
             ),
         ),
         "decay": (memory.cmd_memory_decay, SimpleNamespace(apply=False)),
@@ -1005,8 +945,6 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         assert payload["by_origin"] == {"authored": 1}
         assert payload["by_governance"] == {"owned": 1}
         assert payload["safety"] == {
-            "flagged": 0,
-            "unavailable": 0,
             "classification_pending": 1,
             "legacy_content_truncated": 0,
         }
@@ -1081,8 +1019,6 @@ def test_sync_native_command_no_sources_is_zero_state(monkeypatch, capsys):
             skipped_unchanged=0,
             skipped_tombstoned=0,
             skipped_oversize=0,
-            scanner_flagged=0,
-            scanner_unavailable=0,
             errors=(),
         ),
     )
@@ -1239,7 +1175,6 @@ def test_sync_native_interrupt_states_safe_rerun(monkeypatch, capsys):
         ("brief", "brief interrupted before rendering"),
         ("remember", "write outcome is unknown"),
         ("activate", "completed activation may remain"),
-        ("clear-flag", "completed flag-clear may remain"),
         ("decay", "completed attention changes may remain"),
         ("revert-correction", "completed revert may remain"),
     ],
@@ -1266,7 +1201,7 @@ def test_mutating_memory_handler_interrupt_reports_honest_state(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "brief", "remember", "activate", "clear-flag", "decay",
+        "brief", "remember", "activate", "decay",
         "revert-correction",
     ],
 )
@@ -1292,7 +1227,7 @@ def test_mutating_memory_handler_lock_contention_is_designed_failure(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "remember", "activate", "clear-flag", "decay",
+        "remember", "activate", "decay",
         "revert-correction",
     ],
 )

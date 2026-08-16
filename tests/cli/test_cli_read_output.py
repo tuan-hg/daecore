@@ -507,7 +507,7 @@ def test_report_stats_renders_stale_schema_as_an_untruncated_action(
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
-    assert '14 (expected 17)' in captured.out
+    assert '14 (expected 18)' in captured.out
     assert 'index migration required' in captured.out
     assert 'daecore refresh --all' in captured.out
     assert 'refresh …' not in captured.out

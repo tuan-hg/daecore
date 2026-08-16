@@ -402,31 +402,17 @@ def test_receipt_write_failure_returns_interrupted_unsealed_result() -> None:
     )
 
 
-def test_pending_required_proof_is_explicit_without_polluting_catalog() -> None:
-    from daecore.assurance.contracts import AssuranceArea
-    from daecore.doctor.deep.contracts import PendingDeepProof
-
-    pending = PendingDeepProof(
-        health_id="membrane.lifecycle.health",
-        provider_id="membrane.assurance.provider",
-        public_name="Membrane isolation and re-entry",
-        area=AssuranceArea.MEMORY_LIFECYCLE,
-        reason_code="membrane_proof_not_implemented",
-    )
-    runner, catalog, _calls = _runner(pending_proofs=(pending,))
+def test_campaign_proof_set_is_exactly_the_registered_health_catalog() -> None:
+    # Deep completeness derives from the real provider set: there is no
+    # synthetic proof injected beside the catalog to force a red result.
+    runner, catalog, _calls = _runner()
 
     result = runner.run(repair_admission_enabled=False)
 
-    assert result.scan.completeness.value == "partial"
-    record = next(
-        item
-        for item in result.scan.providers
-        if item.health_id == pending.health_id
+    assert result.scan.completeness.value == "complete"
+    assert [record.health_id for record in result.scan.providers] == [
+        health.health_id for health in catalog.ordered_health_contracts
+    ]
+    assert all(
+        record.terminal.value != "missing" for record in result.scan.providers
     )
-    assert record.terminal.value == "missing"
-    assert record.reason_code == "membrane_proof_not_implemented"
-    memory_area = next(
-        area for area in result.areas if area.name == AssuranceArea.MEMORY_LIFECYCLE.value
-    )
-    assert any(check.check_id == pending.health_id for check in memory_area.checks)
-    assert pending.provider_id not in catalog.provider_ids
