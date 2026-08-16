@@ -1471,7 +1471,7 @@ Notable changes to Daecore are recorded here. The format follows
   shapes (`dated_entries`, `dated_incidents`, `sections`, `titled_sections`,
   `jsonl_records`, `plaintext_blocks`) surface in diagnostics, not in config.
   Chunk output is unchanged — a committed chunk-equivalence gate
-  (`eval/parser/equivalence_corpus.py`) pins that `auto` reproduces each shape
+  (`eval/parser/scripts/equivalence_corpus.py`) pins that `auto` reproduces each shape
   extractor's output before the named parsers were removed.
 - **Retire legacy `risk_domains` keyword prompt-injector.**
   Removes the `[setup.risk_domains]` taxonomy, derived

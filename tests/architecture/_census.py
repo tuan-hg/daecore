@@ -2,8 +2,9 @@
 
 Every scan runs against the working tree when the calling test executes — the
 guarded surfaces are live properties of the tree, not frozen lists, so the
-guards stay current as eval and tests evolve. ``eval/private`` and
-``eval/results`` are immutable evidence stores and are excluded everywhere.
+guards stay current as eval and tests evolve. ``eval/private`` is the
+domain-owned evidence store; retrieval still owns the legacy ``eval/results``
+output root. Both are excluded everywhere.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / 'src' / 'daecore'
 
 _EVAL_ROOTS = (REPO / 'eval', REPO / 'tests' / 'eval')
-# private/results/worktrees: immutable evidence stores. _archive/experiments:
+# private/results/worktrees: ignored evidence stores. _archive/experiments:
 # sealed historical experiment code that binds pre-refactor module paths
 # (e.g. daecore.lora_embedder from before the inference/ package) — history,
 # not live surface; re-include a directory only if the operator still runs it.

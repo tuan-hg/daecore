@@ -125,24 +125,10 @@ eval/lora_retrain_workspace*/
 # `resolution_failures` block — verbatim corpus text by definition.
 eval/results/
 
-# P5a LoRA span-classifier eval artifacts. Forkers can re-run the
-# pipeline end-to-end via the `eval/p5/p5_*.py` scripts; data files carry
-# verbatim corpus prose or trained adapter weights and stay private.
-eval/p5-prose-chunks/
-eval/p5-lora-bundle/
-eval/synthetic-dirty-corpus-v1/
-eval/p5/artifacts/
-
-# 2026-05-18 audit: agent-replay traces. Each line carries
-# `excerpt_first_200_chars` with verbatim chunk text from local corpus
-# notes. Generic schema, non-generic payload.
-eval/synthetic-traffic-*.jsonl
-
 # SUBAGENT-PROMPTS.md is the bootstrap recipe for
 # synthetic-traffic-v1; example queries are corpus-specific and not
 # suitable for public distribution. Canonical-only.
 eval/SUBAGENT-PROMPTS.md
-eval/p5/SUBAGENT-PROMPTS.md
 
 # Operator-private eval data is grouped under private/ to keep eval/
 # root readable without changing the public defaults that still write
@@ -169,20 +155,9 @@ eval/experiments/
 eval/_archive/
 
 # Operator-private eval notes and hand-curated analysis.
-eval/docs/
 eval/CLEANUP_AUDIT_*.md
 
-# Shadow-replay harness output (per-run reports + outcome JSONL) and any
-# operator-private trace-authoring notes. Traces, labels, templates,
-# SCHEMA.md, LABELS.md, and README.md under eval/shadow_replay/ stay
-# tracked — those are the corpus and contract artifacts.
-eval/shadow_replay/runs/
-eval/shadow_replay/private/
-eval/shadow_replay/real_sessions/
-eval/shadow_replay/private_runs/
-eval/shadow_replay/redaction_reports/
-
-# Private research notes / pre-registrations (cf. eval/docs/).
+# Private research notes / pre-registrations (cf. eval/private/history/notes/).
 eval/research/
 
 # Local agent-harness workspace (recipes/rules/profiles are session tooling, not part of the public package)
