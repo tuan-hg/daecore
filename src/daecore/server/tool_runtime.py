@@ -662,6 +662,9 @@ def _timeout_error(
 
 
 def _busy_error(tool_name: str, client_id: str) -> McpError:
+    # Saturation is an immediate structured refusal (never a wait or an
+    # automatic repost); the honest retry class for a full worker pool is a
+    # short backoff, distinct from maintenance/build refusals.
     return McpError(
         ErrorData(
             code=MCP_TOOL_BUSY_ERROR_CODE,
@@ -670,6 +673,8 @@ def _busy_error(tool_name: str, client_id: str) -> McpError:
                 'tool': tool_name,
                 'client_id': client_id,
                 'active_timed_workers': _MAX_ACTIVE_TIMED_WORKERS,
+                'retryable': True,
+                'retry_after_class': 'short_backoff',
                 'action_hint': (
                     'Previous timed-out tool calls are still running. Restart the '
                     'Daecore daemon if this persists.'

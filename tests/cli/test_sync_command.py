@@ -376,3 +376,65 @@ def test_sync_status_lists_each_recovery_action_without_truncating(
     assert rc == exit_codes.OK
     for action in actions:
         assert action in rendered
+
+
+def test_sync_status_lists_detected_but_unconsented_native_sources(
+    tmp_path, monkeypatch, capsys,
+):
+    """A detected native source without consent is listed with its file
+    count and the exact consent command, so discovery is actionable."""
+    memories = tmp_path / 'user-home' / '.codex' / 'memories'
+    memories.mkdir(parents=True)
+    (memories / 'raw_memories.md').write_text('remembered', encoding='utf-8')
+    (memories / 'memory_summary.md').write_text('summary', encoding='utf-8')
+    monkeypatch.setenv('HOME', str(tmp_path / 'user-home'))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'user-home'))
+    monkeypatch.delenv('CODEX_HOME', raising=False)
+    with (
+        patch(
+            'daecore.daemon.sync_policy.read_sync_policy',
+            return_value=SimpleNamespace(automatic=True, source='default'),
+        ),
+        patch(
+            'daecore.daemon.status.build_snapshot',
+            return_value={'alive': False},
+        ),
+    ):
+        rc = cmd_sync(_args('status'))
+
+    rendered = capsys.readouterr().out
+    assert rc == exit_codes.OK
+    assert 'unconsented native source' in rendered
+    assert 'codex' in rendered
+    assert '(2 files)' in rendered
+    assert 'daecore memory sync-native --confirm-detected' in rendered
+
+
+def test_sync_status_omits_consented_sources_from_the_unconsented_list(
+    tmp_path, monkeypatch, capsys,
+):
+    memories = tmp_path / 'user-home' / '.codex' / 'memories'
+    memories.mkdir(parents=True)
+    (memories / 'raw_memories.md').write_text('remembered', encoding='utf-8')
+    monkeypatch.setenv('HOME', str(tmp_path / 'user-home'))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'user-home'))
+    monkeypatch.delenv('CODEX_HOME', raising=False)
+    with (
+        patch(
+            'daecore.daemon.sync_policy.read_sync_policy',
+            return_value=SimpleNamespace(automatic=True, source='default'),
+        ),
+        patch(
+            'daecore.daemon.status.build_snapshot',
+            return_value={'alive': False},
+        ),
+        patch(
+            'daecore.memory.native_import.consent_state',
+            return_value={'imported:codex': {'enabled': True}},
+        ),
+    ):
+        rc = cmd_sync(_args('status'))
+
+    rendered = capsys.readouterr().out
+    assert rc == exit_codes.OK
+    assert 'unconsented native source' not in rendered

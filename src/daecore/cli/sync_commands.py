@@ -88,6 +88,41 @@ def _render_failure(failure: _SyncFailure) -> int:
     return exit_codes.FAILED
 
 
+def _unconsented_native_sources() -> list[tuple[str, str, int, str | None]]:
+    """Newly detected native-memory sources awaiting a consent decision.
+
+    Each row is ``(kind, path, file_count, consent_root)``. ``consent_root``
+    is the registered workspace root the consent command must run from
+    (Claude consent is cwd-scoped); None when no registered root resolves.
+    """
+    from daecore.memory.native_import import (
+        consent_state,
+        discover_native_memory_sources,
+    )
+
+    state = consent_state()
+    rows: list[tuple[str, str, int, str | None]] = []
+    for source in discover_native_memory_sources():
+        entry = state.get(source.consent_key)
+        # A recorded disabled state is an explicit detach decision. The
+        # --confirm-detected command intentionally considers only unknown
+        # keys, so advertising it for a detached source would be a dead end.
+        if entry is not None:
+            continue
+        consent_root: str | None = None
+        if source.workspace_id:
+            try:
+                from daecore.workspace.registry import load_registry
+
+                entry = load_registry().get(source.workspace_id)
+                if entry is not None and entry.root_path:
+                    consent_root = str(entry.root_path)
+            except Exception:  # noqa: BLE001 - root attribution is best-effort
+                consent_root = None
+        rows.append((source.kind, str(source.path), len(source.files), consent_root))
+    return rows
+
+
 def _render_status() -> int:
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
 
@@ -199,6 +234,21 @@ def _render_status() -> int:
             guidance.extend(actions)
             if not guidance:
                 guidance.append('daecore sync')
+    try:
+        unconsented = _unconsented_native_sources()
+    except Exception:  # noqa: BLE001 - base sync state remains reportable
+        unconsented = []
+    for kind, path, file_count, consent_root in unconsented:
+        rows.append((
+            'unconsented native source',
+            f'{kind} ({file_count} files): {path}',
+        ))
+        command = 'daecore memory sync-native --confirm-detected'
+        guidance.append(
+            f'{command} (run from {consent_root})'
+            if consent_root
+            else f"{command} (run from that source's project root)"
+        )
     guidance = list(dict.fromkeys(guidance))
     term.panel('Synchronization', rows, stream=sys.stdout)
     for index, action in enumerate(guidance, start=1):
