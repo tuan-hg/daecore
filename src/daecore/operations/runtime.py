@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -109,6 +109,7 @@ def operation_scope(
     initiator: Initiator,
     correlation_id: str | None = None,
     timeout_sec: float | None = None,
+    on_wait: Callable[[], None] | None = None,
     trace_expected_refusals: bool = True,
     trace_routine_lifecycle: bool = True,
 ) -> Iterator[OperationContext]:
@@ -122,6 +123,7 @@ def operation_scope(
         initiator=initiator,
         correlation_id=correlation_id,
         timeout_sec=timeout_sec,
+        on_wait=on_wait,
         trace_expected_refusals=trace_expected_refusals,
     )
     with _activate_scope(

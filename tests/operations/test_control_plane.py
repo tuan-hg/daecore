@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,6 +132,128 @@ def test_shared_admission_leases_coexist_and_exclude_writer(
         assert acquire_operation_admission_lease(exclusive=False) is None
     finally:
         exclusive.release()
+
+
+def test_waiting_exclusive_lease_prevents_new_shared_work_from_overtaking(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A foreground observation must drain, not starve behind new work."""
+    from daecore.operations import lease as lease_module
+
+    first = acquire_operation_admission_lease(exclusive=False)
+    assert first is not None
+    writer_waiting = threading.Event()
+    writer_acquired = threading.Event()
+    release_writer = threading.Event()
+    outcome: list[object | None] = []
+    real_lock_ops = lease_module._lock_ops
+
+    def observed_lock_ops(*, exclusive: bool):
+        lock, unlock = real_lock_ops(exclusive=exclusive)
+        if not exclusive:
+            return lock, unlock
+
+        def observed_lock(fd: int) -> None:
+            try:
+                lock(fd)
+            except OSError:
+                writer_waiting.set()
+                raise
+
+        return observed_lock, unlock
+
+    monkeypatch.setattr(lease_module, "_lock_ops", observed_lock_ops)
+
+    def writer() -> None:
+        lease = acquire_operation_admission_lease(
+            exclusive=True,
+            timeout_sec=2.0,
+        )
+        outcome.append(lease)
+        if lease is None:
+            return
+        writer_acquired.set()
+        release_writer.wait(2.0)
+        lease.release()
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        assert writer_waiting.wait(1.0)
+        newcomer = acquire_operation_admission_lease(exclusive=False)
+        if newcomer is not None:
+            newcomer.release()
+        assert newcomer is None
+
+        first.release()
+        assert writer_acquired.wait(1.0)
+    finally:
+        first.release()
+        release_writer.set()
+        thread.join(2.0)
+
+    assert not thread.is_alive()
+    assert outcome and outcome[0] is not None
+    reopened = acquire_operation_admission_lease(exclusive=False)
+    assert reopened is not None
+    reopened.release()
+
+
+def test_exclusive_wait_timeout_reopens_shared_admission(
+    isolated_control: Path,
+) -> None:
+    first = acquire_operation_admission_lease(exclusive=False)
+    assert first is not None
+    writer_waiting = threading.Event()
+    outcome: list[object | None] = []
+
+    def writer() -> None:
+        outcome.append(acquire_operation_admission_lease(
+            exclusive=True,
+            timeout_sec=0.1,
+            on_wait=writer_waiting.set,
+        ))
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        assert writer_waiting.wait(1.0)
+        assert acquire_operation_admission_lease(exclusive=False) is None
+        thread.join(1.0)
+        assert not thread.is_alive()
+        assert outcome == [None]
+
+        reopened = acquire_operation_admission_lease(exclusive=False)
+        assert reopened is not None
+        reopened.release()
+    finally:
+        first.release()
+        thread.join(1.0)
+
+
+def test_cancelled_exclusive_wait_reopens_shared_admission(
+    isolated_control: Path,
+) -> None:
+    first = acquire_operation_admission_lease(exclusive=False)
+    assert first is not None
+
+    def cancel_wait() -> None:
+        raise KeyboardInterrupt
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            acquire_operation_admission_lease(
+                exclusive=True,
+                timeout_sec=1.0,
+                on_wait=cancel_wait,
+            )
+
+        reopened = acquire_operation_admission_lease(exclusive=False)
+        assert reopened is not None
+        reopened.release()
+    finally:
+        first.release()
 
 
 def test_deep_doctor_uses_a_bounded_exclusive_observation_lease(

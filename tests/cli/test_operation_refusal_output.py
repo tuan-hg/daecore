@@ -60,7 +60,7 @@ def test_busy_deep_doctor_explains_the_wait_and_retry(
         retry_after_class="after-active-operation",
         recovery_action=None,
         correlation_id=None,
-        reason="another Daecore operation remained active after the five-second wait",
+        reason="another Daecore operation remained active until the wait ended",
     )
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--deep"])
@@ -75,8 +75,9 @@ def test_busy_deep_doctor_explains_the_wait_and_retry(
 
     assert raised.value.code == 1
     stderr = capsys.readouterr().err
-    assert "Deep Doctor is temporarily busy" in stderr
-    assert "Deep Doctor waited five seconds" in stderr
+    assert "Deep Doctor could not get a stable view" in stderr
+    assert "did not finish within five minutes" in stderr
+    assert "daecore sync --status" in stderr
     assert "daecore doctor --deep" in stderr
     assert "operation.admission_busy" not in stderr
     assert "restricted-read" not in stderr

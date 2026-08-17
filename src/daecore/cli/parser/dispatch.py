@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 
@@ -385,8 +386,45 @@ def _dispatch() -> int:
     # maintenance-fence type, never the shared live lease (posture cannot be
     # rewritten once a live scope has admitted).
     operation_type = _resolve_dispatch_residency(args, operation_type)
+    wait_started: float | None = None
+
+    def _report_admission_wait() -> None:
+        nonlocal wait_started
+        if wait_started is not None:
+            return
+        wait_started = time.monotonic()
+        if _machine_output_requested(args):
+            return
+        from daecore import term
+
+        term.step(
+            "info",
+            "Waiting for current Daecore work to finish",
+            detail="Deep Doctor will start automatically",
+            stream=sys.stdout,
+        )
+
+    on_wait = (
+        _report_admission_wait
+        if operation_type == "daecore.cli.doctor.deep"
+        else None
+    )
     with _forward_disabled_override(effective_while_disabled):
-        with operation_scope(operation_type, initiator=Initiator.CLI):
+        with operation_scope(
+            operation_type,
+            initiator=Initiator.CLI,
+            on_wait=on_wait,
+        ):
+            if wait_started is not None and not _machine_output_requested(args):
+                from daecore import term
+
+                term.step(
+                    "ok",
+                    "Current Daecore work finished",
+                    detail="stable view ready; starting Deep Doctor",
+                    elapsed=term._fmt_secs(time.monotonic() - wait_started),
+                    stream=sys.stdout,
+                )
             _maybe_release_notice(args)
             # Fenced dispatch (sentinel set, or unreadable) suppresses
             # autonomous housekeeping even for the allow-listed verbs: the

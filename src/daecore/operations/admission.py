@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Callable
 
 from daecore.operations.context import OperationContext, _mint_operation_context
 from daecore.operations.contract import Initiator, Posture
@@ -10,7 +11,7 @@ from daecore.operations.errors import OperationRefusal, OperationRefusedError
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.registry import descriptor_for, registry_generation
 
-_RESTRICTED_READ_ADMISSION_TIMEOUT_SEC = 5.0
+_RESTRICTED_READ_ADMISSION_TIMEOUT_SEC = 5 * 60.0
 
 
 def _refuse(
@@ -136,6 +137,7 @@ def admit_operation(
     initiator: Initiator,
     correlation_id: str | None = None,
     timeout_sec: float | None = None,
+    on_wait: Callable[[], None] | None = None,
     trace_expected_refusals: bool = True,
 ) -> OperationContext:
     """Validate policy, acquire live exclusion, and mint one local context.
@@ -217,6 +219,7 @@ def admit_operation(
     lease = acquire_operation_admission_lease(
         exclusive=exclusive,
         timeout_sec=lease_timeout,
+        on_wait=on_wait,
     )
     if lease is None:
         context.close()

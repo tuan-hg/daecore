@@ -16,11 +16,11 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
     """
     if refusal.code == 'operation.admission_busy':
         if refusal.requested_operation == 'daecore.cli.doctor.deep':
-            title = 'Deep Doctor is temporarily busy'
+            title = 'Deep Doctor could not get a stable view'
             detail = (
-                'Deep Doctor waited five seconds, but another Daecore task '
-                'was still active. Wait a moment, then run '
-                '`daecore doctor --deep` again.'
+                'Another Daecore task did not finish within five minutes, so '
+                'the scan did not run. Check `daecore sync --status`, then '
+                'run `daecore doctor --deep` again.'
             )
         else:
             title = 'Daecore is temporarily busy'
