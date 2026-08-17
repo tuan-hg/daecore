@@ -31,15 +31,6 @@ _DEGRADED_TCP_DOWN_TIMEOUT_SEC = 15.0
 _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC = 10.0
 
 
-def _fingerprint_tag(payload: dict | None) -> str:
-    if not isinstance(payload, dict):
-        return 'unreachable'
-    fingerprint = payload.get('runtime_fingerprint')
-    version = payload.get('version')
-    tag = str(fingerprint)[:8] if fingerprint else 'unknown'
-    return f'{tag} (v{version})' if version else tag
-
-
 def cmd_restart(args, *, flow=None) -> int:
     """Render the connected lifecycle register around a daemon replacement."""
     if flow is not None:
@@ -93,10 +84,9 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     flow.stage(
         'resolved',
         'Resolved daemon replacement',
-        detail=f'{host}:{port}; current={_fingerprint_tag(old_health)}',
+        detail=f'{host}:{port}',
     )
     flow.stage('preflight', 'Verifying daemon ownership', detail='before termination')
-    term.step('info', 'running', detail=_fingerprint_tag(old_health), stream=sys.stdout)
 
     t_start = time.monotonic()
     # A process that outlived its own termination poll is the one fact a
@@ -123,7 +113,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             )
             return exit_codes.FAILED
         flow.stage('apply', 'Draining and stopping daemon', detail=f'{host}:{port}')
-        with term.task('drain and stop daemon', stream=sys.stdout) as step:
+        with term.task('Draining and stopping daemon', stream=sys.stdout) as step:
             stop_detail = None
             if claims_daecore:
                 _request_daemon_replace(host, port)
@@ -186,11 +176,11 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     else:
         # Not wrapped in `with`: render the skip line directly rather than
         # entering a live task just to skip it.
-        term.step('skip', 'drain and stop daemon', detail='not running',
-                  stream=sys.stdout)
+        term.step('skip', 'Daemon stop', detail='not running',
+                   stream=sys.stdout)
 
     flow.stage('apply', 'Spawning replacement daemon', detail=f'{host}:{port}')
-    with term.task('spawn daemon', stream=sys.stdout) as step:
+    with term.task('Spawning daemon', stream=sys.stdout) as step:
         if not _spawn_and_wait_with_backoff(host, port, explicit_url):
             try:
                 from daecore.config.application import inspect_config_application
@@ -225,19 +215,12 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             return exit_codes.FAILED
         step.stop('ok')
 
-    new_health = _read_daemon_health(host, port)
     flow.stage(
         'verify',
-        'Verifying runtime fingerprint',
-        detail=f'{_fingerprint_tag(old_health)} -> {_fingerprint_tag(new_health)}',
+        'Verifying replacement daemon',
+        detail='health endpoint confirmed the new runtime',
     )
     elapsed = time.monotonic() - t_start
-    term.step('info', 'was', detail=_fingerprint_tag(old_health), stream=sys.stdout)
-    term.step('ok', 'now', detail=_fingerprint_tag(new_health), stream=sys.stdout)
-    _reattach_note = (
-        'connected hosts reattach through their relay on the next tool call'
-    )
-    term.step('info', _reattach_note, stream=sys.stdout)
     if lingering_pid is not None:
         term.step(
             'info', f'old pid {lingering_pid} was slow to exit',
@@ -246,8 +229,8 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         )
     if finish:
         detail = (
-            f'restarted in {elapsed:.1f}s; connected relays reattach on the '
-            'next tool call'
+            f'daemon restarted and verified in {elapsed:.1f}s; connected '
+            'relays reattach on the next tool call'
         )
         if lingering_pid is not None:
             detail += (

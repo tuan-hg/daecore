@@ -90,7 +90,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
         else:
             if flow is not None:
                 flow.stage('apply', 'Warming embedder bundle', detail=str(embedder))
-            with term.task('embedder', stream=sys.stdout) as t:
+            with term.task('Warming embedder', stream=sys.stdout) as t:
                 try:
                     warm_embedder(embedder)
                     t.stop(detail=str(embedder))
@@ -105,7 +105,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
                     return exit_codes.FAILED
             if flow is not None:
                 flow.stage('apply', 'Warming reranker bundle', detail=str(reranker))
-            with term.task('reranker', stream=sys.stdout) as t:
+            with term.task('Warming reranker', stream=sys.stdout) as t:
                 try:
                     warm_reranker(reranker)
                     t.stop(detail=str(reranker))
@@ -149,7 +149,7 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
                     'Warming classifier bundle',
                     detail='classifier',
                 )
-            with term.task('classifier', stream=sys.stdout) as t:
+            with term.task('Warming classifier', stream=sys.stdout) as t:
                 warm_classifier(config)
                 if _classifier_staged():
                     t.stop(detail='classifier')

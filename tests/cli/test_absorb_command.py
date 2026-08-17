@@ -392,7 +392,7 @@ def test_absorb_invalid_toml_fails_loud(tmp_path, capsys):
     err = capsys.readouterr().err
     # The resolving-sources task renders its failure result line, and the
     # diagnostic still reaches stderr. The build must not have run.
-    assert "resolving sources" in err
+    assert "Resolving sources" in err
     assert "workspace configuration is invalid" in err
     assert "fix: daecore absorb" in err
     assert "ERROR:" not in err

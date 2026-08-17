@@ -52,7 +52,7 @@ def test_classifier_stages_when_embedder_reranker_already_cached(capsys):
     warm_clf.assert_called_once()
     # Successful classifier staging is a transient loader state under the
     # lifecycle rail; the final receipt is the whole-bundle verdict.
-    assert 'Warm classifier bundle' not in out
+    assert 'Warming classifier bundle' not in out
     assert 'models cached' in out
     assert out.count('lifecycle: Model preparation') == 1
     assert out.count('  Success! —') == 1
@@ -86,7 +86,7 @@ def test_classifier_staging_failure_is_warn_not_fatal(capsys):
         rc = cmd_warm(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == 0
-    assert '\u25b2 classifier' in captured.out
+    assert '\u25b2 Warming classifier' in captured.out
     assert 'staging failed' in captured.out
     assert 'fix: daecore runtime warm' in captured.out
     assert captured.err == ''

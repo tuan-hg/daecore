@@ -325,7 +325,7 @@ def _recover_snapshot_fenced(config, snapshot: Path, *, flow):
                 cutover_started = True
 
             try:
-                with term.task('recovering snapshot', stream=sys.stdout) as task:
+                with term.task('Recovering snapshot', stream=sys.stdout) as task:
                     result = recover_forget_snapshot(
                         config,
                         snapshot,

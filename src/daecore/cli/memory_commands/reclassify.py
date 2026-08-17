@@ -750,7 +750,7 @@ def _cmd_reclassify_locked(
             detail='classify-only; embeddings unchanged',
         )
     try:
-        with term.task('load classifier', stream=sys.stdout) as t:
+        with term.task('Loading classifier', stream=sys.stdout) as t:
             classifier = cc.load_default()
             if classifier is None:
                 t.stop('fail', detail='unavailable')
@@ -786,7 +786,7 @@ def _cmd_reclassify_locked(
                 detail=str(backup_dir),
             )
         try:
-            with term.task('backup store', stream=sys.stdout) as t:
+            with term.task('Backing up store', stream=sys.stdout) as t:
                 backup_store(store, backup_dir)
                 t.stop(detail=str(backup_dir))
         except KeyboardInterrupt:
@@ -819,7 +819,12 @@ def _cmd_reclassify_locked(
         # (a migration must never believe it has a backup it does not), so
         # skip it rather than let a corpus-only reclassify fail on a store
         # that legitimately has no records yet.
-        term.step('skip', 'backup store', detail='no memory records in scope', stream=sys.stdout)
+        term.step(
+            'skip',
+            'Store backup',
+            detail='no memory records in scope',
+            stream=sys.stdout,
+        )
     backup_summary = (
         str(backup_dir)
         if memory_records
@@ -840,14 +845,14 @@ def _cmd_reclassify_locked(
     try:
         begin_authoritative_restamp()
         if memory_records:
-            with term.Progress('reclassify', len(memory_records)) as bar:
+            with term.Progress('Reclassifying memory', len(memory_records)) as bar:
                 # Batched: one classifier pass over all contents + one store write,
                 # not a per-record classify()+full-store-rewrite (the O(N^2) path).
                 restamp_records(
                     store, memory_records, classifier=classifier, on_progress=bar.update,
                 )
         if corpus_rows:
-            with term.Progress('reclassify (corpus)', len(corpus_rows)) as bar:
+            with term.Progress('Reclassifying corpus', len(corpus_rows)) as bar:
                 _restamp_corpus_chunks(
                     config,
                     corpus_rows,

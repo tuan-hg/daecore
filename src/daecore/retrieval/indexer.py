@@ -2492,7 +2492,7 @@ def _run_classify(
             # Constructing Progress without entering it bypasses that ownership
             # handshake and makes every bounded classify window emit a separate
             # captured progress record.
-            owned = Progress('  ingesting (classify)', total)
+            owned = Progress('Classifying source sections', total)
             owned.__enter__()
             _bar.append(owned)
         if _bar:
@@ -3984,11 +3984,11 @@ def _reembed_core(
         if providers:
             from daecore.term import emit_line
             emit_line(f"  embedder providers: {providers}", stream=sys.stderr)
-        with _term_task('loading embedder', stream=sys.stderr) as _t:
+        with _term_task('Loading embedder', stream=sys.stderr) as _t:
             model = make_embedder(providers=providers, model_id=effective_embedder)
             _t.stop(detail=effective_embedder)
         vectors: list[bytes] = []
-        with Progress('  re-embedding', len(texts)) as progress:
+        with Progress('Re-embedding index', len(texts)) as progress:
             # parallel=None → in-process, matching the full-build vector stage.
             for k, emb in enumerate(
                 model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
@@ -5551,10 +5551,10 @@ def _build_workspace_rows_into(
         embedder = None
         ingest_total = embed_progress_total + classify_progress_total
         with Progress(
-            '  ingesting sources', ingest_total, stream=sys.stderr,
+            'Ingesting sources', ingest_total, stream=sys.stderr,
         ) as ingest:
             if ingest_total > 0:
-                with _term_task('loading models', stream=sys.stderr) as _t:
+                with _term_task('Loading models', stream=sys.stderr) as _t:
                     detail = []
                     if needs:
                         embedder = make_embedder(

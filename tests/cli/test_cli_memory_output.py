@@ -1794,7 +1794,7 @@ def test_reclassify_missing_classifier_names_runtime_warm_prerequisite(
 
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
-    assert "\u2717 load classifier" in captured.out
+    assert "\u2717 Loading classifier" in captured.out
     assert "fix: daecore runtime warm" in captured.out
     assert "Traceback" not in captured.out
 

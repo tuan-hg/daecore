@@ -528,7 +528,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
 
     recovery = recover_uninstall_transaction()
     if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
-        flow.stage('preflight', 'Prior uninstall recovery', detail='refused')
+        flow.stage('preflight', 'Checking prior uninstall recovery', detail='refused')
         term.step(
             'fail',
             'install cannot supersede a recovery-required uninstall',
@@ -540,7 +540,11 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         recovery.applied
         and recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}
     ):
-        flow.stage('preflight', 'Prior uninstall recovery', detail=recovery.reason)
+        flow.stage(
+            'preflight',
+            'Checking prior uninstall recovery',
+            detail=recovery.reason,
+        )
         term.step(
             'ok',
             'prior uninstall recovery applied',
@@ -552,7 +556,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     _print_banner(opts)
     fs_plan = _resolve_fs_install_plan(opts)
     if fs_plan.refusal:
-        flow.stage('preflight', 'Filesystem safety', detail='refused')
+        flow.stage('preflight', 'Checking filesystem safety', detail='refused')
         term.step(
             'fail',
             'filesystem safety preflight refused install',
@@ -560,7 +564,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             stream=sys.stderr,
         )
         return 1
-    flow.stage('preflight', 'Filesystem safety', detail='passed')
+    flow.stage('preflight', 'Checking filesystem safety', detail='passed')
     # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
     # provisioning. Suppress the ordinary presence banner once adoption has
     # already announced the restore.
@@ -568,7 +572,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     try:
         _detect_and_report_memory_store(quiet=orphan_manifest is not None)
     except Exception as exc:  # noqa: BLE001 - safety preflight fails closed
-        flow.stage('preflight', 'Memory-store compatibility', detail='refused')
+        flow.stage('preflight', 'Checking memory-store compatibility', detail='refused')
         term.step(
             'fail',
             'memory-store detection failed',
@@ -576,11 +580,11 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             stream=sys.stderr,
         )
         return 1
-    flow.stage('preflight', 'Memory-store compatibility', detail='passed')
+    flow.stage('preflight', 'Checking memory-store compatibility', detail='passed')
 
     runtime_config = _resolve_runtime_config_plan(opts)
     if runtime_config.refusal:
-        flow.stage('preflight', 'Runtime config', detail='refused')
+        flow.stage('preflight', 'Validating runtime configuration', detail='refused')
         term.step(
             'fail', 'runtime config preflight failed',
             detail=runtime_config.refusal, stream=sys.stderr,
@@ -588,7 +592,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         return 1
     flow.stage(
         'preflight',
-        'Runtime config',
+        'Validating runtime configuration',
         detail=f'{runtime_config.config.embedder_model}; authority validated',
     )
 
@@ -607,7 +611,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         else AcceleratorInstallPlan()
     )
     if accelerator_plan.refusal is not None:
-        flow.stage('preflight', 'Accelerator runtime', detail='refused')
+        flow.stage('preflight', 'Checking accelerator runtime', detail='refused')
         term.step(
             'fail',
             'accelerator preflight failed',
@@ -617,7 +621,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         return 1
     flow.stage(
         'preflight',
-        'Accelerator runtime',
+        'Checking accelerator runtime',
         detail=(
             f'will install {getattr(accelerator_plan.runtime_plan, "package", "recommended runtime")}'
             if accelerator_plan.runtime_plan is not None
@@ -633,7 +637,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         )
     setup_plan, setup_error = _resolve_setup_plan(opts)
     if setup_error:
-        flow.stage('preflight', 'Host setup', detail='refused')
+        flow.stage('preflight', 'Checking host setup', detail='refused')
         term.step(
             'fail',
             'setup preflight failed',
@@ -660,7 +664,11 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
 
         base_payload = runtime_config.authority_payload
         if base_payload is None:
-            flow.stage('preflight', 'Configuration authority', detail='refused')
+            flow.stage(
+                'preflight',
+                'Checking configuration authority',
+                detail='refused',
+            )
             term.step(
                 'fail',
                 'configuration authority preflight failed',
@@ -767,7 +775,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                 )
                 try:
                     with term.task(
-                        'freezing approved refresh sources',
+                        'Freezing approved refresh sources',
                         stream=sys.stderr,
                     ):
                         frozen_inputs = resolve_frozen_refresh_inputs(
@@ -781,7 +789,11 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                             ),
                         )
                 except Exception as exc:  # noqa: BLE001 - approval must fail closed
-                    flow.stage('preflight', 'Refresh source snapshot', detail='refused')
+                    flow.stage(
+                        'preflight',
+                        'Verifying refresh source snapshot',
+                        detail='refused',
+                    )
                     term.step(
                         'fail',
                         'refresh source snapshot failed',
@@ -1053,7 +1065,11 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
 
     install_transaction_id, tombstone_error = _install_tombstone_for_readiness()
     if 'doctor' not in opts.skip:
-        flow.stage('verify', 'Live readiness', detail='daemon -> MCP -> doctor')
+        flow.stage(
+            'verify',
+            'Verifying live readiness',
+            detail='daemon -> MCP -> doctor',
+        )
 
     dependency_blockers = list(
         _blocked_install_dependencies(plan, 'daemon+mcp', results)

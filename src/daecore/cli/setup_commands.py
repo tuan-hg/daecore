@@ -219,7 +219,11 @@ def _cmd_uninstall(args, *, flow):
     # command must never touch it.
     system_removal = scope == 'all'
     if purge and not system_removal:
-        flow.stage('preflight', 'Scope validation', detail='purge requires scope=all')
+        flow.stage(
+            'preflight',
+            'Validating uninstall scope',
+            detail='purge requires scope=all',
+        )
         term.step(
             'fail', '--purge requires a full-system uninstall',
             detail='--scope user/project cannot remove the entire system',
@@ -246,7 +250,7 @@ def _cmd_uninstall(args, *, flow):
         else recover_uninstall_transaction()
     )
     if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
-        flow.stage('preflight', 'Prior uninstall recovery', detail='refused')
+        flow.stage('preflight', 'Checking prior uninstall recovery', detail='refused')
         with term.suspend_live_output(stream=sys.stderr):
             data.emit(json.dumps(recovery.as_dict(), sort_keys=True), stream=sys.stderr)
         flow.finish(
@@ -260,7 +264,7 @@ def _cmd_uninstall(args, *, flow):
     ):
         flow.stage(
             'preflight',
-            'Prior uninstall recovery',
+            'Checking prior uninstall recovery',
             detail=recovery.reason,
         )
         term.step(
@@ -285,7 +289,7 @@ def _cmd_uninstall(args, *, flow):
     )
     planning_failures = validate_uninstall_plan(items)
     if planning_failures:
-        flow.stage('preflight', 'Host unwiring plan', detail='refused')
+        flow.stage('preflight', 'Validating host unwiring plan', detail='refused')
         for failure in planning_failures:
             term.step(
                 'fail',
@@ -305,7 +309,7 @@ def _cmd_uninstall(args, *, flow):
     # retry. keyring is a hard dependency, so unavailability means a broken
     # install, not a supported configuration.
     if purge and not keychain_backend_available():
-        flow.stage('preflight', 'Keychain and blast radius', detail='refused')
+        flow.stage('preflight', 'Checking keychain and blast radius', detail='refused')
         term.step(
             'fail', 'keychain',
             detail=(
@@ -332,7 +336,7 @@ def _cmd_uninstall(args, *, flow):
         if reduction_refusal is not None:
             home_refusals.append(('system home', reduction_refusal))
         if home_refusals:
-            flow.stage('preflight', 'Home reduction', detail='refused')
+            flow.stage('preflight', 'Planning home cleanup', detail='refused')
             for label, refusal in home_refusals:
                 term.step(
                     'fail',
@@ -351,7 +355,7 @@ def _cmd_uninstall(args, *, flow):
                 include_stores=purge,
             )
         except OSError as exc:
-            flow.stage('preflight', 'Home identity', detail='refused')
+            flow.stage('preflight', 'Checking home identity', detail='refused')
             term.step(
                 'fail', 'home preflight',
                 detail=(
@@ -402,7 +406,7 @@ def _cmd_uninstall(args, *, flow):
     )
     flow.stage(
         'preflight',
-        'Safety and blast radius',
+        'Reviewing safety and blast radius',
         detail='passed; no mutation performed',
     )
 
@@ -412,7 +416,7 @@ def _cmd_uninstall(args, *, flow):
     # it cannot apply the plan.
     flow.stage(
         'preflight' if dry_run else 'approval',
-        'Destructive intent',
+        'Confirming destructive intent',
         detail=(
             'dry-run; confirmation not required'
             if dry_run
@@ -511,7 +515,7 @@ def _cmd_uninstall(args, *, flow):
     )
     flow.stage(
         'apply',
-        'Enter uninstall exclusion',
+        'Entering uninstall exclusion',
         detail=(
             'block daemon respawn and host writers through the destructive window'
             if system_removal

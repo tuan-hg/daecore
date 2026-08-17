@@ -399,7 +399,7 @@ def cmd_memory_sync_native(args):
         )
         flow.stage(
             'apply',
-            'Synchronize native memory',
+            'Synchronizing native memory',
             detail=(
                 'scan + import; retain records while a source is temporarily unavailable'
             ),

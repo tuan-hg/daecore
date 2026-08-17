@@ -18,15 +18,8 @@ def cmd_version(args):
     import daecore.cli.daemon_commands as _pkg
 
     version = _pkg._daecore_version()
-    term.header('Version', stream=sys.stdout)
-    # The version string stays bare in `detail` so a human (or a scrape that
-    # reads this surface) gets `daecore X.Y.Z` without ANSI in the way.
-    term.step('info', 'installed', detail=f'daecore {version}', stream=sys.stdout)
-    term.step(
-        'info', 'update history',
-        detail='daecore runtime versions', stream=sys.stdout,
-    )
-    term.summary('version ready', stream=sys.stdout)
+    sys.stdout.write(f'daecore {version}\n')
+    sys.stdout.flush()
     return exit_codes.OK
 
 

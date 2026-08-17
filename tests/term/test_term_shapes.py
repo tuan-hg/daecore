@@ -461,7 +461,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
                 flow.stage('resolved', 'Resolve update plan')
                 flow.stage('preflight', 'Acquire update lock')
                 flow.stage('approval', 'Approval', detail='--yes')
-                flow.stage('apply', 'Install runtime')
+                flow.stage('apply', 'Installing runtime')
                 term.step('ok', 'runtime installed', stream=s)
                 active = '\n'.join(terminal_screen(s.getvalue()))
                 self.assertIn('runtime installed', active)
@@ -476,7 +476,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         self.assertIn('Success! — runtime current', visible)
         self.assertNotIn('Resolve update plan', visible)
         self.assertNotIn('Acquire update lock', visible)
-        self.assertNotIn('Install runtime', visible)
+        self.assertNotIn('Installing runtime', visible)
         self.assertNotIn('runtime installed', visible)
         self.assertNotIn('Verify runtime', visible)
 
@@ -504,7 +504,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             with term.lifecycle('daecore update', stream=s) as flow:
                 flow.stage('resolved', 'Resolve update plan')
                 flow.stage('approval', 'Approval', detail='--yes')
-                flow.stage('apply', 'Install runtime')
+                flow.stage('apply', 'Installing runtime')
                 term.step('ok', 'runtime installed', stream=s)
                 term.step('info', 'runtime receipt recorded', stream=s)
                 flow.stage('verify', 'Verify runtime')
@@ -586,14 +586,14 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             s = ColorTTY()
             with term.lifecycle('daecore install', stream=s) as flow:
                 flow.stage('apply', 'Prepare runtime')
-                with term.task('Warm runtime models', stream=s):
+                with term.task('Warming runtime models', stream=s):
                     active = '\n'.join(terminal_screen(s.getvalue()))
-                    self.assertIn('Warm runtime models', active)
+                    self.assertIn('Warming runtime models', active)
                 flow.stage('verify', 'Verify runtime')
                 flow.finish('ready')
 
         visible = '\n'.join(terminal_screen(s.getvalue()))
-        self.assertNotIn('Warm runtime models', visible)
+        self.assertNotIn('Warming runtime models', visible)
         self.assertNotIn('Prepare runtime', visible)
         self.assertNotIn('Verify runtime', visible)
         self.assertIn('Ready', visible)
@@ -602,12 +602,12 @@ class LifecycleSingleRegionTests(unittest.TestCase):
         s = Plain()
         with term.lifecycle('daecore install', stream=s) as flow:
             flow.stage('apply', 'Prepare runtime')
-            with term.task('Warm runtime models', stream=s) as task:
+            with term.task('Warming runtime models', stream=s) as task:
                 task.stop('fail', detail='model download failed')
             flow.finish('failed')
 
         rendered = s.getvalue()
-        self.assertIn('Warm runtime models -- model download failed', rendered)
+        self.assertIn('Warming runtime models -- model download failed', rendered)
         self.assertNotIn('Prepare runtime', rendered)
 
     def test_nested_progress_borrows_row_and_suppresses_milestones(self):

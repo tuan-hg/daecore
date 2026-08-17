@@ -228,7 +228,7 @@ def _render_live_row(rp) -> str:
 
 class LifecycleRowWidthTests(unittest.TestCase):
     def test_long_update_stage_stays_one_row_with_right_edge_slack(self):
-        label = 'Install runtime daecore-0.1.0+srcf65cf46f'
+        label = 'Installing runtime daecore-0.1.0+srcf65cf46f'
         detail = 'side-by-side install + atomic current-pointer flip'
 
         for width in (60, 80, 90, 100):

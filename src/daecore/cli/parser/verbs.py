@@ -115,18 +115,17 @@ def _wire_lifecycle_verbs(sub):
     """Install lifecycle & host wiring: setup, install, uninstall, disable."""
     sub.add_parser(
         'setup',
-        help='Wire Daecore into agent hosts (Claude Code, Codex, Cursor, Copilot, AGENTS.md)',
+        help='Connect Daecore to supported agent hosts',
         add_help=False,
     )
     sub.add_parser(
         'install',
-        help=('Idempotent workspace bootstrap '
-              '(config + warm + setup + refresh + doctor)'),
+        help='Set up and verify Daecore in this workspace',
         add_help=False,
     )
     uninstall_p = sub.add_parser(
         'uninstall',
-        help='Remove daecore-owned setup artifacts, preserving the memory store',
+        help='Remove Daecore setup while preserving memory',
     )
     uninstall_p.add_argument(
         '--scope',
@@ -269,7 +268,7 @@ def _wire_versioning_verbs(sub):
 
     status_p = sub.add_parser(
         'status',
-        help='Report enabled/disabled state per scope and memory-store presence',
+        help='Show installation and workspace status',
     )
     status_p.add_argument(
         '--project-root',
@@ -301,7 +300,7 @@ def _wire_versioning_verbs(sub):
     # --- Diagnostics ----------------------------------------------------------
     doctor_p = sub.add_parser(
         'doctor',
-        help='Run health checks on the daecore install, workspace, and memory store',
+        help='Check installation, workspace, and memory health',
     )
     doctor_p.add_argument(
         '--json',

@@ -24,7 +24,7 @@ from .shape import strip_ansi, terminal_screen  # noqa: E402
 from .streams import ColorTTY  # noqa: E402
 
 # The real pair that broke: a long version string plus a long detail.
-LABEL = 'Install runtime daecore-0.2.0+src5f149813'
+LABEL = 'Installing runtime daecore-0.2.0+src5f149813'
 DETAIL = 'side-by-side install + atomic current-pointer flip'
 
 

@@ -108,6 +108,19 @@ class TestHelpScreens:
         assert "more via 'daecore <group> --help'" in result.stdout
         assert '--debug' in result.stdout
 
+    def test_machine_command_rows_do_not_wrap_at_normal_terminal_width(
+        self, monkeypatch,
+    ):
+        monkeypatch.setenv('COLUMNS', '80')
+
+        result = _run_cli('--help')
+        lines = result.stdout.splitlines()
+        start = lines.index('machine') + 1
+        end = lines.index('command groups')
+        rows = [line for line in lines[start:end] if line.strip()]
+
+        assert len(rows) == 10
+
     def test_no_brace_wall_on_any_help_path(self):
         for argv in (('--help',), ('store', '--help'), ('store', 'backup', '--help')):
             result = _run_cli(*argv)

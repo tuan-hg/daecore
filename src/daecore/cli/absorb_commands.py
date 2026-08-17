@@ -436,7 +436,7 @@ def _cmd_absorb(args, *, flow) -> int:
     raw_path = getattr(args, 'path', None)
     root = Path(raw_path).resolve() if raw_path else Path.cwd().resolve()
     if not root.is_dir():
-        flow.stage('preflight', 'Workspace path', detail='not a directory')
+        flow.stage('preflight', 'Checking workspace path', detail='not a directory')
         term.step(
             'fail', f'{root} is not a directory',
             detail='choose an existing workspace directory',
@@ -472,7 +472,7 @@ def _cmd_absorb(args, *, flow) -> int:
     existing = load_registry()
     registered = existing.get(ident.workspace_id)
     is_update = registered is not None
-    flow.stage('preflight', 'Workspace path', detail=str(root))
+    flow.stage('preflight', 'Checking workspace path', detail=str(root))
     if registered is not None:
         from daecore.filesystem_walk import resolved_logical_path
 
@@ -568,7 +568,7 @@ def _cmd_absorb(args, *, flow) -> int:
         else None
     )
     cfg = None
-    with term.task('resolving sources', stream=sys.stderr) as t:
+    with term.task('Resolving sources', stream=sys.stderr) as t:
         if is_update:
             source_mode = 'authority'
             try:

@@ -309,7 +309,7 @@ def _verify_install_readiness(
             _install_retry_command(opts),
         )
 
-    with term.task('verify daemon readiness', stream=sys.stdout) as task:
+    with term.task('Verifying daemon readiness', stream=sys.stdout) as task:
         if install_transaction_id is None:
             url, daemon_error = _install._ensure_install_daemon()
         else:
@@ -324,7 +324,7 @@ def _verify_install_readiness(
             )
         task.stop(detail=url)
 
-    with term.task('verify MCP initialize, tools, and health', stream=sys.stdout) as task:
+    with term.task('Verifying MCP initialization, tools, and health', stream=sys.stdout) as task:
         probe = _install._probe_mcp_readiness(url)
         if not probe.verified:
             detail = probe.error or 'incomplete MCP readiness evidence'
@@ -335,7 +335,7 @@ def _verify_install_readiness(
         task.stop(detail=f'{len(probe.tool_names)} tools; health ok')
 
     if runtime_config is not None:
-        with term.task('verify stored fingerprints', stream=sys.stdout) as task:
+        with term.task('Verifying stored fingerprints', stream=sys.stdout) as task:
             try:
                 config = _install._runtime_config_after_intake(runtime_config)
                 converged, detail = _wait_for_install_convergence(config)

@@ -66,7 +66,7 @@ def cmd_backup(args) -> int:
             detail='encrypted canonical stores + key envelopes; derived index excluded',
         )
         try:
-            with term.task('snapshot canonical state', stream=sys.stdout) as t:
+            with term.task('Creating canonical snapshot', stream=sys.stdout) as t:
                 result = _checkpoint_engine(config).create_explicit(
                     Path(args.path),
                     force=bool(args.force),
@@ -117,7 +117,7 @@ def cmd_restore(args) -> int:
             detail='rollback-protected destination replacement',
         )
         try:
-            with term.task('restore canonical state', stream=sys.stdout) as t:
+            with term.task('Restoring canonical state', stream=sys.stdout) as t:
                 result = _checkpoint_engine(config).restore_explicit(
                     config,
                     Path(args.path),

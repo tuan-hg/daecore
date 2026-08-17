@@ -153,9 +153,20 @@ class RestartFlowTests(unittest.TestCase):
             ))
         ]
         self.assertEqual(len(closing), 1)
-        self.assertTrue(closing[0].startswith('Ready -- restarted in '), closing)
+        self.assertTrue(
+            closing[0].startswith('Ready -- daemon restarted and verified in '),
+            closing,
+        )
         self.assertIn('connected relays reattach', closing[0])
         self.assertNotIn('restart complete', out)
+
+    def test_success_output_hides_internal_runtime_fingerprints(self):
+        code, out = self._run_captured()
+
+        self.assertEqual(code, 0)
+        self.assertNotIn('aaaa1111', out)
+        self.assertNotIn('bbbb2222', out)
+        self.assertIn('daemon restarted and verified', out)
 
     def test_stopped_daemon_is_simply_started(self):
         code, mocks = self._run(alive=False)
@@ -314,7 +325,7 @@ class RestartFlowTests(unittest.TestCase):
         # is no longer a failure -- so the guard rides the case that still is.
         code, out = self._run_captured(terminate_ok=False, tcp_down_ok=False)
         self.assertEqual(code, 1)
-        statuses = _statuses_for(shape(out), 'drain and stop daemon')
+        statuses = _statuses_for(shape(out), 'Draining and stopping daemon')
         self.assertIn('FAIL', statuses)
         self.assertNotIn('OK', statuses)
 
@@ -324,22 +335,22 @@ class RestartFlowTests(unittest.TestCase):
         # restart that actually completed.
         code, out = self._run_captured(terminate_ok=False)
         self.assertEqual(code, 0)
-        self.assertNotIn('FAIL', _statuses_for(shape(out), 'drain and stop daemon'))
-        self.assertNotIn('FAIL', _statuses_for(shape(out), 'spawn daemon'))
+        self.assertNotIn('FAIL', _statuses_for(shape(out), 'Draining and stopping daemon'))
+        self.assertNotIn('FAIL', _statuses_for(shape(out), 'Spawning daemon'))
 
     def test_port_still_bound_renders_fail_not_false_ok(self):
         code, out = self._run_captured(tcp_down_ok=False)
         self.assertEqual(code, 1)
-        statuses = _statuses_for(shape(out), 'drain and stop daemon')
+        statuses = _statuses_for(shape(out), 'Draining and stopping daemon')
         self.assertIn('FAIL', statuses)
         self.assertNotIn('OK', statuses)
 
     def test_spawn_failure_renders_fail_not_false_ok(self):
-        # Drain succeeds here, so 'drain and stop daemon' is legitimately ✓;
+        # Drain succeeds here, so 'Draining and stopping daemon' is legitimately ✓;
         # the spawn step is the one that must render ✗.
         code, out = self._run_captured(spawn_ok=False)
         self.assertEqual(code, 1)
-        statuses = _statuses_for(shape(out), 'spawn daemon')
+        statuses = _statuses_for(shape(out), 'Spawning daemon')
         self.assertIn('FAIL', statuses)
         self.assertNotIn('OK', statuses)
 

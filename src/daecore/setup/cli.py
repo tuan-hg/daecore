@@ -271,7 +271,7 @@ def resolve_setup_plan(
         )
         signals = detect_all(opts.project_root)
     else:
-        with term.task('detect agent hosts', stream=sys.stdout) as _t:
+        with term.task('Detecting agent hosts', stream=sys.stdout) as _t:
             signals = detect_all(opts.project_root)
             _t.stop(
                 detail=f'{sum(1 for s in signals.values() if s.detected)} detected'
@@ -361,7 +361,7 @@ def resolve_setup_plan(
             host_scopes=host_scopes,
         )
     else:
-        with term.task('render host templates', stream=sys.stdout) as _t:
+        with term.task('Rendering host templates', stream=sys.stdout) as _t:
             plans = build_plan(
                 signals=signals,
                 enabled_hosts=enabled,
@@ -392,7 +392,7 @@ def resolve_setup_plan(
     if flow is not None:
         flow.stage(
             'preflight',
-            'Host and runtime validation',
+            'Validating host and runtime',
             detail=f'{sum(1 for active in enabled.values() if active)} host(s)',
         )
 
@@ -828,7 +828,7 @@ def _apply_setup_plan_locked(
     # Disk writes for every planned host action. The interactive
     # refresh/confirm prompts already ran above, so this region is
     # prompt-free and the spinner is guaranteed to reach .stop().
-    with term.task('apply host configs', stream=sys.stdout) as _t:
+    with term.task('Applying host configurations', stream=sys.stdout) as _t:
         report = apply_plans(
             plans_to_apply,
             skip_customized=skip_customized,

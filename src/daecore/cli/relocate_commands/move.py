@@ -713,7 +713,7 @@ def cmd_relocate_home(args) -> int:
         )
         flow.stage(
             "preflight",
-            "Target filesystem and ownership",
+            "Checking target filesystem and ownership",
             detail=plan.reason,
         )
         if not plan.allowed:
@@ -735,7 +735,7 @@ def cmd_relocate_home(args) -> int:
             if dry_run:
                 result = execute()
             else:
-                with term.task("moving DAECORE_HOME", stream=sys.stdout) as task:
+                with term.task("Moving DAECORE_HOME", stream=sys.stdout) as task:
                     result = execute()
                     task.stop(
                         "ok" if result.moved else "fail",

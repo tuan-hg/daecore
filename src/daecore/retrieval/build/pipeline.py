@@ -339,7 +339,7 @@ def run_candidate_pipeline(
     started_epoch = int(time.time())
     started_micro = time.time()
     conn = storage.open_db(candidate_path, encryption_key=target_encryption_key)
-    candidate_activity = task("opening candidate", stream=sys.stderr)
+    candidate_activity = task("Opening candidate", stream=sys.stderr)
     candidate_activity_open = False
     source_progress = None
     source_cancel_guard = None
@@ -414,7 +414,7 @@ def run_candidate_pipeline(
             candidate_activity.stop(detail=f"{source_total:,} source files planned")
             candidate_activity_open = False
             source_progress = Progress(
-                "preparing source files",
+                "Preparing source files",
                 source_total,
                 stream=sys.stderr,
                 # Units are files, and per-file cost spans orders of magnitude
@@ -656,7 +656,7 @@ def run_candidate_pipeline(
             )
 
         reuse_activity = task(
-            "matching reusable vectors and facet stamps", stream=sys.stderr,
+            "Matching reusable vectors and facet stamps", stream=sys.stderr,
         )
         reuse_activity.__enter__()
         reuse_activity_open = True
@@ -755,7 +755,7 @@ def run_candidate_pipeline(
         embedded_classifications = 0
         ingest_total = classify_units + embed_units
         with Progress(
-            "ingesting sources",
+            "Ingesting sources",
             ingest_total,
             stream=sys.stderr,
         ) as ingest_progress:
@@ -876,7 +876,7 @@ def run_candidate_pipeline(
         from daecore.testing.crashpoints import crashpoint
 
         crashpoint("build-corpus-complete")
-        with task("projecting memory", stream=sys.stderr):
+        with task("Projecting memory", stream=sys.stderr):
             with metrics.measure("memory"):
                 memory_metrics = _project_memories(
                     conn,

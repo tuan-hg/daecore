@@ -540,7 +540,7 @@ def test_runtime_warm_download_failure_keeps_detail_and_exact_retry(
 
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
-    assert "\u2717 embedder" in captured.out
+    assert "\u2717 Warming embedder" in captured.out
     assert "download failed: network down" in captured.out
     assert "fix: daecore runtime warm" in captured.out
     assert captured.err == ""

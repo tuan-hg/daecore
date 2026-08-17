@@ -191,7 +191,7 @@ class _Task:
 
 def task(label: str, *, stream=None) -> _Task:
     """Context manager: a live loading spinner while the body runs, then a
-    quiet result line. ``with term.task('reinstall daecore') as t: ...;
+    quiet result line. ``with term.task('Reinstalling Daecore') as t: ...;
     t.stop(detail='deps unchanged')``. An unhandled exception renders
     ``✗ … failed``. See :class:`_Task` for when to use it (blocking, captured work)."""
     return _Task(label, stream=stream)

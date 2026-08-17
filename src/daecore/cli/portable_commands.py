@@ -259,7 +259,7 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
     # non-interactive flag-pair is active (already validated above).
     flow.stage(
         'approval',
-        'Authorize decrypted content',
+        'Authorizing decrypted content',
         detail=(
             'explicit unattended confirmation'
             if non_interactive
@@ -298,7 +298,7 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
     # encrypted home and dominated by compression, an indeterminate blocking op.
     # A live spinner keeps the decrypt+pack from looking like a hang.
     try:
-        with term.task('decrypt · pack archive', stream=sys.stdout) as t:
+        with term.task('Decrypting and packing archive', stream=sys.stdout) as t:
             project_count, record_count = _build_encrypted_archive(
                 daecore_home=daecore_home,
                 master_key=master_key,
@@ -765,7 +765,7 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
 
     flow.stage(
         'approval',
-        'Authorize overwrite and re-encryption',
+        'Authorizing overwrite and re-encryption',
         detail=(
             'explicit unattended confirmation'
             if non_interactive
@@ -1022,7 +1022,10 @@ def _apply_encrypted_import(
                 # indeterminate blocking op, so a live spinner. A raise inside
                 # renders the ✗ result line before the rollback handlers below
                 # print the ERROR diagnostic.
-                with term.task('extract · verify · re-encrypt', stream=sys.stdout) as t:
+                with term.task(
+                    'Extracting, verifying, and re-encrypting archive',
+                    stream=sys.stdout,
+                ) as t:
                     with tarfile.open(archive_path, 'r:gz') as tar:
                         _safe_extract(tar, staging)
                     manifest = _read_archive_manifest(staging)

@@ -683,6 +683,13 @@ def _gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
     return notes
 
 
+def _human_version(version: str | None) -> str | None:
+    """Return the package version without a content-addressed source suffix."""
+    if version is None:
+        return None
+    return version.partition('+src')[0]
+
+
 def _update_receipt(
     version_before: str | None,
     version_after: str | None,
@@ -694,13 +701,11 @@ def _update_receipt(
     release_notes_url: str | None = None,
     connected: bool = False,
 ) -> None:
-    """One closing summary: version transition and daemon state. Quiet-instrument shape; the
-    update moment closes with the Daecore wordmark (interactive TTY only —
-    silent when piped, so machine consumers see only data).
+    """Render one closing summary for the version transition and daemon state.
 
     A data migration failure is an update failure even when the runtime pointer
-    already moved. It must not receive the same panel, banner, or wording as a
-    fully converged update."""
+    already moved. It must not receive the same panel or wording as a fully
+    converged update."""
     if not ok:
         if host_rc:
             term.fix_hint('daecore setup', stream=sys.stdout)
@@ -713,6 +718,8 @@ def _update_receipt(
             )
         return
 
+    version_before = _human_version(version_before)
+    version_after = _human_version(version_after)
     if version_before and version_after and version_before != version_after:
         ver = f'{version_before} {term.arrow(sys.stdout)} {version_after}'
     else:
@@ -723,13 +730,6 @@ def _update_receipt(
     rows.append(('daemon',
                  'restarted on new runtime' if restarted else 'relaunches on next tool call'))
     term.panel('changed', rows, stream=sys.stdout)
-    from daecore.term import brand_banner
-    with term.suspend_live_output(stream=sys.stdout):
-        brand_banner(
-            version=version_after,
-            tagline='runtime updated',
-            stream=sys.stdout,
-        )
     if not connected:
         term.summary(
             'runtime updated and current',
@@ -1258,6 +1258,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             # pre-activation again, while an active or dangling pointer target
             # cannot be rebuilt safely in place.
             target_version = f'{target_version}.repair{time.time_ns():x}'
+    display_target_version = _human_version(target_version) or target_version
 
     lock = _update_lock_path()
     _stage('preflight', 'Acquiring update lock', str(lock))
@@ -1327,7 +1328,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         # otherwise the previously selected runtime remains current.
         _stage(
             'apply',
-            f'Installing runtime daecore-{target_version}',
+            f'Installing runtime daecore-{display_target_version}',
             'side-by-side install + readiness gate + atomic pointer flip',
         )
         from daecore.inference.accelerator import ensure_runtime_provider
@@ -1379,7 +1380,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             term.step(
                 'info',
                 'runtime target',
-                detail=f'adopted existing daecore-{target_version}',
+                detail=f'adopted existing daecore-{display_target_version}',
                 stream=sys.stdout,
             )
         new_venv = outcome.target_dir
@@ -1612,11 +1613,9 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             'Verifying update receipt',
             f'target={version_after or "unknown"}; elapsed={total}',
         )
-        # A same-version source promote reads as a no-op when the receipt shows
-        # only the dist version ('0.2.0 → 0.2.0'); the +src build suffix names
-        # the actual installed build. Display only — the currency marker keeps
-        # the dist version the currency checks compare.
-        display_version = target_version if source_hash else version_after
+        # Content-addressed source identity stays in the update-state receipt
+        # and runtime directory; normal CLI copy shows the package version.
+        display_version = display_target_version if source_hash else version_after
         _update_receipt(
             plan.current_version, display_version, total,
             host_rc=host_rc,
@@ -1626,7 +1625,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         )
         if flow is not None:
             complete_detail = (
-                f'adopted existing daecore-{target_version}; runtime current'
+                f'adopted existing daecore-{display_target_version}; runtime current'
                 if outcome.operation == 'adopted-existing'
                 else 'runtime updated and current'
             )
