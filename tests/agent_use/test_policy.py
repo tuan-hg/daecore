@@ -191,7 +191,7 @@ def test_owned_fallback_templates_do_not_claim_receipt_delivery() -> None:
 def test_server_instructions_embed_the_server_policy_rendering() -> None:
     from daecore.server import _build_instructions
 
-    assert render_agent_use_policy(RenderProfile.SERVER) in _build_instructions(None)
+    assert render_agent_use_policy(RenderProfile.SERVER) in _build_instructions()
 
 
 def test_subagent_hook_emits_only_the_subagent_policy_profile() -> None:
