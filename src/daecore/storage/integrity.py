@@ -138,7 +138,7 @@ def content_bearing_state(path: Path) -> str:
 
 
 def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
-    """Prove the serving index is ciphertext and read-only openable."""
+    """Prove the live serving snapshot is ciphertext and read-only openable."""
     index_path = getattr(config, "index_path", None)
     if index_path is None:
         return "clean", None
@@ -161,8 +161,8 @@ def serving_index_encryption_probe(config: Any) -> tuple[str, str | None]:
     try:
         from daecore.storage import open_db_readonly
 
-        connection = open_db_readonly(resolved)
-    except Exception as exc:  # includes deliberate unsettled-WAL refusal
+        connection = open_db_readonly(resolved, allow_wal=True)
+    except Exception as exc:
         return (
             "unknown",
             f"serving index could not be opened: {resolved} ({type(exc).__name__})",

@@ -67,6 +67,34 @@ def test_new_index_is_sqlcipher(tmp_path, monkeypatch) -> None:
     assert expected_key
 
 
+def test_encryption_probe_accepts_committed_live_wal(tmp_path, monkeypatch) -> None:
+    """A healthy serving generation may have committed work in its WAL."""
+    from daecore import storage
+    from daecore.storage.integrity import serving_index_encryption_probe
+
+    home = tmp_path / 'home'
+    _install_key(monkeypatch, home, b'w' * 32)
+    db = home / 'index.db.gen-0001'
+    writer = storage.open_db(db)
+    try:
+        writer.execute('PRAGMA wal_autocheckpoint=0')
+        writer.execute('CREATE TABLE proof(value TEXT)')
+        writer.execute('INSERT INTO proof(value) VALUES (?)', ('committed',))
+        writer.commit()
+        wal = db.with_name(db.name + '-wal')
+        assert wal.exists() and wal.stat().st_size > 0
+        monkeypatch.setattr(
+            'daecore.storage.index_generations.resolve_index_path',
+            lambda _base: db,
+        )
+
+        assert serving_index_encryption_probe(
+            SimpleNamespace(index_path=home / 'index.db')
+        ) == ('clean', None)
+    finally:
+        writer.close()
+
+
 def test_plaintext_index_is_refused_even_readonly(tmp_path, monkeypatch) -> None:
     # Encryption is mandatory: a plaintext index is refused on every open
     # path, including read-only, whenever the home key is resolvable.

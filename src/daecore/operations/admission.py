@@ -225,12 +225,12 @@ def admit_operation(
             operation_type,
             initiator=initiator,
             reason=(
-                "coherent observation is waiting for active installation work"
+                "another Daecore task remained active until the wait ended"
                 if exclusive
-                else "installation operation admission is exclusively held"
+                else "installation maintenance is still active"
             ),
             blocked_by=(
-                "active installation work"
+                "another active Daecore task"
                 if exclusive
                 else "installation maintenance"
             ),

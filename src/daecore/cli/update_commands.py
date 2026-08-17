@@ -40,8 +40,9 @@ from daecore.cli import data
 # Terminal presentation rides `daecore.term` exclusively: the captured
 # install stages flow through one live phase group, with `term.step`/
 # `summary`/`panel` for results. No cursor repositioning outside term's live
-# regions: subprocess output (pip and runtime setup) streams between step lines, so
-# the transcript stays readable in logs and CI.
+# regions. Routine child output is captured while the lifecycle row remains
+# active; a child that genuinely needs the terminal temporarily suspends that
+# row before it streams or prompts.
 
 def _venv_root(executable: str | Path | None = None) -> Path:
     """Root of the venv this CLI runs from (parent of Scripts/bin)."""
@@ -430,7 +431,7 @@ def _converge_data_migrations(
         rc = _run(
             command,
             check=False,
-            quiet=False,
+            quiet=True,
             isolated_python=True,
             cwd=cwd,
         )
@@ -523,9 +524,16 @@ def _run(
             tail = (proc.stdout or '') + (proc.stderr or '')
             if tail.strip():
                 rendered = tail if tail.endswith('\n') else tail + '\n'
-                data.emit(rendered, stream=sys.stderr, end='', flush=True)
+                with term.suspend_live_output(stream=sys.stdout):
+                    data.emit(rendered, stream=sys.stderr, end='', flush=True)
     else:
-        proc = subprocess.run(cmd, env=merged_env, cwd=cwd)
+        # A subprocess inherits the physical console but cannot participate in
+        # this process's Rich live-region registry. Release the update row
+        # before an interactive child writes or prompts, then reclaim it when
+        # the child exits. Automatic long-running children use quiet=True and
+        # leave the outer update row as the sole loader.
+        with term.suspend_live_output(stream=sys.stdout):
+            proc = subprocess.run(cmd, env=merged_env, cwd=cwd)
     if check and proc.returncode != 0:
         raise RuntimeError(f'command failed (exit {proc.returncode}): {" ".join(cmd)}')
     return proc.returncode

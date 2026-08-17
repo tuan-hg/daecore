@@ -7,7 +7,66 @@ import sys
 from daecore.cli.parser.visibility import _TRUTHY_ENV
 
 
-def _render_designed_failure(exc: BaseException, term) -> bool:
+def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
+    """Translate control-plane fields into useful operator language.
+
+    The complete structured refusal is already recorded by operation tracing.
+    Normal CLI output leads with what happened and what the operator can do;
+    ``--debug`` additionally exposes the transport-neutral fields.
+    """
+    if refusal.code == 'operation.admission_busy':
+        if refusal.requested_operation == 'daecore.cli.doctor.deep':
+            title = 'Deep Doctor is temporarily busy'
+            detail = (
+                'Deep Doctor waited five seconds, but another Daecore task '
+                'was still active. Wait a moment, then run '
+                '`daecore doctor --deep` again.'
+            )
+        else:
+            title = 'Daecore is temporarily busy'
+            detail = 'Another Daecore task is active. Wait a moment, then try again.'
+    elif refusal.code == 'operation.maintenance_active':
+        title = 'Daecore maintenance is active'
+        detail = (
+            'Another maintenance task is changing the installation. '
+            'This command did not run.'
+        )
+    elif refusal.code == 'operation.uninstall_pending':
+        title = 'An unfinished uninstall needs attention'
+        detail = (
+            'Daecore will not start other work until the uninstall is '
+            'completed or recovered.'
+        )
+    elif refusal.code == 'operation.unknown':
+        title = 'This command is unavailable'
+        detail = 'The current Daecore runtime does not recognize this operation.'
+    elif refusal.code == 'operation.initiator_refused':
+        title = 'This command is not available from here'
+        detail = 'Use one of the Daecore entry points allowed for this operation.'
+    else:
+        title = 'Daecore could not start this command'
+        detail = refusal.reason
+
+    term.step(
+        'warn' if refusal.retryable else 'fail',
+        title,
+        detail=detail,
+        stream=sys.stderr,
+    )
+    if refusal.recovery_action:
+        term.fix_hint(refusal.recovery_action, stream=sys.stderr)
+    if debug:
+        import json
+
+        term.step(
+            'info',
+            'refusal details',
+            detail=json.dumps(refusal.as_dict(), sort_keys=True),
+            stream=sys.stderr,
+        )
+
+
+def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -> bool:
     """Render a known operational failure after dispatch loaded its owner."""
     try:
         from daecore.config.authority import (
@@ -81,20 +140,7 @@ def _render_designed_failure(exc: BaseException, term) -> bool:
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
     elif isinstance(exc, OperationRefusedError):
-        refusal = exc.refusal
-        blocked = refusal.blocked_by or 'operation control policy'
-        term.step(
-            'fail',
-            'operation refused',
-            detail=(
-                f'code={refusal.code}; operation={refusal.requested_operation}; '
-                f'blocked_by={blocked}; posture={refusal.posture}; '
-                f'retryable={str(refusal.retryable).lower()}; {refusal.reason}'
-            ),
-            stream=sys.stderr,
-        )
-        if refusal.recovery_action:
-            term.fix_hint(refusal.recovery_action, stream=sys.stderr)
+        _render_operation_refusal(exc.refusal, term, debug=debug)
     else:
         return False
     return True
@@ -137,7 +183,7 @@ def main():
         # stated because passing usage codes through is the design, not luck.
         raise
     except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
-        if not _render_designed_failure(exc, term):
+        if not _render_designed_failure(exc, term, debug=debug):
             term.crash_frame(exc, log_pointer=_pkg._write_crash_log(exc), stream=sys.stderr)
             if debug:
                 import traceback
