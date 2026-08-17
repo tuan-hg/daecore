@@ -47,12 +47,16 @@ _META_GOVERNANCE_TABLES = (
     "merkle_roots",
     "assurance_chain_checkpoints",
 )
-_CHECKPOINT_EVENT_TYPES = tuple(
+# Recorder-owned bookkeeping (checkpoint lifecycle events and heartbeat
+# anchors) is not governed content. Creation manifests and every later
+# recomputation must apply this one exclusion set, so the engine imports it.
+_GOVERNED_EXCLUDED_EVENT_TYPES = tuple(
     item.value
     for item in (
         AssuranceEventType.CHECKPOINT_CREATED,
         AssuranceEventType.CHECKPOINT_VERIFIED,
         AssuranceEventType.CHECKPOINT_FAILED,
+        AssuranceEventType.OBSERVATION_HEARTBEAT,
     )
 )
 _MANIFEST_TOP_LEVEL = frozenset(
@@ -377,12 +381,12 @@ def _verify_meta(path: Path, master_key: bytes, expected: dict[str, Any]) -> Non
             int(conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
             for table in _META_GOVERNANCE_TABLES
         )
-        placeholders = ",".join("?" for _ in _CHECKPOINT_EVENT_TYPES)
+        placeholders = ",".join("?" for _ in _GOVERNED_EXCLUDED_EVENT_TYPES)
         governed_row_count += int(
             conn.execute(
                 "SELECT COUNT(*) FROM assurance_ledger "
                 f"WHERE event_type NOT IN ({placeholders})",
-                _CHECKPOINT_EVENT_TYPES,
+                _GOVERNED_EXCLUDED_EVENT_TYPES,
             ).fetchone()[0]
         )
     finally:

@@ -411,6 +411,86 @@ def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
     assert engine.maybe_create_managed(changed=True, idle=True) is None
 
 
+def test_checkpoint_creation_survives_a_ledger_heartbeat_anchor(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.assurance import ledger as ledger_module
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, verify_checkpoint
+    from daecore.storage.meta_store import open_meta_store
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    observation = {
+        "health_id": "runtime.configuration.health",
+        "provider_id": "runtime.configuration.provider",
+        "provider_version": "1",
+        "verdict": "pass",
+        "evidence_digest": "d" * 64,
+        "observed_at": "2026-01-01T00:00:00Z",
+    }
+    monkeypatch.setattr(ledger_module, "MAX_HEARTBEAT_JOURNAL_ROWS", 1)
+    store = open_meta_store(home, MASTER_KEY)
+    try:
+        ledger = store.assurance_ledger()
+        ledger.append(
+            AssuranceEventType.OBSERVATION_RECORDED,
+            observation,
+            correlation_id="initial-observation",
+            timestamp="2026-01-01T00:00:00Z",
+        )
+        receipt = ledger.record_heartbeat(
+            {**observation, "observed_at": "2026-01-01T00:01:00Z"},
+            timestamp="2026-01-01T00:01:00Z",
+        )
+        assert receipt.anchor_event is not None
+        assert (
+            receipt.anchor_event.event_type
+            is AssuranceEventType.OBSERVATION_HEARTBEAT
+        )
+    finally:
+        store.close()
+
+    target = tmp_path / "checkpoint"
+    result = CanonicalCheckpointEngine(home, MASTER_KEY).create_explicit(target)
+
+    assert result.empty is False
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["canonical"]["meta"]["included"] is True
+    verification = verify_checkpoint(target, home=home, master_key=MASTER_KEY)
+    assert verification.scratch_removed is True
+
+
+def test_managed_checkpoint_identity_is_minted_exactly_once(tmp_path) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.contracts import parse_timestamp
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    ticks = iter(range(10_000))
+    engine = CanonicalCheckpointEngine(
+        home,
+        MASTER_KEY,
+        clock=lambda: base + timedelta(seconds=next(ticks)),
+    )
+
+    result = engine.maybe_create_managed(changed=True, idle=True)
+
+    assert result is not None
+    manifest = json.loads((result.path / "manifest.json").read_text(encoding="utf-8"))
+    assert result.path.name == result.checkpoint_id
+    assert manifest["checkpoint_id"] == result.checkpoint_id
+    prefix, compact, digest12, suffix = result.checkpoint_id.split("-")
+    assert (prefix, suffix) == ("cp", "m")
+    assert digest12 == manifest["source_digest"][:12]
+    created_at = parse_timestamp(manifest["created_at"], field="created_at")
+    assert created_at.strftime("%Y%m%dT%H%M%S%fZ") == compact
+
+
 def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
     tmp_path,
     monkeypatch,

@@ -48,24 +48,15 @@ from daecore.storage.meta_store import derive_meta_key, open_meta_store
 from daecore.storage.schema import sha256_file
 from daecore.time_utils import utc_now
 
-from .verify import _canonical_project_row_count, _verify_checkpoint, load_manifest
+from .verify import (
+    _GOVERNED_EXCLUDED_EVENT_TYPES,
+    _META_GOVERNANCE_TABLES,
+    _canonical_project_row_count,
+    _verify_checkpoint,
+    load_manifest,
+)
 
 _CREATE_OPERATION = INTERNAL_OPERATION_TYPES["recovery-checkpoint-create"]
-_CHANGE_EXCLUDED_EVENT_TYPES = tuple(
-    event.value
-    for event in (
-        AssuranceEventType.CHECKPOINT_CREATED,
-        AssuranceEventType.CHECKPOINT_VERIFIED,
-        AssuranceEventType.CHECKPOINT_FAILED,
-        AssuranceEventType.OBSERVATION_HEARTBEAT,
-    )
-)
-_META_GOVERNANCE_TABLES = (
-    "chain_anchors",
-    "checkpoints",
-    "merkle_roots",
-    "assurance_chain_checkpoints",
-)
 _PROJECT_CHANGE_EXCLUSIONS = frozenset(
     {"daecore_meta", "projection_outbox", "runtime_state"}
 )
@@ -168,12 +159,12 @@ def _meta_change_identity(conn: Any) -> tuple[str, int]:
         governed_count += count
         queries.append((table, f"SELECT * FROM {quoted}", ()))
 
-    placeholders = ",".join("?" for _ in _CHANGE_EXCLUDED_EVENT_TYPES)
+    placeholders = ",".join("?" for _ in _GOVERNED_EXCLUDED_EVENT_TYPES)
     ledger_rows = conn.execute(
         "SELECT schema_version,event_id,event_type,timestamp,correlation_id,"
         "scope_ref,payload FROM assurance_ledger "
         f"WHERE event_type NOT IN ({placeholders}) ORDER BY sequence",
-        _CHANGE_EXCLUDED_EVENT_TYPES,
+        _GOVERNED_EXCLUDED_EVENT_TYPES,
     ).fetchall()
     governed_count += len(ledger_rows)
     logical_rows = tuple((ordinal, *tuple(row)) for ordinal, row in enumerate(ledger_rows, 1))
@@ -799,29 +790,38 @@ class CanonicalCheckpointEngine:
         trigger: CheckpointTrigger,
         force: bool,
         expires_at: datetime | None,
+        source: _SourceState | None = None,
+        checkpoint_id: str | None = None,
+        created_at: datetime | None = None,
     ) -> CheckpointResult:
         target_parent = target.parent
         target_parent.mkdir(parents=True, exist_ok=True)
         self._recover_interrupted_replacement(target)
         if target.exists() and not force:
             raise CheckpointError("checkpoint target already exists")
-        created_at = self._now()
+        created_at = (
+            self._now()
+            if created_at is None
+            else require_aware(created_at, field="checkpoint created_at")
+        )
         normalized_expiry = (
             None
             if expires_at is None
             else require_aware(expires_at, field="checkpoint expires_at")
         )
         source_verified = False
-        checkpoint_id = "checkpoint-unresolved"
+        resolved_id = checkpoint_id
         stage = target_parent / f".{target.name}.stage-{uuid.uuid4().hex}"
         try:
-            source = _inspect_source(self.home, self.master_key)
+            if source is None:
+                source = _inspect_source(self.home, self.master_key)
             source_verified = True
-            checkpoint_id = _checkpoint_id(trigger, created_at, source.source_digest)
+            if resolved_id is None:
+                resolved_id = _checkpoint_id(trigger, created_at, source.source_digest)
             _manifest, manifest_digest = self._build_stage(
                 stage,
                 source=source,
-                checkpoint_id=checkpoint_id,
+                checkpoint_id=resolved_id,
                 created_at=created_at,
                 trigger=trigger,
                 expires_at=normalized_expiry,
@@ -834,20 +834,20 @@ class CanonicalCheckpointEngine:
             self._publish(stage, target, force=force)
             self._append_checkpoint_event(
                 AssuranceEventType.CHECKPOINT_CREATED,
-                checkpoint_id=checkpoint_id,
+                checkpoint_id=resolved_id,
                 state="created",
                 manifest_digest=manifest_digest,
             )
             self._append_checkpoint_event(
                 AssuranceEventType.CHECKPOINT_VERIFIED,
-                checkpoint_id=checkpoint_id,
+                checkpoint_id=resolved_id,
                 state="verified",
                 manifest_digest=manifest_digest,
                 evidence_digest=verification.evidence_digest,
             )
             return CheckpointResult(
                 path=target,
-                checkpoint_id=checkpoint_id,
+                checkpoint_id=resolved_id,
                 manifest_digest=manifest_digest,
                 source_digest=source.source_digest,
                 meta_included=source.meta is not None,
@@ -858,11 +858,11 @@ class CanonicalCheckpointEngine:
             )
         except CheckpointError as exc:
             failure_recorded = False
-            if source_verified and checkpoint_id != "checkpoint-unresolved":
+            if source_verified and resolved_id is not None:
                 try:
                     self._append_checkpoint_event(
                         AssuranceEventType.CHECKPOINT_FAILED,
-                        checkpoint_id=checkpoint_id,
+                        checkpoint_id=resolved_id,
                         state="failed",
                         reason_code="checkpoint_create_failed",
                     )
@@ -873,11 +873,11 @@ class CanonicalCheckpointEngine:
             raise
         except Exception as exc:
             failure_recorded = False
-            if source_verified and checkpoint_id != "checkpoint-unresolved":
+            if source_verified and resolved_id is not None:
                 try:
                     self._append_checkpoint_event(
                         AssuranceEventType.CHECKPOINT_FAILED,
-                        checkpoint_id=checkpoint_id,
+                        checkpoint_id=resolved_id,
                         state="failed",
                         reason_code="checkpoint_create_failed",
                     )
@@ -1048,6 +1048,9 @@ class CanonicalCheckpointEngine:
                     trigger=CheckpointTrigger.MANAGED,
                     force=False,
                     expires_at=None,
+                    source=source,
+                    checkpoint_id=checkpoint_id,
+                    created_at=now,
                 )
                 self._prune_managed(now=now)
                 return result
@@ -1120,6 +1123,9 @@ class CanonicalCheckpointEngine:
                     trigger=CheckpointTrigger.PRE_MUTATION,
                     force=False,
                     expires_at=expires_at,
+                    source=source,
+                    checkpoint_id=checkpoint_id,
+                    created_at=now,
                 )
                 self._prune_managed(now=now)
                 return result
