@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import errno
 import os
+import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -39,6 +40,7 @@ def append_with_rotation(
     max_bytes: int = DEFAULT_MAX_BYTES,
     max_rolls: int = DEFAULT_MAX_ROLLS,
     lock_timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS,
+    on_evict: Callable[[Path], None] | None = None,
 ) -> None:
     """Append `line` to `path`, rotating FIFO when the file would exceed `max_bytes`.
 
@@ -47,10 +49,15 @@ def append_with_rotation(
     over the line format.
 
     Rotation order (only when size threshold is exceeded):
-      1. Delete `.{max_rolls}` if present (oldest roll falls off).
+      1. `on_evict(oldest)` when given, then delete `.{max_rolls}` if present.
       2. Rename `.{N}` to `.{N+1}` for N from max_rolls-1 down to 1.
       3. Rename the live file to `.1`.
       4. Append `line` to a new live file.
+
+    ``on_evict`` runs inside the lock and must preserve the roll's content
+    elsewhere before returning (archival). If it raises, rotation is skipped
+    for this append — the roll is NOT deleted and the live file keeps
+    growing — so retained telemetry is never lost to an archival failure.
     """
     path = Path(path)
     with serialized_path(path, timeout_seconds=lock_timeout_seconds):
@@ -59,6 +66,7 @@ def append_with_rotation(
             line,
             max_bytes=max_bytes,
             max_rolls=max_rolls,
+            on_evict=on_evict,
         )
 
 
@@ -68,6 +76,7 @@ def _append_with_rotation_locked(
     *,
     max_bytes: int,
     max_rolls: int,
+    on_evict: Callable[[Path], None] | None = None,
 ) -> None:
     """Append while the caller holds :func:`serialized_path` for ``path``."""
     if max_bytes <= 0:
@@ -85,15 +94,36 @@ def _append_with_rotation_locked(
         current_size = 0
 
     if current_size + len(encoded) > max_bytes:
-        _rotate(path, max_rolls)
+        try:
+            _rotate(path, max_rolls, on_evict=on_evict)
+        except _EvictionFailed as exc:
+            print(
+                f'daecore rotate: kept {path.name} unrotated '
+                f'(archival failed: {exc.__cause__})',
+                file=sys.stderr,
+            )
 
     with path.open('a', encoding='utf-8') as fh:
         fh.write(line)
 
 
-def _rotate(path: Path, max_rolls: int) -> None:
+class _EvictionFailed(RuntimeError):
+    """The on_evict hook raised; rotation was skipped, nothing was deleted."""
+
+
+def _rotate(
+    path: Path,
+    max_rolls: int,
+    *,
+    on_evict: Callable[[Path], None] | None = None,
+) -> None:
     """Perform the FIFO rename sequence for `path`."""
     if max_rolls == 0:
+        if on_evict is not None and path.exists():
+            try:
+                on_evict(path)
+            except Exception as exc:  # noqa: BLE001 - archival owns its errors
+                raise _EvictionFailed('live file archival failed') from exc
         try:
             path.unlink()
         except FileNotFoundError:
@@ -101,6 +131,11 @@ def _rotate(path: Path, max_rolls: int) -> None:
         return
 
     oldest = path.with_suffix(path.suffix + f'.{max_rolls}')
+    if on_evict is not None and oldest.exists():
+        try:
+            on_evict(oldest)
+        except Exception as exc:  # noqa: BLE001 - archival owns its errors
+            raise _EvictionFailed('oldest roll archival failed') from exc
     try:
         oldest.unlink()
     except FileNotFoundError:

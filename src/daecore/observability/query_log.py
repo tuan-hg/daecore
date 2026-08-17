@@ -1,4 +1,4 @@
-"""Append-only NDJSON query log for local retrieval observability.
+"""Append-only sealed query log for local retrieval observability.
 
 The MCP server appends one line per ``recall_*`` / ``brief`` call. CLI
 reports, local maintenance, and evaluation consume the same schema.
@@ -7,17 +7,32 @@ Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
 Override: ``DAECORE_QUERY_LOG_PATH=/some/path.jsonl``.
 Disable:  ``DAECORE_QUERY_LOG=0`` (writes become no-ops).
 
+Query telemetry carries raw query text, so it never rests in plaintext:
+every line in the active file and its rotation rolls is sealed under the
+installation telemetry key (``dtl1:`` envelope — see
+``daecore.observability.telemetry_seal``). When the rotation ring is
+full, the oldest already-sealed roll moves unchanged into the
+content-addressed ``queries.jsonl.archive/`` instead of being deleted.
+
+Retention: indefinite. Nothing age-prunes query telemetry, rotation
+never discards a roll (archival failure keeps the roll and skips the
+rotation), and generated-memory forget never touches this log. The only
+deletion path is the operator's deliberate telemetry reset
+(``truncate()``), which clears the ring and the archive together.
+
+Durability: appends are best-effort and not fsynced — an OS crash may
+lose the unsynced tail, and a torn tail line is skipped on read.
+Archive segments publish through a same-filesystem atomic move. Writers
+are fail-soft throughout: a missing key, crypto failure, or IO error drops
+telemetry and never breaks the recall response.
+
 Weak-recall eval-candidate mining lives in
 ``daecore.observability.eval_candidates``; ``append_recall`` calls into
 it on every successful append. ``read_eval_candidates`` is re-exported
 here for back-compat with callers that read both surfaces through this
 module.
 
-Retention: 30 days, pruned on demand via ``prune_stale()`` and at MCP
-server startup. Pruning and appends share the logical-log lock, so a
-rewrite cannot discard a concurrently appended record.
-
-Schema:
+Schema (of each sealed record):
     {
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
@@ -62,10 +77,7 @@ readers for back-compat with older entries.
 from __future__ import annotations
 
 import json
-import os
 import sys
-import tempfile
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -88,9 +100,20 @@ from daecore.observability.rotate import (
     truncate_rotated_log,
 )
 from daecore.observability.semconv import validate_event_record
+from daecore.observability.telemetry_seal import (
+    TelemetrySealError,
+    archive_sealed_segment,
+    archive_segment_paths,
+    clear_archive,
+    is_sealed_line,
+    open_line,
+    read_archive_segment_lines,
+    seal_line,
+    telemetry_key,
+)
 
-# Local retrieval telemetry is retained for 30 days.
-RETENTION_DAYS: int = 30
+# Default report window (a view, not retention — telemetry is kept forever).
+ACTIVITY_WINDOW_DAYS: int = 30
 
 # Version 2 means ``chunk_count`` is delivery-only, all delivered channels are
 # represented, and ``chunks`` may contain explicit ``shown="computed_only"``
@@ -160,8 +183,9 @@ def append_recall(
     once attribution ships across the call surface they should always
     be populated.
 
-    Best-effort: any IO error is swallowed silently — query logging must
-    never break the recall response. Errors logged to stderr.
+    Best-effort: every telemetry failure is contained — query logging must
+    never break the recall response. Errors are reported to stderr without
+    including query content.
     """
     if not is_enabled():
         return None
@@ -189,19 +213,35 @@ def append_recall(
                 file=sys.stderr,
             )
             return None
-        line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'
-        _rotate_append(path, line)
-        _maybe_append_eval_candidate(entry)
-        return entry['id']
-    except OSError as e:
-        # Don't surface to the caller — logging is best-effort. But
-        # noisy stderr surfaces real misconfiguration (read-only home,
-        # disk full) rather than letting failures pile up silently.
+        key = telemetry_key()
+        if key is None:
+            print(
+                'daecore query_log: dropped event (telemetry key unavailable; '
+                'content-bearing telemetry is never written in plaintext)',
+                file=sys.stderr,
+            )
+            return None
+        plaintext = json.dumps(entry, ensure_ascii=False, separators=(',', ':'))
+        _rotate_append(
+            path,
+            seal_line(plaintext, key) + '\n',
+            on_evict=lambda oldest: archive_sealed_segment(oldest, base_path=path),
+        )
+    except Exception as e:  # noqa: BLE001 - telemetry cannot break recall
         print(
             f'daecore query_log: append failed ({type(e).__name__}: {e})',
             file=sys.stderr,
         )
         return None
+    try:
+        _maybe_append_eval_candidate(entry)
+    except Exception as e:  # noqa: BLE001 - optional mining is fail-soft
+        print(
+            f'daecore query_log: candidate mining failed '
+            f'({type(e).__name__}: {e})',
+            file=sys.stderr,
+        )
+    return entry['id']
 
 
 def _build_entry(
@@ -303,97 +343,28 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def prune_stale(*, retention_days: int = RETENTION_DAYS) -> int:
-    """Drop entries older than ``retention_days``. Returns count dropped.
-
-    Idempotent. Rewrites use the same cross-process logical-log lock as
-    appends and rotation, then atomically replace each affected segment.
-    """
-    if not is_enabled():
-        return 0
-    path = log_path()
-    if not rotated_log_paths(path):
-        return 0
-
-    cutoff = datetime.now(UTC) - timedelta(days=retention_days)
-    dropped = 0
+def _open_entry(line: str, key: bytes | None) -> dict[str, Any] | None:
+    """Open one sealed log line into its entry dict; None when unreadable."""
+    if not is_sealed_line(line):
+        return None
+    plaintext = open_line(line, key)
+    if plaintext is None:
+        return None
     try:
-        with serialized_path(path):
-            for segment in rotated_log_paths(path):
-                survivors: list[str] = []
-                segment_dropped = 0
-                with segment.open(encoding='utf-8') as handle:
-                    for raw_line in handle:
-                        line = raw_line.rstrip('\r\n')
-                        if not line.strip():
-                            continue
-                        ts = _parse_entry_ts(line)
-                        if ts is None or ts >= cutoff:
-                            survivors.append(line)
-                        else:
-                            segment_dropped += 1
-                if segment_dropped == 0:
-                    continue
-                _rewrite_segment_locked(
-                    segment,
-                    survivors,
-                    remove_when_empty=segment != path,
-                )
-                dropped += segment_dropped
-    except OSError as e:
-        print(
-            f'daecore query_log: prune failed ({type(e).__name__}: {e})',
-            file=sys.stderr,
-        )
-    return dropped
-
-
-def _rewrite_segment_locked(
-    path: Path,
-    lines: list[str],
-    *,
-    remove_when_empty: bool,
-) -> None:
-    """Atomically replace one segment while the logical-log lock is held."""
-    if remove_when_empty and not lines:
-        path.unlink(missing_ok=True)
-        return
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f'.{path.name}-',
-        suffix='.tmp',
-        dir=str(path.parent),
-    )
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        with tmp_path.open('w', encoding='utf-8') as handle:
-            for line in lines:
-                handle.write(line)
-                handle.write('\n')
-        os.replace(tmp_path, path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
-
-def _parse_entry_ts(line: str) -> datetime | None:
-    """Best-effort parse the ``ts`` field. Bad lines treated as recent (kept)."""
-    try:
-        obj = json.loads(line)
+        entry = json.loads(plaintext)
     except json.JSONDecodeError:
         return None
-    if not isinstance(obj, dict):
-        return None
-    ts_str = obj.get('ts')
-    if not isinstance(ts_str, str):
-        return None
-    # Schema uses RFC 3339 with 'Z' suffix; fromisoformat needs +00:00.
-    try:
-        parsed = datetime.fromisoformat(ts_str.replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
+    return entry if isinstance(entry, dict) else None
+
+
+def _iter_archive_lines(path: Path):
+    """Yield physical identity plus sealed lines from retained segments."""
+    for segment in archive_segment_paths(path):
+        for line_number, line in enumerate(
+            read_archive_segment_lines(segment),
+            start=1,
+        ):
+            yield segment, line_number, line
 
 
 def read_entries(
@@ -403,37 +374,86 @@ def read_entries(
     source: str | None = None,
     limit: int | None = None,
     offset: int = 0,
+    include_archive: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Read entries with optional time/source filtering.
 
     Returns ``(entries, total_matching)``. ``total_matching`` counts ALL
     entries that pass the filter, not just the paginated slice.
 
-    Reads one coherent bounded active-plus-roll snapshot.
+    Reads one coherent bounded active-plus-roll snapshot — the live
+    window. ``include_archive=True`` additionally decrypts graduated
+    archive segments so history older than the ring is visible.
     """
     path = log_path()
-    if not rotated_log_paths(path):
-        return [], 0
-
+    key = telemetry_key()
     matched: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     total = 0
-    try:
-        rows = read_rotated_lines(path)
-    except OSError:
-        return [], 0
-    for _segment, _line_number, line in rows:
-        if not line.strip():
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(entry, dict):
-            continue
+
+    def _consume(
+        raw_line: str,
+        *,
+        archive_segment: Path | None = None,
+        line_number: int | None = None,
+    ) -> None:
+        nonlocal total
+        line = raw_line.strip()
+        if not line:
+            return
+        if is_sealed_line(line):
+            entry = _open_entry(line, key)
+        else:
+            entry = None
+        if entry is None:
+            if archive_segment is not None:
+                location = archive_segment.name
+                if line_number is not None:
+                    location += f' line {line_number}'
+                raise TelemetrySealError(
+                    f'archive segment {location} could not be opened'
+                )
+            return
         if not _entry_matches(entry, since=since, until=until, source=source):
-            continue
+            return
+        entry_id = entry.get('id')
+        if isinstance(entry_id, str):
+            if entry_id in seen_ids:
+                return
+            seen_ids.add(entry_id)
         total += 1
         matched.append(entry)
+
+    if include_archive:
+        # Rotation and archival use this same lock. Holding it across both
+        # collections prevents a roll from moving between the archive pass
+        # and the ring pass, which would otherwise omit or duplicate history.
+        if archive_segment_paths(path) or rotated_log_paths(path):
+            try:
+                with serialized_path(path):
+                    for segment, line_number, line in _iter_archive_lines(path):
+                        _consume(
+                            line,
+                            archive_segment=segment,
+                            line_number=line_number,
+                        )
+                    for segment in rotated_log_paths(path):
+                        with segment.open('r', encoding='utf-8') as handle:
+                            for line in handle:
+                                _consume(line)
+            except TelemetrySealError:
+                raise
+            except (OSError, UnicodeError) as exc:
+                raise TelemetrySealError(
+                    f'telemetry history could not be read ({type(exc).__name__}: {exc})'
+                ) from exc
+    elif rotated_log_paths(path):
+        try:
+            rows = read_rotated_lines(path)
+        except OSError:
+            rows = []
+        for _segment, _line_number, line in rows:
+            _consume(line)
 
     # Newest-first ordering gives reports a stable recency-first view.
     matched.sort(key=lambda entry: str(entry.get('ts') or ''), reverse=True)
@@ -490,7 +510,7 @@ def _as_utc(value: datetime | None) -> datetime | None:
 def summarize_retrieval_activity(
     entries: list[dict[str, Any]] | None = None,
     *,
-    window_days: int = RETENTION_DAYS,
+    window_days: int = ACTIVITY_WINDOW_DAYS,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Summarize content-free retrieval delivery telemetry.
@@ -526,18 +546,15 @@ def summarize_retrieval_activity(
         except OSError:
             raw_rows = []
             available = False
+        key = telemetry_key()
 
         def _parsed_rows():
             nonlocal invalid_rows
             for _segment, _line_number, line in raw_rows:
                 if not line.strip():
                     continue
-                try:
-                    candidate = json.loads(line)
-                except json.JSONDecodeError:
-                    invalid_rows += 1
-                    continue
-                if not isinstance(candidate, dict):
+                candidate = _open_entry(line.strip(), key)
+                if candidate is None:
                     invalid_rows += 1
                     continue
                 yield candidate
@@ -682,17 +699,22 @@ def _format_summary_ts(value: datetime | None) -> str | None:
 
 
 def truncate() -> bool:
-    """Empty the query log.
+    """Empty the query log (deliberate telemetry reset).
 
     Returns True if the file was cleared (or didn't exist), False on
-    IO error.
+    IO error. This is the ONLY deletion path for query telemetry: it
+    clears the active file, every numbered roll, and every graduated
+    archive segment in one locked reset.
     """
     path = log_path()
     try:
         # Truncate rather than delete the active file — keeps permissions /
-        # parent directory stable. Numbered generations must be removed too,
-        # otherwise "clear log" leaves most history readable.
-        truncate_rotated_log(path)
+        # parent directory stable. Numbered generations and the sealed
+        # archive must be removed too, otherwise "clear log" leaves most
+        # history readable.
+        with serialized_path(path):
+            truncate_rotated_log(path)
+            clear_archive(path)
         return True
     except OSError as e:
         print(
@@ -702,23 +724,14 @@ def truncate() -> bool:
         return False
 
 
-def _now_monotonic_ms() -> float:
-    """Coarse monotonic timestamp helper for callers that just want a
-    "time recently active" check without parsing entries; callers measure
-    the file mtime instead.
-    """
-    return time.monotonic() * 1000
-
-
 __all__ = [
+    'ACTIVITY_WINDOW_DAYS',
     'DEFAULT_LOG_FILENAME',
     'QUERY_RESULT_SCHEMA_VERSION',
-    'RETENTION_DAYS',
     'append_recall',
     'eval_candidate_path',
     'is_enabled',
     'log_path',
-    'prune_stale',
     'read_entries',
     'read_eval_candidates',  # re-exported from eval_candidates
     'reindex_log_path',

@@ -13,6 +13,29 @@ from tests._server_test_helpers import (  # noqa: E402
 
 _stub_deps()
 
+_TELEMETRY_TEST_KEY = b'k' * 32
+
+
+def _pin_telemetry_key() -> bytes:
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+
+    configure_telemetry_key(_TELEMETRY_TEST_KEY)
+    return _TELEMETRY_TEST_KEY
+
+
+def _read_query_log(path: Path) -> list[dict]:
+    from daecore.observability.telemetry_seal import open_line
+
+    key = _pin_telemetry_key()
+    rows = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        opened = open_line(line, key)
+        assert opened is not None, 'sealed query-log line must open with the pinned key'
+        rows.append(json.loads(opened))
+    return rows
+
 
 
 class _InertProjectionWorker:
@@ -234,6 +257,7 @@ class RecallMemoryTests(unittest.TestCase):
             'filtered_total': 1,
             'filtered_reasons': {'candidate_filtered': 1},
         }
+        _pin_telemetry_key()
         with tempfile.TemporaryDirectory() as td:
             log_path = Path(td) / 'queries.jsonl'
             with patch.dict(os.environ, {
@@ -243,11 +267,7 @@ class RecallMemoryTests(unittest.TestCase):
                        return_value=fake_context), \
                  patch('daecore.memory.store.MemoryStore', autospec=True):
                 server.recall_memory('rank disposition probe')
-            lines = [
-                json.loads(line)
-                for line in log_path.read_text(encoding='utf-8').splitlines()
-                if line.strip()
-            ]
+            lines = _read_query_log(log_path)
         self.assertEqual(len(lines), 1)
         rows = {c['memory_id']: c for c in lines[0]['chunks']}
         top = rows['m-top']
@@ -287,6 +307,7 @@ class RecallMemoryTests(unittest.TestCase):
             'filtered_total': 0,
             'filtered_reasons': {},
         }
+        _pin_telemetry_key()
         with tempfile.TemporaryDirectory() as td:
             log_path = Path(td) / 'queries.jsonl'
             with patch.dict(os.environ, {
@@ -301,11 +322,7 @@ class RecallMemoryTests(unittest.TestCase):
                      side_effect=RuntimeError('embedder bundle missing'),
                  ):
                 server.recall_memory('embedder outage probe')
-            lines = [
-                json.loads(line)
-                for line in log_path.read_text(encoding='utf-8').splitlines()
-                if line.strip()
-            ]
+            lines = _read_query_log(log_path)
         rows = {c['memory_id']: c for c in lines[0]['chunks']}
         self.assertEqual(
             rows['m-top']['degradation_reason'], 'memory_embedder_unavailable',

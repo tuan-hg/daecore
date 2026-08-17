@@ -129,7 +129,6 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable plane
         print(f"daecore: memory store initialization skipped ({exc})", file=sys.stderr)
 
-    from daecore.observability import query_log
     from daecore.server.lifecycle import _profile
 
     # Arm the cold-model admission gate for recall-class tools. Daemon serve
@@ -162,14 +161,8 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
         name='daecore-boot',
         daemon=True,
     ).start()
-    try:
-        t = time.perf_counter()
-        dropped = query_log.prune_stale()
-        _profile('query_log_prune', (time.perf_counter() - t) * 1000)
-        if dropped:
-            print(f"daecore: pruned {dropped} stale query log entries", file=sys.stderr)
-    except Exception as exc:  # noqa: BLE001
-        print(f"daecore: query log prune skipped ({exc})", file=sys.stderr)
+    # Query telemetry is retained indefinitely; boot performs no telemetry
+    # maintenance (rotation archives rolls at append time, nothing prunes).
     # Autonomous scheduled-forget catch-up. A forget whose execute_after
     # elapsed while the daemon was down fires here on the next boot — the
     # startup sweep + the throttled MCP/CLI entry check together ARE the

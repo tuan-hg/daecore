@@ -7,7 +7,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore.observability.rotate import read_rotated_lines, rotated_log_paths
+from daecore.observability.rotate import (
+    read_rotated_lines,
+    rotated_log_paths,
+    serialized_path,
+)
 from daecore.time_utils import parse_time
 
 SEMCONV_VERSION = 1
@@ -49,6 +53,9 @@ class LogSchema:
     base_optional: dict[str, FieldSpec] = field(default_factory=dict)
     event_field: str | None = 'kind'
     synthetic_event: str | None = None
+    # Content-bearing logs rest as sealed lines; conformance reads them
+    # through the telemetry key rather than as raw JSON.
+    sealed: bool = False
 
 
 @dataclass(frozen=True)
@@ -606,6 +613,7 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         events={'query_recorded': _schema()},
         event_field=None,
         synthetic_event='query_recorded',
+        sealed=True,
     ),
     'salience_decisions': LogSchema(
         filename='salience_decisions.jsonl',
@@ -784,7 +792,16 @@ def _validate_event_record(
     return issues
 
 
-def verify_event_logs(home: Path | str) -> EventVerificationReport:
+def verify_event_logs(
+    home: Path | str,
+    *,
+    include_query_archive: bool = False,
+) -> EventVerificationReport:
+    """Validate retained event rows.
+
+    Standard checks inspect each bounded live rotation ring. Deep Doctor sets
+    ``include_query_archive`` to verify the complete retained query history.
+    """
     root = Path(home).expanduser()
     issues: list[EventValidationIssue] = []
     files_checked = 0
@@ -792,25 +809,100 @@ def verify_event_logs(home: Path | str) -> EventVerificationReport:
     for log_name, schema in LOG_SCHEMAS.items():
         path = root / schema.filename
         segments = rotated_log_paths(path)
-        if not segments:
+        archive_segments: tuple[Path, ...] = ()
+        scan_query_archive = include_query_archive and log_name == 'queries'
+        if scan_query_archive:
+            from daecore.observability.telemetry_seal import archive_segment_paths
+
+            archive_segments = archive_segment_paths(path)
+        if not segments and not archive_segments:
             continue
-        files_checked += len(segments)
-        try:
-            lines = read_rotated_lines(path)
-        except OSError as exc:
-            issues.append(_issue(
-                log_name,
-                'read_error',
-                f'could not read {schema.filename}: {exc}',
-                schema.filename,
-                None,
-            ))
-            continue
+        lines: list[tuple[Path, int, str]] = []
+        if scan_query_archive:
+            from daecore.observability.telemetry_seal import (
+                TelemetrySealError,
+                archive_segment_paths,
+                read_archive_segment_lines,
+            )
+
+            with serialized_path(path):
+                archive_segments = archive_segment_paths(path)
+                segments = rotated_log_paths(path)
+                files_checked += len(archive_segments) + len(segments)
+                for archive_segment in archive_segments:
+                    try:
+                        archived_lines = read_archive_segment_lines(archive_segment)
+                    except TelemetrySealError as exc:
+                        issues.append(_issue(
+                            log_name,
+                            'unreadable_archive_segment',
+                            str(exc),
+                            archive_segment.name,
+                            None,
+                        ))
+                        continue
+                    lines.extend(
+                        (archive_segment, line_number, line)
+                        for line_number, line in enumerate(archived_lines, start=1)
+                    )
+                try:
+                    lines.extend(read_rotated_lines(path))
+                except OSError as exc:
+                    issues.append(_issue(
+                        log_name,
+                        'read_error',
+                        f'could not read {schema.filename}: {exc}',
+                        schema.filename,
+                        None,
+                    ))
+        else:
+            files_checked += len(segments)
+            try:
+                lines = read_rotated_lines(path)
+            except OSError as exc:
+                issues.append(_issue(
+                    log_name,
+                    'read_error',
+                    f'could not read {schema.filename}: {exc}',
+                    schema.filename,
+                    None,
+                ))
+                continue
+        sealed_key: bytes | None = None
+        if schema.sealed:
+            from daecore.observability.telemetry_seal import (
+                open_line,
+                telemetry_key,
+            )
+
+            sealed_key = telemetry_key()
+            if sealed_key is None:
+                issues.append(_issue(
+                    log_name,
+                    'telemetry_key_unavailable',
+                    f'{schema.filename} is sealed and the telemetry key '
+                    'could not be resolved; its records were not verified',
+                    schema.filename,
+                    None,
+                ))
+                continue
         for segment, line_number, raw_line in lines:
             line_text = raw_line.strip()
             if not line_text:
                 continue
             records_checked += 1
+            if schema.sealed:
+                opened = open_line(line_text, sealed_key)
+                if opened is None:
+                    issues.append(_issue(
+                        log_name,
+                        'unreadable_sealed_line',
+                        'sealed telemetry line could not be opened',
+                        segment.name,
+                        line_number,
+                    ))
+                    continue
+                line_text = opened
             try:
                 row = json.loads(line_text)
             except json.JSONDecodeError as exc:

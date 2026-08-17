@@ -1,10 +1,10 @@
 """Unit tests for the eval-candidate hygiene file transform.
 
-Defect class: in-place JSONL rewrite correctness. ``_apply_eval_candidate
-_hygiene`` mutates candidate states (duplicate / expired) and rewrites the
-file atomically; a corrupt line must survive and only ``candidate``-state
-rows may transition. This is the one genuinely state-mutating helper in
-the module, so it gets direct unit coverage.
+Defect class: in-place sealed-line rewrite correctness. ``_apply_eval_
+candidate_hygiene`` mutates candidate states (duplicate / expired) and
+rewrites the file atomically; an unreadable line must survive verbatim and
+only ``candidate``-state rows may transition. This is the one genuinely
+state-mutating helper in the module, so it gets direct unit coverage.
 """
 from __future__ import annotations
 
@@ -21,10 +21,18 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.agentic.maintenance import _apply_eval_candidate_hygiene  # noqa: E402
+from daecore.observability.telemetry_seal import (  # noqa: E402
+    configure_telemetry_key,
+    open_line,
+    seal_line,
+)
+
+_TELEMETRY_TEST_KEY = b'k' * 32
 
 
 class HygieneTests(unittest.TestCase):
     def setUp(self) -> None:
+        configure_telemetry_key(_TELEMETRY_TEST_KEY)
         self._dir = Path(tempfile.mkdtemp(prefix='daecore-hygiene-'))
         self._path = self._dir / 'candidates.jsonl'
 
@@ -33,11 +41,19 @@ class HygieneTests(unittest.TestCase):
 
     def _write(self, rows: list[dict]) -> None:
         self._path.write_text(
-            '\n'.join(json.dumps(r) for r in rows) + '\n', encoding='utf-8'
+            '\n'.join(
+                seal_line(json.dumps(r), _TELEMETRY_TEST_KEY) for r in rows
+            ) + '\n',
+            encoding='utf-8',
         )
 
     def _rows(self) -> list[dict]:
-        return [json.loads(line) for line in self._path.read_text(encoding='utf-8').splitlines()]
+        rows = []
+        for line in self._path.read_text(encoding='utf-8').splitlines():
+            opened = open_line(line, _TELEMETRY_TEST_KEY)
+            assert opened is not None, 'sealed row must open with the pinned key'
+            rows.append(json.loads(opened))
+        return rows
 
     def test_missing_file_is_noop(self) -> None:
         result = _apply_eval_candidate_hygiene({'path': str(self._dir / 'absent.jsonl')})
@@ -71,14 +87,19 @@ class HygieneTests(unittest.TestCase):
         self.assertEqual(self._rows()[0]['state'], 'promoted')
 
     def test_corrupt_line_is_preserved(self) -> None:
+        sealed_candidate = seal_line(
+            json.dumps({'id': 'x', 'state': 'candidate'}), _TELEMETRY_TEST_KEY,
+        )
         self._path.write_text(
-            'not json at all\n' + json.dumps({'id': 'x', 'state': 'candidate'}) + '\n',
+            'not a sealed line at all\n' + sealed_candidate + '\n',
             encoding='utf-8',
         )
         _apply_eval_candidate_hygiene({'path': str(self._path), 'mark_duplicate': ['x']})
         lines = self._path.read_text(encoding='utf-8').splitlines()
-        self.assertEqual(lines[0], 'not json at all')
-        self.assertEqual(json.loads(lines[1])['state'], 'duplicate')
+        self.assertEqual(lines[0], 'not a sealed line at all')
+        reopened = open_line(lines[1], _TELEMETRY_TEST_KEY)
+        assert reopened is not None
+        self.assertEqual(json.loads(reopened)['state'], 'duplicate')
 
 
 if __name__ == '__main__':  # pragma: no cover

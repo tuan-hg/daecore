@@ -32,6 +32,12 @@ from daecore.observability.rotate import (
     rotated_log_paths,
     serialized_path,
 )
+from daecore.observability.telemetry_seal import (
+    is_sealed_line,
+    open_line,
+    seal_line,
+    telemetry_key,
+)
 
 DEFAULT_EVAL_CANDIDATE_FILENAME: str = 'eval_candidates.jsonl'
 EVAL_CANDIDATE_SCHEMA_VERSION: int = 1
@@ -60,23 +66,31 @@ def maybe_append_eval_candidate(entry: dict[str, Any]) -> None:
     """
     if not eval_candidates_enabled():
         return
-    candidate = _build_eval_candidate(entry)
-    if candidate is None:
-        return
     try:
+        candidate = _build_eval_candidate(entry)
+        if candidate is None:
+            return
+        key = telemetry_key()
+        if key is None:
+            print(
+                'daecore eval candidates: dropped candidate (telemetry key '
+                'unavailable; raw query text is never written in plaintext)',
+                file=sys.stderr,
+            )
+            return
         path = eval_candidate_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with serialized_path(path):
-            if _update_existing_eval_candidate(path, candidate):
+            if _update_existing_eval_candidate(path, candidate, key):
                 return
-            line = json.dumps(candidate, ensure_ascii=False, separators=(',', ':')) + '\n'
+            plaintext = json.dumps(candidate, ensure_ascii=False, separators=(',', ':'))
             _append_with_rotation_locked(
                 path,
-                line,
+                seal_line(plaintext, key) + '\n',
                 max_bytes=DEFAULT_MAX_BYTES,
                 max_rolls=DEFAULT_MAX_ROLLS,
             )
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001 - mining must never break recall
         print(
             f'daecore eval candidates: append failed ({type(e).__name__}: {e})',
             file=sys.stderr,
@@ -101,13 +115,17 @@ def read_eval_candidates(
 
     matched: list[dict[str, Any]] = []
     total = 0
+    key = telemetry_key()
     try:
         rows = read_rotated_lines(path)
     except OSError:
         return [], 0
     for _segment, _line_number, raw in rows:
+        plaintext = open_line(raw.strip(), key) if raw.strip() else None
+        if plaintext is None:
+            continue
         try:
-            entry = json.loads(raw)
+            entry = json.loads(plaintext)
         except json.JSONDecodeError:
             continue
         if not isinstance(entry, dict):
@@ -254,7 +272,11 @@ def _candidate_fingerprint(*, tool: str, normalized_query: str, reasons: list[st
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
-def _update_existing_eval_candidate(path: Path, candidate: dict[str, Any]) -> bool:
+def _update_existing_eval_candidate(
+    path: Path,
+    candidate: dict[str, Any],
+    key: bytes,
+) -> bool:
     """Update one matching generation while the caller holds the path lock."""
     segments = rotated_log_paths(path, newest_first=True)
     if not segments:
@@ -265,13 +287,22 @@ def _update_existing_eval_candidate(path: Path, candidate: dict[str, Any]) -> bo
         try:
             with segment.open(encoding='utf-8') as handle:
                 for raw in handle:
+                    stripped = raw.rstrip('\r\n')
+                    plaintext = (
+                        open_line(stripped, key)
+                        if is_sealed_line(stripped)
+                        else None
+                    )
+                    if plaintext is None:
+                        lines.append(stripped)
+                        continue
                     try:
-                        obj = json.loads(raw)
+                        obj = json.loads(plaintext)
                     except json.JSONDecodeError:
-                        lines.append(raw.rstrip('\r\n'))
+                        lines.append(stripped)
                         continue
                     if not isinstance(obj, dict):
-                        lines.append(raw.rstrip('\r\n'))
+                        lines.append(stripped)
                         continue
                     if obj.get('fingerprint') == candidate['fingerprint']:
                         obj['occurrence_count'] = _safe_int(obj.get('occurrence_count')) or 1
@@ -296,7 +327,12 @@ def _update_existing_eval_candidate(path: Path, candidate: dict[str, Any]) -> bo
                             ):
                                 obj.setdefault('signals', []).append(signal)
                         changed = True
-                    lines.append(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
+                    lines.append(
+                        seal_line(
+                            json.dumps(obj, ensure_ascii=False, separators=(',', ':')),
+                            key,
+                        )
+                    )
         except OSError:
             continue
         if not changed:

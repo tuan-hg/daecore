@@ -32,6 +32,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("issues", "schema issue", "schema issues", False),
         ("records_checked", "event checked", "events checked", False),
     ),
+    "event_schema_integrity_failed": (
+        ("integrity_failures", "integrity failure", "integrity failures", False),
+        ("files_checked", "event file checked", "event files checked", False),
+    ),
     "event_schema_patch_required": (
         ("persistent_unknown_names", "unknown event name", "unknown event names", False),
         ("unknown_name_issues", "affected event", "affected events", False),
@@ -134,6 +138,7 @@ _REASON_MESSAGES = {
     "evidence_stale": "Required evidence is stale.",
     "evidence_stale_grace": "Evidence is approaching its freshness limit.",
     "event_schema_drift": "Some event records do not match the current schema.",
+    "event_schema_integrity_failed": "Retained event history could not be verified.",
     "event_schema_patch_required": "Event records need a registered schema repair.",
     "event_schema_probe_crashed": "Event-record inspection could not complete.",
     "host_integration_drift": "Managed host files differ from the current Daecore templates.",

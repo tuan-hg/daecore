@@ -13,6 +13,36 @@ from daecore import agentic
 from daecore.agentic.evidence import EVIDENCE_SCHEMA_VERSION
 from tests._config_factory import load_test_config as load_config
 
+_TELEMETRY_TEST_KEY = b'k' * 32
+
+
+def _pin_telemetry_key() -> bytes:
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+
+    configure_telemetry_key(_TELEMETRY_TEST_KEY)
+    return _TELEMETRY_TEST_KEY
+
+
+def _sealed_rows(*rows: dict) -> str:
+    from daecore.observability.telemetry_seal import seal_line
+
+    key = _pin_telemetry_key()
+    return ''.join(seal_line(json.dumps(row), key) + '\n' for row in rows)
+
+
+def _open_rows(path: Path) -> list[dict]:
+    from daecore.observability.telemetry_seal import open_line
+
+    key = _pin_telemetry_key()
+    rows = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        opened = open_line(line, key)
+        assert opened is not None, 'sealed row must open with the pinned key'
+        rows.append(json.loads(opened))
+    return rows
+
 
 class EvidenceContractTests(unittest.TestCase):
     def test_attach_evidence_adds_contract_without_mutating_input(self):
@@ -129,10 +159,7 @@ class MaintenanceReportTests(unittest.TestCase):
                 'signals': [{'reason': 'ambiguous_top_scores'}],
             },
         ]
-        candidate_path.write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows),
-            encoding='utf-8',
-        )
+        candidate_path.write_text(_sealed_rows(*rows), encoding='utf-8')
 
         report = agentic.maintenance_report(cfg)
 
@@ -146,7 +173,7 @@ class MaintenanceReportTests(unittest.TestCase):
         candidate_path = Path(os.environ['DAECORE_EVAL_CANDIDATES_PATH'])
         old = (datetime.now(UTC) - timedelta(days=60)).isoformat().replace('+00:00', 'Z')
         candidate_path.write_text(
-            json.dumps({
+            _sealed_rows({
                 'id': 'ec-old',
                 'state': 'candidate',
                 'ts': old,
@@ -156,7 +183,7 @@ class MaintenanceReportTests(unittest.TestCase):
                 'confidence': 0.25,
                 'occurrence_count': 1,
                 'signals': [{'reason': 'ambiguous_top_scores'}],
-            }) + '\n',
+            }),
             encoding='utf-8',
         )
         report = agentic.maintenance_report(cfg, candidate_stale_days=30)
@@ -164,6 +191,6 @@ class MaintenanceReportTests(unittest.TestCase):
         result = agentic.write_safe_artifacts(cfg, report, candidate_limit=0)
 
         self.assertEqual(result['eval_candidate_hygiene']['expired'], 1)
-        row = json.loads(candidate_path.read_text(encoding='utf-8').splitlines()[0])
+        row = _open_rows(candidate_path)[0]
         self.assertEqual(row['state'], 'expired')
         self.assertEqual(row['hygiene']['reason'], 'stale_low_confidence')

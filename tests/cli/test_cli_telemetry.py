@@ -119,3 +119,51 @@ def test_retired_observability_group_is_not_parseable() -> None:
 
     with pytest.raises(SystemExit):
         build_parser().parse_args(['reports', 'observability', 'reset'])
+
+
+def test_include_archive_parses_and_reaches_the_reader(monkeypatch) -> None:
+    """Views default to the live window; `--include-archive` threads through
+    to the query-log reader so decrypted history joins the report."""
+    from daecore.cli.parser import build_parser
+
+    ns = build_parser().parse_args(
+        ['reports', 'telemetry', '--routing', '--include-archive'],
+    )
+    assert ns.include_archive is True
+
+    seen: dict = {}
+
+    def _capture(**kwargs):
+        seen.update(kwargs)
+        return [], 0
+
+    monkeypatch.setattr('daecore.observability.query_log.read_entries', _capture)
+    rc = reports.cmd_telemetry_report(argparse.Namespace(
+        oci=False, routing=True, reset=False,
+        days=None, tool=None, include_archive=True,
+    ))
+    assert rc == exit_codes.OK
+    assert seen.get('include_archive') is True
+
+    seen.clear()
+    rc = reports.cmd_telemetry_report(argparse.Namespace(
+        oci=False, routing=True, reset=False,
+        days=None, tool=None, include_archive=False,
+    ))
+    assert rc == exit_codes.OK
+    assert seen.get('include_archive') is False
+
+
+def test_include_archive_is_refused_for_reset(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        'daecore.observability.query_log.truncate',
+        lambda: pytest.fail('reset ran despite an inapplicable flag'),
+    )
+
+    rc = reports.cmd_telemetry_report(argparse.Namespace(
+        oci=False, routing=False, reset=True,
+        days=None, tool=None, include_archive=True,
+    ))
+
+    assert rc == exit_codes.USAGE
+    assert '--include-archive' in capsys.readouterr().err

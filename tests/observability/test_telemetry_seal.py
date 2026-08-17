@@ -1,0 +1,375 @@
+"""Sealed telemetry: envelope integrity and lossless archive rotation."""
+from __future__ import annotations
+
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+TEST_KEY = b'k' * 32
+OTHER_KEY = b'x' * 32
+
+
+def _pin_key(key: bytes = TEST_KEY) -> bytes:
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+
+    configure_telemetry_key(key)
+    return key
+
+
+def _entry(entry_id: str, query: str = 'deployment failure') -> dict:
+    return {
+        'id': entry_id,
+        'ts': '2026-07-28T00:00:00.000Z',
+        'tool': 'recall_memory',
+        'query': query,
+        'chunk_count': 0,
+        'duration_ms': 1,
+        'cache_hit': False,
+        'chunks': [],
+    }
+
+
+def test_sealed_line_roundtrip_and_tamper_rejection() -> None:
+    from daecore.observability.telemetry_seal import (
+        is_sealed_line,
+        open_line,
+        seal_line,
+    )
+
+    plaintext = json.dumps(_entry('q-1'))
+    sealed = seal_line(plaintext, TEST_KEY)
+
+    assert is_sealed_line(sealed)
+    assert 'deployment failure' not in sealed
+    assert open_line(sealed, TEST_KEY) == plaintext
+    assert open_line(sealed, OTHER_KEY) is None
+    assert open_line(sealed[:-4] + 'AAAA', TEST_KEY) is None
+    assert open_line(plaintext, TEST_KEY) is None
+    assert open_line(sealed, None) is None
+
+
+def _pin_none_key() -> None:
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+
+    configure_telemetry_key(None)
+
+
+def test_append_recall_drops_event_when_no_key_is_available(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    from daecore.observability import query_log
+
+    _pin_none_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+
+    entry_id = query_log.append_recall(
+        tool='recall_memory',
+        query='never plaintext',
+        results=[],
+        duration_ms=1.0,
+    )
+
+    assert entry_id is None
+    assert not path.exists()
+    assert 'telemetry key unavailable' in capsys.readouterr().err
+
+
+def test_append_recall_writes_only_sealed_lines(tmp_path, monkeypatch) -> None:
+    from daecore.observability import query_log
+    from daecore.observability.telemetry_seal import is_sealed_line
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+
+    entry_id = query_log.append_recall(
+        tool='recall_memory',
+        query='content never rests plaintext',
+        results=[],
+        duration_ms=2.0,
+    )
+
+    assert entry_id is not None
+    raw = path.read_text(encoding='utf-8')
+    assert 'content never rests plaintext' not in raw
+    assert all(is_sealed_line(line) for line in raw.splitlines() if line.strip())
+    entries, total = query_log.read_entries()
+    assert total == 1
+    assert entries[0]['query'] == 'content never rests plaintext'
+
+
+def test_append_recall_drops_telemetry_when_sealing_crashes(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    """A crypto-library failure must not escape into the recall response."""
+    from daecore.observability import query_log
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+
+    def _crash(_plaintext: str, _key: bytes) -> str:
+        raise RuntimeError('crypto backend failed')
+
+    monkeypatch.setattr(query_log, 'seal_line', _crash)
+
+    entry_id = query_log.append_recall(
+        tool='recall_memory',
+        query='recall still succeeds',
+        results=[],
+        duration_ms=1.0,
+    )
+
+    assert entry_id is None
+    assert not path.exists()
+    assert 'append failed' in capsys.readouterr().err
+
+
+def test_append_recall_keeps_the_query_entry_when_candidate_mining_crashes(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    """Optional candidate mining cannot invalidate a query log write."""
+    from daecore.observability import query_log
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+
+    def _crash(_entry: dict) -> None:
+        raise RuntimeError('candidate miner failed')
+
+    monkeypatch.setattr(query_log, '_maybe_append_eval_candidate', _crash)
+
+    entry_id = query_log.append_recall(
+        tool='recall_memory',
+        query='query write remains valid',
+        results=[],
+        duration_ms=1.0,
+    )
+
+    assert entry_id is not None
+    assert query_log.read_entries()[1] == 1
+    assert 'candidate mining failed' in capsys.readouterr().err
+
+
+def test_rotation_archives_the_evicted_roll_instead_of_deleting(tmp_path) -> None:
+    from daecore.observability.rotate import append_with_rotation
+    from daecore.observability.telemetry_seal import (
+        archive_sealed_segment,
+        archive_segment_paths,
+        open_line,
+        read_archive_segment_lines,
+        seal_line,
+    )
+
+    path = tmp_path / 'queries.jsonl'
+    oldest = path.with_suffix('.jsonl.1')
+    graduating = json.dumps(_entry('q-graduating'))
+    oldest.write_text(seal_line(graduating, TEST_KEY) + '\n', encoding='utf-8')
+    path.write_text('x' * 200 + '\n', encoding='utf-8')
+
+    append_with_rotation(
+        path,
+        seal_line(json.dumps(_entry('q-live')), TEST_KEY) + '\n',
+        max_bytes=64,
+        max_rolls=1,
+        on_evict=lambda old: archive_sealed_segment(old, base_path=path),
+    )
+
+    segments = archive_segment_paths(path)
+    assert len(segments) == 1
+    archived_lines = read_archive_segment_lines(segments[0])
+    assert len(archived_lines) == 1
+    assert open_line(archived_lines[0], TEST_KEY) == graduating
+    # The former live file rotated into the .1 slot; nothing was lost.
+    assert path.with_suffix('.jsonl.1').exists()
+
+
+def test_failed_archival_keeps_the_roll_and_skips_rotation(
+    tmp_path, capsys,
+) -> None:
+    from daecore.observability.rotate import append_with_rotation
+
+    path = tmp_path / 'queries.jsonl'
+    oldest = path.with_suffix('.jsonl.1')
+    oldest.write_text('sealed-history\n', encoding='utf-8')
+    path.write_text('x' * 200 + '\n', encoding='utf-8')
+
+    def _refuse(_roll):
+        raise RuntimeError('archive volume offline')
+
+    append_with_rotation(
+        path,
+        'appended-line\n',
+        max_bytes=64,
+        max_rolls=1,
+        on_evict=_refuse,
+    )
+
+    # Retention first: the roll survives, the live file grew past the
+    # threshold, and the append itself still landed.
+    assert oldest.read_text(encoding='utf-8') == 'sealed-history\n'
+    assert path.read_text(encoding='utf-8').endswith('appended-line\n')
+    assert 'archival failed' in capsys.readouterr().err
+
+
+def test_archive_publication_is_content_addressed_and_idempotent(tmp_path) -> None:
+    from daecore.observability.telemetry_seal import (
+        archive_sealed_segment,
+        archive_segment_paths,
+        seal_line,
+    )
+
+    path = tmp_path / 'queries.jsonl'
+    roll = tmp_path / 'roll.jsonl'
+    content = seal_line(json.dumps(_entry('q-archived')), TEST_KEY) + '\n'
+    roll.write_text(content, encoding='utf-8')
+
+    first = archive_sealed_segment(roll, base_path=path)
+    assert not roll.exists()
+    assert first.read_text(encoding='utf-8') == content
+
+    # A retry with the same bytes converges on the same archive member rather
+    # than publishing a duplicate under a random name.
+    roll.write_text(content, encoding='utf-8')
+    second = archive_sealed_segment(roll, base_path=path)
+
+    assert second == first
+    assert not roll.exists()
+    assert archive_segment_paths(path) == (first,)
+
+
+def test_archive_publication_refuses_unsealed_content(tmp_path) -> None:
+    from daecore.observability.telemetry_seal import (
+        TelemetrySealError,
+        archive_sealed_segment,
+        archive_segment_paths,
+    )
+
+    path = tmp_path / 'queries.jsonl'
+    roll = tmp_path / 'roll.jsonl'
+    roll.write_text('{"query":"plaintext"}\n', encoding='utf-8')
+
+    with pytest.raises(TelemetrySealError, match='unsealed'):
+        archive_sealed_segment(roll, base_path=path)
+
+    assert roll.exists()
+    assert archive_segment_paths(path) == ()
+
+
+def test_archive_publish_failure_keeps_the_source_for_retry(
+    tmp_path, monkeypatch,
+) -> None:
+    import daecore.observability.telemetry_seal as telemetry_seal
+    from daecore.observability.telemetry_seal import (
+        archive_sealed_segment,
+        archive_segment_paths,
+        seal_line,
+    )
+
+    path = tmp_path / 'queries.jsonl'
+    roll = tmp_path / 'roll.jsonl'
+    roll.write_text(
+        seal_line(json.dumps(_entry('q-archived')), TEST_KEY) + '\n',
+        encoding='utf-8',
+    )
+
+    def _sharing_violation(_source, _target) -> None:
+        raise PermissionError('sharing violation')
+
+    monkeypatch.setattr(telemetry_seal.os, 'replace', _sharing_violation)
+
+    with pytest.raises(PermissionError, match='sharing violation'):
+        archive_sealed_segment(roll, base_path=path)
+
+    assert roll.exists()
+    assert archive_segment_paths(path) == ()
+
+
+def test_include_archive_refuses_partial_results_when_a_segment_is_unreadable(
+    tmp_path, monkeypatch,
+) -> None:
+    from daecore.observability import query_log
+    from daecore.observability.telemetry_seal import (
+        TelemetrySealError,
+        archive_sealed_segment,
+        seal_line,
+    )
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+    roll = tmp_path / 'graduating-roll.jsonl'
+    first = seal_line(json.dumps(_entry('q-archived-1')), TEST_KEY)
+    second = seal_line(json.dumps(_entry('q-archived-2')), TEST_KEY)
+    roll.write_text(
+        first + '\n' + second + '\n',
+        encoding='utf-8',
+    )
+    segment = archive_sealed_segment(roll, base_path=path)
+    # Each surviving envelope still authenticates; only the segment hash can
+    # detect that a complete retained record disappeared.
+    segment.write_text(first + '\n', encoding='utf-8')
+
+    with pytest.raises(TelemetrySealError):
+        query_log.read_entries(include_archive=True)
+
+
+def test_include_archive_reads_one_snapshot_while_rotation_waits(
+    tmp_path, monkeypatch,
+) -> None:
+    from daecore.observability import query_log
+    from daecore.observability.rotate import serialized_path
+    from daecore.observability.telemetry_seal import (
+        archive_sealed_segment,
+        seal_line,
+    )
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+    archived = _entry('q-archived')
+    archived['ts'] = '2026-07-27T00:00:00.000Z'
+    live = {**archived, 'id': 'q-live', 'ts': '2026-07-28T00:00:00.000Z'}
+    roll = tmp_path / 'graduating-roll.jsonl'
+    roll.write_text(
+        seal_line(json.dumps(archived), TEST_KEY) + '\n',
+        encoding='utf-8',
+    )
+    archive_sealed_segment(roll, base_path=path)
+    path.write_text(
+        seal_line(json.dumps(live), TEST_KEY) + '\n',
+        encoding='utf-8',
+    )
+
+    reader_entered_archive = threading.Event()
+    release_reader = threading.Event()
+    writer_acquired_lock = threading.Event()
+    real_read_segment = query_log.read_archive_segment_lines
+
+    def _blocked_read(segment):
+        reader_entered_archive.set()
+        assert release_reader.wait(2)
+        return real_read_segment(segment)
+
+    monkeypatch.setattr(query_log, 'read_archive_segment_lines', _blocked_read)
+
+    def _graduate_live() -> None:
+        with serialized_path(path):
+            writer_acquired_lock.set()
+            archive_sealed_segment(path, base_path=path)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        read_future = pool.submit(query_log.read_entries, include_archive=True)
+        assert reader_entered_archive.wait(2)
+        write_future = pool.submit(_graduate_live)
+        assert not writer_acquired_lock.wait(0.2)
+        release_reader.set()
+        entries, total = read_future.result(timeout=2)
+        write_future.result(timeout=2)
+
+    assert total == 2
+    assert [entry['id'] for entry in entries] == ['q-live', 'q-archived']

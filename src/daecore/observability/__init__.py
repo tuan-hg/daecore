@@ -8,7 +8,7 @@ Facade re-exporting the public surface so callers can write::
 
 Individual modules remain importable directly when a caller wants the
 narrower surface (e.g. ``from daecore.observability.query_log import
-prune_stale``).
+summarize_retrieval_activity``).
 """
 from daecore.observability.eval_candidates import (
     EVAL_CANDIDATE_SCHEMA_VERSION,
@@ -18,11 +18,10 @@ from daecore.observability.eval_candidates import (
     read_eval_candidates,
 )
 from daecore.observability.query_log import (
-    RETENTION_DAYS,
+    ACTIVITY_WINDOW_DAYS,
     append_recall,
     is_enabled,
     log_path,
-    prune_stale,
     read_entries,
     reindex_log_path,
     truncate,
@@ -37,8 +36,8 @@ from daecore.observability.semconv import (
 )
 
 __all__ = [
+    'ACTIVITY_WINDOW_DAYS',
     'EVAL_CANDIDATE_SCHEMA_VERSION',
-    'RETENTION_DAYS',
     'SEMCONV_VERSION',
     'append_recall',
     'append_with_rotation',
@@ -47,7 +46,6 @@ __all__ = [
     'is_enabled',
     'log_path',
     'maybe_append_eval_candidate',
-    'prune_stale',
     'read_entries',
     'read_eval_candidates',
     'reindex_log_path',

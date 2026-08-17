@@ -581,6 +581,12 @@ def _daecore_env_isolation(tmp_path):
                 drainer.stop()
             server_state._outbox_drainer = None
             server_state._memory_store = None
+        # Telemetry sealing caches its key per process; a test that pinned an
+        # explicit key (or explicit unavailability) must not leak that state
+        # into the next test's lazy resolution.
+        seal = sys.modules.get('daecore.observability.telemetry_seal')
+        if seal is not None:
+            seal.reset_telemetry_key()
         # Remove keys added during the test.
         for k in [k for k in os.environ if k.startswith('DAECORE_')]:
             if k not in snapshot:

@@ -394,6 +394,11 @@ def _wire_reports(reports_sub):
              '(default: 7 for --oci, all logged for --routing)',
     )
     telemetry_p.add_argument('--tool', help='--oci only: filter to one recall tool')
+    telemetry_p.add_argument(
+        '--include-archive', action='store_true',
+        help='Also decrypt graduated telemetry archive segments '
+             '(default: the live window — active log plus rotation rolls)',
+    )
     telemetry_p.set_defaults(
         reports_func=lazy('retrieval_commands.reports', 'cmd_telemetry_report'),
     )

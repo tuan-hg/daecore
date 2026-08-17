@@ -616,7 +616,10 @@ def _render_oci_telemetry(args):
     from daecore.observability.query_log import read_entries
 
     since, window_label = _telemetry_window(args, default_days=7)
-    entries, _total = read_entries(since=since)
+    entries, _total = read_entries(
+        since=since,
+        include_archive=bool(getattr(args, 'include_archive', False)),
+    )
     tool = getattr(args, 'tool', None)
     if tool:
         entries = [e for e in entries if e.get('tool') == tool]
@@ -670,7 +673,10 @@ def _render_routing_telemetry(args):
     )
 
     since, label = _telemetry_window(args, default_days=0)
-    entries, _total = read_entries(since=since)
+    entries, _total = read_entries(
+        since=since,
+        include_archive=bool(getattr(args, 'include_archive', False)),
+    )
     data.emit(render_routing_report(build_routing_report(entries), window_label=label))
     return exit_codes.OK
 
@@ -693,9 +699,10 @@ def _reset_telemetry(args):
 def _telemetry_flags_outside_mode(args) -> tuple[list[str], str, str] | None:
     """The window flags the chosen `reports telemetry` mode cannot honour.
 
-    `--days` narrows a view's window and `--tool` filters the OCI view's rows;
-    neither has meaning for the log-clearing reset, and `--tool` has none for
-    the routing view. Returns the offending flags, the mode they were paired
+    `--days` narrows a view's window, `--tool` filters the OCI view's rows,
+    and `--include-archive` widens a view into decrypted history; none has
+    meaning for the log-clearing reset, and `--tool` has none for the
+    routing view. Returns the offending flags, the mode they were paired
     with, and why that mode cannot honour them — or None when the combination
     is coherent.
     """
@@ -704,6 +711,8 @@ def _telemetry_flags_outside_mode(args) -> tuple[list[str], str, str] | None:
             flag for flag, dest in (('--days', 'days'), ('--tool', 'tool'))
             if getattr(args, dest, None) is not None
         ]
+        if getattr(args, 'include_archive', False):
+            offenders.append('--include-archive')
         return (
             (offenders, 'reset', 'the reset clears the whole log; it takes no window')
             if offenders else None
@@ -753,6 +762,18 @@ def cmd_telemetry_report(args):
         return exit_codes.USAGE
     if getattr(args, 'reset', False):
         return _reset_telemetry(args)
-    if getattr(args, 'routing', False):
-        return _render_routing_telemetry(args)
-    return _render_oci_telemetry(args)
+    from daecore.observability.telemetry_seal import TelemetrySealError
+
+    try:
+        if getattr(args, 'routing', False):
+            return _render_routing_telemetry(args)
+        return _render_oci_telemetry(args)
+    except TelemetrySealError as exc:
+        term.step(
+            'fail',
+            'telemetry archive could not be read',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore doctor --deep', stream=sys.stderr)
+        return exit_codes.FAILED

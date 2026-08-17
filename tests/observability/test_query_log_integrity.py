@@ -4,6 +4,23 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+TEST_KEY = b'k' * 32
+
+
+def _pin_key() -> bytes:
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+
+    configure_telemetry_key(TEST_KEY)
+    return TEST_KEY
+
+
+def _sealed(*entries: object) -> str:
+    from daecore.observability.telemetry_seal import seal_line
+
+    return ''.join(
+        seal_line(json.dumps(entry), TEST_KEY) + '\n' for entry in entries
+    )
+
 
 def _result(chunk_id: str, *, shown: str | None = None) -> dict:
     row = {
@@ -102,6 +119,7 @@ def test_eval_candidate_signals_use_delivered_rows_only() -> None:
 def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:
     from daecore.observability import query_log
 
+    _pin_key()
     path = tmp_path / 'queries.jsonl'
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
     older = {
@@ -115,8 +133,8 @@ def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:
         'chunks': [],
     }
     newer = {**older, 'id': 'q-new', 'ts': '2026-07-28T00:00:00.000Z', 'query': 'new'}
-    path.with_suffix('.jsonl.1').write_text(json.dumps(older) + '\n', encoding='utf-8')
-    path.write_text(json.dumps(newer) + '\n', encoding='utf-8')
+    path.with_suffix('.jsonl.1').write_text(_sealed(older), encoding='utf-8')
+    path.write_text(_sealed(newer), encoding='utf-8')
 
     entries, total = query_log.read_entries()
 
@@ -124,11 +142,41 @@ def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:
     assert [entry['id'] for entry in entries] == ['q-new', 'q-old']
 
 
+def test_ring_readers_never_accept_plaintext_lines(tmp_path, monkeypatch) -> None:
+    """Sealed-only reading: plaintext in the ring is unreadable, not legacy."""
+    from daecore.observability import query_log
+
+    _pin_key()
+    path = tmp_path / 'queries.jsonl'
+    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
+    sealed_entry = {
+        'id': 'q-sealed',
+        'ts': '2026-07-28T00:00:00.000Z',
+        'tool': 'recall_memory',
+        'query': 'sealed',
+        'chunk_count': 0,
+        'duration_ms': 1,
+        'cache_hit': False,
+        'chunks': [],
+    }
+    plaintext_entry = {**sealed_entry, 'id': 'q-plaintext', 'query': 'plaintext'}
+    path.write_text(
+        json.dumps(plaintext_entry) + '\n' + _sealed(sealed_entry),
+        encoding='utf-8',
+    )
+
+    entries, total = query_log.read_entries()
+
+    assert total == 1
+    assert [entry['id'] for entry in entries] == ['q-sealed']
+
+
 def test_query_and_candidate_readers_skip_non_object_json(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore.observability import eval_candidates, query_log
 
+    _pin_key()
     query_path = tmp_path / 'queries.jsonl'
     candidate_path = tmp_path / 'eval_candidates.jsonl'
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(query_path))
@@ -155,12 +203,11 @@ def test_query_and_candidate_readers_skip_non_object_json(
         'last_seen': '2026-07-28T01:00:00.000Z',
     }
     query_path.write_text(
-        '[]\n' + json.dumps(undated_query) + '\n'
-        + json.dumps(valid_query) + '\n',
+        _sealed([], undated_query, valid_query),
         encoding='utf-8',
     )
     candidate_path.write_text(
-        '"not-an-object"\n' + json.dumps(valid_candidate) + '\n',
+        _sealed('not-an-object', valid_candidate),
         encoding='utf-8',
     )
 
@@ -171,6 +218,7 @@ def test_query_and_candidate_readers_skip_non_object_json(
 def test_source_filter_uses_delivered_rows_only(tmp_path, monkeypatch) -> None:
     from daecore.observability import query_log
 
+    _pin_key()
     path = tmp_path / 'queries.jsonl'
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
     entry = {
@@ -190,7 +238,7 @@ def test_source_filter_uses_delivered_rows_only(tmp_path, monkeypatch) -> None:
             },
         ],
     }
-    path.write_text(json.dumps(entry) + '\n', encoding='utf-8')
+    path.write_text(_sealed(entry), encoding='utf-8')
 
     assert query_log.read_entries(source='docs')[1] == 1
     assert query_log.read_entries(source='generated_memory') == ([], 0)
@@ -199,6 +247,7 @@ def test_source_filter_uses_delivered_rows_only(tmp_path, monkeypatch) -> None:
 def test_eval_candidates_sort_by_last_observation(tmp_path, monkeypatch) -> None:
     from daecore.observability import eval_candidates
 
+    _pin_key()
     path = tmp_path / 'eval_candidates.jsonl'
     monkeypatch.setenv('DAECORE_EVAL_CANDIDATES_PATH', str(path))
     recurrent = {
@@ -213,10 +262,7 @@ def test_eval_candidates_sort_by_last_observation(tmp_path, monkeypatch) -> None
         'ts': '2026-07-27T00:00:00.000Z',
         'last_seen': '2026-07-27T00:00:00.000Z',
     }
-    path.write_text(
-        json.dumps(recurrent) + '\n' + json.dumps(newly_created) + '\n',
-        encoding='utf-8',
-    )
+    path.write_text(_sealed(recurrent, newly_created), encoding='utf-8')
 
     entries, total = eval_candidates.read_eval_candidates()
 
@@ -224,9 +270,18 @@ def test_eval_candidates_sort_by_last_observation(tmp_path, monkeypatch) -> None
     assert [entry['id'] for entry in entries] == ['ec-recurrent', 'ec-new']
 
 
-def test_prune_and_truncate_cover_rotated_history(tmp_path, monkeypatch) -> None:
+def test_archive_holds_graduated_history_and_truncate_clears_it(
+    tmp_path, monkeypatch,
+) -> None:
+    """Rotation graduates history into the archive; only the deliberate
+    reset removes telemetry, and it removes ring and archive together."""
     from daecore.observability import query_log
+    from daecore.observability.telemetry_seal import (
+        archive_sealed_segment,
+        archive_segment_paths,
+    )
 
+    _pin_key()
     path = tmp_path / 'queries.jsonl'
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
     now = datetime.now(UTC)
@@ -246,28 +301,27 @@ def test_prune_and_truncate_cover_rotated_history(tmp_path, monkeypatch) -> None
         'ts': now.isoformat().replace('+00:00', 'Z'),
         'query': 'recent',
     }
-    roll = path.with_suffix('.jsonl.1')
-    roll.write_text(
-        json.dumps(old) + '\n' + json.dumps(recent) + '\n',
-        encoding='utf-8',
-    )
-    path.write_text('', encoding='utf-8')
+    graduating_roll = tmp_path / 'graduating-roll.jsonl'
+    graduating_roll.write_text(_sealed(old), encoding='utf-8')
+    archive_sealed_segment(graduating_roll, base_path=path)
+    path.write_text(_sealed(recent), encoding='utf-8')
 
-    assert query_log.prune_stale(retention_days=30) == 1
-    entries, total = query_log.read_entries()
-    assert total == 1
-    assert entries[0]['id'] == 'q-recent'
+    assert query_log.read_entries() == ([recent], 1)
+    entries, total = query_log.read_entries(include_archive=True)
+    assert total == 2
+    assert [entry['id'] for entry in entries] == ['q-recent', 'q-old']
 
     assert query_log.truncate() is True
-    assert query_log.read_entries() == ([], 0)
-    assert not roll.exists()
+    assert query_log.read_entries(include_archive=True) == ([], 0)
+    assert archive_segment_paths(path) == ()
 
 
-def test_prune_treats_legacy_naive_timestamps_as_utc(
+def test_read_entries_treats_legacy_naive_timestamps_as_utc(
     tmp_path, monkeypatch,
 ) -> None:
     from daecore.observability import query_log
 
+    _pin_key()
     path = tmp_path / 'queries.jsonl'
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
     recent_naive = {
@@ -280,10 +334,10 @@ def test_prune_treats_legacy_naive_timestamps_as_utc(
         'cache_hit': False,
         'chunks': [],
     }
-    path.write_text(json.dumps(recent_naive) + '\n', encoding='utf-8')
+    path.write_text(_sealed(recent_naive), encoding='utf-8')
 
-    assert query_log.prune_stale(retention_days=30) == 0
-    assert query_log.read_entries()[1] == 1
+    since = datetime.now(UTC) - timedelta(days=30)
+    assert query_log.read_entries(since=since)[1] == 1
 
 
 def test_retrieval_activity_summary_separates_delivery_and_coverage() -> None:
@@ -367,6 +421,7 @@ def test_maintenance_summary_excludes_computed_only_rows(
 ) -> None:
     from daecore.agentic.maintenance import _query_log_summary
 
+    _pin_key()
     path = tmp_path / 'queries.jsonl'
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
     entry = {
@@ -392,7 +447,7 @@ def test_maintenance_summary_excludes_computed_only_rows(
             },
         ],
     }
-    path.write_text(json.dumps(entry) + '\n', encoding='utf-8')
+    path.write_text(_sealed(entry), encoding='utf-8')
 
     summary = _query_log_summary()
 

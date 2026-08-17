@@ -291,3 +291,18 @@ def derive_context_receipt_key(master_key: bytes) -> bytes:
         salt=b'daecore-installation-conversation-receipts-v1',
         info=b'daecore-agent-use-context-receipt-key-v1',
     )
+
+
+def derive_telemetry_key(master_key: bytes) -> bytes:
+    """Derive the installation-global content-bearing telemetry key.
+
+    Query telemetry carries raw operator query text, so it gets its own
+    cryptographic domain: never a store key, never the index key. A fixed,
+    versioned salt and info label keep derivation deterministic across
+    restarts without persisting any intermediary.
+    """
+    return _derive_key32(
+        master_key,
+        salt=b'daecore-installation-telemetry-v1',
+        info=b'daecore-telemetry-log-key-v1',
+    )

@@ -26,8 +26,8 @@ def test_locked_common_boot_runs_no_content_or_maintenance_hook(monkeypatch):
     )
     monkeypatch.setattr(
         query_log,
-        'prune_stale',
-        lambda: pytest.fail('locked mode must not inspect query telemetry'),
+        'read_entries',
+        lambda **_kwargs: pytest.fail('locked mode must not inspect query telemetry'),
     )
     lock_state.set_locked('test key unavailable')
 

@@ -3,13 +3,35 @@ from __future__ import annotations
 
 import json
 
+_TELEMETRY_TEST_KEY = b'k' * 32
+
+
+def _pin_telemetry_key() -> bytes:
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+
+    configure_telemetry_key(_TELEMETRY_TEST_KEY)
+    return _TELEMETRY_TEST_KEY
+
+
+def _sealed_line(payload: dict) -> str:
+    from daecore.observability.telemetry_seal import seal_line
+
+    return seal_line(json.dumps(payload), _pin_telemetry_key()) + '\n'
+
 
 def _rows(path):
-    return [
-        json.loads(line)
-        for line in path.read_text(encoding='utf-8').splitlines()
-        if line.strip()
-    ]
+    from daecore.observability.telemetry_seal import is_sealed_line, open_line
+
+    rows = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        if is_sealed_line(line):
+            opened = open_line(line, _pin_telemetry_key())
+            assert opened is not None, 'sealed test line must open with the pinned key'
+            line = opened
+        rows.append(json.loads(line))
+    return rows
 
 
 def test_registry_covers_current_event_surfaces() -> None:
@@ -150,6 +172,7 @@ def test_event_log_write_failure_is_best_effort(
 def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
     monkeypatch.setenv('DAECORE_EVAL_CANDIDATES_PATH', str(tmp_path / 'candidates.jsonl'))
+    _pin_telemetry_key()
 
     from daecore.observability import query_log
 
@@ -278,7 +301,7 @@ def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
         encoding='utf-8',
     )
     (tmp_path / 'queries.jsonl').write_text(
-        json.dumps({
+        _sealed_line({
             'id': 'q-1',
             'ts': '2026-05-26T00:00:00.000Z',
             'tool': 'prepare_brief',
@@ -286,7 +309,7 @@ def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
             'chunk_count': 0,
             'duration_ms': 1,
             'cache_hit': False,
-        }) + '\n',
+        }),
         encoding='utf-8',
     )
 
@@ -302,6 +325,27 @@ def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
         'mcp_events.jsonl',
         'queries.jsonl',
     }
+
+
+def test_verify_event_logs_flags_unreadable_sealed_telemetry(tmp_path) -> None:
+    """Plaintext in a sealed log is unreadable evidence, never quietly parsed;
+    a missing key reports the whole file as unverified rather than invalid."""
+    from daecore.observability.semconv import verify_event_logs
+    from daecore.observability.telemetry_seal import configure_telemetry_key
+
+    _pin_telemetry_key()
+    (tmp_path / 'queries.jsonl').write_text(
+        json.dumps({'id': 'q-plaintext'}) + '\n',
+        encoding='utf-8',
+    )
+
+    report = verify_event_logs(tmp_path)
+    assert {issue.code for issue in report.issues} == {'unreadable_sealed_line'}
+
+    configure_telemetry_key(None)
+    report = verify_event_logs(tmp_path)
+    assert {issue.code for issue in report.issues} == {'telemetry_key_unavailable'}
+    assert report.records_checked == 0
 
 
 def test_verify_event_logs_checks_rotated_segments(tmp_path) -> None:

@@ -336,6 +336,14 @@ def maintenance_report(
 
 
 def _apply_eval_candidate_hygiene(plan: dict[str, Any]) -> dict[str, Any]:
+    from daecore.observability.rotate import serialized_path
+    from daecore.observability.telemetry_seal import (
+        is_sealed_line,
+        open_line,
+        seal_line,
+        telemetry_key,
+    )
+
     path = Path(plan.get('path') or '')
     if not path.exists():
         return {'path': str(path), 'updated': 0, 'marked_duplicate': 0, 'expired': 0}
@@ -344,6 +352,15 @@ def _apply_eval_candidate_hygiene(plan: dict[str, Any]) -> dict[str, Any]:
     expire_ids = set(plan.get('expire') or [])
     if not duplicate_ids and not expire_ids:
         return {'path': str(path), 'updated': 0, 'marked_duplicate': 0, 'expired': 0}
+    key = telemetry_key()
+    if key is None:
+        return {
+            'path': str(path),
+            'updated': 0,
+            'marked_duplicate': 0,
+            'expired': 0,
+            'error': 'telemetry key unavailable',
+        }
 
     marked_duplicate = 0
     expired = 0
@@ -351,47 +368,52 @@ def _apply_eval_candidate_hygiene(plan: dict[str, Any]) -> dict[str, Any]:
     now = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
     lines: list[str] = []
     try:
-        with path.open(encoding='utf-8') as f:
-            for raw in f:
-                try:
-                    row = json.loads(raw)
-                except json.JSONDecodeError:
-                    lines.append(raw.rstrip('\n'))
-                    continue
-                row_id = row.get('id')
-                if row_id in duplicate_ids and row.get('state') == 'candidate':
-                    row['state'] = 'duplicate'
-                    row['hygiene'] = {
-                        'marked_at': now,
-                        'reason': 'duplicate_fingerprint',
-                    }
-                    marked_duplicate += 1
-                    updated += 1
-                elif row_id in expire_ids and row.get('state') == 'candidate':
-                    row['state'] = 'expired'
-                    row['hygiene'] = {
-                        'marked_at': now,
-                        'reason': 'stale_low_confidence',
-                    }
-                    expired += 1
-                    updated += 1
-                lines.append(json.dumps(row, ensure_ascii=False, separators=(',', ':')))
-    except OSError as exc:
-        return {
-            'path': str(path),
-            'updated': 0,
-            'marked_duplicate': 0,
-            'expired': 0,
-            'error': f'{type(exc).__name__}: {exc}',
-        }
-
-    try:
-        tmp_path = path.with_name(f'.{path.name}.tmp')
-        with tmp_path.open('w', encoding='utf-8') as f:
-            for line in lines:
-                f.write(line)
-                f.write('\n')
-        tmp_path.replace(path)
+        with serialized_path(path):
+            with path.open(encoding='utf-8') as f:
+                for raw in f:
+                    stripped = raw.rstrip('\r\n')
+                    plaintext = (
+                        open_line(stripped, key)
+                        if is_sealed_line(stripped)
+                        else None
+                    )
+                    if plaintext is None:
+                        lines.append(stripped)
+                        continue
+                    try:
+                        row = json.loads(plaintext)
+                    except json.JSONDecodeError:
+                        lines.append(stripped)
+                        continue
+                    row_id = row.get('id')
+                    if row_id in duplicate_ids and row.get('state') == 'candidate':
+                        row['state'] = 'duplicate'
+                        row['hygiene'] = {
+                            'marked_at': now,
+                            'reason': 'duplicate_fingerprint',
+                        }
+                        marked_duplicate += 1
+                        updated += 1
+                    elif row_id in expire_ids and row.get('state') == 'candidate':
+                        row['state'] = 'expired'
+                        row['hygiene'] = {
+                            'marked_at': now,
+                            'reason': 'stale_low_confidence',
+                        }
+                        expired += 1
+                        updated += 1
+                    lines.append(
+                        seal_line(
+                            json.dumps(row, ensure_ascii=False, separators=(',', ':')),
+                            key,
+                        )
+                    )
+            tmp_path = path.with_name(f'.{path.name}.tmp')
+            with tmp_path.open('w', encoding='utf-8') as f:
+                for line in lines:
+                    f.write(line)
+                    f.write('\n')
+            tmp_path.replace(path)
     except OSError as exc:
         return {
             'path': str(path),

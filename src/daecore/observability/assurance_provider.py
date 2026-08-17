@@ -17,7 +17,15 @@ from daecore.assurance.providers import (
 )
 from daecore.observability.rotate import rotated_log_paths, serialized_path
 from daecore.observability.semconv import LOG_SCHEMAS, verify_event_logs
+from daecore.observability.telemetry_seal import archive_segment_paths
 from daecore.time_utils import parse_time, utc_now
+
+_INTEGRITY_FAILURE_CODES = frozenset({
+    "read_error",
+    "telemetry_key_unavailable",
+    "unreadable_archive_segment",
+    "unreadable_sealed_line",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,14 +67,23 @@ def _prefix_digest(path: Path, size: int) -> str:
     return digest.hexdigest()
 
 
+def _retained_event_paths(base: Path, log_name: str) -> tuple[Path, ...]:
+    ring = rotated_log_paths(base)
+    if log_name != "queries":
+        return ring
+    return (*archive_segment_paths(base), *ring)
+
+
 def _capture_event_log_snapshot(home: Path) -> _EventLogSnapshot:
     segments: list[_EventSegmentPrefix] = []
     for log_name, schema in sorted(LOG_SCHEMAS.items()):
         base = home / schema.filename
-        if not rotated_log_paths(base):
+        candidates = _retained_event_paths(base, log_name)
+        if not candidates:
             continue
         with serialized_path(base):
-            for path in rotated_log_paths(base):
+            candidates = _retained_event_paths(base, log_name)
+            for path in candidates:
                 stat = path.stat()
                 segments.append(
                     _EventSegmentPrefix(
@@ -83,7 +100,7 @@ def _capture_event_log_snapshot(home: Path) -> _EventLogSnapshot:
         )
     )
     identity = digest_identity({
-        "schema": "daecore.append-only-event-subject.v1",
+        "schema": "daecore.append-only-event-subject.v2",
         "segments": [item.identity_material() for item in ordered],
     })
     return _EventLogSnapshot(ordered, identity)
@@ -98,12 +115,13 @@ def _revalidate_event_log_snapshot(home: Path, snapshot: _EventLogSnapshot) -> s
         base = home / schema.filename
         with serialized_path(base):
             current: dict[tuple[int, int], tuple[Path, int]] = {}
-            for path in rotated_log_paths(base):
+            candidates = _retained_event_paths(base, log_name)
+            for path in candidates:
                 stat = path.stat()
                 file_id = (int(stat.st_dev), int(stat.st_ino))
                 if file_id in current:
                     return digest_identity({
-                        "schema": "daecore.append-only-event-subject-invalid.v1",
+                        "schema": "daecore.append-only-event-subject-invalid.v2",
                         "planned": snapshot.identity_digest,
                         "reason": "duplicate_file_identity",
                     })
@@ -119,7 +137,7 @@ def _revalidate_event_log_snapshot(home: Path, snapshot: _EventLogSnapshot) -> s
                 else:
                     continue
                 return digest_identity({
-                    "schema": "daecore.append-only-event-subject-invalid.v1",
+                    "schema": "daecore.append-only-event-subject-invalid.v2",
                     "planned": snapshot.identity_digest,
                     "reason": reason,
                 })
@@ -130,7 +148,7 @@ class EventSchemaProvider:
     """Verify retained event rows without persisting names or payloads."""
 
     provider_id = "observability.event-schema.provider"
-    provider_version = "1"
+    provider_version = "2"
     persistent_threshold = 3
     persistent_window = timedelta(hours=24)
 
@@ -139,23 +157,44 @@ class EventSchemaProvider:
         home: Path,
         *,
         report_supplier: Callable[[], Any] | None = None,
+        deep_report_supplier: Callable[[], Any] | None = None,
         clock=utc_now,
     ) -> None:
         self._home = Path(home)
         self._report_supplier = report_supplier or (lambda: verify_event_logs(self._home))
+        self._deep_report_supplier = deep_report_supplier or (
+            lambda: verify_event_logs(self._home, include_query_archive=True)
+        )
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
+        return self._observe(health, self._report_supplier)
+
+    def observe_deep(self, health: HealthContract) -> ProviderResult:
+        """Verify the live event rings plus all retained query archives."""
+        return self._observe(health, self._deep_report_supplier)
+
+    def _observe(
+        self,
+        health: HealthContract,
+        report_supplier: Callable[[], Any],
+    ) -> ProviderResult:
         if health.provider_id != self.provider_id:
             raise ValueError("event-schema provider received the wrong health contract")
         try:
-            report = self._report_supplier()
+            report = report_supplier()
             counts = self._classify(report)
         except Exception:  # noqa: BLE001 - provider result must remain content-free
             return self._result(
                 ObservationVerdict.FAIL,
                 "event_schema_probe_crashed",
                 {"probe_crashes": 1},
+            )
+        if counts["integrity_failures"]:
+            return self._result(
+                ObservationVerdict.FAIL,
+                "event_schema_integrity_failed",
+                counts,
             )
         if counts["persistent_unknown_names"]:
             return self._result(
@@ -176,8 +215,12 @@ class EventSchemaProvider:
         window_end = parse_time(_value(report, "verified_at")) or self._clock()
         window_start = window_end - self.persistent_window
         unknown_counts: dict[str, int] = {}
+        integrity_failures = 0
         for issue in issues:
-            if _value(issue, "code") != "unknown_event_name":
+            issue_code = _value(issue, "code")
+            if issue_code in _INTEGRITY_FAILURE_CODES:
+                integrity_failures += 1
+            if issue_code != "unknown_event_name":
                 continue
             name = _value(issue, "event_name")
             occurred_at = parse_time(_value(issue, "event_timestamp"))
@@ -187,6 +230,7 @@ class EventSchemaProvider:
                 unknown_counts[name] = unknown_counts.get(name, 0) + 1
         return {
             "files_checked": files_checked,
+            "integrity_failures": integrity_failures,
             "issues": len(issues),
             "persistent_unknown_names": sum(
                 count >= self.persistent_threshold for count in unknown_counts.values()
@@ -257,7 +301,7 @@ class EventSchemaDeepProvider:
             raise ValueError("event-schema Deep plan is not active")
         if _revalidate_event_log_snapshot(self._home, snapshot) != plan.identity_digest:
             raise ValueError("event logs changed before bounded verification")
-        result = self._provider.observe(health)
+        result = self._provider.observe_deep(health)
         advance(plan.work_units)
         return result
 
