@@ -455,6 +455,10 @@ def capture_structured_orientation(
             MAX_ORIENTATION_ITEMS,
             request_cwd=request_cwd,
             strict=True,
+            # Orientation is pushed, not asked for. Dormancy gates unsolicited
+            # delivery, so this proactive surface pins the exclusion exactly as
+            # the Salience floor does; reactive recall still surfaces dormant.
+            include_dormant=False,
         )
     except Exception:  # noqa: BLE001 — optional lane degrades independently
         memory_items = []

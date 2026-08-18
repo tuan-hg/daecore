@@ -373,13 +373,9 @@ def _wire_reports(reports_sub):
     # --- Telemetry (DEV_ONLY tuning instrumentation) --------------------------
     telemetry_p = reports_sub.add_parser(
         'telemetry',
-        help='Query-log tuning views: coordinate ranking, recall routing, reset',
+        help='Query-log tuning views: recall routing, reset',
     )
     telemetry_mode = telemetry_p.add_mutually_exclusive_group(required=True)
-    telemetry_mode.add_argument(
-        '--oci', action='store_true',
-        help='How coordinate ranking refined recent retrievals (from the query log)',
-    )
     telemetry_mode.add_argument(
         '--routing', action='store_true',
         help='How agents route recalls — composer vs facet-specific (from the query log)',
@@ -390,10 +386,8 @@ def _wire_reports(reports_sub):
     )
     telemetry_p.add_argument(
         '--days', type=int, default=None,
-        help='Window in days; 0 means all logged '
-             '(default: 7 for --oci, all logged for --routing)',
+        help='Window in days; 0 means all logged (default: all logged)',
     )
-    telemetry_p.add_argument('--tool', help='--oci only: filter to one recall tool')
     telemetry_p.add_argument(
         '--include-archive', action='store_true',
         help='Also decrypt graduated telemetry archive segments '
@@ -421,22 +415,36 @@ def _wire_reports(reports_sub):
     near_dup_shadow_p.set_defaults(
         reports_func=lazy('near_dup_shadow_commands', 'cmd_report_near_dup_shadow'),
     )
-    # --- Memory inspection & lifecycle ---------------------------------------
+    # --- Evidence inspection & lifecycle -------------------------------------
     inspect_p = reports_sub.add_parser(
         'inspect',
-        help='Inspect operator-visible Daecore state',
+        help='Inspect retained evidence behind one recall reference',
     )
     inspect_p.add_argument(
         'inspect_target',
         help=(
-            'Inspection target: "record" (record <memory_id>), "salience" '
-            '(recent salience fire/nudge/skip decisions), or a memory id shortcut'
+            'An exact evidence reference (memory_id or chunk_id from a '
+            'recall), "record" (record <memory_id>), or "salience" (recent '
+            'salience fire/nudge/skip decisions)'
         ),
     )
     inspect_p.add_argument(
         'memory_id',
         nargs='?',
         help='Memory id when using `daecore reports inspect record <memory_id>`',
+    )
+    inspect_p.add_argument(
+        '--include-bodies',
+        action='store_true',
+        help='expand exact predecessor/successor bodies on an owned chain',
+    )
+    inspect_p.add_argument(
+        '--events-limit', type=int, default=50,
+        help='retained-event page size (max 200)',
+    )
+    inspect_p.add_argument(
+        '--events-offset', type=int, default=0,
+        help='retained-event page offset',
     )
     inspect_p.add_argument(
         '--format',
@@ -616,9 +624,9 @@ def _wire_memory(memory_sub):
     memory_search_p.add_argument('--tier', choices=['short', 'long'])
     memory_search_p.add_argument('--limit', type=int, default=10)
     memory_search_p.add_argument(
-        '--include-dormant',
+        '--exclude-dormant',
         action='store_true',
-        help='include dormant current memories',
+        help='exclude dormant current memories (searchable by default)',
     )
     memory_search_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',

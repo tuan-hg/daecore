@@ -7,6 +7,7 @@ PUBLIC_MCP_TOOL_NAMES = frozenset({
     'brief',
     'daecore_session_token_budget',
     'health',
+    'inspect_evidence',
     'merge_memories',
     'recall_constraints',
     'recall_decisions',

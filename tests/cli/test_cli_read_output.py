@@ -734,29 +734,6 @@ def test_search_schema_mismatch_is_degraded_with_refresh_fix(
     assert "daecore reconcile" not in captured.err
 
 
-def test_oci_report_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
-    monkeypatch.setattr(
-        "daecore.observability.query_log.read_entries", lambda **_kwargs: ([], 0)
-    )
-    monkeypatch.setattr(
-        "daecore.observability.oci_report.analyze_entries",
-        lambda _entries: {"with_layers": 0},
-    )
-    monkeypatch.setattr(
-        "daecore.observability.oci_report.render_report",
-        lambda _stats, **_kwargs: "oci body",
-    )
-
-    args = SimpleNamespace(oci=True, routing=False, reset=False, days=7, tool=None)
-    code = reports.cmd_telemetry_report(args)
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.out == "oci body\n"
-    assert "\x1b[" not in captured.out
-    assert captured.err == ""
-
-
 def test_routing_report_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
     monkeypatch.setattr(
         "daecore.observability.query_log.read_entries", lambda **_kwargs: ([], 0)
@@ -770,7 +747,7 @@ def test_routing_report_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
         lambda _report, **_kwargs: "routing body",
     )
 
-    args = SimpleNamespace(oci=False, routing=True, reset=False, days=0, tool=None)
+    args = SimpleNamespace(routing=True, reset=False, days=0)
     code = reports.cmd_telemetry_report(args)
 
     captured = capsys.readouterr()

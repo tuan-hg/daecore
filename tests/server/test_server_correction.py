@@ -780,11 +780,8 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         self.assertIn('lexical', result)                          # at-T belief surfaces
         self.assertIn('supersession predecessors included', result)
 
-    def test_as_of_does_not_resurface_dormant_record(self):
-        # A dormant record is attention-hidden; a time-travel read must keep it
-        # hidden unless the caller opts in (include_dormant). Only SUPERSEDED
-        # predecessors are historically resurrectable — re-admitting dormant
-        # records would bypass the attention gate.
+    def test_as_of_surfaces_dormant_record_without_reviving_it(self):
+        # Time-travel reads surface dormant memory without lifecycle credit.
         from datetime import datetime
 
         from daecore.memory.coordinates import Attention
@@ -795,7 +792,11 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         store.save_record(rec)
         result = self.server.recall_memory(
             query='dormanttokenxyz', as_of='2026-02-01')
-        self.assertNotIn('dormanttokenxyz', result)
+        self.assertIn('dormanttokenxyz', result)
+        self.assertIn('dormant', result)                     # labeled, not hidden
+        after = self._fresh_store().get(rec.id)
+        self.assertIs(after.attention, Attention.DORMANT)    # not revived
+        self.assertEqual(after.recall_count, rec.recall_count)
 
     def test_as_of_surfaces_predecessor_despite_unrelated_active_hit(self):
         # The gate bug: an unrelated current hit must not suppress a predecessor-only

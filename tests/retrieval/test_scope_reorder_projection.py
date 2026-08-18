@@ -193,9 +193,8 @@ def _full_hydration_scope_rows(searcher):
     return _fetch
 
 
-@pytest.mark.parametrize("oci_limit", [None, 5, 50])
 def test_built_results_are_identical_through_the_real_consumer(
-    pool, monkeypatch, oci_limit,
+    pool, monkeypatch,
 ):
     """`_build_results` is what the fused and paraphrase routers actually call.
 
@@ -207,7 +206,7 @@ def test_built_results_are_identical_through_the_real_consumer(
     searcher, rowids = pool
     scores = _scores(len(rowids))
     kwargs = dict(
-        top_k=20, dense_threshold=0.25, oci_limit=oci_limit,
+        top_k=20, dense_threshold=0.25,
         local_workspace_ids=(LOCAL,), foreign_floor=0.45,
     )
 

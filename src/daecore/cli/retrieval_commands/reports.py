@@ -30,16 +30,10 @@ def _resolve_modes() -> dict:
     """Active retrieval feature flags, normalised exactly as the searcher
     normalises them (see retrieval.searcher) so the report matches runtime."""
     from daecore import envconf
-    from daecore.retrieval import oci_ranker
 
-    oci = (envconf.get('DAECORE_OCI_RANK_MODE') or 'on').lower()
-    if oci not in oci_ranker.MODES:
-        oci = 'on'
     rerank_raw = (envconf.get('DAECORE_RERANK_MODE') or '').lower()
     rerank = 'replace' if rerank_raw == 'replace' else 'off'
     return {
-        'oci_rank': oci,
-        'facet_weight': oci_ranker.Coefficients().facet_match,
         'rerank': rerank,
         'paraphrase_route': bool(envconf.get('DAECORE_PARAPHRASE_ROUTE')),
     }
@@ -121,16 +115,10 @@ def _retrieval_rows(modes: dict, classifier_available: bool) -> list[tuple[str, 
 
     Shared by the indexed and the zero-state legs so the two renderings of the
     same facts cannot drift — `modes` is a mapping, and iterating it yields
-    keys, which is how a panel ends up printing `oci_rank, facet_weight`
-    instead of the behavior an operator asked about.
+    keys, not the behavior an operator asked about.
     """
-    oci_mode = modes['oci_rank']
     rerank_mode = modes['rerank']
     return [
-        (
-            'oci rank',
-            f"on (facet +{modes['facet_weight']:g})" if oci_mode == 'on' else oci_mode,
-        ),
         ('rerank', 'off (fused order)' if rerank_mode == 'off' else rerank_mode),
         ('paraphrase route', 'on' if modes['paraphrase_route'] else 'off'),
         ('classifier', 'available' if classifier_available else 'opt-in (unset)'),
@@ -577,19 +565,10 @@ def cmd_explain(args):
     return 0 if not report.get('error') else 1
 
 
-def _telemetry_window(args, *, default_days: int):
+def _telemetry_window(args):
     """The `reports telemetry` window and the label naming it.
 
-    ONE meaning of `--days` across both views: a typed 0 is "no window, show
-    everything logged". The views differ only in their DEFAULT — 7 days for
-    `--oci`, all history for `--routing`, as the flag's help says — never in
-    what a typed value means.
-
-    That was not true before. Both views resolved the flag with `days or
-    <default>`, which cannot tell "not given" from "given as 0", so an
-    explicit `--days 0` reported a WEEK on the OCI view and the whole log on
-    the routing view: the same flag, on the same verb, meaning opposite
-    things, silently.
+    A typed 0 or omitted value means "no window, show everything logged".
 
     Negative values never arrive here — `cmd_telemetry_report` refuses them
     before routing, so this needs no clamp and cannot invent a meaning for
@@ -598,70 +577,10 @@ def _telemetry_window(args, *, default_days: int):
     from datetime import datetime, timedelta
 
     requested = getattr(args, 'days', None)
-    days = default_days if requested is None else int(requested)
+    days = 0 if requested is None else int(requested)
     if days == 0:
         return None, 'all logged'
     return datetime.now(UTC) - timedelta(days=days), f'last {days}d'
-
-
-def _render_oci_telemetry(args):
-    """Render the coordinate-ranking counterfactual report from the query log."""
-    import daecore.cli.retrieval_commands as _pkg
-    from daecore.observability.oci_report import (
-        analyze_entries,
-        join_engagement,
-        render_engagement,
-        render_report,
-    )
-    from daecore.observability.query_log import read_entries
-
-    since, window_label = _telemetry_window(args, default_days=7)
-    entries, _total = read_entries(
-        since=since,
-        include_archive=bool(getattr(args, 'include_archive', False)),
-    )
-    tool = getattr(args, 'tool', None)
-    if tool:
-        entries = [e for e in entries if e.get('tool') == tool]
-    stats = analyze_entries(entries)
-    label = window_label + (f", tool={tool}" if tool else "")
-    out = render_report(stats, window_label=label)
-
-    if stats['with_layers']:
-        config = _pkg._load_config(args)
-
-        def _content_for(chunk_ids):
-            # Fail-soft: the engagement section is an enhancement to the
-            # report, never a dependency — a missing or schema-stale index
-            # must not discard the already-computed stats above.
-            try:
-                from daecore.storage.index_generations import index_exists
-                if not index_exists(config.index_path):
-                    return {}
-                from daecore import storage
-                conn = storage.open_db(str(config.index_path))
-                try:
-                    ids = list(chunk_ids)
-                    found: dict[str, str] = {}
-                    for start in range(0, len(ids), 500):
-                        batch = ids[start:start + 500]
-                        placeholders = ','.join('?' * len(batch))
-                        for row in conn.execute(
-                            f'SELECT id, content FROM chunks WHERE id IN ({placeholders})',
-                            batch,
-                        ):
-                            found[row['id']] = row['content'] or ''
-                    return found
-                finally:
-                    conn.close()
-            except Exception:  # noqa: BLE001
-                return {}
-
-        engagement = join_engagement(entries, _content_for)
-        out += "\n" + "\n".join(render_engagement(engagement))
-
-    data.emit(out)
-    return exit_codes.OK
 
 
 def _render_routing_telemetry(args):
@@ -672,7 +591,7 @@ def _render_routing_telemetry(args):
         render_routing_report,
     )
 
-    since, label = _telemetry_window(args, default_days=0)
+    since, label = _telemetry_window(args)
     entries, _total = read_entries(
         since=since,
         include_archive=bool(getattr(args, 'include_archive', False)),
@@ -699,16 +618,15 @@ def _reset_telemetry(args):
 def _telemetry_flags_outside_mode(args) -> tuple[list[str], str, str] | None:
     """The window flags the chosen `reports telemetry` mode cannot honour.
 
-    `--days` narrows a view's window, `--tool` filters the OCI view's rows,
-    and `--include-archive` widens a view into decrypted history; none has
-    meaning for the log-clearing reset, and `--tool` has none for the
-    routing view. Returns the offending flags, the mode they were paired
-    with, and why that mode cannot honour them — or None when the combination
-    is coherent.
+    `--days` narrows the routing view's window and `--include-archive` widens
+    it into decrypted history; neither has meaning for the log-clearing
+    reset. Returns the offending flags, the mode they were paired with, and
+    why that mode cannot honour them — or None when the combination is
+    coherent.
     """
     if getattr(args, 'reset', False):
         offenders = [
-            flag for flag, dest in (('--days', 'days'), ('--tool', 'tool'))
+            flag for flag, dest in (('--days', 'days'),)
             if getattr(args, dest, None) is not None
         ]
         if getattr(args, 'include_archive', False):
@@ -717,22 +635,19 @@ def _telemetry_flags_outside_mode(args) -> tuple[list[str], str, str] | None:
             (offenders, 'reset', 'the reset clears the whole log; it takes no window')
             if offenders else None
         )
-    if getattr(args, 'routing', False) and getattr(args, 'tool', None) is not None:
-        return (['--tool'], 'routing', 'routing adoption is reported across all tools')
     return None
 
 
 def cmd_telemetry_report(args):
     """`reports telemetry` — query-log tuning views and the telemetry reset.
 
-    One verb, three modes (the parser requires exactly one): ``--oci`` for the
-    coordinate-ranking counterfactuals, ``--routing`` for composer-vs-facet
-    recall adoption, ``--reset`` to clear the query log. The reset mode is
-    leaf-blocked while a lifecycle sentinel holds Daecore off (see
-    ``parser.dispatch._disabled_blocked_leaf``) — it erases exactly the
-    evidence an operator may be preserving.
+    One verb, two modes (the parser requires exactly one): ``--routing`` for
+    composer-vs-facet recall adoption, ``--reset`` to clear the query log.
+    The reset mode is leaf-blocked while a lifecycle sentinel holds Daecore
+    off (see ``parser.dispatch._disabled_blocked_leaf``) — it erases exactly
+    the evidence an operator may be preserving.
 
-    Collapsing three verbs into one moded verb puts every flag on every mode's
+    Collapsing the verbs into one moded verb puts every flag on every mode's
     command line, so the window flags are checked against the chosen mode here
     rather than silently ignored: an operator who typed `--reset --days 7`
     expecting a bounded purge learns the window did nothing, instead of
@@ -765,9 +680,7 @@ def cmd_telemetry_report(args):
     from daecore.observability.telemetry_seal import TelemetrySealError
 
     try:
-        if getattr(args, 'routing', False):
-            return _render_routing_telemetry(args)
-        return _render_oci_telemetry(args)
+        return _render_routing_telemetry(args)
     except TelemetrySealError as exc:
         term.step(
             'fail',

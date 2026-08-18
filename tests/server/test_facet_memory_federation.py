@@ -35,7 +35,6 @@ def _memory_item(*, memory_id: str, content_type: str) -> dict:
         "text": f"Relevant {content_type} memory.",
         "score": 0.95,
         "score_kind": "hybrid",
-        "durability_score": 0.8,
         "origin": "authored",
         "standing": "provisional",
         "content_types": [content_type],
@@ -271,7 +270,6 @@ def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
         context = retrieve_memory_context(
             store,
             "trap handling",
-            now=now,
             limit=5,
         )
 

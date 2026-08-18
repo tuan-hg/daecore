@@ -9,7 +9,6 @@ from daecore.memory.policy import is_activatable
 from daecore.memory.schema import (
     MemoryEdgeType,
     MemoryEventType,
-    MemoryTier,
     validate_memory_content,
 )
 from daecore.time_utils import utc_now
@@ -64,9 +63,11 @@ def synthesize_coactivations(
             )
             continue
         if apply:
+            # No tier pin: synthesis is not an operator judgment and no
+            # evaluated automatic importance policy exists, so derived
+            # records take the conservative short derivation.
             synthesized = store.remember(
                 content,
-                tier=MemoryTier.LONG,
                 producer_kind='coactivation',
                 producer_id='coactivation',
                 linked_memory_ids=list(group),

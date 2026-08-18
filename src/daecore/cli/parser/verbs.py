@@ -424,7 +424,11 @@ def _wire_memory_root_verbs(sub):
         help='Write or reinforce generated short/long memory',
     )
     remember_p.add_argument('content')
-    remember_p.add_argument('--tier', choices=['short', 'long'], default='short')
+    remember_p.add_argument(
+        '--tier', choices=['short', 'long'], default=None,
+        help='explicit revision-scoped importance-tier pin; omitted writes '
+             'take the conservative short derivation',
+    )
     remember_p.add_argument('--source', default='agent')
     remember_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
@@ -438,9 +442,9 @@ def _wire_memory_root_verbs(sub):
     brief_p.add_argument('query')
     brief_p.add_argument('--limit', type=int, default=8)
     brief_p.add_argument(
-        '--include-dormant',
+        '--exclude-dormant',
         action='store_true',
-        help='include dormant current memories',
+        help='exclude dormant current memories (searchable by default)',
     )
     brief_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',

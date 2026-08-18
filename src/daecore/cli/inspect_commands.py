@@ -1,104 +1,202 @@
-"""Operator inspection CLI commands."""
+"""Operator evidence-inspection CLI — the mirror of `inspect_evidence`.
+
+`daecore reports inspect <reference>` routes any recall reference (memory id
+or corpus chunk id) through the same read-only core the MCP tool serves.
+"""
 from __future__ import annotations
 
+import getpass
 import json
+import os
 import sys
+from datetime import UTC, datetime
+from pathlib import Path
 
 from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
-from daecore.memory.inspection import MemoryInspectionError, inspect_memory_record
 
 
-def _record_memory_id(args) -> str:
+class InspectUsageError(ValueError):
+    pass
+
+
+def _reference_from(args) -> str:
     if args.inspect_target == "record":
         if not args.memory_id:
-            raise MemoryInspectionError(
+            raise InspectUsageError(
                 "usage: daecore reports inspect record <memory_id>"
             )
         return args.memory_id
     if args.memory_id:
-        raise MemoryInspectionError(
-            "usage: daecore reports inspect record <memory_id> "
-            "or daecore reports inspect <memory_id>"
+        raise InspectUsageError(
+            "usage: daecore reports inspect <reference> "
+            "or daecore reports inspect record <memory_id>"
         )
     return args.inspect_target
 
 
-def _render_record_markdown(payload: dict) -> str:
-    record = payload["record"]
-    lines = [
-        f"# Memory record {payload['memory_id']}",
-        "",
-        f"- tier: `{record['tier']}`",
-        f"- attention: `{record['attention']}`",
-        f"- content_types: `{', '.join(record['content_types'])}`",
-        f"- origin: `{record['origin']}`"
-        + (
-            f" (`{record['origin_subtype']}`)"
-            if record.get("origin_subtype")
-            else ""
-        ),
-        f"- workspace: `{record.get('workspace_id') or ''}`",
-        "- facet_confidence: `"
-        + (
-            f"{record['facet_confidence']:.3f}"
-            if record.get("facet_confidence") is not None
-            else "null"
+def _write_inspection_audit(config, *, reference: str) -> Path | None:
+    """Append the operator inspection audit event; best-effort."""
+    from daecore.observability.rotate import serialized_path
+    from daecore.observability.semconv import validate_event_record
+    from daecore.paths import home as default_home
+
+    memory_root = getattr(config, 'memory_root', None)
+    home = Path(memory_root).parent if memory_root is not None else default_home()
+    log_path = home / 'audit.jsonl'
+    try:
+        # Built inside the guard: getuser() reads the environment and can
+        # raise, and a best-effort audit must never fail a completed read.
+        # schema_version stays 1 — this event's field set is unchanged from
+        # the surface this core replaced, so the version still names the shape.
+        event = {
+            'schema_version': 1,
+            'kind': 'inspect_invoked',
+            'created_at': datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+            'subcommand': 'evidence',
+            'args': {'reference': reference},
+            'operator': getpass.getuser(),
+            'cwd': str(Path.cwd()),
+        }
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if validate_event_record('audit', event, file=log_path.name):
+            # An invalid event is dropped, and no audit path is claimed for it.
+            return None
+        line = json.dumps(event, sort_keys=True) + '\n'
+        with serialized_path(log_path):
+            with log_path.open('a', encoding='utf-8', newline='\n') as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+        return log_path
+    except (OSError, KeyError):
+        return None
+
+
+def _open_lanes(config):
+    """Best-effort store + serving-index handles for both inspection lanes."""
+    store = None
+    try:
+        from daecore.memory.store import MemoryStore
+        store = MemoryStore(config, create=False)
+    except Exception:  # noqa: BLE001 — the corpus lane still answers
+        store = None
+    index_conn = None
+    try:
+        from daecore.storage.connections import open_db_readonly
+        from daecore.storage.index_generations import index_exists
+        if index_exists(config.index_path):
+            # The corpus lane needs a connection, not a retrieval stack. A
+            # read-only handle also enforces at the driver what this core
+            # promises: inspection never mutates the serving index. WAL is
+            # allowed so a live daemon's committed writes are visible.
+            index_conn = open_db_readonly(
+                str(config.index_path), allow_wal=True,
+            )
+    except Exception:  # noqa: BLE001 — the memory lane still answers
+        index_conn = None
+    return store, index_conn
+
+
+def _render_markdown(payload: dict) -> str:
+    lane = payload.get('lane')
+    lines = [f"# Evidence: {payload.get('reference')}", "", f"- lane: `{lane}`"]
+    if lane in ('owned_memory', 'mirrored_memory'):
+        record = payload['record']
+        lines += [
+            f"- current: `{record['current']}`",
+            f"- revision_identity: `{record['revision_identity']}`",
+            f"- tier: `{record['tier']}` (pinned={record['tier_pinned']}, "
+            f"derivation={record['tier_derivation'] or 'legacy'})",
+            f"- attention: `{record['attention']}` "
+            f"strength=`{record['strength']:.3f}` "
+            f"half_life_hours=`{record['base_half_life_hours']:.0f}`",
+            f"- origin: `{record['origin']}"
+            + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
+            + f"` standing=`{record['standing']}` governance=`{record['governance']}`",
+            f"- content_types: `{', '.join(record['content_types'])}` "
+            f"(classifier=`{record['classifier_version']}`, "
+            f"tau=`{record['tau_version']}`)",
+            "",
+            "## Content",
+            "",
+            record['content'],
+            "",
+        ]
+        posteriors = record.get('facet_posteriors')
+        if posteriors:
+            lines += [
+                "## Posteriors",
+                "",
+                "```json",
+                json.dumps(posteriors, indent=2, sort_keys=True),
+                "```",
+                "",
+            ]
+        lineage = payload.get('lineage')
+        if lineage:
+            lines.append("## Lineage")
+            lines.append("")
+            lines.append(f"- chain_head: `{lineage['chain_head']}`")
+            if lineage.get('superseded_by'):
+                lines.append(f"- superseded_by: `{lineage['superseded_by']}`")
+            for prior in lineage.get('predecessors') or []:
+                lines.append(
+                    f"- predecessor `{prior['memory_id']}` "
+                    f"superseded_at `{prior['superseded_at']}`"
+                )
+            if lineage.get('merge_of'):
+                lines.append(f"- merge_of: `{', '.join(lineage['merge_of'])}`")
+            for annotation in lineage.get('annotations') or []:
+                lines.append(
+                    f"- annotation [{annotation.get('class')}] "
+                    f"{(annotation.get('content') or '')[:120]}"
+                )
+            lines.append("")
+        elif payload.get('lineage_note'):
+            lines += [f"_{payload['lineage_note']}_", ""]
+        events = payload.get('events') or {}
+        lines.append(
+            f"## Events ({events.get('total', 0)} retained; showing "
+            f"{len(events.get('rows') or [])} from offset {events.get('offset', 0)})"
         )
-        + "`",
-        f"- strength: `{record['strength']:.3f}`",
-        f"- created_at: `{record['created_at']}`",
-        f"- updated_at: `{record['updated_at']}`",
-        "",
-        "## Content",
-        "",
-        record["content"],
-        "",
-        "## Metadata",
-        "",
-        "```json",
-        json.dumps(
-            {
-                "tags": record.get("tags") or [],
-                "evidence": record.get("evidence") or {},
-                "metadata": record.get("metadata") or {},
-                "linked_memory_ids": record.get("linked_memory_ids") or [],
-                "distinct_recall_queries": record.get("distinct_recall_queries") or [],
-                "superseded_by": record.get("superseded_by"),
-            },
-            indent=2,
-            sort_keys=True,
-        ),
-        "```",
-        "",
-        "## Provenance",
-        "",
-        f"- events: `{len(payload['events'])}`",
-        f"- edges: `{len(payload['edges'])}`",
-        f"- linked_records: `{len(payload['linked_records'])}`",
-    ]
-    if payload.get("audit_log"):
-        lines.append(f"- audit_log: `{payload['audit_log']}`")
-    if payload["events"]:
         lines.append("")
-        for event in payload["events"]:
-            reason = event.get("reason") or ""
+        for event in events.get('rows') or []:
+            reason = event.get('reason') or ''
             lines.append(
                 f"- `{event['created_at']}` `{event['event_type']}` {reason}".rstrip()
             )
-    if payload["linked_records"]:
-        lines.extend(["", "## Linked Records", ""])
-        for linked in payload["linked_records"]:
-            if linked.get("missing"):
-                lines.append(f"- `{linked['id']}` missing")
-            else:
-                lines.append(
-                    f"- `{linked['id']}` ({linked['tier']}, "
-                    f"attention={linked['attention']}, "
-                    f"{'current' if linked['current'] else 'historical'}): "
-                    f"{linked['content']}"
-                )
+    else:
+        occurrence = payload['occurrence']
+        lines += [
+            f"- source: `{occurrence.get('source')}` "
+            f"path=`{occurrence.get('source_path')}` "
+            f"section=`{occurrence.get('section_path')}`",
+            f"- corpus_state: `{occurrence.get('corpus_state')}` "
+            f"workspace=`{occurrence.get('workspace_id')}`",
+            f"- passage_content_hash: `{occurrence['identities'].get('passage_content_hash')}`",
+            f"- content_types: `{', '.join(occurrence.get('content_types') or [])}` "
+            f"(classifier=`{occurrence.get('classifier_version')}`)",
+            "",
+            "## Current occurrence",
+            "",
+            occurrence.get('content') or '',
+            "",
+            f"_{payload.get('lineage_note')}_",
+        ]
+        context = payload.get('context') or {}
+        siblings = context.get('siblings') or []
+        if context.get('parent_excerpt') or siblings:
+            lines += ["", f"## Current source context ({len(siblings)} sibling(s))"]
+            if context.get('parent_excerpt'):
+                lines += ["", context['parent_excerpt'][:600]]
+            for sibling in siblings:
+                label = sibling.get('section_path') or sibling.get('passage_ordinal')
+                lines.append(f"- `{sibling.get('chunk_id')}` ({label}): "
+                             f"{(sibling.get('excerpt') or '')[:160]}")
+    if payload.get('audit_log'):
+        lines += ["", f"- audit_log: `{payload['audit_log']}`"]
     return "\n".join(lines) + "\n"
 
 
@@ -107,20 +205,49 @@ def cmd_inspect(args) -> int:
         from daecore.cli.salience_commands import cmd_inspect_salience
 
         return cmd_inspect_salience(args)
+    from daecore.memory.evidence_inspection import (
+        StaleEvidenceReference,
+        inspect_evidence,
+    )
+
     try:
-        memory_id = _record_memory_id(args)
-        payload = inspect_memory_record(_load_config(args), memory_id)
-    except MemoryInspectionError as exc:
+        reference = _reference_from(args)
+    except InspectUsageError as exc:
+        term.step("fail", "invalid inspect usage", detail=str(exc), stream=sys.stderr)
+        return exit_codes.USAGE
+    config = _load_config(args)
+    store, index_conn = _open_lanes(config)
+    try:
+        events_limit = getattr(args, 'events_limit', None)
+        payload = inspect_evidence(
+            reference,
+            store=store,
+            index_conn=index_conn,
+            include_bodies=bool(getattr(args, 'include_bodies', False)),
+            # A typed 0 means "no events", not "give me the default 50" — the
+            # core clamps it; `or 50` would silently overrule the operator.
+            events_limit=50 if events_limit is None else events_limit,
+            events_offset=getattr(args, 'events_offset', 0) or 0,
+        )
+    except StaleEvidenceReference as exc:
         term.step(
             "fail",
-            "memory record unavailable",
+            "stale or unknown evidence reference",
             detail=str(exc),
             stream=sys.stderr,
         )
-        term.fix_hint("daecore memory search <query>", stream=sys.stderr)
+        term.fix_hint("daecore search <query>", stream=sys.stderr)
         return exit_codes.FAILED
+    finally:
+        if index_conn is not None:
+            index_conn.close()
+        if store is not None:
+            store.close()
+    audit_path = _write_inspection_audit(config, reference=reference)
+    if audit_path is not None:
+        payload['audit_log'] = str(audit_path)
     if args.format == "json":
         data.emit_json(payload)
     else:
-        data.emit(_render_record_markdown(payload), end="")
+        data.emit(_render_markdown(payload), end="")
     return exit_codes.OK

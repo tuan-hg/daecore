@@ -305,7 +305,7 @@ def brief_boundary(monkeypatch):
     monkeypatch.setattr(server, '_embed', lambda _q: [0.1])
     monkeypatch.setattr(
         server, '_search_brief_channels',
-        lambda *_a, **_kw: ([_corpus_item()], None),
+        lambda *_a, **_kw: ([_corpus_item()], None, {}),
     )
     monkeypatch.setattr(
         'daecore.retrieval.context_composer.retrieve_memory_context',

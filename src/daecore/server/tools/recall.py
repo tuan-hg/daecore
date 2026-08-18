@@ -305,11 +305,13 @@ def _make_facet_recall_tool(
 ):
     """Build a semantic operation over corpus plus optional global memory.
 
-    The operation name supplies the facet as a soft OCI signal. The corpus
-    channel is always class-fenced to canonical corpus rows and is strict by
-    workspace by default. Store-owned memory is a separate, installation-global
-    channel. ``as_of`` returns the supersession-aware snapshot current at a past
-    time; ``include_superseded`` attaches a corrected memory's predecessor.
+    The operation name expresses caller intent through the natural-language
+    query; retrieval ranks on query/content relevance alone, and stored facet
+    stamps remain labels on each result. The corpus channel is always
+    class-fenced to canonical corpus rows and is strict by workspace by
+    default. Store-owned memory is a separate, installation-global channel.
+    ``as_of`` returns the supersession-aware snapshot current at a past time;
+    ``include_superseded`` attaches a corrected memory's predecessor.
     """
     label = tool_name.replace('recall_', '').replace('_', ' ').title()
     # The facet this tool declares (single content_type): the production-faithful
@@ -323,7 +325,7 @@ def _make_facet_recall_tool(
         max_results: int = 20,
         include_memory: bool = True,
         include_candidates: bool = True,
-        include_dormant: bool = False,
+        include_dormant: bool = True,
         include_superseded: bool = False,
         as_of: str | None = None,
         workspaces: str | None = None,
@@ -397,11 +399,8 @@ def _make_facet_recall_tool(
             if not federate_memory:
                 # Corpus-only recall: no second channel to fuse with, so the
                 # ordinary single-channel path is already one rerank pass.
-                # The operation facet is a soft OCI signal over a corpus-only pool.
                 results = _s._search_corpus_by_facets(
                     query, q,
-                    profile_facet=query_facet,
-                    tool_name=tool_name,
                     reconstitute=reconstitute,
                     top_k=max_results,
                     top_n=min(max(max_results * 5, 50), _s._MCP_MAX_RESULTS),
@@ -421,8 +420,6 @@ def _make_facet_recall_tool(
                 from daecore.retrieval.context_composer import retrieve_memory_context
                 results, memory_hits, memory_rank_metadata = _s._search_recall_channels(
                     query, q,
-                    profile_facet=query_facet,
-                    tool_name=tool_name,
                     reconstitute=reconstitute,
                     budget=max_results,
                     dense_threshold=threshold,
@@ -854,6 +851,7 @@ def _make_facet_recall_tool(
             elapsed_ms,
             metrics=metrics,
             summary=summary,
+            inspect_hint=True,
         )
 
     intent = _FACET_TOOL_INTENT.get(query_facet, '')
@@ -861,12 +859,12 @@ def _make_facet_recall_tool(
     _tool.__name__ = tool_name
     _tool.__doc__ = (
         f"{intent_line}"
-        f"Recall operation for the '{query_facet}' facet. The corpus channel "
-        f"ranks canonical rows with the operation facet as a soft posterior "
-        f"signal and is workspace-strict by default. The optional generated/"
-        f"imported memory channel is separate, relevance-ranked, and always "
-        f"installation-global; result facets remain labels, not membership "
-        f"filters.\n\n"
+        f"Recall operation for the '{query_facet}' facet. Both channels rank "
+        f"on query/content relevance alone; result facets, tier, and "
+        f"attention are labels, never membership filters or ranking inputs. "
+        f"The corpus channel is workspace-strict by default. The optional "
+        f"generated/imported memory channel is separate and always "
+        f"installation-global.\n\n"
         f"Args:\n"
         f"    query: a natural-language question.\n"
         f"    threshold: dense-cosine floor in [0,1] (default 0.20).\n"
@@ -877,8 +875,8 @@ def _make_facet_recall_tool(
         f"    include_candidates: include candidate memories (default True). "
         f"False hard-filters candidates from the final result, including "
         f"historical substitutions.\n"
-        f"    include_dormant: opt in to dormant current memories "
-        f"(default False).\n"
+        f"    include_dormant: dormant current memories are searchable by "
+        f"default and surface labeled; pass False to exclude them.\n"
         f"    include_superseded: attach a corrected memory winner's retired "
         f"predecessor content (default False; heavier store read).\n"
         f"    as_of: ISO-8601 timestamp for bi-temporal recall — returns the "
@@ -915,7 +913,7 @@ def _make_timeline_recall_tool():
         max_results: int = 20,
         order: str = 'desc',
         include_candidates: bool = True,
-        include_dormant: bool = False,
+        include_dormant: bool = True,
         as_of: str | None = None,
         ctx: Context | None = None,
     ) -> str:
@@ -1099,6 +1097,7 @@ def _make_timeline_recall_tool():
             pass
         return _s._wrap_with_banner(
             tool_name, body, hits, elapsed_ms, metrics=metrics, summary=summary,
+            inspect_hint=True,
         )
 
     _tool.__name__ = tool_name
@@ -1121,8 +1120,8 @@ def _make_timeline_recall_tool():
         "    order: 'desc' (newest first, default) or 'asc' (oldest first).\n"
         "    include_candidates: include candidate memories (default True). "
         "False hard-filters candidates from the final stream.\n"
-        "    include_dormant: opt in to dormant memory revisions "
-        "(default False).\n"
+        "    include_dormant: dormant current memories are included by "
+        "default; pass False to exclude them.\n"
         "    as_of: ISO-8601 timestamp — reconstruct the stream as believed at "
         "that time (each thread shown at the version current then).\n\n"
         "Honest degradation: corpus items without a stamped `corpus_date` are "
@@ -1149,7 +1148,7 @@ def _make_history_recall_tool():
     @mcp_tool_guard(tool_name, breach_check=True)
     def _tool(
         include_candidates: bool = True,
-        include_dormant: bool = False,
+        include_dormant: bool = True,
         ctx: Context | None = None,
     ) -> str:
         import daecore.server as _s
@@ -1253,6 +1252,7 @@ def _make_history_recall_tool():
             pass
         return _s._wrap_with_banner(
             tool_name, body, hits, elapsed_ms, metrics=metrics, summary=summary,
+            inspect_hint=True,
         )
 
     _tool.__name__ = tool_name
@@ -1261,7 +1261,8 @@ def _make_history_recall_tool():
         "Returns the most-recently-MODIFIED items across corpus + written + "
         "imported memory, newest first (up to 25 items). No query or embedding.\n"
         "Pass `include_candidates=False` to hard-filter candidate memories.\n"
-        "Pass `include_dormant=True` to include dormant current memories.\n\n"
+        "Dormant current memories are included by default; pass "
+        "`include_dormant=False` to exclude them.\n\n"
         "Ordering signal:\n"
         "  - Memory records: ordered by updated_at (true wall-clock write time).\n"
         "  - Corpus docs: ordered by corpus_date (frontmatter/git-commit date).\n\n"

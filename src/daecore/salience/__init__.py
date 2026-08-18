@@ -1,7 +1,8 @@
 """Salience — the efferent (proactive-output) engine.
 
 At host events Salience builds a situation vector, infers relevant durable
-memory via the existing hybrid + OCI retrieval, gates it pre-attentively
+memory via hybrid retrieval plus the coordinate-bias scorer, gates it
+pre-attentively
 (pedigree floor + relevance + dedup + context-pressure + token budget +
 corroboration), and surfaces it pedigree-tagged. When nothing fires it may emit
 a generic, frequency-capped adoption NUDGE. Inference is the sole firing model —

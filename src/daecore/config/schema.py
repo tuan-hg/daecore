@@ -128,7 +128,10 @@ class FusionConfig:
 
 @dataclass(frozen=True)
 class SpatialBiasConfig:
-    """`[retrieval.spatial_bias]` — OCI coordinate-ranking coefficients.
+    """`[retrieval.spatial_bias]` — proactive Salience coordinate-bias coefficients.
+
+    These tune the Salience surface only. Reactive retrieval applies no
+    coordinate bias; changing them never reorders `recall_*` or `brief`.
 
     Conservative canon baseline. The search layer already produces the base
     relevance (alpha*cosine + beta*bm25); the coordinate-bias scorer normalizes

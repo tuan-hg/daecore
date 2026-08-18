@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.memory.schema import (
+    MEMORY_RECORD_VALIDATOR_REVISION,
     MEMORY_SCHEMA_VERSION,
     MemoryEvent,
     MemoryEventType,
@@ -16,7 +17,9 @@ from daecore.memory.schema import (
 )
 from daecore.time_utils import format_time, utc_now
 
-VALIDATOR_IDENTITY = f"memory-record-v{MEMORY_SCHEMA_VERSION}"
+VALIDATOR_IDENTITY = (
+    f"memory-record-v{MEMORY_SCHEMA_VERSION}-{MEMORY_RECORD_VALIDATOR_REVISION}"
+)
 
 
 @dataclass(frozen=True, slots=True)

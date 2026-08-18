@@ -33,9 +33,8 @@ class _FakeSearcher:
     chunk_count = 3
 
     def _rowids_for_memory(self, *, include_dormant=False):
-        # The probe must restrict to current memory-projection rows in the
-        # default attention posture (dormant rows stay out).
-        assert include_dormant is False
+        # Dormant current records still own their duplicate identity.
+        assert include_dormant is True
         return {10, 11}  # 12 is a corpus row -> excluded
 
     def _dense_retrieve_within(self, embedding, rowids, top_n=None):
@@ -107,6 +106,7 @@ def test_empty_index_returns_none(monkeypatch):
 def test_no_memory_rows_returns_none(monkeypatch):
     class NoMem(_FakeSearcher):
         def _rowids_for_memory(self, *, include_dormant=False):
+            assert include_dormant is True
             return set()
     _set_searcher(monkeypatch, NoMem())
     assert L._make_near_dup_probe()('x') is None

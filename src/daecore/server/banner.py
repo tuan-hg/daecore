@@ -109,6 +109,8 @@ def _format_banner(
     return ' · '.join(parts)
 
 
+
+
 def _wrap_with_banner(
     tool: str,
     body: str,
@@ -118,8 +120,20 @@ def _wrap_with_banner(
     count_label: str | tuple[str, str] = ('hit', 'hits'),
     metrics: list[str] | tuple[str, ...] | None = None,
     summary: str | None = None,
+    inspect_hint: bool = False,
 ) -> str:
-    """Prepend the one-line Daecore banner unless suppressed via DAECORE_BANNER=0."""
+    """Prepend the one-line Daecore banner unless suppressed via DAECORE_BANNER=0.
+
+    ``inspect_hint`` appends the one-line evidence-inspection handoff on
+    recall responses that delivered results — routine output stays compact
+    while advertising the read-only detail surface.
+    """
+    if inspect_hint and hits:
+        # One definition, owned by the Composer that renders the bundles this
+        # hint points into; imported lazily so the banner stays a leaf module.
+        from daecore.retrieval.context_composer import INSPECT_HINT
+
+        body = f"{body}\n\n{INSPECT_HINT}"
     if summary:
         body = f"{summary}\n\n{body}"
     if not _banner_enabled():

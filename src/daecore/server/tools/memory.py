@@ -131,7 +131,7 @@ def recall_memory(
     query: str,
     max_results: int = 20,
     include_candidates: bool = True,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
     include_superseded: bool = False,
     as_of: str | None = None,
     ctx: Context | None = None,
@@ -153,8 +153,11 @@ def recall_memory(
     delivery credit remains disabled until its separate receipt policy ships.
     Candidate attention is a visible label, not a ranking coefficient.
     Pass `include_candidates=False` for an established-only result. Dormant
-    memories remain excluded unless `include_dormant=True`; overload remains a
-    durability signal and does not independently hide a candidate.
+    current memories are likewise searchable by default and surface labeled
+    `attention='dormant'` — dormancy means outside the active working set,
+    never unsearchable, and surfacing one grants no lifecycle credit. Pass
+    `include_dormant=False` for an active-working-set-only view. Overload
+    remains a durability signal and does not independently hide a candidate.
 
     **Workspace posture:** store-owned memory is installation-global. There is
     no per-call or configuration-level workspace membership selector, and
@@ -175,7 +178,8 @@ def recall_memory(
             is reaped from the index, so it never surfaces as its own result.
             Default False; the cheap winner-side provenance (`correction`:
             corrected id + reason) is always present.
-        include_dormant: opt in to dormant current records (default False).
+        include_dormant: dormant current records are included by default;
+            pass False to exclude them.
         include_candidates: include candidate memories (default True). False
             hard-filters candidates from the final result, including historical
             substitutions.
@@ -367,6 +371,7 @@ def recall_memory(
         count_label=('memory', 'memories'),
         metrics=metrics,
         summary=summary,
+        inspect_hint=True,
     )
 
 
@@ -385,10 +390,10 @@ def remember(
     **Free-form write:** no type tags. The classifier reads
     the content and stamps the facet set it asserts ({trap, decision,
     constraint, mechanism, procedure}; `observation` when nothing clears
-    its threshold), with the full per-facet posteriors stored on the record. Durability derives
-    from the stamps — asserted facets are evergreen, observations decay on
-    the short horizon — so write the insight clearly and the routing
-    follows.
+    its threshold), with the full per-facet posteriors stored on the record.
+    Facets describe what the passage does; they never set importance. New
+    records take the conservative `short` importance tier unless an explicit
+    tier pin is supplied at a pin-capable write surface.
 
     **Lazy-loaded tool discovery:** if a client exposes only matched tools and
     `remember` is not visible, discover/search for "Daecore remember write
@@ -408,13 +413,14 @@ def remember(
     workspace (`workspace_id`) from the request's working directory,
     resolved against the workspace registry. A cwd outside every registered
     workspace stores the memory unattributed — visibly, never under an
-    invented identity. Attribution is provenance plus a soft ranking prior;
-    it never hides the memory from other workspaces.
+    invented identity. Attribution is provenance only; it never ranks the
+    memory or hides it from other workspaces.
 
     **System-driven fields:** `facet_confidence` and `tags` are not agent-settable —
     facet confidence derives from the classifier's primary-facet posterior, and tags carry
-    system provenance (coactivation, import). State the insight; the routing,
-    durability, and facet confidence follow from the classification.
+    system provenance (coactivation, import). State the insight; routing and
+    facet confidence follow from the classification. Importance does not —
+    it stays the conservative short derivation unless explicitly pinned.
 
     Args:
         content: the memory body — coherent free-form prose. State the
@@ -502,9 +508,8 @@ def brief(
     task: str,
     *,
     ctx: Context | None = None,
-    max_corpus: int = 10,
-    max_memory: int = 10,
-    include_dormant: bool = False,
+    max_results: int = 20,
+    include_dormant: bool = True,
     as_of: str | None = None,
     format: str = 'markdown',
 ) -> str:
@@ -523,18 +528,18 @@ def brief(
     intent is to remember, write, store, save, or note a durable insight for
     future sessions, call `remember(content)` instead.
 
-    Default budget is **10 corpus + 10 memory = 20 chunks total**. Corpus side
-    pools all `[[sources]]` together and picks the top-`max_corpus` by composite
-    score (no per-source quota). Memory side returns up to `max_memory` items
-    after lifecycle gates.
+    ``max_results`` is ONE budget across both channels, cut on the shared
+    relevance order — no channel is owed a slot, and no per-source quota
+    exists. The bundle groups delivered items into corpus and memory sections
+    for presentation only; the flat retrieval order stays recoverable.
 
     Args:
         task: the task or question, in natural language. A file's key terms
             or a pasted heading work too — phrasing need not match source
             vocabulary.
-        max_corpus: total canonical-corpus chunks across all sources (default 10).
-        max_memory: lifecycle-gated memory items (default 10).
-        include_dormant: opt in to dormant current memories (default False).
+        max_results: total context items across corpus and memory (default 20).
+        include_dormant: dormant current memories are searchable by default;
+            pass False for an active-working-set-only view.
         as_of: optional ISO-8601 timestamp for a bi-temporal snapshot — returns
             the corpus + memory versions current at that time (supersession-
             aware). Omit for current state.
@@ -568,8 +573,7 @@ def brief(
     except ValueError as e:
         return f"ERROR: {e}"
     config = _s._get_config()
-    max_corpus = _s._clamp_max_results(max_corpus, default=10)
-    max_memory = _s._clamp_max_results(max_memory, default=10)
+    max_results = _s._clamp_max_results(max_results, default=20)
     output_format = (format or 'markdown').strip().lower()
     if output_format not in {'markdown', 'json'}:
         return "ERROR: format must be 'markdown' or 'json'"
@@ -592,17 +596,21 @@ def brief(
         config, None, cwd=_request_cwd,
     )
     # Corpus and store memory are ranked together in ONE cross-encoder pass, so
-    # both channels land on one comparable relevance scale. Their separate
-    # section budgets affect rendering only; they do not reserve any part of
-    # the shared top-50 model window.
-    corpus_results, memory_hits = _s._search_brief_channels(
+    # both channels land on one comparable relevance scale, and the Composer
+    # cuts the delivered bundle on that shared order under one budget.
+    corpus_results, memory_hits, memory_rank_metadata = _s._search_brief_channels(
         query,
         q,
-        max_corpus=max_corpus,
-        max_memory=max_memory,
+        budget=max_results,
         dense_threshold=0.20,
         include_dormant=include_dormant,
         cwd=_request_cwd,
+    )
+    # Capture before an as-of transform replaces the list subclass. This is a
+    # candidate-pool disclosure, independent of which current rows survive a
+    # historical projection.
+    sealed_excluded_count = int(
+        getattr(corpus_results, 'sealed_excluded_count', 0),
     )
     # Read after retrieval: the record describes the pool THIS query ran over.
     dense_truncation = _dense_pool_degradation()
@@ -633,15 +641,18 @@ def brief(
             # only — lifecycle gating against the live record,
             # pending-projection union, drop accounting — plus the labeled
             # lexical fallback when the index carries no memory projection at
-            # all.
+            # all. The full budget is the channel ceiling here; the Composer
+            # applies the single shared cut afterwards.
             memory_context = retrieve_memory_context(
                 _s._get_memory_store(),
                 query,
-                limit=max_memory,
+                limit=max_results,
                 include_dormant=include_dormant,
                 prefetched_hits=memory_hits,
                 prefetched=True,
             )
+            for item in memory_context.get('items') or []:
+                item.update(memory_rank_metadata.get(item.get('memory_id'), {}))
         except (OSError, MemoryStoreWriteError) as exc:
             memory_context = {
                 'items': [],
@@ -674,7 +685,7 @@ def brief(
             )
             _hist_items, _sub_m, _drop_m, _exp_m = resolve_history(
                 memory_context.get('items', []), query, as_of_dt, _as_of_store,
-                limit=max_memory,
+                limit=max_results,
             )
             memory_context['items'] = _hist_items
             as_of_status = {
@@ -707,9 +718,9 @@ def brief(
         query,
         corpus_results,
         memory_context,
-        max_corpus=max_corpus,
-        max_memory=max_memory,
+        budget=max_results,
     )
+    bundle['sealed_chunks_excluded'] = sealed_excluded_count
     if corpus_selection.state == 'unresolved':
         # json honesty, mirroring the as_of bundle-key note below.
         bundle['corpus_workspace_unresolved'] = True
@@ -764,6 +775,11 @@ def brief(
     )
     if filtered_memory_count:
         detail += f"; {_s._count_text(filtered_memory_count, ('memory', 'memories'))} filtered"
+    if sealed_excluded_count:
+        detail += (
+            f"; {_s._count_text(sealed_excluded_count, ('sealed chunk', 'sealed chunks'))} "
+            'excluded'
+        )
     summary = _s._format_retrieval_summary(
         sources_searched=source_count,
         found=found_total,
@@ -790,12 +806,31 @@ def brief(
         for item in delivered_memory
         if item.get('memory_id')
     }
+    # Composer accounting: duplicate-collapsed atoms survive on their keeper's
+    # provenance list; everything else undelivered was cut by the one shared
+    # context budget. The log mirrors that split exactly.
+    collapsed_chunk_ids: set[str] = set()
+    collapsed_memory_ids: set[str] = set()
+    for item in bundle.get('items') or []:
+        for ref in item.get('duplicate_provenance') or []:
+            if ref.get('memory_id'):
+                collapsed_memory_ids.add(str(ref['memory_id']))
+            elif ref.get('chunk_id'):
+                collapsed_chunk_ids.add(str(ref['chunk_id']))
     log_results = [
         {**item, 'shown': 'delivered'}
         for item in delivered_corpus
     ]
     corpus_dropped = [
-        {**item, 'shown': 'computed_only', 'drop_reason': 'context_budget'}
+        {
+            **item,
+            'shown': 'computed_only',
+            'drop_reason': (
+                'duplicate_collapsed'
+                if str(item.get('chunk_id')) in collapsed_chunk_ids
+                else 'context_budget'
+            ),
+        }
         for item in corpus_results
         if (
             item.get('chunk_id')
@@ -832,7 +867,11 @@ def brief(
             score_kind=memory_score_kind,
             degradation_reason=memory_degradation,
             shown='computed_only',
-            drop_reason='context_budget',
+            drop_reason=(
+                'duplicate_collapsed'
+                if memory_id in collapsed_memory_ids
+                else 'context_budget'
+            ),
         ))
     for drop in memory_context.get('dropped') or []:
         if not isinstance(drop, dict):
@@ -870,7 +909,7 @@ def brief(
         results=log_results,
         duration_ms=elapsed_ms,
         cache_hit=cache_hit,
-        max_results=max_corpus + max_memory,
+        max_results=max_results,
         agent_runtime=agent_runtime,
         agent_session=agent_session,
         channel_status={

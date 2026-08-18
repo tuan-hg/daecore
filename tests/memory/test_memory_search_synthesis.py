@@ -38,28 +38,27 @@ def _used(store: MemoryStore, record_id: str, *, now: datetime, peers: list[str]
     )
 
 
-def test_search_prefers_operator_validated_memory(store: MemoryStore) -> None:
+def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
-    weak = store.remember("Run Daecore parity check eventually.", now=now)
-    strong = store.remember(
+    relevant = store.remember("Run Daecore parity check eventually.", now=now)
+    validated = store.remember(
         "Run sync_to_public.py --check after Daecore implementation changes.",
         now=now,
     )
     for _ in range(3):
         store.activate(
-            strong.id,
+            validated.id,
             MemoryEventType.VALIDATED,
             now=now,
             operator_attributed=True,
         )
 
-    hits = search_memory(store, "Daecore parity check", now=now, limit=2)
+    hits = search_memory(store, "Daecore parity check", limit=2)
+    assert hits[0].record.id == relevant.id
+    assert validated.id in {hit.record.id for hit in hits}
 
-    assert hits[0].record.id == strong.id
-    assert weak.id in {hit.record.id for hit in hits}
 
-
-def test_repeated_coactivation_creates_long_term_candidate(store: MemoryStore) -> None:
+def test_repeated_coactivation_creates_derived_candidate(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     records = [
         store.remember("Mirror implementation changes to the public repository.", now=now),
@@ -74,7 +73,8 @@ def test_repeated_coactivation_creates_long_term_candidate(store: MemoryStore) -
     synthesized = synthesize_coactivations(store, now=now, threshold=2, apply=True)
 
     assert len(synthesized) == 1
-    assert synthesized[0].tier is MemoryTier.LONG
+    assert synthesized[0].tier is MemoryTier.SHORT
+    assert synthesized[0].tier_pinned is False
     assert synthesized[0].attention is Attention.CANDIDATE
     assert set(synthesized[0].linked_memory_ids) == set(ids)
     assert synthesized[0].origin.value == "derived"
@@ -196,6 +196,6 @@ def test_search_matches_term_before_sentence_period(store: MemoryStore) -> None:
     hit = store.remember("The scheduler uses cron.", now=now)
     store.remember("The scheduler uses systemd.", now=now)
 
-    hits = search_memory(store, "cron", now=now, limit=5)
+    hits = search_memory(store, "cron", limit=5)
 
     assert hit.id in {item.record.id for item in hits}

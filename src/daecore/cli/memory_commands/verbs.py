@@ -134,7 +134,11 @@ def cmd_maintain(args):
 
 
 def cmd_remember(args):
-    """Write or reinforce a generated Daecore memory record."""
+    """Write or reinforce a generated Daecore memory record.
+
+    ``--tier`` is an explicit revision-scoped importance pin; omitted writes
+    take the conservative short derivation.
+    """
     import daecore.cli.memory_commands as _pkg
     from daecore.memory import MemoryTier
     from daecore.memory.store import MemoryStoreLockTimeout
@@ -143,7 +147,7 @@ def cmd_remember(args):
         store = _pkg._memory_store(args)
         record = store.remember(
             args.content,
-            tier=MemoryTier(args.tier),
+            tier=MemoryTier(args.tier) if args.tier else None,
             producer_kind='agent_write',
             producer_id=args.source,
         )
@@ -182,7 +186,7 @@ def cmd_memory_search(args):
         args.query,
         tier=tier,
         limit=args.limit,
-        include_dormant=bool(getattr(args, 'include_dormant', False)),
+        include_dormant=not getattr(args, 'exclude_dormant', False),
     )
     if args.format == 'json':
         data.emit_json([
@@ -222,7 +226,7 @@ def cmd_brief(args):
             store,
             args.query,
             limit=args.limit,
-            include_dormant=bool(getattr(args, 'include_dormant', False)),
+            include_dormant=not getattr(args, 'exclude_dormant', False),
         )
     except MemoryStoreLockTimeout as exc:
         term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)

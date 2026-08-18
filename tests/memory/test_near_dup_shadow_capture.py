@@ -39,7 +39,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import paths  # noqa: E402
-from daecore.memory.coordinates import Attention  # noqa: E402
 from daecore.memory.store import MemoryStore  # noqa: E402
 from daecore.observability import near_dup_shadow  # noqa: E402
 
@@ -507,13 +506,13 @@ class AcceptedPopulationTests(_ShadowTestBase):
         self.assertIsNone(rows[0]['nearest_cosine'])
 
     def test_supra_threshold_release_is_visible_as_an_accepted_row(self):
-        # The probe clears the bar but the matched record is terminal, so the
+        # The probe clears the bar but the matched record is retired, so the
         # in-lock guard releases the write. Without the recorded cosine this
         # release would be indistinguishable from a plain no-match.
         first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         with self.store._locked():
             records = self.store._engine._b._read_records()
-            records[first.id].attention = Attention.DORMANT
+            records[first.id].invalid_at = records[first.id].updated_at
             self.store._engine._b._write_records(records)
         self._arm(threshold=0.94, probe=self._stub_probe(first.id, 0.99))
         _remember_typed(self.store, INSIGHT_B, ['trap'])

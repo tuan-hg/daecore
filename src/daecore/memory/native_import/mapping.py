@@ -18,10 +18,11 @@ from daecore.memory.coordinates import (
     primary_content_type,
 )
 from daecore.memory.schema import (
+    TIER_DERIVATION_CONSERVATIVE_SHORT,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    tier_for_content_types,
+    MemoryTier,
     validate_memory_content,
 )
 from daecore.memory.store import MemoryStore
@@ -197,7 +198,10 @@ def _import_chunk(
     routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
         chunk.content, classifier,
     )
-    memory_tier = tier_for_content_types(routing_types)
+    # Facets never set importance; imports take the conservative short
+    # derivation like every other unpinned write. Mirrors never fade, so tier
+    # remains display plus working-cap accounting for them.
+    memory_tier = MemoryTier.SHORT
     source_uid = _native_source_uid(source, item, chunk)
     metadata = {
         'type': item.memory_type,
@@ -283,6 +287,7 @@ def _import_chunk(
         id=record_id,
         content=stored_content,
         tier=memory_tier,
+        tier_derivation=TIER_DERIVATION_CONSERVATIVE_SHORT,
         attention=Attention.ESTABLISHED,
         origin=Origin.IMPORTED,
         origin_subtype=source.kind,

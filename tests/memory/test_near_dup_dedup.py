@@ -17,6 +17,8 @@ Coverage:
   * EXACT-dup still reinforces via the content-id path (the near-dup probe is
     not consulted).
   * Probe error / no hit -> insert as new (never suppress on uncertainty).
+  * Dormant current records retain identity: a near-duplicate is suppressed
+    without waking the matched record.
 """
 from __future__ import annotations
 
@@ -30,7 +32,6 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.memory.coordinates import Attention  # noqa: E402
 from daecore.memory.store import MemoryStore  # noqa: E402
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
@@ -258,24 +259,6 @@ class UncertaintyInsertsTests(_NearDupTestBase):
         self._arm(threshold=0.93, probe=self._stub_probe('mem_does_not_exist', 0.99))
         _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
-
-    def test_probe_points_at_terminal_record_inserts(self):
-        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
-        # Drive the matched record into a terminal (non-activatable) state, then
-        # point the probe at it. Suppressing against a tombstone would silently
-        # drop the write -> the gate must INSERT instead.
-        with self.store._locked():
-            records = self.store._engine._b._read_records()
-            records[first.id].attention = Attention.DORMANT
-            self.store._engine._b._write_records(records)
-        self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.99))
-        _remember_typed(self.store, INSIGHT_B, ['trap'])
-        # The dormant record is excluded from the active list; the new write
-        # is the only active record.
-        active = self._active_records()
-        self.assertEqual(len(active), 1)
-        self.assertNotEqual(active[0].id, first.id)
-
 
 class ThreadedWorkspaceProvenanceTests(_NearDupTestBase):
     """The reinforce path attributes corroboration to the per-request

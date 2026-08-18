@@ -7,7 +7,11 @@ import pytest
 
 from daecore.memory import MemoryEventType, MemoryTier, search_memory
 from daecore.memory.coordinates import Attention, Origin
-from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS, tier_for_content_types
+from daecore.memory.schema import (
+    TIER_DEFAULT_HALF_LIFE_HOURS,
+    TIER_DERIVATION_CONSERVATIVE_SHORT,
+    TIER_DERIVATION_PIN,
+)
 from daecore.memory.store import MemoryStore
 
 
@@ -115,44 +119,40 @@ def test_query_history_is_bounded_fifo(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("content_types", "expected"),
+    ("content_types",),
     [
-        (["observation"], MemoryTier.SHORT),
-        (["constraint"], MemoryTier.LONG),
-        (["observation", "procedure"], MemoryTier.LONG),
-        (["unknown"], MemoryTier.SHORT),
+        (["observation"],),
+        (["constraint"],),
+        (["observation", "procedure"],),
     ],
 )
-def test_tier_policy_is_single_sourced(
+def test_unpinned_writes_take_conservative_short_regardless_of_facets(
+    tmp_path,
     content_types: list[str],
-    expected: MemoryTier,
 ) -> None:
-    assert tier_for_content_types(content_types) is expected
-
-
-def test_stamped_multi_type_record_auto_routes_to_long_tier(tmp_path) -> None:
     record = _stamped(
         MemoryStore(tmp_path),
-        "A constraint with a procedural implementation.",
-        ["constraint", "procedure"],
-    )
-    assert record.content_types == ["constraint", "procedure"]
-    assert record.tier is MemoryTier.LONG
-    assert (
-        TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT]
-        < record.base_half_life_hours
-        <= TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG]
-    )
-
-
-def test_explicit_tier_is_respected(tmp_path) -> None:
-    record = _stamped(
-        MemoryStore(tmp_path),
-        "Short-lived procedural note.",
-        ["procedure"],
-        tier=MemoryTier.SHORT,
+        f"conservative derivation for {'-'.join(content_types)}",
+        content_types,
     )
     assert record.tier is MemoryTier.SHORT
+    assert record.tier_pinned is False
+    assert record.tier_derivation == TIER_DERIVATION_CONSERVATIVE_SHORT
+    # Half-life derives from the tier alone; posteriors never scale it.
+    assert record.base_half_life_hours == TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT]
+
+
+def test_explicit_tier_is_a_revision_scoped_pin(tmp_path) -> None:
+    record = _stamped(
+        MemoryStore(tmp_path),
+        "Evergreen operational runbook.",
+        ["procedure"],
+        tier=MemoryTier.LONG,
+    )
+    assert record.tier is MemoryTier.LONG
+    assert record.tier_pinned is True
+    assert record.tier_derivation == TIER_DERIVATION_PIN
+    assert record.base_half_life_hours == TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG]
 
 
 def test_store_location_uses_one_installation_global_default(tmp_path) -> None:

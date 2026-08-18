@@ -93,7 +93,7 @@ def test_live_mcp_tool_census_matches_registry() -> None:
 
 
 def test_public_mcp_idempotency_matches_enforced_replay_contract() -> None:
-    read_only = {"daecore_session_token_budget", "health"}
+    read_only = {"daecore_session_token_budget", "health", "inspect_evidence"}
     for name, operation_type in MCP_ENTRYPOINT_OPERATION_TYPES.items():
         descriptor = OPERATION_REGISTRY[operation_type]
         expected = (

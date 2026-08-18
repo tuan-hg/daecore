@@ -1,8 +1,8 @@
-"""OCI coordinate-bias scorer — the retrieval-half of Ontological Coordinate Indexing.
+"""Coordinate-bias scorer for the proactive Salience surface.
 
 Pure re-scorer over MemoryRecords + a QueryContext. Covers each coordinate
 extractor in isolation, the null-axis rule, the empty-context neutrality guard
-(canonical recall must be unaffected), the conservative bounded bias effect, and
+(reactive recall is unaffected), the conservative bounded bias effect, and
 the [retrieval.spatial_bias] config plumbing.
 """
 from __future__ import annotations

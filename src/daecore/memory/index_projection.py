@@ -188,9 +188,8 @@ def hybrid_memory_hits(
     query_embedding,
     *,
     limit: int,
-    oci_config=None,
     include_candidates: bool = True,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
 ):
     """Retrieve memory records through the hybrid index.
 
@@ -204,17 +203,14 @@ def hybrid_memory_hits(
     Store-owned memory is installation-global. Workspace attribution never
     changes candidates, scores, or order on this path — no workspace boost
     or foreign floor is threaded, so the returned order is workspace-
-    invariant by construction.
+    invariant by construction. The carried order is the retrieval stack's
+    own query/content relevance; tier, attention, and other lifecycle
+    metadata ride along as labels only.
 
     Candidate and dormant posture is applied to the index rowid set before
-    hybrid top-k selection. An explicit filter therefore cannot let excluded
-    rows occupy the retrieval window and starve eligible records below it.
-
-    ``oci_config`` is the caller-supplied path-local ranking config (this
-    module cannot import the retrieval layer). The composed memory path
-    passes mode='off' so the searcher's default authority/recency policy
-    coefficients never perturb memory ranking; left None the searcher would
-    silently apply its corpus defaults.
+    hybrid top-k selection. Dormant current records are eligible by default;
+    an explicit exclusion cannot let excluded rows occupy the retrieval
+    window and starve eligible records below it.
     """
     from daecore.memory.search import MemorySearchHit
 
@@ -231,7 +227,6 @@ def hybrid_memory_hits(
         top_n=max(limit * 4, 20),
         dense_threshold=None,
         facet_rowids=rowids,
-        oci_config=oci_config,
     )
     hits = []
     seen: set[str] = set()
@@ -251,15 +246,7 @@ def hybrid_memory_hits(
         hits.append(MemorySearchHit(
             record=record,
             score=round(score, 6),
-            reasons=[
-                f'hybrid={score:.4f}',
-                f'tier={record.tier.value}',
-                (
-                    f'facet_confidence={record.facet_confidence:.2f}'
-                    if record.facet_confidence is not None
-                    else 'facet_confidence=null'
-                ),
-            ],
+            reasons=[f'hybrid={score:.4f}'],
         ))
         seen.add(record.id)
     if missed:

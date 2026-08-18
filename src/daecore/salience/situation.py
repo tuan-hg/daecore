@@ -43,7 +43,7 @@ def _derive_zone(file_path: str | None) -> str:
     """Coarse v1 zone token: the leading path segment of the active file.
 
     Zones are a best-effort spatial coordinate; an imperfect match simply
-    contributes no spatial bias (the OCI null-axis rule), so a coarse
+    contributes no spatial bias (the null-axis rule), so a coarse
     derivation is safe. Returns 'unanchored' when there is no file.
     """
     if not file_path:

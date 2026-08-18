@@ -449,6 +449,14 @@ class MemoryStore:
     def list_edges(self) -> list[MemoryEdge]:
         return self._backend.list_edges()
 
+    def events_for_record(self, record_id: str) -> list[MemoryEvent]:
+        """Indexed read of one record's events — never a whole-log decode."""
+        return self._backend.events_for_record(record_id)
+
+    def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
+        """Indexed read of the coactivation edges touching one record."""
+        return self._backend.edges_for_record(record_id)
+
     def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
         return self._backend.pending_projection_records(limit=limit)
 

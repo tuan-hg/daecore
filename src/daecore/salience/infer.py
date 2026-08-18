@@ -1,7 +1,7 @@
 """Stage 2 — Infer: proactive retrieval over both durable-memory surfaces.
 
 Retrieves candidate memories from canonical corpus and generated-memory
-records, normalizes them into SalienceCandidates, and ranks them with the OCI
+records, normalizes them into SalienceCandidates, and ranks them with the
 coordinate-bias scorer against the situation. The pedigree floor and the other
 attention gates run later (gate.py); infer only retrieves + ranks. The firing
 hot path never invokes the mini-model.
@@ -66,9 +66,9 @@ def infer_candidates(
     mem_limit: int = 10,
     corpus_limit: int = 10,
 ) -> list[SalienceCandidate]:
-    """Retrieve + normalize both surfaces, then OCI-rank against the situation.
+    """Retrieve + normalize both surfaces, then coordinate-bias-rank them.
 
-    Returns candidates ordered by the OCI coordinate-bias rank, descending.
+    Returns candidates ordered by the coordinate-bias rank, descending.
     Each candidate keeps its **raw** relevance ``score`` (the retrieval score),
     not the min-max-normalized ranking value — the normalization is a
     within-set ordering device and would otherwise inflate a lone or
@@ -83,7 +83,7 @@ def infer_candidates(
     candidates: list[SalienceCandidate] = []
 
     # Generated-memory surface (lifecycle-gated). Items omit code_anchors/valid_at,
-    # so hydrate the full record for the OCI coordinate axes. Memory is
+    # so hydrate the full record for the coordinate axes. Memory is
     # installation-global; cwd is provenance only.
     for item in backend.memory_items(query, limit=mem_limit, cwd=situation.cwd):
         memory_id = item.get('memory_id')
@@ -111,7 +111,7 @@ def infer_candidates(
     if not candidates:
         return []
 
-    # OCI bias drives the ORDER; each candidate retains its raw relevance score
+    # Coordinate bias drives the ORDER; each candidate retains its raw score
     # so downstream gating thresholds see calibrated relevance, not the min-max
     # ranking artifact (a lone/equal-score hit would otherwise normalize to 1.0).
     ranked = apply_coordinate_bias(
@@ -173,13 +173,15 @@ class DaemonRetrievalBackend:
             except Exception:  # noqa: BLE001 — degrade explicitly, never break firing
                 searcher, embedding = None, None
         # Salience inference is consideration, not acknowledged delivery, so
-        # retrieval cannot mutate attention or the evidence ledger. Candidate-
-        # attention records are a reactive-recall surface only: opt out
-        # explicitly here so they never enter proactive ranking or monitoring.
+        # retrieval cannot mutate attention or the evidence ledger. Candidate
+        # and dormant records are reactive-recall surfaces only: opt out
+        # explicitly here so they never enter proactive ranking or monitoring
+        # (reactive searchability never implies proactive eligibility).
         result = retrieve_memory_context(
             self._get_store(), query, limit=limit,
             searcher=searcher, query_embedding=embedding,
             include_candidates=False,
+            include_dormant=False,
         )
         self._memory_degraded = bool(result.get('degraded', True))
         self._memory_degradation_reason = result.get('degradation_reason')

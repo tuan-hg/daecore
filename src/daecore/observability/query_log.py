@@ -322,12 +322,6 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
     # ranking features are attached below when their producer supplied them.
     if score is not None:
         out['score_layers'] = {'final': round(float(score), 4)}
-    # Coordinate-conditioned ranking attaches its per-row feature layer
-    # under 'oci' (shadow mode included) — recorded so logged queries carry
-    # ranking-calibration training features alongside the final score.
-    oci = result.get('oci')
-    if isinstance(oci, dict):
-        out.setdefault('score_layers', {})['oci'] = oci
     # Memory-channel rows carry their ranking identity and disposition so a
     # log read reconstructs rank, pipeline, score kind, degradation, and why
     # a memory did or did not surface — without re-running retrieval. All

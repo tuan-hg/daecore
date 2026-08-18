@@ -101,9 +101,10 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
     """Render generated-memory items returned by `retrieve_memory_context`.
 
     Memory items carry `memory_id`, `tier`, `attention`, `score` (the carried
-    retrieval score in the rank-preserved order), `score_kind`,
-    `durability_score`, and origin attribution instead of the corpus-style
-    `chunk_id`/`source_path` shape. Items render in carried retrieval order.
+    retrieval score in the rank-preserved order), `score_kind`, and origin
+    attribution instead of the corpus-style `chunk_id`/`source_path` shape.
+    Tier and attention are lifecycle labels, never rank inputs. Items render
+    in carried retrieval order.
     """
     if not items:
         return []
@@ -112,7 +113,6 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
         memory_id = item.get('memory_id') or '?'
         tier = item.get('tier', '?')
         attention = item.get('attention', '?')
-        durability = item.get('durability_score')
         score = item.get('score')
         score_token = (
             f"{score:.2f}" if isinstance(score, int | float)
@@ -137,8 +137,6 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
             suffix_bits.append(f"origin={item['origin']}")
         if item.get('standing'):
             suffix_bits.append(f"standing={item['standing']}")
-        if isinstance(durability, int | float):
-            suffix_bits.append(f"durability_score={durability:.3f}")
         parts.append(f"`{' '.join(suffix_bits)}`")
         annotations = item.get('annotations_summary') or []
         if annotations:

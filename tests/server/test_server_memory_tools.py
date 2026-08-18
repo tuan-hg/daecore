@@ -156,7 +156,6 @@ class RecallMemoryTests(unittest.TestCase):
                 'text': 'fee chart for regional payouts is in product spec',
                 'score': 0.91,
                 'score_kind': 'hybrid_fused',
-                'durability_score': 0.55,
             },
         ]
         fake_context = {'items': items, 'filtered_total': 0,
@@ -459,19 +458,19 @@ class RecallMemoryTests(unittest.TestCase):
 
 
 class BriefBudgetTests(unittest.TestCase):
-    """Pin the 10+10 budget contract from the 2026-05-08 ADR.
+    """Pin the single shared context budget.
 
-    Default budget is 10 corpus + 10 memory = 20 chunks total. Legacy
-    `max_per_source` callers must keep working via DeprecationWarning
-    + per-source-quota → max_corpus mapping.
+    `max_results` is ONE budget across both channels (default 20), cut by the
+    Composer on the shared relevance order — no per-channel quota parameters
+    exist for a caller to reserve slots with.
     """
 
-    def test_default_budget_is_10_corpus_10_memory(self):
+    def test_default_budget_is_one_shared_20_item_cut(self):
         import inspect
         server, _ = _load_server_with_config(_BASIC_TOML)
         sig = inspect.signature(server.brief)
-        self.assertEqual(sig.parameters['max_corpus'].default, 10)
-        self.assertEqual(sig.parameters['max_memory'].default, 10)
+        self.assertEqual(sig.parameters['max_results'].default, 20)
+        self.assertTrue({'max_corpus', 'max_memory'}.isdisjoint(sig.parameters))
 
     def test_brief_accepts_as_of_param(self):
         import inspect
@@ -487,7 +486,7 @@ class BriefBudgetTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
@@ -507,7 +506,7 @@ class BriefBudgetTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
@@ -531,7 +530,7 @@ class BriefBudgetTests(unittest.TestCase):
         # must degrade with a VISIBLE note, not silently pass current state off
         # as historical.
         store_calls = [MagicMock(), OSError('store locked')]
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
@@ -553,7 +552,7 @@ class BriefBudgetTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
@@ -573,7 +572,7 @@ class BriefBudgetTests(unittest.TestCase):
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0,
                         'filtered_reasons': {}}
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
@@ -607,7 +606,7 @@ class BriefBudgetTests(unittest.TestCase):
             'filtered_total': 1,
             'filtered_reasons': {'candidate_filtered': 1},
         }
-        with patch.object(server, '_search_brief_channels', return_value=(corpus, None)), \
+        with patch.object(server, '_search_brief_channels', return_value=(corpus, None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory), \
@@ -639,7 +638,7 @@ class BriefBudgetTests(unittest.TestCase):
         server._cache_clear()
         empty_memory = {'items': [], 'filtered_total': 0,
                         'filtered_reasons': {}}
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
@@ -657,7 +656,7 @@ class BriefBudgetTests(unittest.TestCase):
         empty_memory = {'items': [], 'filtered_total': 0,
                         'filtered_reasons': {}}
 
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
@@ -670,7 +669,7 @@ class BriefBudgetTests(unittest.TestCase):
         self.assertNotIn('foreign_floor', kwargs)
 
     def test_brief_uses_one_federated_retrieval_entry(self):
-        """Both channels are retrieved once, together, with separate budgets."""
+        """Both channels are retrieved once, together, under one budget."""
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
@@ -678,19 +677,20 @@ class BriefBudgetTests(unittest.TestCase):
                         'filtered_reasons': {}}
 
         with patch.object(server, '_search_brief_channels',
-                          return_value=([], None)) as fake_search, \
+                          return_value=([], None, {})) as fake_search, \
              patch.object(server, '_search_corpus',
                           side_effect=AssertionError('split corpus pass used')), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.store.MemoryStore', autospec=True):
-            server.brief('q', max_corpus=8, max_memory=6)
+            server.brief('q', max_results=8)
 
         fake_search.assert_called_once()
         kwargs = fake_search.call_args.kwargs
-        self.assertEqual(kwargs['max_corpus'], 8)
-        self.assertEqual(kwargs['max_memory'], 6)
+        self.assertEqual(kwargs['budget'], 8)
+        self.assertNotIn('max_corpus', kwargs)
+        self.assertNotIn('max_memory', kwargs)
         # Brief is a plain retrieval over everything: no per-source profile
         # parameter exists to thread section caps into retrieval.
         self.assertNotIn('source_profile', kwargs)
@@ -722,7 +722,7 @@ class BriefBudgetTests(unittest.TestCase):
                     'memory_id': 'm-shown',
                     'tier': 'long',
                     'text': 'shown memory',
-                    'score': 0.7,
+                    'score': 0.85,
                     'rank': 1,
                 },
                 {
@@ -744,14 +744,14 @@ class BriefBudgetTests(unittest.TestCase):
             'filtered_reasons': {'candidate_filtered': 1},
         }
         logged = {}
-        with patch.object(server, '_search_brief_channels', return_value=(corpus, None)), \
+        with patch.object(server, '_search_brief_channels', return_value=(corpus, None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory_context), \
              patch('daecore.memory.store.MemoryStore', autospec=True), \
              patch('daecore.observability.query_log.append_recall',
                    side_effect=lambda **kwargs: logged.update(kwargs)):
-            server.brief('q', max_corpus=1, max_memory=1)
+            server.brief('q', max_results=2)
 
         rows = {
             row.get('memory_id') or row.get('chunk_id'): row
@@ -776,7 +776,7 @@ class BriefBudgetTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
 
-        with patch.object(server, '_search_brief_channels', return_value=([], None)), \
+        with patch.object(server, '_search_brief_channels', return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.memory.store.MemoryStore',
                    side_effect=PermissionError('store lock denied')):
@@ -820,7 +820,7 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
     def test_unresolved_workspace_markdown_surfaces_notice(self):
         from unittest.mock import patch
         with patch.object(self._server, '_search_brief_channels',
-                          return_value=([], None)), \
+                          return_value=([], None, {})), \
              patch.object(self._server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=self._empty_memory), \
@@ -831,7 +831,7 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
     def test_unresolved_workspace_json_sets_bundle_key(self):
         from unittest.mock import patch
         with patch.object(self._server, '_search_brief_channels',
-                          return_value=([], None)), \
+                          return_value=([], None, {})), \
              patch.object(self._server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=self._empty_memory), \
@@ -851,7 +851,7 @@ class BriefCorpusWorkspaceUnresolvedTests(unittest.TestCase):
         write_active_workspace('ws-test')
 
         with patch.object(self._server, '_search_brief_channels',
-                          return_value=([], None)), \
+                          return_value=([], None, {})), \
              patch.object(self._server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=self._empty_memory), \

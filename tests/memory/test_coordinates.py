@@ -63,11 +63,11 @@ def test_recallable_distinguishes_corpus_and_store_records() -> None:
     assert recallable(in_index=True, attention=None)
     assert recallable(in_index=True, attention=Attention.CANDIDATE)
     assert recallable(in_index=True, attention=Attention.ESTABLISHED)
-    assert not recallable(in_index=True, attention=Attention.DORMANT)
-    assert recallable(
+    assert recallable(in_index=True, attention=Attention.DORMANT)
+    assert not recallable(
         in_index=True,
         attention=Attention.DORMANT,
-        include_dormant=True,
+        include_dormant=False,
     )
     assert not recallable(in_index=True, attention=None, held=True)
 

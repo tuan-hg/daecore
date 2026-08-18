@@ -1,7 +1,7 @@
 """`daecore reports telemetry` — the unified query-log tuning verb.
 
-Three mutually exclusive modes: `--oci` (coordinate-ranking counterfactuals),
-`--routing` (composer-vs-facet adoption), `--reset` (clear the query log via
+Two mutually exclusive modes: `--routing` (composer-vs-facet adoption) and
+`--reset` (clear the query log via
 query_log.truncate()). Reset behavior is exercised against an ISOLATED
 query-log path (DAECORE_QUERY_LOG_PATH), never the live ~/.daecore store.
 """
@@ -72,19 +72,29 @@ def test_telemetry_dispatch_wired() -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(['reports', 'telemetry'])  # a mode is required
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['reports', 'telemetry', '--oci', '--reset'])
+        build_parser().parse_args(['reports', 'telemetry', '--routing', '--reset'])
+
+
+@pytest.mark.parametrize('retired_flag', ['--oci', '--tool'])
+def test_retired_telemetry_flags_are_not_parseable(retired_flag: str) -> None:
+    from daecore.cli.parser import build_parser
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ['reports', 'telemetry', '--routing', retired_flag, 'x'],
+        )
 
 
 @pytest.mark.parametrize(
     ('namespace', 'expected_flags'),
     [
-        (dict(oci=False, routing=False, reset=True, days=7, tool=None), ['--days']),
-        (dict(oci=False, routing=False, reset=True, days=None, tool='brief'), ['--tool']),
-        (dict(oci=False, routing=False, reset=True, days=7, tool='brief'),
-         ['--days', '--tool']),
-        (dict(oci=False, routing=True, reset=False, days=None, tool='brief'), ['--tool']),
+        (dict(routing=False, reset=True, days=7, include_archive=False), ['--days']),
+        (dict(routing=False, reset=True, days=None, include_archive=True),
+         ['--include-archive']),
+        (dict(routing=False, reset=True, days=7, include_archive=True),
+         ['--days', '--include-archive']),
     ],
-    ids=['reset+days', 'reset+tool', 'reset+both', 'routing+tool'],
+    ids=['reset+days', 'reset+archive', 'reset+both'],
 )
 def test_window_flags_outside_their_mode_refuse(
     monkeypatch, capsys, namespace, expected_flags,
@@ -104,14 +114,7 @@ def test_window_flags_outside_their_mode_refuse(
     err = capsys.readouterr().err
     for flag in expected_flags:
         assert flag in err
-    # The explanation must describe the mode that was actually refused. A
-    # shared "not the reset" detail contradicts its own headline when the
-    # refused mode is --routing, which IS a query-log view.
-    if namespace['routing']:
-        assert 'reset' not in err.replace('--routing', '')
-        assert 'all tools' in err
-    else:
-        assert 'clears the whole log' in err
+    assert 'clears the whole log' in err
 
 
 def test_retired_observability_group_is_not_parseable() -> None:
@@ -139,16 +142,14 @@ def test_include_archive_parses_and_reaches_the_reader(monkeypatch) -> None:
 
     monkeypatch.setattr('daecore.observability.query_log.read_entries', _capture)
     rc = reports.cmd_telemetry_report(argparse.Namespace(
-        oci=False, routing=True, reset=False,
-        days=None, tool=None, include_archive=True,
+        routing=True, reset=False, days=None, include_archive=True,
     ))
     assert rc == exit_codes.OK
     assert seen.get('include_archive') is True
 
     seen.clear()
     rc = reports.cmd_telemetry_report(argparse.Namespace(
-        oci=False, routing=True, reset=False,
-        days=None, tool=None, include_archive=False,
+        routing=True, reset=False, days=None, include_archive=False,
     ))
     assert rc == exit_codes.OK
     assert seen.get('include_archive') is False
@@ -161,8 +162,7 @@ def test_include_archive_is_refused_for_reset(monkeypatch, capsys) -> None:
     )
 
     rc = reports.cmd_telemetry_report(argparse.Namespace(
-        oci=False, routing=False, reset=True,
-        days=None, tool=None, include_archive=True,
+        routing=False, reset=True, days=None, include_archive=True,
     ))
 
     assert rc == exit_codes.USAGE

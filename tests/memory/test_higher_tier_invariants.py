@@ -144,14 +144,6 @@ class MemoryTierContractTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             validate_memory_content({'content': 'not a string'})
 
-    def test_every_tier_has_rank(self) -> None:
-        from daecore.memory.schema import _TIER_RANK, MemoryTier
-        for tier in MemoryTier:
-            self.assertIn(
-                tier, _TIER_RANK,
-                f'MemoryTier.{tier.name} is missing from _TIER_RANK',
-            )
-
     def test_tier_default_strengths_are_in_unit_interval(self) -> None:
         from daecore.memory.schema import TIER_DEFAULT_STRENGTH
         for tier, strength in TIER_DEFAULT_STRENGTH.items():
@@ -162,10 +154,6 @@ class MemoryTierContractTests(unittest.TestCase):
         from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
         for tier, hours in TIER_DEFAULT_HALF_LIFE_HOURS.items():
             self.assertGreater(hours, 0.0, f'{tier}: half-life not positive')
-
-    def test_tier_ranks_are_strictly_ordered_short_long(self) -> None:
-        from daecore.memory.schema import _TIER_RANK, MemoryTier
-        self.assertLess(_TIER_RANK[MemoryTier.SHORT], _TIER_RANK[MemoryTier.LONG])
 
     def test_tier_round_trips_through_record_to_dict_from_dict(self) -> None:
         """Every MemoryTier value survives to_dict -> from_dict unchanged."""

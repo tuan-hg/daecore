@@ -90,9 +90,6 @@ class _SearchSpy:
         self.requested_corpus_state = corpus_state
         return set(self.rowids)
 
-    def _oci_rank_config(self, **_kwargs):
-        return object()
-
     def hybrid_search(self, *_args, **kwargs):
         self.hybrid_kwargs = kwargs
         return [{"id": "chunk-1", "text": "matching corpus"}]
@@ -120,8 +117,6 @@ def test_operation_default_uses_full_corpus_pool_and_soft_facet(
         "deployment failure",
         [0.1],
         content_types=None,
-        profile_facet="trap",
-        tool_name="recall_risks",
         top_k=5,
         top_n=20,
         dense_threshold=0.2,
@@ -130,7 +125,8 @@ def test_operation_default_uses_full_corpus_pool_and_soft_facet(
     assert spy.requested_types is None
     assert spy.requested_corpus_state == "live"
     assert spy.hybrid_kwargs["facet_rowids"] == {10, 20}
-    assert spy.hybrid_kwargs["oci_context"].facet == "trap"
+    # Facets gate membership only; no coordinate posture reaches the ranker.
+    assert "oci_context" not in spy.hybrid_kwargs
     assert results[0]["pipeline"] == "facet_rerank"
 
 
@@ -152,7 +148,7 @@ def test_explicit_diagnostic_filter_is_forwarded_as_membership_gate(
     assert spy.requested_types == ["decision"]
     assert spy.requested_corpus_state == "live"
     assert spy.hybrid_kwargs["facet_rowids"] == {20}
-    assert spy.hybrid_kwargs["oci_context"].facet == "decision"
+    assert "oci_context" not in spy.hybrid_kwargs
 
 
 def test_empty_facet_membership_short_circuits_before_hybrid_search(

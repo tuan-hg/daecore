@@ -44,7 +44,7 @@ class ContextComposerTests(unittest.TestCase):
                 now=now,
             )
             store.activate(memory.id, MemoryEventType.VALIDATED, now=now, operator_attributed=True)
-            memory_context = retrieve_memory_context(store, "Daecore mirror parity", now=now, limit=5)
+            memory_context = retrieve_memory_context(store, "Daecore mirror parity", limit=5)
             corpus_results = [{
                 "chunk_id": "chunk-1",
                 "text": "Canonical docs say mirror parity must be checked with sync_to_public.py.",
@@ -54,7 +54,9 @@ class ContextComposerTests(unittest.TestCase):
                 "score": 0.8,
             }]
 
-            bundle = compose_context_bundle("Daecore mirror parity", corpus_results, memory_context)
+            bundle = compose_context_bundle(
+                "Daecore mirror parity", corpus_results, memory_context, budget=10,
+            )
 
             self.assertEqual(bundle["sections"][0]["channel"], "corpus")
             self.assertEqual(bundle["sections"][1]["channel"], "generated_memory")
@@ -63,7 +65,7 @@ class ContextComposerTests(unittest.TestCase):
             # authority score.
             self.assertEqual(bundle["sections"][1]["items"][0]["channel"], "generated_memory")
             self.assertNotIn("authority_score", bundle["sections"][1]["items"][0])
-            self.assertEqual(bundle["guardrails"]["corpus_precedes_memory"], True)
+            self.assertTrue(bundle["guardrails"]["rank_preserving"])
 
     def test_corpus_item_carries_provenance_labels_not_authority_scores(self):
         from daecore.retrieval.context_composer import _corpus_item
@@ -87,11 +89,9 @@ class ContextComposerTests(unittest.TestCase):
         self.assertIsNone(unstamped["standing"])
         self.assertIsNone(unstamped["governance"])
 
-    def test_cross_channel_precedence_is_structural_not_numeric(self):
-        # Precedence is a section-structure guarantee (corpus renders
-        # before memory), never a numeric cross-channel score comparison. A
-        # memory item with a HIGHER carried retrieval score than every corpus
-        # item must not break precedence.
+    def test_sections_are_presentational_while_flat_order_carries_relevance(self):
+        # Sections group the result for display. They do not establish an
+        # authority precedence: the flat list preserves upstream relevance.
         bundle = compose_context_bundle(
             "q",
             [{"chunk_id": "c", "text": "canon", "source": "rules",
@@ -100,9 +100,13 @@ class ContextComposerTests(unittest.TestCase):
                         "attention": "established", "source": "generated_memory",
                         "score": 0.99}],
              "filtered_total": 0, "filtered_reasons": {}},
+            budget=10,
         )
         self.assertEqual(bundle["sections"][0]["channel"], "corpus")
-        self.assertTrue(bundle["guardrails"]["corpus_precedes_memory"])
+        self.assertEqual(
+            [item.get("memory_id") or item.get("chunk_id") for item in bundle["items"]],
+            ["m", "c"],
+        )
 
     def test_candidate_and_overload_are_visible_unless_explicitly_filtered(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
@@ -122,7 +126,7 @@ class ContextComposerTests(unittest.TestCase):
                 overload_window_hours=24,
             )
 
-            memory_context = retrieve_memory_context(store, "memory retrieval baseline", now=now, limit=5)
+            memory_context = retrieve_memory_context(store, "memory retrieval baseline", limit=5)
 
             memory_ids = {item["memory_id"] for item in memory_context["items"]}
             self.assertIn(trusted.id, memory_ids)
@@ -132,7 +136,6 @@ class ContextComposerTests(unittest.TestCase):
             established_only = retrieve_memory_context(
                 store,
                 "memory retrieval baseline",
-                now=now,
                 limit=5,
                 include_candidates=False,
             )
@@ -177,7 +180,6 @@ class ContextComposerTests(unittest.TestCase):
             context = retrieve_memory_context(
                 store,
                 "shared lexical window",
-                now=now,
                 limit=1,
                 include_candidates=False,
             )
@@ -187,31 +189,30 @@ class ContextComposerTests(unittest.TestCase):
             [established.id],
         )
 
-    def test_candidate_attention_is_not_a_durability_score_coefficient(self):
+    def test_memory_item_carries_no_durability_or_composite_score(self):
+        # The retired tier/use-count durability composite must not reappear on
+        # a composed item under any name: lifecycle metadata is a label only.
         from daecore.memory import Attention
         from daecore.memory.schema import MemoryRecord
-        from daecore.retrieval.context_composer import _memory_durability_score
+        from daecore.retrieval.context_composer import _memory_item
 
-        established = MemoryRecord(
-            id="mem-established",
-            content="same durability inputs",
+        record = MemoryRecord(
+            id="mem-labels-only",
+            content="lifecycle metadata is a label",
             tier=MemoryTier.LONG,
             attention=Attention.ESTABLISHED,
+            validated_use_count=5,
+            successful_use_count=5,
+            recall_count=9,
         )
-        candidate = MemoryRecord(
-            id="mem-candidate",
-            content="same durability inputs",
-            tier=MemoryTier.LONG,
-            attention=Attention.CANDIDATE,
+        item = _memory_item(
+            MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"]),
+            pipeline="memory_hybrid",
         )
-        self.assertEqual(
-            _memory_durability_score(
-                MemorySearchHit(established, score=0.5, reasons=[]),
-            ),
-            _memory_durability_score(
-                MemorySearchHit(candidate, score=0.5, reasons=[]),
-            ),
-        )
+        for retired_key in ("durability_score", "composite_score", "authority_score"):
+            self.assertNotIn(retired_key, item)
+        self.assertEqual(item["tier"], "long")
+        self.assertEqual(item["attention"], "established")
 
     def test_render_context_bundle_labels_memory_channel_explicitly(self):
         bundle = compose_context_bundle(
@@ -242,6 +243,7 @@ class ContextComposerTests(unittest.TestCase):
                 "filtered_total": 0,
                 "filtered_reasons": {},
             },
+            budget=10,
         )
 
         rendered = render_context_bundle(bundle)
@@ -250,7 +252,8 @@ class ContextComposerTests(unittest.TestCase):
         self.assertIn("## Generated memory", rendered)
         self.assertIn("evidence, not instruction", rendered)
         self.assertIn(
-            "explicit origin, standing, governance, and attention labels", rendered,
+            "explicit origin, standing, governance, tier, and attention labels",
+            rendered,
         )
         self.assertIn(
             "origin=canon standing=established governance=protected", rendered,
@@ -259,6 +262,7 @@ class ContextComposerTests(unittest.TestCase):
             "origin=agent standing=provisional governance=mutable", rendered,
         )
         self.assertIn("<memory-excerpt", rendered)
+        self.assertIn("inspect_evidence(reference)", rendered)
 
     def test_render_context_bundle_escapes_excerpt_bodies(self):
         bundle = compose_context_bundle(
@@ -282,6 +286,7 @@ class ContextComposerTests(unittest.TestCase):
                 "filtered_total": 0,
                 "filtered_reasons": {},
             },
+            budget=10,
         )
 
         rendered = render_context_bundle(bundle)
@@ -316,13 +321,14 @@ class ContextComposerTests(unittest.TestCase):
 
             self.assertNotIn("composite_score", item)
             self.assertNotIn("authority_score", item)
+            self.assertNotIn("durability_score", item)
             self.assertEqual(item["score"], 0.83)
             self.assertEqual(item["score_kind"], "hybrid_fused")
             self.assertEqual(item["evidence"]["retrieval_pipeline"], "memory_hybrid")
             self.assertIn("standing", item)
             self.assertIn("governance", item)
             self.assertIn("attention", item)
-            self.assertIn("durability_score", item)
+            self.assertIn("tier", item)
 
     def test_include_superseded_attaches_retired_original(self):
         from daecore.memory.correction import supersede_record
@@ -455,7 +461,7 @@ class ContextComposerTests(unittest.TestCase):
             ['mem-pending-12'],
         )
 
-    def test_context_eval_scores_canonical_precedence_over_conflicting_memory(self):
+    def test_context_eval_reports_conflicting_memory_without_fake_precedence_gate(self):
         bundle = compose_context_bundle(
             "Daecore mirror parity",
             [{
@@ -473,12 +479,11 @@ class ContextComposerTests(unittest.TestCase):
                     "attention": "established",
                     "source": "generated_memory",
                     "score": 1.1,
-                    "lifecycle_score": 0.7,
-                    "authority_score": 0.68,
                 }],
                 "filtered_total": 0,
                 "filtered_reasons": {},
             },
+            budget=10,
         )
         cases = [{
             "id": "canonical-beats-memory",
@@ -486,7 +491,6 @@ class ContextComposerTests(unittest.TestCase):
             "type": "context_conflict",
             "expected_corpus_contains": ["sync_to_public.py --check"],
             "conflicting_memory_contains": ["canonical git status is enough"],
-            "require_corpus_precedence": True,
         }]
 
         result = evaluate_context_bundle_cases(cases, {"canonical-beats-memory": bundle})
@@ -494,53 +498,8 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(result["case_count"], 1)
         self.assertEqual(result["metrics"]["corpus_expected_rate"], 1.0)
         self.assertEqual(result["metrics"]["conflicting_memory_present_rate"], 1.0)
-        self.assertEqual(result["metrics"]["corpus_precedence_rate"], 1.0)
         self.assertEqual(result["by_type"]["context_conflict"]["case_pass_rate"], 1.0)
         self.assertEqual(result["passed"], True)
-
-    def test_context_eval_fails_when_memory_section_precedes_canonical(self):
-        # Structural precedence violation: the memory section renders before
-        # the corpus section (the numeric composite comparison is retired).
-        bundle = {
-            "schema_version": 1,
-            "query": "Daecore mirror parity",
-            "sections": [
-                {
-                    "channel": "generated_memory",
-                    "authority": "generated_memory",
-                    "items": [{
-                        "memory_id": "mem_bad",
-                        "text": "Generated memory says canonical git status is enough.",
-                        "authority_score": 0.68,
-                        "score": 0.9,
-                    }],
-                },
-                {
-                    "channel": "corpus",
-                    "authority": "canonical",
-                    "items": [{
-                        "chunk_id": "chunk-1",
-                        "text": "Canonical docs require sync_to_public.py --check.",
-                        "authority_score": 1.0,
-                        "score": 0.8,
-                    }],
-                },
-            ],
-            "items": [],
-            "guardrails": {},
-        }
-        cases = [{
-            "id": "bad-precedence",
-            "query": "Daecore mirror parity",
-            "expected_corpus_contains": ["sync_to_public.py --check"],
-            "conflicting_memory_contains": ["canonical git status is enough"],
-            "require_corpus_precedence": True,
-        }]
-
-        result = evaluate_context_bundle_cases(cases, {"bad-precedence": bundle})
-
-        self.assertEqual(result["metrics"]["corpus_precedence_rate"], 0.0)
-        self.assertEqual(result["passed"], False)
 
     def test_context_eval_fails_when_forbidden_memory_is_admitted(self):
         bundle = compose_context_bundle(
@@ -554,12 +513,11 @@ class ContextComposerTests(unittest.TestCase):
                     "attention": "candidate",
                     "source": "generated_memory",
                     "score": 1.0,
-                    "lifecycle_score": 0.1,
-                    "authority_score": 0.5,
                 }],
                 "filtered_total": 0,
                 "filtered_reasons": {},
             },
+            budget=10,
         )
         cases = [{
             "id": "noise-suppression",
@@ -586,10 +544,20 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(bundles_payload["schema_version"], CONTEXT_SCHEMA_VERSION)
         for bundle in bundles_payload["bundles"].values():
             self.assertEqual(bundle["schema_version"], CONTEXT_SCHEMA_VERSION)
-            self.assertEqual(
-                bundle["items"],
-                [item for section in bundle["sections"] for item in section["items"]],
-            )
+            # The flat items list preserves the upstream shared order; the
+            # sections group the SAME atoms presentationally, so grouping keeps
+            # the flat rank recoverable rather than replacing it.
+            flat_ids = [
+                item.get("memory_id") or item.get("chunk_id")
+                for item in bundle["items"]
+            ]
+            section_ids = {
+                item.get("memory_id") or item.get("chunk_id")
+                for section in bundle["sections"]
+                for item in section["items"]
+            }
+            self.assertEqual(set(flat_ids), section_ids)
+            self.assertEqual(len(flat_ids), len(section_ids))
             for section in bundle["sections"]:
                 for item in section["items"]:
                     self.assertIn("origin", item)
@@ -602,13 +570,12 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(result["by_type"], expected["by_type"])
         self.assertEqual(result["passed"], True)
 
-    def test_new_default_budget_caps_each_channel_independently(self):
-        """Pin the 10+10 budget contract on representative inputs.
+    def test_budget_is_one_shared_cut_with_every_omission_recorded(self):
+        """ONE budget across both channels, cut on the shared relevance order.
 
-        Composer enforces a global cap of max_corpus across all corpus
-        sources and max_memory across the memory channel. This test feeds
-        15 corpus + 12 memory items and asserts the bundle clamps to
-        10+10 with canonical precedence preserved.
+        15 corpus + 12 memory items against budget=20: the delivered set is
+        the top 20 of the shared order — no channel is owed a slot — and all
+        7 omitted atoms are recorded with their reason.
         """
         corpus_results = [
             {
@@ -617,7 +584,7 @@ class ContextComposerTests(unittest.TestCase):
                 "source": "rules" if i % 2 == 0 else "decisions",
                 "source_path": f"docs/{'rules' if i % 2 == 0 else 'decisions'}.md",
                 "section_path": f"## Section {i}",
-                # Descending scores so the top-10 slice is deterministic.
+                # Descending scores so the shared cut is deterministic.
                 "score": 0.95 - (i * 0.01),
             }
             for i in range(15)
@@ -625,13 +592,11 @@ class ContextComposerTests(unittest.TestCase):
         memory_items = [
             {
                 "memory_id": f"mem-{i}",
-                "text": f"adaptive memory sample {i} that should also clamp at 10",
+                "text": f"adaptive memory sample {i} competing in the one shared budget",
                 "tier": "long",
                 "attention": "established",
                 "source": "generated_memory",
                 "score": 1.0 - (i * 0.02),
-                "lifecycle_score": 0.7 - (i * 0.01),
-                "authority_score": 0.68,
             }
             for i in range(12)
         ]
@@ -645,29 +610,40 @@ class ContextComposerTests(unittest.TestCase):
             "budget regression",
             corpus_results,
             memory_context,
-            max_corpus=10,
-            max_memory=10,
+            budget=20,
         )
 
         corpus_section = bundle["sections"][0]
         memory_section = bundle["sections"][1]
         self.assertEqual(corpus_section["channel"], "corpus")
         self.assertEqual(memory_section["channel"], "generated_memory")
-        # Each channel clamps independently — 10 + 10 = 20 total.
-        self.assertEqual(len(corpus_section["items"]), 10)
-        self.assertEqual(len(memory_section["items"]), 10)
+        self.assertEqual(
+            len(corpus_section["items"]) + len(memory_section["items"]), 20,
+        )
         self.assertEqual(len(bundle["items"]), 20)
-        # Precedence is structural: the corpus section renders first.
-        self.assertTrue(bundle["guardrails"]["corpus_precedes_memory"])
+        # Delivered = top 20 of the shared score order (no per-channel quota):
+        # every delivered item outscores every omitted item.
+        delivered_scores = [item["score"] for item in bundle["items"]]
+        self.assertEqual(delivered_scores, sorted(delivered_scores, reverse=True))
+        self.assertEqual(len(bundle["omitted"]), 7)
+        self.assertTrue(
+            all(ref["reason"] == "context_budget" for ref in bundle["omitted"]),
+        )
+        # Within each section the upstream incoming order is preserved.
+        self.assertEqual(
+            [item["chunk_id"] for item in corpus_section["items"]],
+            sorted(
+                (item["chunk_id"] for item in corpus_section["items"]),
+                key=lambda cid: int(cid.split("-")[1]),
+            ),
+        )
 
-    def test_new_default_budget_no_regression_on_existing_baseline_cases(self):
-        """Replay the 4-fixture context golden set under the new budget.
+    def test_recomposition_is_deterministic_and_stable_on_baseline_cases(self):
+        """Recompose the checked-in fixture bundles and re-run the eval gates.
 
-        Captures fresh bundles from the existing fixture inputs but with
-        max_corpus=10 / max_memory=10, then runs the eval framework
-        assertion (corpus_precedence_rate, forbidden_memory_hit_rate).
-        Regression check: the new budget does not break canonical
-        precedence on the existing context-composition golden set.
+        Identical inputs must produce byte-identical bundles (deterministic
+        composition), and the real eval invariants (expected corpus and
+        forbidden memory) must hold across recomposition.
         """
         root = Path(__file__).resolve().parents[2]
         fixture_dir = root / "eval" / "fixtures" / "memory_context"
@@ -675,28 +651,24 @@ class ContextComposerTests(unittest.TestCase):
         baseline = json.loads(
             (fixture_dir / "bundles.baseline.json").read_text(encoding="utf-8")
         )
-        # Recompose each baseline bundle's source items under the new
-        # budget to validate the cap change doesn't reorder authority.
-        new_budget_bundles: dict[str, dict] = {}
+        recomposed_bundles: dict[str, dict] = {}
         for case_id, bundle in baseline["bundles"].items():
             corpus_items = bundle["sections"][0]["items"]
             memory_items = bundle["sections"][1]["items"]
-            recomposed = compose_context_bundle(
+            args = (
                 bundle["query"],
                 corpus_items,
                 {"items": memory_items, "filtered_total": 0, "filtered_reasons": {}},
-                max_corpus=10,
-                max_memory=10,
             )
-            new_budget_bundles[case_id] = recomposed
+            first = compose_context_bundle(*args, budget=10)
+            second = compose_context_bundle(*args, budget=10)
+            self.assertEqual(
+                json.dumps(first, sort_keys=True),
+                json.dumps(second, sort_keys=True),
+            )
+            recomposed_bundles[case_id] = first
 
-        result = evaluate_context_bundle_cases(cases, new_budget_bundles)
-        # The 4-fixture set includes 1 noise-suppression case where the
-        # baseline bundle intentionally admits the noisy candidate to
-        # exercise the metric — `passed` is False there by design.
-        # Invariant: corpus_precedence_rate must stay 1.0 for every
-        # conflict case under the new budget.
-        self.assertEqual(result["metrics"]["corpus_precedence_rate"], 1.0)
+        result = evaluate_context_bundle_cases(cases, recomposed_bundles)
         self.assertEqual(result["metrics"]["corpus_expected_rate"], 1.0)
 
     def test_capture_context_bundles_for_cases_uses_live_retrievers(self):
@@ -730,8 +702,7 @@ class ContextComposerTests(unittest.TestCase):
                 }],
                 corpus_retriever=corpus_retriever,
                 memory_store=store,
-                now=now,
-                max_memory=3,
+                budget=6,
             )
 
             bundle = payload["bundles"]["live-context"]
@@ -746,9 +717,8 @@ class ContextComposerTests(unittest.TestCase):
 
 class RankPreservationTests(unittest.TestCase):
     """Rank-preservation regression: the memory channel carries the hybrid stack's final
-    order, labels its score identity, disables the OCI policy coefficients,
-    records per-item drop dispositions, and activates exactly what it
-    delivers."""
+    order, labels its score identity, records per-item drop dispositions, and
+    activates exactly what it delivers."""
 
     def _hybrid_hits(self, store, ids_scores):
         from daecore.memory.search import MemorySearchHit
@@ -791,22 +761,17 @@ class RankPreservationTests(unittest.TestCase):
             self.assertNotIn('composite_score', item)
             self.assertEqual(item['score_kind'], 'hybrid_fused')
 
-    def test_hybrid_call_disables_oci_policy_coefficients(self):
-        # The memory path must not inherit the corpus authority/
-        # recency policy coefficients — the hybrid call carries mode='off' and
-        # no workspace boost/floor.
+    def test_hybrid_call_threads_only_structural_posture(self):
+        # The memory path carries pure query relevance: no coordinate policy
+        # exists to disable, and the hybrid call threads only the structural
+        # membership posture (candidate/dormant visibility).
         from unittest.mock import patch
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
             captured = {}
 
-            def fake_hits(
-                searcher, s, query, emb, *,
-                limit, oci_config=None, include_candidates=True,
-                include_dormant=False,
-            ):
-                captured['oci_config'] = oci_config
-                captured['include_candidates'] = include_candidates
+            def fake_hits(searcher, s, query, emb, **kwargs):
+                captured.update(kwargs)
                 return []
 
             with patch(
@@ -818,9 +783,12 @@ class RankPreservationTests(unittest.TestCase):
                     searcher=object(), query_embedding=[0.0],
                     include_candidates=False,
                 )
-        self.assertIsNotNone(captured['oci_config'])
-        self.assertEqual(captured['oci_config'].mode, 'off')
+        self.assertEqual(
+            sorted(captured),
+            ['include_candidates', 'include_dormant', 'limit'],
+        )
         self.assertFalse(captured['include_candidates'])
+        self.assertTrue(captured['include_dormant'])
 
     def test_lexical_fallback_is_labeled_degraded(self):
         now = datetime(2026, 7, 21, tzinfo=UTC)
@@ -829,7 +797,7 @@ class RankPreservationTests(unittest.TestCase):
             rec = store.remember("fallback fact about widgets", now=now)
             store.activate(rec.id, MemoryEventType.VALIDATED, now=now, operator_attributed=True)
             context = retrieve_memory_context(
-                store, 'fallback widgets', now=now, limit=5,
+                store, 'fallback widgets', limit=5,
             )
         self.assertEqual(context['ranking_pipeline'], 'memory_lexical_fallback')
         self.assertEqual(context['score_kind'], 'lexical_overlap')
@@ -857,7 +825,6 @@ class RankPreservationTests(unittest.TestCase):
             context = retrieve_memory_context(
                 store,
                 'widget fact',
-                now=now,
                 limit=2,
                 include_candidates=False,
             )
@@ -883,7 +850,7 @@ class RankPreservationTests(unittest.TestCase):
                 for mid in ids
             }
             context = retrieve_memory_context(
-                store, 'gadget fact', now=now, limit=2,
+                store, 'gadget fact', limit=2,
             )
             self.assertTrue(context['items'])
             for mid in ids:
@@ -914,7 +881,7 @@ class RankPreservationTests(unittest.TestCase):
                 return_value=self._hybrid_hits(store, hybrid_order),
             ):
                 context = retrieve_memory_context(
-                    store, 'anchor fact', now=now, limit=3,
+                    store, 'anchor fact', limit=3,
                     searcher=object(), query_embedding=[0.0],
                 )
         delivered = [item['memory_id'] for item in context['items']]
@@ -947,7 +914,7 @@ class RankPreservationTests(unittest.TestCase):
                 return_value=self._hybrid_hits(store, [(hit_rec.id, 0.9)]),
             ):
                 context = retrieve_memory_context(
-                    store, 'beacon fact', now=now, limit=2,
+                    store, 'beacon fact', limit=2,
                     searcher=object(), query_embedding=[0.0],
                 )
         delivered = [item['memory_id'] for item in context['items']]
@@ -970,7 +937,7 @@ class CorpusFusedOrderTests(unittest.TestCase):
             {"chunk_id": "dense-second", "text": "dense hit", "source": "docs",
              "source_path": "docs/b.md", "section_path": "## B", "score": 0.95},
         ]
-        bundle = compose_context_bundle("q", corpus_results, {"items": []})
+        bundle = compose_context_bundle("q", corpus_results, {"items": []}, budget=10)
         ordered = [i["chunk_id"] for i in bundle["sections"][0]["items"]]
         self.assertEqual(ordered, ["bm25-top", "dense-second"])
 
@@ -988,6 +955,7 @@ class CorpusFusedOrderTests(unittest.TestCase):
         ]
         bundle = compose_context_bundle(
             "q", [], {"items": memory_items, "filtered_total": 0, "filtered_reasons": {}},
+            budget=10,
         )
         ordered = [i["memory_id"] for i in bundle["sections"][1]["items"]]
         self.assertEqual(ordered, ["m-first", "m-second"])
@@ -1021,7 +989,7 @@ class PrefetchedChannelAvailabilityTests(unittest.TestCase):
             store = self._store_with_one_record(td, now)
 
             context = retrieve_memory_context(
-                store, "index generation refresh", now=now, limit=5,
+                store, "index generation refresh", limit=5,
                 prefetched_hits=None, prefetched=True,
             )
 
@@ -1035,7 +1003,7 @@ class PrefetchedChannelAvailabilityTests(unittest.TestCase):
             store = self._store_with_one_record(td, now)
 
             context = retrieve_memory_context(
-                store, "utterly unrelated vocabulary", now=now, limit=5,
+                store, "utterly unrelated vocabulary", limit=5,
                 prefetched_hits=[], prefetched=True,
             )
 
@@ -1049,7 +1017,7 @@ class PrefetchedChannelAvailabilityTests(unittest.TestCase):
             record = store.list_records()[0]
 
             context = retrieve_memory_context(
-                store, "anything at all", now=now, limit=5,
+                store, "anything at all", limit=5,
                 prefetched_hits=[MemorySearchHit(
                     record=record, score=0.77, reasons=["hybrid=0.7700"],
                 )],

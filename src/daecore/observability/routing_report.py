@@ -2,20 +2,17 @@
 
 Summarizes HOW agents reach for memory: how often they call a general composer
 (`brief` / `prepare_agent_context`) versus a facet-specific recall, broken down
-by `agent_runtime`. A high composer share means most traffic declares no facet
-intent, so the coordinate-ranking facet axis stays null on those calls — an
-adoption signal, not a ranking-quality one. Read-only over the existing
-`queries.jsonl`; no capture change.
+by `agent_runtime`. Read-only over the existing `queries.jsonl`; no capture
+change.
 
 Two shares are reported because they answer different questions:
   - composer_share   = brief + prepare_agent_context / total. "Reached for the
                        broad composer instead of a targeted source."
-  - facet_fire_share = the five facet recalls / total. "Actually exercised the
-                       facet axis" (the subset that carries a query facet, so the
-                       OCI facet_match coefficient can act).
+  - facet_fire_share = the five facet recalls / total. "Declared a specific
+                       facet intent" (the operation name carries intent; it
+                       never rescores results).
 Everything else (recall_memory, recall_handoffs, recall_research, …) is a
-deliberate but facet-null choice — specific routing that still leaves the axis
-dark.
+deliberate but facet-neutral choice.
 """
 from __future__ import annotations
 
@@ -25,9 +22,8 @@ from typing import Any
 
 # Broad composers: the agent asked for a whole orientation packet, not a source.
 COMPOSER_TOOLS = frozenset({'brief', 'prepare_agent_context'})
-# The facet-aware recalls (see retrieval.oci_ranker / recall._register_facet_recall_tools):
-# each carries a single query facet, so a call here is the only traffic where the
-# facet_match axis is non-null and the facet coefficient can reorder.
+# The facet-intent recalls (see recall._register_facet_recall_tools): each
+# declares one query facet in the logged `query_facet` field.
 FACET_TOOLS = frozenset({
     'recall_decisions', 'recall_constraints', 'recall_mechanism',
     'recall_procedure', 'recall_risks',

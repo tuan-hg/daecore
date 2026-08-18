@@ -99,7 +99,7 @@ def _memory_timeline_items(
     until: str | None,
     max_results: int,
     include_candidates: bool = True,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
     request_cwd: str | None = None,
 ) -> list[dict]:
     """Memory records matching `query_text`, shaped as timeline hits.
@@ -185,7 +185,7 @@ def _search_timeline_merged(
     max_results: int,
     dense_threshold: float,
     include_candidates: bool = True,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
     request_cwd: str | None = None,
     telemetry_status: dict[str, object] | None = None,
 ) -> list[dict]:

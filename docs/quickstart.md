@@ -213,7 +213,9 @@ The agent sees:
   write reusable generated memory under the Daecore home. Content is
   free-form; a classifier stamps the facet set
   (trap / decision / constraint / mechanism / procedure; observation
-  residual) from the content, and durability derives from the stamps. The
+  residual) from the content. Stamps describe what a passage does; they never
+  set importance, which stays on the conservative short derivation unless an
+  operator pins a tier explicitly. The
   server stamps the record's origin `workspace_id` from the caller's working
   directory (unattributed if it falls outside every registered workspace).
   Generated memory always uses a SQLCipher `store.enc`; retired plaintext
@@ -223,10 +225,11 @@ The agent sees:
   committed together with FULL durability; index projection may finish just
   afterward. Lock, disk, and fsync failures return explicit unpersisted-write
   errors.
-- `brief(task, max_corpus=10, max_memory=10)` — one budget-aware packet
-  (10 corpus + 10 memory chunks = 20 total) that keeps corpus retrieval and
-  lifecycle-gated generated memory in separate, labeled channels. Corpus
-  renders first for inspection; the bundle does not invent a cross-channel
+- `brief(task, max_results=20)` — one budget-aware packet that keeps corpus
+  retrieval and lifecycle-gated generated memory in separate, labeled
+  channels. `max_results` is a single budget shared across both channels, not
+  a cap each: the cut runs on the shared relevance order, so neither channel
+  is owed a slot it did not earn. The bundle does not invent a cross-channel
   score or automatic winner. Corpus selection is workspace-aware; the
   generated-memory channel remains installation-global.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id)`.
@@ -235,7 +238,7 @@ The agent sees:
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `refresh_archive()` is a guarded write op.
 
-**K-contract.** Every tool's `max_results` (or `max_corpus`) is per-call:
+**K-contract.** Every tool's `max_results` is per-call:
 it caps that single tool invocation, not the agent's per-question budget.
 An agent calling three `recall_*` tools for one question receives up to
 3 × `max_results` chunks total. The default recall `max_results=20`

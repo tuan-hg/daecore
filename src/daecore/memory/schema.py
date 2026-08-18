@@ -20,6 +20,12 @@ from daecore.memory.coordinates import (
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.time_utils import format_time, utc_now
 
+# The store schema remains v5 because tier provenance is an additive optional
+# payload extension: legacy v5 rows decode with explicit neutral defaults and
+# re-emit deterministically. Record-hold revalidation still needs to notice
+# that parser/validator semantics changed, so it carries this separate identity.
+MEMORY_RECORD_VALIDATOR_REVISION = 'tier-provenance-v1'
+
 
 def _require_current_payload_schema(
     data: dict[str, Any],
@@ -255,37 +261,15 @@ TIER_DEFAULT_HALF_LIFE_HOURS = {
 }
 
 
-# Content type → tier auto-routing default. Values not in this mapping fall back to
-# SHORT so unknown / agent-coined values decay at the same
-# rate as observations. Multi-type records take the max tier across mapped
-# types — durability is union-like (if any type warrants long-term storage,
-# the whole record does). Caller-passed `tier=` always wins.
-TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
-    'trap':        MemoryTier.LONG,     # failure modes are evergreen
-    'decision':    MemoryTier.LONG,     # ADR-style rationale
-    'constraint':  MemoryTier.LONG,     # invariants and conventions are evergreen
-    'mechanism':   MemoryTier.LONG,     # architectural shape, evergreen
-    'procedure':   MemoryTier.LONG,     # runbooks and operational steps, evergreen
-    'observation': MemoryTier.SHORT,    # generic notes
-}
-
-# Tier ordering for max-tier resolution on multi-type records. Higher index
-# = more durable. SHORT < LONG.
-_TIER_RANK = {MemoryTier.SHORT: 0, MemoryTier.LONG: 1}
-
-def tier_for_content_types(content_types: list[str]) -> MemoryTier:
-    """Resolve the auto-routed tier for a multi-valued content-type list.
-
-    Unknown / unmapped values fall back to SHORT — the floor of the 2-tier
-    decay spine. Across multiple values, take the highest-rank tier so
-    durability is union-like (any LONG-warranting type lifts the record).
-    """
-    best = MemoryTier.SHORT
-    for value in content_types:
-        candidate = TYPE_TO_TIER_DEFAULT.get(value, MemoryTier.SHORT)
-        if _TIER_RANK[candidate] > _TIER_RANK[best]:
-            best = candidate
-    return best
+# Tier derivation provenance. Tier is an importance view of one owned
+# revision, never a semantic-type projection: classifier facets describe what
+# a passage does and cannot set importance. Without an explicit pin — and
+# until a separately evaluated automatic importance policy is promoted — every
+# new revision takes the conservative short derivation. Existing records
+# written before this contract carry `tier_derivation=None` (legacy value,
+# preserved as-is and restamp-safe).
+TIER_DERIVATION_PIN = 'pin'
+TIER_DERIVATION_CONSERVATIVE_SHORT = 'conservative-short.v1'
 
 
 # Canonical generated-memory bodies are exact once accepted. This is a hard
@@ -349,9 +333,9 @@ def memory_id(content: str) -> str:
     Deliberately tier-FREE and workspace-FREE: the same insight written
     across workspaces is ONE memory that reinforces, not N fragments.
     Workspace attribution lives on `MemoryRecord.workspace_id` as provenance
-    and a soft ranking prior, never narrowing identity. Tier is likewise
-    derived metadata (classifier stamps, re-threshold passes, decay can all
-    move it) and an id encoding it would orphan the record on every re-stamp.
+    only, never narrowing identity or ranking. Tier is likewise per-revision
+    importance metadata and an id encoding it would orphan the record on any
+    tier change.
     """
     key = normalize_content(content).lower()
     return 'mem_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
@@ -512,6 +496,14 @@ class MemoryRecord:
     workspace_id: str | None = None
     corroboration_count: int = 1
     correction_revision_identity: str | None = None
+    # Tier provenance: `tier_pinned` marks an explicit revision-scoped pin
+    # (caller-supplied at a pin-capable write surface); `tier_derivation`
+    # names the derivation version that produced an automatic value, or None
+    # for records written before derivation provenance existed. Pins and
+    # derivation stay on the exact revision that earned them — a restamp
+    # never rewrites tier, and a correction successor derives fresh.
+    tier_pinned: bool = False
+    tier_derivation: str | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -520,6 +512,9 @@ class MemoryRecord:
             kind='record',
         )
         self.tier = MemoryTier(self.tier)
+        self.tier_pinned = bool(self.tier_pinned)
+        if self.tier_derivation is not None:
+            self.tier_derivation = str(self.tier_derivation)
         self.attention = Attention(self.attention)
         self.origin = Origin(self.origin)
         self.origin_subtype = normalize_origin_subtype(
@@ -568,6 +563,8 @@ class MemoryRecord:
             'id': self.id,
             'content': self.content,
             'tier': self.tier.value,
+            'tier_pinned': self.tier_pinned,
+            'tier_derivation': self.tier_derivation,
             'attention': self.attention.value,
             'origin': self.origin.value,
             'origin_subtype': self.origin_subtype,
@@ -613,6 +610,8 @@ class MemoryRecord:
             id=data['id'],
             content=data['content'],
             tier=MemoryTier(data['tier']),
+            tier_pinned=bool(data.get('tier_pinned', False)),
+            tier_derivation=data.get('tier_derivation'),
             attention=Attention(data['attention']),
             origin=Origin(data['origin']),
             origin_subtype=data.get('origin_subtype'),

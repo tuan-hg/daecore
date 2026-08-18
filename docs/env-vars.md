@@ -90,7 +90,6 @@ applies.
 | `DAECORE_EAGER_LOAD` | bool | `True` | Initialize and prime recall models during background daemon startup instead of charging first use; sessions remain warm for the daemon lifetime. Set to false to use lazy loading |
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
 | `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
-| `DAECORE_OCI_RANK_MODE` | str | `''` | Coordinate-conditioned ranking over the fused pool: "" (unset / on) \| off \| shadow \| on; shadow computes per-row feature layers for telemetry without reordering |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |
 | `DAECORE_PARAPHRASE_ROUTE` | bool | `True` | Enable paraphrase router (default ON) |
 | `DAECORE_RAM_RESERVE_MB` | int | `0` | Host RAM (MiB) held back from residency fit checks. 0 (default) = auto (2048). >0 pins the reserve explicitly. |

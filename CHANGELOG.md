@@ -6,6 +6,29 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: composed retrieval now preserves one relevance order and exposes
+  its accounting (2026-08-18).** `brief` uses one `max_results` budget across
+  corpus and generated memory; the retired per-channel caps and OCI ranking
+  layer, environment switch, and telemetry commands have no compatibility
+  aliases. Pending memory projections retain read-your-write visibility,
+  exact duplicates collapse only when their complete selected text matches,
+  and every omitted or merged atom remains accounted for. Dormant current
+  memories remain available to reactive retrieval and duplicate detection but
+  are not revived by a read or duplicate write. Composed output also reports
+  how many scoped sealed source chunks were excluded from current-state
+  retrieval.
+
+- **Added: exact evidence inspection for retrieved references
+  (2026-08-18).** The `inspect_evidence` tool and matching CLI inspection
+  surface resolve one corpus chunk or generated-memory record by identity,
+  returning provenance, nearby corpus context, or bounded memory events and
+  revision links without rerunning relevance search. New unpinned memory writes
+  take the conservative short tier; an explicit tier is recorded as a
+  revision-scoped pin and classifier restamping does not rewrite it. Those
+  provenance fields are an additive memory-v5 payload extension, while the
+  record-hold validator carries a new semantic revision so existing holds are
+  rechecked under the current parser.
+
 - **Removed: the content scanner and its quarantine workflow are retired
   (2026-08-15).** Daecore performs structural admission and format validation,
   not semantic content-safety classification of operator-owned corpus or

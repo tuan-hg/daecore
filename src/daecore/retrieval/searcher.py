@@ -27,7 +27,6 @@ import sqlite_vec
 from daecore import envconf, storage
 from daecore.memory.coordinates import governance, standing
 from daecore.observability import profile_io as _profile_io
-from daecore.retrieval import oci_ranker
 from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
 from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
@@ -1098,6 +1097,15 @@ class SemanticSearcher:
 
         return sorted(fused.keys(), key=lambda r: fused[r], reverse=True)
 
+    @staticmethod
+    def _rerank_window(top_k):
+        """K-relative working-window size, floored at 50 (the evaluated
+        operating point). Sizes the cross-encoder score depth (consumers
+        clamp it to the hard `RERANK_MAX` production ceiling) and the
+        `_build_results` hydration batches. `top_k` None (direct _rerank
+        callers) falls back to the floor."""
+        return max(2 * top_k, 50) if top_k else 50
+
     def _rerank_cap(self, query_text, top_k=None):
         """Resolve the cross-encoder score depth for one query.
 
@@ -1124,8 +1132,8 @@ class SemanticSearcher:
         leave the tail in fused order instead of dropping it. Production
         holds a HARD 50-pair ceiling (`RERANK_MAX`): no result budget,
         keyword cap, or `DAECORE_RERANK_CAP` override may widen it. Question
-        shape scores `min(_oci_window(top_k), RERANK_MAX)` — the ceiling at
-        every live budget — so a cut at or past 50 is delivered partly in
+        shape scores `min(_rerank_window(top_k), RERANK_MAX)` — the ceiling
+        at every live budget — so a cut at or past 50 is delivered partly in
         fused order. Keyword shape keeps the tight, deliberate keyword cap
         (clamped to the ceiling; 0 selects the ceiling, not "unbounded").
         DAECORE_RERANK_CAP > 0 lowers the depth (eval / escape hatch);
@@ -1147,7 +1155,7 @@ class SemanticSearcher:
         env_cap = envconf.get('DAECORE_RERANK_CAP')
         if isinstance(env_cap, int) and env_cap > 0:
             return min(env_cap, RERANK_MAX), False
-        return min(self._oci_window(top_k), RERANK_MAX), False
+        return min(self._rerank_window(top_k), RERANK_MAX), False
 
     @staticmethod
     def _rerank_requested() -> bool:
@@ -1664,37 +1672,6 @@ class SemanticSearcher:
             return rowids
         return [rowid for rowid in rowids if rowid in allowed_rowids]
 
-    @staticmethod
-    def _oci_rank_config(per_tool=None):
-        """Coordinate-ranking mode comes from the environment ('' inherits
-        the on default; 'shadow' logs features without reordering; 'off'
-        disables). The default coefficients are the module's hand-set
-        conservative entry values.
-
-        ``per_tool`` carries per-operation facet-weight (lambda) overrides and
-        is EMPTY on the global/reflex path. Wiring per-op weights globally here
-        would collide with the narrow-pool per-source recall tools
-        (``recall_<source>``) and silently re-rank the reflex source-profile
-        regime with weights it was never calibrated for. The full-pool
-        operation path passes ``oci_ranker.OPERATION_COEFFICIENTS`` as a
-        path-local ``per_tool`` instead, so only the operation tools carry it.
-        Invalid env modes coerce to 'on' here — the single mode-resolution
-        point — so a path-local config can never diverge on a mode typo."""
-        mode = (envconf.get('DAECORE_OCI_RANK_MODE') or 'on').lower()
-        if mode not in oci_ranker.MODES:
-            mode = 'on'
-        return oci_ranker.OciRankConfig(mode=mode, per_tool=per_tool or {})
-
-    @staticmethod
-    def _oci_window(top_k):
-        """K-relative working-window input shared by rerank scoring and OCI
-        promotion, floored at 50 (the evaluated operating point). Consumers
-        clamp it to the hard `RERANK_MAX` production ceiling, so the served
-        depth no longer exceeds a cut of 25+ — a candidate below rank 50
-        cannot be promoted into the visible window. `top_k` None (direct
-        _rerank callers) falls back to the floor."""
-        return max(2 * top_k, 50) if top_k else 50
-
     def _resolved_foreign_floor(self, foreign_floor):
         """Resolve the foreign-admission dense floor.
 
@@ -1800,8 +1777,7 @@ class SemanticSearcher:
         return [rid for _neg, _idx, rid in scored]
 
     def _build_results(self, rowids, dense_score_by_rowid, *, top_k,
-                       dense_threshold, oci_context=None, oci_config=None,
-                       oci_limit=None,
+                       dense_threshold,
                        local_workspace_ids=None, foreign_floor=None):
         """Filter by `dense_threshold` first, then slice to top_k.
 
@@ -1811,23 +1787,16 @@ class SemanticSearcher:
         threshold drops weak candidates; the slice trims the survivors to N.
 
         ``local_workspace_ids`` (+ ``foreign_floor``) apply the global-posture
-        corpus-only soft scoping BEFORE the OCI window split: `_scope_reorder`
-        boosts active-workspace corpus rows and drops below-floor foreign corpus
-        rows in fused-score space. Store-owned memory is workspace-invariant.
-        With both inactive (None / empty) the reorder is a provable no-op and
-        the path is byte-identical to the pre-scoping behaviour.
+        corpus-only soft scoping: `_scope_reorder` boosts active-workspace
+        corpus rows and drops below-floor foreign corpus rows in fused-score
+        space. Store-owned memory is workspace-invariant. With both inactive
+        (None / empty) the reorder is a provable no-op.
 
-        Coordinate-conditioned ranking runs as a permutation (never a
-        membership change) so coordinate-strong rows can enter the visible
-        top_k window. `oci_limit` bounds that permutation to the top-N working
-        window: OCI reorders only `rowids[:oci_limit]` (the cross-encoder-
-        vetted / fused-strong head), and `rowids[oci_limit:]` follow in
-        incoming order without coordinate promotion. Once the retrieval pool is
-        over-fetched this stops a deep strong-facet row from leapfrogging the
-        visible window past fused-stronger candidates — a regime the facet
-        coefficient (0.15, reaches the top-5) was never calibrated for. None
-        permutes the whole pool (legacy / unbounded callers). Each emitted
-        result carries its feature layer under 'oci'; shadow mode keeps order.
+        The incoming order is the retrieval pipeline's own relevance order and
+        is emitted unchanged: the dense threshold and parent dedupe are
+        membership mechanics, never a rescore. Rows hydrate in bounded windows
+        so a corpus-wide candidate list never pays full hydration when the
+        visible window fills from its head.
         """
         # Workspace-scoping boundary: scoping reads only the corpus `workspace_id` axis within
         # one operator's ~/.daecore. It NEVER reads project_id / store.enc (the
@@ -1837,20 +1806,7 @@ class SemanticSearcher:
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
         )
-        if oci_limit is not None and 0 <= oci_limit < len(rowids):
-            head_ids = rowids[:oci_limit]
-            tail_ids = rowids[oci_limit:]
-        else:
-            head_ids = list(rowids)
-            tail_ids = []
-        rows = self._fetch_rows(head_ids)
-        oci_layers = None
-        if rows:
-            rows, oci_layers = oci_ranker.rank(
-                rows,
-                config=oci_config or self._oci_rank_config(),
-                context=oci_context or oci_ranker.QueryContext(),
-            )
+
         # Local CORPUS rows are dense-threshold-exempt under the global posture.
         # Store-owned memory remains subject to the ordinary relevance cut and
         # never receives a workspace-derived admission or ranking advantage.
@@ -1863,34 +1819,19 @@ class SemanticSearcher:
 
         results = []
         seen_parents: set[str] = set()
-        for index, row in enumerate(rows):
-            score = dense_score_by_rowid.get(int(row['rowid']))
-            if _cut(row, score):
-                continue
-            parent_id = str(self._row_get(row, "parent_id") or row["id"])
-            if parent_id in seen_parents:
-                continue
-            seen_parents.add(parent_id)
-            result = self._to_result(row, score=score)
-            if oci_layers is not None:
-                result['oci'] = oci_layers[index]
-            results.append(result)
-            if len(results) >= top_k:
-                return self._attach_parent_context(results)
-        # Tail beyond the OCI window: incoming (fused) order, no coordinate
-        # promotion. Only fetched when the ranked head underfills top_k after
-        # the dense-threshold filter (oci_limit >= 2*top_k makes this rare).
-        for row in self._fetch_rows(tail_ids):
-            score = dense_score_by_rowid.get(int(row['rowid']))
-            if _cut(row, score):
-                continue
-            parent_id = str(self._row_get(row, "parent_id") or row["id"])
-            if parent_id in seen_parents:
-                continue
-            seen_parents.add(parent_id)
-            results.append(self._to_result(row, score=score))
-            if len(results) >= top_k:
-                break
+        window = self._rerank_window(top_k)
+        for start in range(0, len(rowids), window):
+            for row in self._fetch_rows(rowids[start:start + window]):
+                score = dense_score_by_rowid.get(int(row['rowid']))
+                if _cut(row, score):
+                    continue
+                parent_id = str(self._row_get(row, "parent_id") or row["id"])
+                if parent_id in seen_parents:
+                    continue
+                seen_parents.add(parent_id)
+                results.append(self._to_result(row, score=score))
+                if len(results) >= top_k:
+                    return self._attach_parent_context(results)
         return self._attach_parent_context(results)
 
     # ------------------------------------------------------------------
@@ -2199,8 +2140,8 @@ class SemanticSearcher:
         scores at most `RERANK_MAX` candidates from the head of that
         combined order. Channel membership filters eligibility without changing
         the shared rank or reserving reranker capacity; each channel is then
-        rebuilt with its own post-ranking policy (coordinate config, dense
-        floor, workspace priors) intact.
+        rebuilt with its own post-ranking policy (dense floor, workspace
+        priors) intact.
 
         Returns `{channel_name: [result, ...]}`. Every result scored in the
         pass carries `fused_rank`, its position in the single cross-encoder
@@ -2302,12 +2243,6 @@ class SemanticSearcher:
                     dense_score_by_rowid,
                     top_k=channel.top_k,
                     dense_threshold=channel.dense_threshold,
-                    oci_context=channel.oci_context,
-                    oci_config=channel.oci_config,
-                    oci_limit=min(
-                        RERANK_MAX,
-                        self._oci_window(budget),
-                    ),
                     local_workspace_ids=channel.local_workspace_ids,
                     foreign_floor=channel.foreign_floor,
                 )
@@ -2448,15 +2383,6 @@ class SemanticSearcher:
                 dense_score_by_rowid,
                 top_k=channel.top_k,
                 dense_threshold=channel.dense_threshold,
-                oci_context=channel.oci_context,
-                oci_config=channel.oci_config,
-                # OCI may permute only the head admitted by the shared
-                # retrieval profile; it cannot widen cross-encoder access.
-                oci_limit=min(
-                    RERANK_MAX,
-                    self._oci_window(budget),
-                    len(ordered),
-                ),
                 local_workspace_ids=channel.local_workspace_ids,
                 foreign_floor=channel.foreign_floor,
             )
@@ -2489,9 +2415,7 @@ class SemanticSearcher:
                       facet_rowids: set[int] | None = None,
                       workspace_rowids: set[int] | None = None,
                       local_workspace_ids: tuple[str, ...] | None = None,
-                      foreign_floor: float | None = None,
-                      oci_context: 'oci_ranker.QueryContext | None' = None,
-                      oci_config: 'oci_ranker.OciRankConfig | None' = None):
+                      foreign_floor: float | None = None):
         """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
 
         `fusion`: 'rrf' (rank-based, k=rrf_k) or 'tm2c2' (min-max normalized
@@ -2636,8 +2560,6 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'query_variants': query_variants,
                     'rerank': rerank,
-                    'oci_context': oci_context,
-                    'oci_config': oci_config,
                 },
             )
 
@@ -2663,8 +2585,6 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'query_variants': query_variants,
                     'rerank': rerank,
-                    'oci_context': oci_context,
-                    'oci_config': oci_config,
                 },
             )
 
@@ -2677,8 +2597,6 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
-            oci_context=oci_context,
-            oci_config=oci_config,
         )
         if routed is not None:
             return self._maybe_adaptive_expand(
@@ -2702,8 +2620,6 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'query_variants': query_variants,
                     'rerank': rerank,
-                    'oci_context': oci_context,
-                    'oci_config': oci_config,
                 },
             )
 
@@ -2716,8 +2632,6 @@ class SemanticSearcher:
                 dense_threshold=dense_threshold,
                 local_workspace_ids=local_workspace_ids,
                 foreign_floor=foreign_floor,
-                oci_context=oci_context,
-                oci_config=oci_config,
             )
             if rerank
             else None
@@ -2744,8 +2658,6 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'query_variants': query_variants,
                     'rerank': rerank,
-                    'oci_context': oci_context,
-                    'oci_config': oci_config,
                 },
             )
 
@@ -2755,9 +2667,6 @@ class SemanticSearcher:
             dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
-            oci_context=oci_context,
-            oci_config=oci_config,
-            oci_limit=min(RERANK_MAX, self._oci_window(top_k)),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
         )
@@ -2783,8 +2692,6 @@ class SemanticSearcher:
                 'alpha': alpha,
                 'query_variants': query_variants,
                 'rerank': rerank,
-                'oci_context': oci_context,
-                'oci_config': oci_config,
             },
         )
 
@@ -2817,8 +2724,6 @@ class SemanticSearcher:
         dense_threshold,
         local_workspace_ids=None,
         foreign_floor=None,
-        oci_context=None,
-        oci_config=None,
     ):
         """Return dense-only paraphrase results when the router fires."""
         # Adaptive paraphrase router. When BM25 finds nothing strong (top-1
@@ -2844,9 +2749,6 @@ class SemanticSearcher:
             dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
-            oci_context=oci_context,
-            oci_config=oci_config,
-            oci_limit=min(RERANK_MAX, self._oci_window(top_k)),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
         )
@@ -2863,18 +2765,13 @@ class SemanticSearcher:
         dense_threshold,
         local_workspace_ids=None,
         foreign_floor=None,
-        oci_context=None,
-        oci_config=None,
     ):
         """Return reranked results unless DAECORE_RERANK_MODE is disabled."""
         # Rerank is default-on (mode 'replace'); set DAECORE_RERANK_MODE=off
         # to fall back to the cheap fused order.
         # Mode 'replace' runs the cross-encoder over a bounded head clamped
         # to the hard RERANK_MAX production ceiling (see _rerank_cap); the
-        # tail keeps fused order. `oci_limit` is bound to the same ceiling —
-        # mirroring the fused path — so the coordinate ranker conditions
-        # exactly the cross-encoder-vetted head and can never promote a
-        # relevance-unvetted row above scored evidence.
+        # tail keeps fused order.
         # Anything other than 'replace' (incl. unset) keeps the cheap fused
         # order. The weighted-RRF 'merge' mode was removed: paired eval showed
         # it strictly dominated by 'replace' on adversarial paraphrase.
@@ -2907,9 +2804,6 @@ class SemanticSearcher:
             dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
-            oci_context=oci_context,
-            oci_config=oci_config,
-            oci_limit=min(RERANK_MAX, self._oci_window(top_k)),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
         )
@@ -3003,7 +2897,12 @@ class SemanticSearcher:
         include_candidates: bool = True,
         include_dormant: bool = False,
     ) -> set[int]:
-        """Return current memory projection rowids for one attention posture."""
+        """Prefilter projected memory rows for one attention posture.
+
+        This SQL boundary keeps ineligible rows out of retrieval work. The
+        canonical record is revalidated after hydration because projection
+        state may lag the store; neither check substitutes for the other.
+        """
 
         cache_key = (
             'memory',

@@ -93,6 +93,7 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
         "annotate_memory", "brief", "daecore_session_token_budget", "health",
+        "inspect_evidence",
         "merge_memories", "recall_constraints", "recall_decisions", "recall_history",
         "recall_mechanism", "recall_memory", "recall_procedure", "recall_risks",
         "recall_timeline", "refresh_archive", "remember", "revert_correction",
@@ -707,7 +708,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         safe = name == "health"
         if safe:
             claims = _claims((Authority.CONTROL_PLANE, Effect.OBSERVE))
-        elif name == "daecore_session_token_budget":
+        elif name in {"daecore_session_token_budget", "inspect_evidence"}:
             claims = _READ_CLAIMS
         elif name == "refresh_archive":
             claims = _INDEX_WRITE_CLAIMS
@@ -725,7 +726,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             safe=safe,
             idempotency=(
                 Idempotency.READ_ONLY
-                if name in {"health", "daecore_session_token_budget"}
+                if name in {"health", "daecore_session_token_budget", "inspect_evidence"}
                 # Public MCP calls do not accept a caller-stable invocation
                 # key or persist an atomic result ledger. The relay therefore
                 # never replays an ambiguous tools/call, even when the

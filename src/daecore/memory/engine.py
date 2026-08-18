@@ -34,6 +34,8 @@ from daecore.memory.schema import (
     MAX_MEMORY_CONTENT_BYTES,
     TIER_DEFAULT_HALF_LIFE_HOURS,
     TIER_DEFAULT_STRENGTH,
+    TIER_DERIVATION_CONSERVATIVE_SHORT,
+    TIER_DERIVATION_PIN,
     MemoryEdge,
     MemoryEdgeType,
     MemoryEvent,
@@ -44,7 +46,6 @@ from daecore.memory.schema import (
     memory_edge_id,
     memory_id,
     normalize_query,
-    tier_for_content_types,
     utc_now,
     validate_memory_content,
 )
@@ -517,6 +518,14 @@ class Engine:
                     phrasings = phrasings[-_ALTERNATE_PHRASINGS_CAP:]
                 target.metadata['alternate_phrasings'] = phrasings
         records[target.id] = target
+        if target.is_current and target.attention is Attention.DORMANT:
+            # `_activate_locked` records a BLOCKED event and intentionally
+            # performs no lifecycle write for dormant records. The duplicate
+            # path has already added corroboration/provenance above, so persist
+            # that lossless evidence before requesting the blocked activation.
+            # This does not alter attention or revive the record. Retired
+            # revisions retain the prior no-write behavior.
+            self._b._write_records(records)
         return self._activate_locked(
             records,
             target.id,
@@ -542,7 +551,7 @@ class Engine:
           * probe raised, returned None, or returned no id      -> None
           * cosine below the configured threshold               -> None
           * matched id is not in this records snapshot (gone)   -> None
-          * matched record is not activatable (terminal/dead)   -> None
+          * matched record is not current (retired/dead)        -> None
 
         The last two re-validate UNDER the caller's lock against the live
         snapshot so a record that vanished or was superseded between the probe
@@ -574,7 +583,10 @@ class Engine:
         target = records.get(matched_id)
         if target is None:
             return None, None, observed
-        if not is_activatable(target):
+        # Dormant current memories still own their identity. Reinforcement
+        # preserves the alternate phrasing and records a BLOCKED activation;
+        # it never revives dormancy. Only retired revisions release the write.
+        if not target.is_current:
             return None, None, observed
         return target, None, observed
 
@@ -660,12 +672,17 @@ class Engine:
                     tau_version = stamps.tau_version
                 except Exception:  # noqa: BLE001 — classify must never block a write
                     resolved_content_types = ['observation']
-        # Auto-tier from content types when caller didn't pin one. Explicit `tier=`
-        # always wins. Single source of truth for the mapping is
-        # schema.tier_for_content_types — recall-side composers may need the same
-        # rule to surface tier-aware bundles.
+        # Importance is orthogonal to semantic facets: an explicit caller
+        # `tier=` is a revision-scoped pin; every other write takes the
+        # conservative short derivation until a separately evaluated
+        # automatic importance policy is promoted.
+        tier_pinned = tier is not None
+        tier_derivation = (
+            TIER_DERIVATION_PIN if tier_pinned
+            else TIER_DERIVATION_CONSERVATIVE_SHORT
+        )
         if tier is None:
-            tier = tier_for_content_types(resolved_content_types)
+            tier = MemoryTier.SHORT
         facet_confidence = derive_facet_confidence(
             resolved_content_types,
             facet_posteriors,
@@ -716,8 +733,9 @@ class Engine:
             # (never the store lock held here) and is warmth-gated daemon-side so
             # it can't block on a cold model load; it returns the nearest match's
             # id which is re-fetched from THIS in-lock snapshot, so a record that
-            # vanished or went terminal between projection and now is never
-            # reinforced against a tombstone.
+            # vanished or was retired between projection and now is never
+            # reinforced against a tombstone. Dormant current records still own
+            # identity but are never reactivated by this path.
             degradation_codes: list[str] = []
             # Shadow capture observes only decisions the armed gate actually
             # made. A missing probe or a probe error means the bar never judged
@@ -780,28 +798,18 @@ class Engine:
                 threshold=overload_threshold,
                 window_hours=overload_window_hours,
             )
+            # Strength and half-life derive from the tier alone (the schema's
+            # tier defaults); classifier posteriors describe what a passage
+            # does and never scale durability. Overload pressure dampens the
+            # tier defaults without consulting semantic metadata.
             strength = None
             half_life = None
-            if facet_posteriors:
-                # Continuous probability consumption: a classifier-stamped
-                # record's durability scales with its strongest facet
-                # posterior instead of jumping at the stamp threshold — a
-                # sub-threshold 0.6-decision keeps 0.6 of evergreen
-                # durability, floored at the observation (SHORT) base. The
-                # discrete tier label keeps governing display and dormancy
-                # thresholds; decay consumes this continuous value.
-                soft = max(facet_posteriors.values(), default=0.0)
-                half_life = max(
-                    TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT],
-                    soft * TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG],
-                )
             if overload['overloaded']:
                 pressure = overload['pressure']
                 metadata['overload'] = overload
                 attention = Attention.CANDIDATE
                 strength = TIER_DEFAULT_STRENGTH[tier] * max(0.25, 1.0 - (0.75 * pressure))
-                base_for_overload = half_life if half_life is not None else TIER_DEFAULT_HALF_LIFE_HOURS[tier]
-                half_life = base_for_overload * max(0.10, 1.0 - (0.85 * pressure))
+                half_life = TIER_DEFAULT_HALF_LIFE_HOURS[tier] * max(0.10, 1.0 - (0.85 * pressure))
             resolved_content_type = (
                 content_type or _primary_content_type(resolved_content_types)
             )
@@ -838,6 +846,8 @@ class Engine:
                 id=record_id,
                 content=content,
                 tier=tier,
+                tier_pinned=tier_pinned,
+                tier_derivation=tier_derivation,
                 attention=attention,
                 origin=origin,
                 origin_subtype=origin_subtype,

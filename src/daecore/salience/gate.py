@@ -206,7 +206,7 @@ def apply_gate(
     """Filter ranked candidates through the ordered attention gate.
 
     Reads ``session`` only; returns commit-deltas for the engine to apply on
-    surface. Candidates are assumed already OCI-ranked (best first), so the
+    surface. Candidates are assumed already coordinate-bias-ranked (best first), so the
     budget is spent in priority order. When nothing FIREs, a NUDGE may be
     emitted instead (subject to the per-session nudge cooldown).
     """
@@ -304,7 +304,8 @@ def apply_gate(
         shown.append(content_hash)
         local_seen.add(content_hash)
         # Top-K cap: keep each fire to the strongest few. The candidates are
-        # OCI-ranked best-first, so the first `max_fire_items` are the top picks.
+        # Coordinate-bias-ranked best-first, so the first `max_fire_items` are
+        # the top picks.
         if cfg.max_fire_items > 0 and len(survivors) >= cfg.max_fire_items:
             break
 

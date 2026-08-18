@@ -35,13 +35,11 @@ def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, ob
 
 @dataclass(frozen=True)
 class _CorpusRecallPolicy:
-    """Shared corpus membership and ranking policy for recall operations."""
+    """Shared corpus membership and structural policy for recall operations."""
 
     rowids: set[int]
     top_k: int
     top_n: int
-    oci_context: object
-    oci_config: object
     local_workspace_ids: tuple[str, ...] | None
     foreign_floor: float | None
 
@@ -54,8 +52,6 @@ def _corpus_recall_policy(
     config,
     *,
     content_types=None,
-    profile_facet=None,
-    tool_name=None,
     reconstitute: bool,
     top_k: int,
     top_n: int,
@@ -65,7 +61,6 @@ def _corpus_recall_policy(
 ) -> _CorpusRecallPolicy:
     """Resolve the corpus policy shared by single- and fused-channel recall."""
     import daecore.server.search as _pkg
-    from daecore.retrieval.oci_ranker import OPERATION_COEFFICIENTS, QueryContext
 
     rowids = searcher._rowids_for_facets(
         content_types,
@@ -74,20 +69,11 @@ def _corpus_recall_policy(
     workspace_rowids = _pkg._workspace_rowids_for(workspace_ids, config)
     if workspace_rowids is not None:
         rowids = rowids & workspace_rowids
-    facet = profile_facet or (
-        content_types[0]
-        if content_types and len(content_types) == 1
-        else None
-    )
     inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
     return _CorpusRecallPolicy(
         rowids=rowids,
         top_k=inner_top_k,
         top_n=max(top_n, inner_top_k),
-        oci_context=QueryContext(facet=facet, tool=tool_name),
-        oci_config=searcher._oci_rank_config(
-            per_tool=OPERATION_COEFFICIENTS,
-        ),
         local_workspace_ids=local_workspace_ids,
         foreign_floor=foreign_floor,
     )
@@ -98,8 +84,6 @@ def _search_corpus_by_facets(
     query_embedding,
     *,
     content_types=None,
-    profile_facet=None,
-    tool_name=None,
     reconstitute=False,
     top_k: int,
     top_n: int,
@@ -108,18 +92,14 @@ def _search_corpus_by_facets(
     local_workspace_ids=None,
     foreign_floor=None,
 ) -> list[dict]:
-    """Rank a corpus-only candidate pool with a facet as a SOFT weight.
+    """Rank a corpus-only candidate pool on query/content relevance.
 
     - **Operation default** (`content_types` is None): rank the FULL corpus
-      pool — the same live corpus-class membership `_search_corpus` uses —
-      with `profile_facet` applied only as a soft OCI re-rank weight. No
-      content_types membership gate, so a relevant chunk that is not stamped
-      with the facet still surfaces.
+      pool — the same live corpus-class membership `_search_corpus` uses. The
+      operation name carries caller intent through the query; stored facet
+      stamps remain labels on each result, never a membership gate or score.
     - **Internal diagnostic filter** (`content_types` given): narrows corpus
       membership via set-membership over the stored multi-label column.
-
-    `profile_facet` is the operation's own facet — the soft OCI weight — and
-    falls back to a single requested `content_types` for internal callers.
 
     reconstitute (resolved-error entries): merge a multi-chunk error entry
     back into ONE result — an entry split across chunks otherwise returns as
@@ -135,8 +115,6 @@ def _search_corpus_by_facets(
         searcher,
         config,
         content_types=content_types,
-        profile_facet=profile_facet,
-        tool_name=tool_name,
         reconstitute=reconstitute,
         top_k=top_k,
         top_n=top_n,
@@ -158,8 +136,6 @@ def _search_corpus_by_facets(
         facet_rowids=policy.rowids,
         local_workspace_ids=policy.local_workspace_ids,
         foreign_floor=policy.foreign_floor,
-        oci_context=policy.oci_context,
-        oci_config=policy.oci_config,
     )
     if reconstitute:
         from daecore.retrieval.reconstitution import reconstitute_errors_entries
@@ -175,8 +151,6 @@ def _search_recall_channels(
     query_text: str,
     query_embedding,
     *,
-    profile_facet=None,
-    tool_name=None,
     reconstitute: bool = False,
     budget: int,
     dense_threshold: float,
@@ -184,7 +158,7 @@ def _search_recall_channels(
     local_workspace_ids=None,
     foreign_floor=None,
     include_candidates: bool = True,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
 ):
     """Rank corpus and store memory for one recall through ONE rerank pass.
 
@@ -198,12 +172,11 @@ def _search_recall_channels(
     ran the lexical/dense lanes and the cross-encoder once per channel and left
     the two channels' scores on incomparable scales.
 
-    Each channel keeps its own ranking policy: corpus carries the operation's
-    facet as a soft coordinate weight and the workspace posture; memory ranks on
-    relevance alone (coordinate ranking off, no workspace priors), so its
-    candidates, scores, and order stay workspace-invariant by construction.
-    Store-side lifecycle gating stays downstream in `retrieve_memory_context` —
-    only retrieval moves here.
+    Both channels rank on query/content relevance alone. Corpus carries the
+    workspace posture; memory threads no workspace priors, so its candidates,
+    scores, and order stay workspace-invariant by construction. Store-side
+    lifecycle gating stays downstream in `retrieve_memory_context` — only
+    retrieval moves here.
     """
     import daecore.server as _s
     import daecore.server.search as _pkg
@@ -214,8 +187,6 @@ def _search_recall_channels(
     corpus_policy = _corpus_recall_policy(
         searcher,
         config,
-        profile_facet=profile_facet,
-        tool_name=tool_name,
         reconstitute=reconstitute,
         top_k=budget,
         top_n=min(max(budget * 5, 50), _MCP_MAX_RESULTS),
@@ -228,8 +199,6 @@ def _search_recall_channels(
         include_dormant=include_dormant,
     )
 
-    from daecore.retrieval.oci_ranker import OciRankConfig
-
     # The index row can lag the live store by one outbox hop. Preserve the
     # historical 4x candidate headroom so lifecycle-invalid rows do not occupy
     # the whole memory pool. This is downstream headroom only; it reserves no
@@ -241,8 +210,6 @@ def _search_recall_channels(
             rowids=corpus_policy.rowids,
             top_k=corpus_policy.top_k,
             dense_threshold=dense_threshold,
-            oci_context=corpus_policy.oci_context,
-            oci_config=corpus_policy.oci_config,
             local_workspace_ids=corpus_policy.local_workspace_ids,
             foreign_floor=corpus_policy.foreign_floor,
         ),
@@ -250,10 +217,9 @@ def _search_recall_channels(
             name='memory',
             rowids=memory_rowids,
             top_k=memory_top_k,
-            # The memory channel carries pure query relevance: no coordinate
-            # policy and no workspace prior, so its order is workspace-invariant.
+            # The memory channel carries pure query relevance and no workspace
+            # prior, so its order is workspace-invariant.
             dense_threshold=None,
-            oci_config=OciRankConfig(mode='off'),
         ),
     ]
     ranked = searcher.fused_channel_search(

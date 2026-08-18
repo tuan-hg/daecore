@@ -262,7 +262,7 @@ def test_memory_wins_slots_on_relevance_alone():
 
 
 def test_shared_cut_preserves_each_channels_policy_order():
-    """OCI/scope policy may permute WHICH row occupies a channel's slots.
+    """Upstream channel policy may choose which row occupies a channel's slots.
 
     The corpus channel below has already promoted raw rank 9 ahead of ranks 2
     and 5. The shared cut may interleave that channel with memory, but sorting

@@ -35,32 +35,25 @@ class ResolveModesTests(unittest.TestCase):
 
     def test_unset_defaults(self):
         m = self._modes({
-            'DAECORE_OCI_RANK_MODE': '',
             'DAECORE_RERANK_MODE': '',
             'DAECORE_PARAPHRASE_ROUTE': True,
         })
-        self.assertEqual(m['oci_rank'], 'on')          # '' -> on
         self.assertEqual(m['rerank'], 'off')           # '' -> off (fused order)
         self.assertTrue(m['paraphrase_route'])
-        self.assertEqual(m['facet_weight'], 0.15)      # the OCI facet axis weight
 
     def test_explicit_overrides(self):
         m = self._modes({
-            'DAECORE_OCI_RANK_MODE': 'shadow',
             'DAECORE_RERANK_MODE': 'replace',
             'DAECORE_PARAPHRASE_ROUTE': False,
         })
-        self.assertEqual(m['oci_rank'], 'shadow')
         self.assertEqual(m['rerank'], 'replace')
         self.assertFalse(m['paraphrase_route'])
 
-    def test_invalid_oci_mode_falls_back_to_on(self):
+    def test_invalid_rerank_mode_falls_back_to_fused_order(self):
         m = self._modes({
-            'DAECORE_OCI_RANK_MODE': 'bogus',
             'DAECORE_RERANK_MODE': 'bogus',
             'DAECORE_PARAPHRASE_ROUTE': True,
         })
-        self.assertEqual(m['oci_rank'], 'on')   # unknown mode -> safe default
         self.assertEqual(m['rerank'], 'off')    # unknown rerank -> fused order
 
 
@@ -163,11 +156,10 @@ def test_missing_index_still_renders_the_capability_panel(tmp_path):
         assert token in rendered, token
     # The panel must show effective VALUES, not the mode dict's field names.
     # Iterating a mapping yields keys, which is how this panel once printed
-    # `oci_rank, facet_weight, rerank, paraphrase_route` — field names an
-    # operator did not ask about, and no answer to the ones they did.
-    assert 'oci rank' in rendered and 'paraphrase route' in rendered
-    for raw_key in ('oci_rank', 'facet_weight', 'paraphrase_route'):
-        assert raw_key not in rendered, raw_key
+    # raw field names — labels an operator did not ask about, and no answer
+    # to the ones they did.
+    assert 'rerank' in rendered and 'paraphrase route' in rendered
+    assert 'paraphrase_route' not in rendered
     assert 'no index' in err.getvalue()
     assert 'daecore refresh' in err.getvalue()
 
@@ -189,7 +181,7 @@ def test_malformed_config_is_reported_without_crashing(capsys):
 
 def test_human_render_includes_retrieval_behavior_panel(tmp_path):
     # The human leg gains the retrieval panel the retired `report info`
-    # carried: effective oci/rerank/paraphrase modes + classifier presence.
+    # carried: effective rerank/paraphrase modes + classifier presence.
     profile = SimpleNamespace(
         exists=True,
         resolved_index_path=tmp_path / 'index.db',
@@ -203,10 +195,7 @@ def test_human_render_includes_retrieval_behavior_panel(tmp_path):
         generation=7,
         source_counts={'docs': 5},
     )
-    modes = {
-        'oci_rank': 'on', 'facet_weight': 0.15,
-        'rerank': 'off', 'paraphrase_route': False,
-    }
+    modes = {'rerank': 'off', 'paraphrase_route': False}
     buf = io.StringIO()
     with mock.patch('daecore.cli.retrieval_commands._load_config',
                     return_value=_config_stub(tmp_path / 'index.db')), \
@@ -218,8 +207,8 @@ def test_human_render_includes_retrieval_behavior_panel(tmp_path):
         code = reports.cmd_stats(_args(json=False))
     out = buf.getvalue()
     assert code == exit_codes.OK
-    for token in ('Install', 'version', 'home', 'retrieval', 'oci rank', 'rerank', 'paraphrase route',
-                  'classifier', 'opt-in (unset)', 'facet'):
+    for token in ('Install', 'version', 'home', 'retrieval', 'rerank',
+                  'paraphrase route', 'classifier', 'opt-in (unset)'):
         assert token in out, token
 
 

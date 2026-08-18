@@ -30,9 +30,6 @@ class _StubSearcher:
     def _rowids_for_memory(self, **_kwargs):
         return set(self._memory)
 
-    def _oci_rank_config(self, **_kwargs):
-        return None
-
     def fused_channel_search(self, *_args, **kwargs):
         self.fused_kwargs = kwargs
         return self._ranked
@@ -65,7 +62,7 @@ def test_no_projected_memory_rows_reports_absence(fused_boundary):
     fused_boundary(memory_rowids=set(), ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []})
 
     corpus, memory_hits, fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], profile_facet='trap', tool_name='recall_risks', budget=5, dense_threshold=None,
+        'anything', [0.1], budget=5, dense_threshold=None,
     )
 
     assert corpus == [{'chunk_id': 'c1'}]
@@ -87,8 +84,6 @@ def test_fused_expansion_metadata_survives_channel_hydration(fused_boundary):
 
     corpus, _memory_hits, _fused_rank = server_search._search_recall_channels(
         'anything', [0.1],
-        profile_facet='trap',
-        tool_name='recall_risks',
         budget=5,
         dense_threshold=None,
     )
@@ -101,7 +96,7 @@ def test_projected_rows_with_no_hits_report_an_empty_channel(fused_boundary, mon
     monkeypatch.setattr(server, '_get_memory_store', lambda: SimpleNamespace(get=lambda _id: None))
 
     _corpus, memory_hits, fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], profile_facet='trap', tool_name='recall_risks', budget=5, dense_threshold=None,
+        'anything', [0.1], budget=5, dense_threshold=None,
     )
 
     assert memory_hits == [], 'the channel ran; it simply matched nothing'
@@ -126,7 +121,7 @@ def test_a_broken_memory_store_never_takes_corpus_recall_down(fused_boundary, mo
     monkeypatch.setattr(server, '_get_memory_store', _broken)
 
     corpus, memory_hits, fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], profile_facet='trap', tool_name='recall_risks', budget=5,
+        'anything', [0.1], budget=5,
         dense_threshold=None,
     )
 
@@ -157,7 +152,7 @@ def test_no_memory_rows_never_opens_the_store_at_all(fused_boundary, monkeypatch
     monkeypatch.setattr(server, '_get_memory_store', _record)
 
     _corpus, memory_hits, _fused_rank = server_search._search_recall_channels(
-        'anything', [0.1], profile_facet='trap', tool_name='recall_risks', budget=5,
+        'anything', [0.1], budget=5,
         dense_threshold=None,
     )
 
@@ -176,8 +171,6 @@ def test_fused_channels_keep_candidate_headroom_outside_the_shared_budget(
 
     server_search._search_recall_channels(
         'anything', [0.1],
-        profile_facet='trap',
-        tool_name='recall_risks',
         reconstitute=True,
         budget=50,
         dense_threshold=None,
@@ -208,8 +201,6 @@ def test_shared_corpus_policy_owns_membership_and_reconstitution_headroom(
         searcher,
         SimpleNamespace(),
         content_types=None,
-        profile_facet='decision',
-        tool_name='recall_decisions',
         reconstitute=True,
         top_k=5,
         top_n=8,
@@ -219,8 +210,6 @@ def test_shared_corpus_policy_owns_membership_and_reconstitution_headroom(
     assert policy.rowids == {2, 3}
     assert policy.top_k == 15
     assert policy.top_n == 15
-    assert policy.oci_context.facet == 'decision'
-    assert policy.oci_context.tool == 'recall_decisions'
 
 
 def test_hydration_miss_recovers_live_store_only_records(
@@ -252,8 +241,6 @@ def test_hydration_miss_recovers_live_store_only_records(
 
     _corpus, memory_hits, _ranks = server_search._search_recall_channels(
         'anything', [0.1],
-        profile_facet='trap',
-        tool_name='recall_risks',
         budget=5,
         dense_threshold=None,
     )
@@ -292,8 +279,6 @@ def test_memory_hydration_carries_shared_rank_metadata(
     _corpus, memory_hits, rank_metadata = (
         server_search._search_recall_channels(
             'anything', [0.1],
-            profile_facet='trap',
-            tool_name='recall_risks',
             budget=5,
             dense_threshold=None,
         )

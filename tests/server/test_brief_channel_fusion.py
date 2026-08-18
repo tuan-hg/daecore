@@ -6,8 +6,8 @@ corpus entry, then the memory channel's own `hybrid_search` inside
 left the two channels' scores on incomparable scales. These tests pin the
 converted shape: one batched scoring pass over one globally ordered top-50
 window, with no channel reservation, plus the bundle-specific behavior that
-must survive the change — separate corpus/memory delivery budgets, source-
-profile caps, the historical snapshot, and the degraded-store path.
+must survive the change — the single shared delivery budget cut on that order
+by the Composer, the historical snapshot, and the degraded-store path.
 """
 from __future__ import annotations
 
@@ -56,8 +56,17 @@ class _StubSearcher:
 
     chunk_count = 8
 
-    def __init__(self, *, corpus_rowids, memory_rowids, ranked, source_rowids=None):
+    def __init__(
+        self,
+        *,
+        corpus_rowids,
+        memory_rowids,
+        ranked,
+        source_rowids=None,
+        sealed_rowids=None,
+    ):
         self._corpus = corpus_rowids
+        self._sealed = set(sealed_rowids or ())
         self._memory = memory_rowids
         self._source_rowids = source_rowids or {}
         self._ranked = ranked
@@ -66,6 +75,8 @@ class _StubSearcher:
         self.sources_asked: list[str] = []
 
     def _rowids_for_facets(self, _facets, corpus_state=None):  # noqa: ARG002
+        if corpus_state == 'sealed':
+            return set(self._sealed)
         return set(self._corpus)
 
     def _rowids_for_source(self, source):
@@ -86,7 +97,8 @@ def channel_boundary(monkeypatch):
     """Install a stub searcher and neutralize everything outside the channels."""
 
     def _install(*, sources, memory_rowids=frozenset({7}), ranked=None,
-                 source_rowids=None, corpus_rowids=frozenset({1, 2})):
+                 source_rowids=None, corpus_rowids=frozenset({1, 2}),
+                 sealed_rowids=frozenset()):
         config = SimpleNamespace(
             fusion=SimpleNamespace(mode='rrf', alpha=0.6),
             sources=sources,
@@ -116,6 +128,7 @@ def channel_boundary(monkeypatch):
             memory_rowids=set(memory_rowids),
             ranked=ranked if ranked is not None else {},
             source_rowids=source_rowids,
+            sealed_rowids=sealed_rowids,
         )
         monkeypatch.setattr(server, '_get_searcher', lambda: stub)
         return stub
@@ -129,22 +142,6 @@ def _source(name, *, reconstitute=False):
 
 def _channels_by_name(stub):
     return {channel.name: channel for channel in stub.fused_kwargs['channels']}
-
-
-def test_delivery_budgets_do_not_create_per_channel_rerank_windows(
-    channel_boundary,
-):
-    """Section sizes retain downstream headroom, not model reservations."""
-    stub = channel_boundary(sources=[_source('docs')])
-
-    server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=6, dense_threshold=0.20,
-    )
-
-    channels = _channels_by_name(stub)
-    assert channels['corpus'].top_k == 10
-    assert channels['memory'].top_k == 24
-    assert stub.fused_kwargs['budget'] == 16
 
 
 def test_lifecycle_and_reconstitution_padding_never_widen_the_rerank_window(
@@ -161,7 +158,7 @@ def test_lifecycle_and_reconstitution_padding_never_widen_the_rerank_window(
     stub = channel_boundary(sources=[_source('errors', reconstitute=True)])
 
     server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
+        'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
     channels = _channels_by_name(stub)
@@ -185,14 +182,17 @@ def test_memory_channel_stays_workspace_invariant_and_coordinate_exempt(
     stub = channel_boundary(sources=[_source('docs')])
 
     server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
+        'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
     memory = _channels_by_name(stub)['memory']
     assert memory.local_workspace_ids is None
     assert memory.foreign_floor is None
     assert memory.dense_threshold is None
-    assert memory.oci_config.mode == 'off'
+    # Coordinate re-ranking is retired: a channel carries no coordinate
+    # posture field through which it could return.
+    assert not hasattr(memory, 'oci_config')
+    assert not hasattr(memory, 'oci_context')
 
 
 def test_corpus_channel_keeps_local_preference_and_the_foreign_floor(
@@ -201,26 +201,13 @@ def test_corpus_channel_keeps_local_preference_and_the_foreign_floor(
     stub = channel_boundary(sources=[_source('docs')])
 
     server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
+        'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
     corpus = _channels_by_name(stub)['corpus']
     assert corpus.local_workspace_ids == ('ws-local',)
     assert corpus.foreign_floor == 0.25
     assert corpus.dense_threshold == 0.20
-
-
-def test_dormant_posture_reaches_the_memory_membership_gate(channel_boundary):
-    stub = channel_boundary(sources=[_source('docs')])
-
-    server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
-        include_dormant=True,
-    )
-
-    assert stub.memory_kwargs == {
-        'include_candidates': True, 'include_dormant': True,
-    }
 
 
 def test_unprojected_memory_index_reports_absence_not_emptiness(channel_boundary):
@@ -231,12 +218,13 @@ def test_unprojected_memory_index_reports_absence_not_emptiness(channel_boundary
         ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []},
     )
 
-    corpus, memory_hits = server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
+    corpus, memory_hits, rank_metadata = server_search._search_brief_channels(
+        'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
     assert corpus == [{'chunk_id': 'c1'}]
     assert memory_hits is None
+    assert rank_metadata == {}
 
 
 def test_projected_rows_with_no_hits_report_an_empty_channel(
@@ -250,8 +238,8 @@ def test_projected_rows_with_no_hits_report_an_empty_channel(
         server, '_get_memory_store', lambda: SimpleNamespace(get=lambda _id: None),
     )
 
-    _corpus, memory_hits = server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
+    _corpus, memory_hits, _rank_metadata = server_search._search_brief_channels(
+        'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
     assert memory_hits == [], 'the channel ran; it simply matched nothing'
@@ -274,8 +262,8 @@ def test_a_broken_memory_store_never_takes_the_corpus_channel_down(
 
     monkeypatch.setattr(server, '_get_memory_store', _broken)
 
-    corpus, memory_hits = server_search._search_brief_channels(
-        'anything', [0.1], max_corpus=10, max_memory=10, dense_threshold=0.20,
+    corpus, memory_hits, _rank_metadata = server_search._search_brief_channels(
+        'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
     assert corpus == [{'chunk_id': 'c1'}]
@@ -545,11 +533,13 @@ def test_brief_renders_both_channels_from_the_one_pass(fused_brief, monkeypatch)
     assert payload['sections'][0]['items'], 'the corpus section must be composed'
     assert payload['sections'][1]['items'], 'the memory section must be composed'
     assert payload['guardrails']['memory_ranking_pipeline'] == 'memory_hybrid'
-    # The bundle keeps SEPARATE per-section budgets, so it needs no shared cut
-    # and must not stamp the pass's internal rank basis onto delivered items —
-    # that would widen the published bundle's item shape.
-    assert set(memory_item) == delivered_keys
-    assert set(payload['sections'][1]['items'][0]) == delivered_keys
+    # The Composer cuts ONE shared budget on the fused order, so delivered
+    # memory items carry the shared-rank identity from the pass — and nothing
+    # else widens the published item shape.
+    delivered = set(payload['sections'][1]['items'][0])
+    assert delivered_keys <= delivered
+    assert delivered - delivered_keys <= {'fused_rank', 'hybrid_rank'}
+    assert 'fused_rank' in delivered
 
 
 def test_brief_still_degrades_visibly_when_the_store_is_unavailable(

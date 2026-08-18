@@ -61,13 +61,13 @@ def test_forget_by_flag_is_rejected(by_value: str) -> None:
 @pytest.mark.parametrize(('argv', 'expected_tier'), [
     (['remember', 'a note', '--tier', 'short'], 'short'),
     (['remember', 'a note', '--tier', 'long'], 'long'),
-    (['remember', 'a note'], 'short'),
+    (['remember', 'a note'], None),
     (['memory', 'search', 'needle', '--tier', 'long'], 'long'),
 ])
-def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str) -> None:
+def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str | None) -> None:
     ns = build_parser().parse_args(argv)
     assert ns.tier == expected_tier
-    assert ns.tier in {t.value for t in MemoryTier}
+    assert ns.tier is None or ns.tier in {t.value for t in MemoryTier}
 
 
 @pytest.mark.parametrize(

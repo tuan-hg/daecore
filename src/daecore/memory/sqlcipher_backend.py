@@ -1016,6 +1016,43 @@ class SqlcipherBackend:
             out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
         return out
 
+    def events_for_record(self, record_id: str) -> list[MemoryEvent]:
+        """Events naming ``record_id`` as their subject or a coactivated peer.
+
+        The subject half is served by ``idx_events_record_id``; coactivation
+        lives only inside the payload, so that half stays a scan — but SQLite
+        does it in C over the stored text instead of decoding every event in
+        Python, which is where a whole-table read spends its time. Callers
+        wanting one record's evidence must use this, not ``list_events``.
+
+        This is a PREFILTER, not the membership test. ``_`` is a single-char
+        wildcard in SQL ``LIKE`` and record ids contain it, so the pattern can
+        over-match; the id can also appear in an unrelated ``reason`` string.
+        Callers re-apply the exact membership check on the decoded rows — do
+        not drop that filter on the assumption this query is precise.
+        """
+        conn = self._connection()
+        return [
+            MemoryEvent.from_dict(json.loads(row['payload']))
+            for row in conn.execute(
+                'SELECT payload FROM events '
+                'WHERE record_id = ? OR payload LIKE ? ORDER BY rowid ASC',
+                (record_id, f'%"{record_id}"%'),
+            ).fetchall()
+        ]
+
+    def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
+        """Coactivation edges touching ``record_id`` — fully index-served."""
+        conn = self._connection()
+        return [
+            MemoryEdge.from_dict(json.loads(row['payload']))
+            for row in conn.execute(
+                'SELECT payload FROM coactivation_edges '
+                'WHERE source_id = ? OR target_id = ?',
+                (record_id, record_id),
+            ).fetchall()
+        ]
+
     @_requires_store_effect(Effect.MUTATE)
     def write_events(self, events: list[MemoryEvent]) -> None:
         """Replace stored events with the supplied list.

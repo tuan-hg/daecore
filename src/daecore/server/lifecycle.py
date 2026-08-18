@@ -228,7 +228,10 @@ def _make_near_dup_probe():
                 model = _state._model
             if searcher is None or model is None or searcher.chunk_count == 0:
                 return None
-            rowids = searcher._rowids_for_memory()
+            # Dormancy removes a record from the active working set, not from
+            # identity. Include dormant current rows so relearning the same
+            # insight cannot create a twin beside the sleeping original.
+            rowids = searcher._rowids_for_memory(include_dormant=True)
             if not rowids:
                 return None
             embedding = list(model.embed([storage.EMBED_QUERY_PREFIX + content]))[0]
@@ -654,7 +657,7 @@ def _get_salience_engine():
     shared installation-global ``MemoryStore``, the corpus-only workspace
     posture for fail-closed isolation, the
     gate config mapped from ``[salience]`` (including the generic adoption-nudge
-    cooldown), and the OCI coefficients. ``on_fire`` is left None here; the
+    cooldown), and the coordinate-bias coefficients. ``on_fire`` is left None here; the
     daemon route wires the fire/nudge/skip audit sink so the firing modules stay
     I/O-free. Inference is the sole firing model — no explicit-rule registry.
     """

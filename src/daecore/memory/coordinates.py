@@ -174,9 +174,18 @@ def recallable(
     in_index: bool,
     attention: Attention | str | None,
     held: bool = False,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
 ) -> bool:
-    """Evaluate target recall membership for a corpus row or store record."""
+    """Evaluate the in-memory coordinate rule for recall eligibility.
+
+    Dormant current records are reactively searchable by default: dormancy
+    means outside the active working set, never erased or unsearchable.
+    ``include_dormant=False`` is an explicit caller exclusion; proactive
+    consumers (the Salience floor, conversation orientation) pin it False
+    because dormancy does gate unsolicited delivery. Indexed candidate
+    selection mirrors this rule in SQL; hydrated store records are rechecked
+    separately because an index projection may lag canonical state.
+    """
 
     if not in_index or held:
         return False
@@ -202,10 +211,13 @@ def salience_floor(
     ``operator_override`` loosens only the attention (pedigree) axis for
     store-owned records. Corpus rows (``attention is None``) fire only while
     LIVE: a sealed or archived chunk is retired serving state, not unverified
-    content, so no override resurrects it.
+    content, so no override resurrects it. Dormant records remain outside the
+    proactive floor even though reactive recall can surface them.
     """
 
-    if not recallable(in_index=in_index, attention=attention, held=held):
+    if not recallable(
+        in_index=in_index, attention=attention, held=held, include_dormant=False,
+    ):
         return False
     if attention is None:
         return CorpusState(corpus_state or CorpusState.LIVE) is CorpusState.LIVE

@@ -5,11 +5,10 @@ retrieved (active) head, walk its supersession chain backward to the version
 current at T and substitute that version into the head's result slot, or drop
 the thread if nothing was valid at T. Read-only; writes nothing.
 
-This is a membership transform that runs AFTER OCI ranking, at the recall-layer
-composition (the OCI ranker stays a pure permutation and never sees a
-superseded record). The version current at T inherits the head's score/slot —
-faithful at-T *ranking* is a documented future enhancement, gated on a real
-signal.
+This is a membership transform that runs after retrieval ranking, at the
+recall-layer composition (retrieval never sees a superseded record). The
+version current at T inherits the head's score/slot — faithful at-T *ranking*
+is a documented future enhancement, gated on a real signal.
 
 The walk uses the reverse supersession edge (records whose ``superseded_by``
 points at the current node), served from ``idx_records_superseded_by``. The

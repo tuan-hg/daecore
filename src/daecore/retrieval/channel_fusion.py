@@ -1,9 +1,9 @@
 """Channel specs and budget policy for single-pass recall fusion.
 
 A recall draws from two structurally distinct channels of one index: corpus
-rows (workspace-scoped, coordinate-ranked) and projected store memory
-(installation-global, ranked on relevance alone). They are separate because
-their admission and lifecycle rules differ — not because they need separate
+rows (workspace-scoped) and projected store memory (installation-global).
+Both rank on query/content relevance alone. They are separate because their
+admission and lifecycle rules differ — not because they need separate
 pipelines or compute allowances. This module carries the per-channel
 membership and post-ranking policies through one fused pass and owns the
 policy that cuts the fused order to one result budget.
@@ -36,9 +36,8 @@ class RerankChannel:
     `rowids` is the channel's eligible membership set (already gated: corpus
     class + live state, or memory class + attention posture). `top_k` bounds
     what this channel may contribute before the fused budget applies; the
-    remaining fields are the per-channel ranking policy that must survive
-    fusion unchanged — memory passes `oci_config` disabled and threads no
-    workspace priors, corpus passes both.
+    remaining fields are the per-channel structural policy that must survive
+    fusion unchanged — memory threads no workspace priors, corpus does.
 
     ``top_k`` is the channel's downstream candidate/output depth. It may be
     wider than the recall budget to absorb reconstitution or live-store
@@ -50,8 +49,6 @@ class RerankChannel:
     rowids: set[int]
     top_k: int
     dense_threshold: float | None = None
-    oci_context: Any = None
-    oci_config: Any = None
     local_workspace_ids: tuple[str, ...] | None = None
     foreign_floor: float | None = None
 
@@ -89,9 +86,9 @@ def _shared_rank(entry: tuple[str, dict]) -> tuple[int, float]:
        dense lane runs ONCE over the whole index, so its score is comparable
        across channels by construction.
     3. no comparable signal — a lexical-fallback memory channel scores on
-       token overlap plus strength, which shares no scale with a cosine or the
-       indexed hybrid order. These sort last rather than being silently ranked
-       against a different unit.
+       token overlap, which shares no scale with a cosine or the indexed hybrid
+       order. These sort last rather than being silently ranked against a
+       different unit.
     """
     item = entry[1]
     rank = item.get('fused_rank')
@@ -112,8 +109,8 @@ def _policy_ranked_pairs(
     """Interleave channels without undoing policy already applied inside one.
 
     Cross-encoder rank (or dense score on an unscored path) determines which
-    positions each channel earned in the shared order. Workspace/OCI policy
-    may then permute *which row* occupies those positions inside the corpus
+    positions each channel earned in the shared order. Workspace policy may
+    then permute *which row* occupies those positions inside the corpus
     channel. Pairing the channel's delivered order with its sorted shared
     positions preserves that permutation without changing the number or
     quality of slots the channel earned; ``channel`` itself never enters the

@@ -1,4 +1,4 @@
-"""Stage 2 Infer — retrieve over both surfaces, normalize, OCI-rank."""
+"""Stage 2 Infer — retrieve both surfaces and apply proactive coordinate bias."""
 from __future__ import annotations
 
 from daecore.salience.infer import infer_candidates
@@ -62,7 +62,7 @@ def test_infer_skips_items_without_a_record():
 
 
 def test_infer_preserves_raw_scores_and_orders_by_bias():
-    # OCI bias drives the ORDER, but each candidate keeps its RAW relevance score
+    # Proactive bias drives ORDER, but each candidate keeps its RAW relevance score
     # (not the min-max-normalized ranking artifact).
     rec = _rec('m1', content='zone match', zone='payments')
     backend = _FakeBackend(
@@ -75,7 +75,7 @@ def test_infer_preserves_raw_scores_and_orders_by_bias():
     corp = next(c for c in out if c.source == 'corpus')
     assert gen.score == 0.5          # raw relevance preserved, not inflated by ranking
     assert corp.score == 1.0         # raw relevance preserved
-    assert out[0].source == 'corpus'  # OCI order: bounded bias keeps top base first
+    assert out[0].source == 'corpus'  # bounded bias keeps top base first
 
 
 def test_infer_single_candidate_keeps_raw_low_score():
@@ -150,9 +150,8 @@ def test_daemon_backend_never_passes_a_workspace_filter(monkeypatch):
 
 def test_daemon_backend_inference_never_activates(monkeypatch):
     # Salience inference is retrieval, not delivery — the backend passes ONLY
-    # the retrieval inputs and explicitly excludes candidate-attention records,
-    # so an unproven record never reaches the proactive ranking surface and
-    # attention / evidence-ledger state remains untouched.
+    # the retrieval inputs and explicitly excludes candidate and dormant
+    # records, so proactive inference cannot change their lifecycle state.
     # The retrieval composer carries no activation channel at all; the
     # real-store test below verifies the neutrality end-to-end.
     from types import SimpleNamespace
@@ -170,9 +169,10 @@ def test_daemon_backend_inference_never_activates(monkeypatch):
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
     backend.memory_items('q', limit=5)
     assert set(captured['kwargs']) == {
-        'searcher', 'query_embedding', 'include_candidates',
+        'searcher', 'query_embedding', 'include_candidates', 'include_dormant',
     }
     assert captured['kwargs']['include_candidates'] is False
+    assert captured['kwargs']['include_dormant'] is False
 
 
 def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_store_authority):

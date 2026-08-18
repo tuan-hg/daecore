@@ -72,7 +72,7 @@ def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
     assert retired.superseded_by is None
     assert retired.superseded_at is None
     assert retired.content == target.content
-    assert score_memory(retired, "service port", now=NOW) is None
+    assert score_memory(retired, "service port") is None
     assert author_chain(retired)[-1]["action"] == "superseded"
 
 

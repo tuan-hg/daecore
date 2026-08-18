@@ -301,10 +301,12 @@ async function fetchDaecoreContext(opts) {
   const t0 = Date.now();
   let toolResult;
   try {
+    // brief takes one shared budget across both channels; the former
+    // max_corpus/max_memory pair no longer exists, so the caller's two
+    // numbers combine into the single declared budget.
     const args = {
-      query: clamped,
-      max_corpus: maxCorpus,
-      max_memory: maxMemory,
+      task: clamped,
+      max_results: maxCorpus + maxMemory,
       format: 'json',
     };
     toolResult = await callTool({

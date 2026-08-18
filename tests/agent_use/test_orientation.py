@@ -241,11 +241,11 @@ def test_capture_pins_corpus_to_cwd_workspace_and_captures_generation(monkeypatc
     )
     tokens = iter(((7, 1.5, 200), (7, 1.5, 200)))
     monkeypatch.setattr(index_generations, "generation_token", lambda _path: next(tokens))
-    memory_calls: list[bool] = []
+    memory_calls: list[tuple[bool, bool]] = []
     corpus_calls: list[tuple[str | None, bool]] = []
 
-    def _memory(_limit, *, request_cwd=None, strict=False):
-        memory_calls.append(strict)
+    def _memory(_limit, *, request_cwd=None, strict=False, include_dormant=True):
+        memory_calls.append((strict, include_dormant))
         return []
 
     def _corpus(_limit, *, request_cwd=None, workspace_ref=None, strict=False):
@@ -260,7 +260,7 @@ def test_capture_pins_corpus_to_cwd_workspace_and_captures_generation(monkeypatc
     assert captured.workspace_ref == "ws-daecore"
     assert captured.served_generation == 7
     assert captured.generation_token.startswith("g7-")
-    assert memory_calls == [True]
+    assert memory_calls == [(True, False)]
     assert corpus_calls == [("ws-daecore", True)]
     assert captured.degradation_codes == ()
 
@@ -471,7 +471,7 @@ def test_capture_omits_memory_lane_after_bounded_revision_churn(monkeypatch) -> 
     monkeypatch.setattr(registry, "load_registry", lambda: fake_registry)
     attempts = 0
 
-    def recent(_limit, *, request_cwd=None, strict=False):
+    def recent(_limit, *, request_cwd=None, strict=False, include_dormant=True):
         nonlocal attempts
         attempts += 1
         return [

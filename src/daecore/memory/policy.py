@@ -30,13 +30,16 @@ def memory_context_filter_reason(
     record: MemoryRecord,
     *,
     include_candidates: bool = True,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
 ) -> str | None:
-    """Return why a memory should be hidden from reactive agent context.
+    """Revalidate one hydrated memory before reactive agent context.
 
-    Candidate attention is visible by default.  Callers that explicitly request
-    ``include_candidates=False`` get an established-only view; overload remains
-    a durability signal and never acts as a second, implicit candidate gate.
+    Candidate and dormant attention are visible by default; each explicit
+    ``include_*=False`` is a caller-selected exclusion, and overload remains
+    a durability signal that never acts as a second, implicit gate. Retired
+    revisions stay hidden from current-state context unconditionally. This
+    post-hydration check deliberately mirrors the index candidate predicate:
+    canonical store state can advance before its projection does.
     """
     if not record.is_current:
         return 'retired_revision'

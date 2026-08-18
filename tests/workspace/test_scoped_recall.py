@@ -850,22 +850,16 @@ class TestBuildResultsScoping:
             [1, 2], {1: 0.2, 2: 0.2},
             top_k=10, dense_threshold=0.5,
             local_workspace_ids=("ws-a",), foreign_floor=0.0,
-            oci_context=None, oci_limit=None,
         )
         ids = {r['chunk_id'] for r in out}
         assert 1 in ids, "local row is dense_threshold-exempt"
         assert 2 not in ids, "foreign row below dense_threshold is cut"
 
-    def test_boost_survives_to_final_order_with_oci_on(self, monkeypatch):
-        # End-to-end through _build_results with OCI at its DEFAULT mode (on):
-        # the boost reorders BEFORE the OCI head/tail split, and OCI scores the
-        # incoming `position` as its `fused` feature, so a boosted local row that
-        # started behind a foreign row lands AHEAD in the RETURNED results — the
-        # boost is not erased by the coordinate ranker. Uses a real oci_limit so
-        # OCI genuinely runs on the head (featureless stub rows make OCI's
-        # coordinate terms ~0, leaving the position-derived fused feature — which
-        # the boost shifted — as the dominant signal).
-        monkeypatch.delenv("DAECORE_OCI_RANK_MODE", raising=False)  # default 'on'
+    def test_boost_survives_to_final_order(self, monkeypatch):
+        # End-to-end through _build_results: the boost reorders inside
+        # _scope_reorder and NOTHING downstream re-permutes — a boosted local
+        # row that started behind a foreign row lands AHEAD in the RETURNED
+        # results.
         monkeypatch.setenv("DAECORE_RECALL_LOCAL_BOOST", "0.6")
         rows = {1: _row(1, "ws-a"), 2: _row(2, "ws-b")}
         s = _ScopeStubSearcher(rows)
@@ -873,11 +867,10 @@ class TestBuildResultsScoping:
             [2, 1], {1: 0.9, 2: 0.9},  # incoming: foreign ahead of local
             top_k=5, dense_threshold=None,
             local_workspace_ids=("ws-a",), foreign_floor=None,
-            oci_context=None, oci_limit=50,  # OCI runs on the whole (small) head
         )
         order = [r['chunk_id'] for r in out]
         assert order == [1, 2], (
-            "local boost must survive the OCI permutation in the final results"
+            "local boost must survive to the final results"
         )
 
     def test_no_scoping_byte_identical_cut(self):
@@ -889,7 +882,6 @@ class TestBuildResultsScoping:
             [1, 2], {1: 0.9, 2: 0.2},
             top_k=10, dense_threshold=0.5,
             local_workspace_ids=None, foreign_floor=None,
-            oci_context=None, oci_limit=None,
         )
         ids = {r['chunk_id'] for r in out}
         assert ids == {1}

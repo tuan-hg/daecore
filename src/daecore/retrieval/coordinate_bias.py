@@ -1,12 +1,16 @@
-"""OCI coordinate-ranking — the retrieval-half of Ontological Coordinate Indexing.
+"""Coordinate-bias scorer for proactive Salience ranking.
+
+Scope boundary: retrieval ranking no longer applies any coordinate bias — that
+half was retired, and reactive recall now ranks on query/content relevance
+alone. This module survives as the scorer for the proactive Salience surface
+(``salience.engine`` → ``salience.infer``), its only consumer. Nothing here is
+reachable from ``recall_*``, ``brief``, or the fusion path.
 
 A pure, deterministic re-scorer that biases candidate memory records by their
 typed coordinates (spatial zone + code anchors, temporal validity, causal
-proximity) relative to a query context. It operates over ``MemoryRecord``s,
-which carry the coordinate fields; search results are chunk-based and do not,
-so this is applied by the caller after candidate records are loaded — the
-search layer (``searcher.hybrid_search``) is intentionally untouched, which
-keeps canonical recall (no query context) structurally unbiased.
+proximity) relative to a situation. It operates over ``MemoryRecord``s, which
+carry the coordinate fields; search results are chunk-based and do not, so it
+is applied by the caller after candidate records are loaded.
 
 Scale handling: the canon formula ``alpha*cosine + beta*bm25 + ...`` assumes a
 [0,1] base relevance, but production fuses with RRF (tiny ~0.01-0.03 scores) or
@@ -97,8 +101,8 @@ def temporal_validity_decay(ctx: QueryContext, record: MemoryRecord) -> float:
 
 def _decay(days: float) -> float:
     # True half-life decay: the score halves every _TEMPORAL_HALFLIFE_DAYS, so a
-    # record one half-life outside its validity window scores exactly 0.5 — matching
-    # this module's contract and oci_ranker's recency half-life. _decay(0.0) == 1.0.
+    # record one half-life outside its validity window scores exactly 0.5,
+    # matching this module's contract. _decay(0.0) == 1.0.
     return 0.5 ** (abs(days) / _TEMPORAL_HALFLIFE_DAYS)
 
 

@@ -1,25 +1,20 @@
-"""Memory-aware lexical retrieval with lifecycle scoring."""
+"""Memory-aware lexical retrieval — the labeled fallback lane.
+
+The lexical scorer serves recall only when the hybrid index carries no memory
+rows (fresh install, isolated store) or a served row cannot hydrate. Its score
+is query/content term overlap alone: lifecycle state (strength, tier, use
+counters, conflicts) and classifier confidence are labels on the record, never
+score terms, so even the degraded lane ranks by relevance.
+"""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
 
 from daecore.memory.coordinates import Attention
-from daecore.memory.decay import current_strength
 from daecore.memory.schema import MemoryRecord, MemoryTier
-from daecore.time_utils import utc_now
 
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
-
-# Retrieval-only prior on lifecycle tier. Tier no longer governs canonical
-# content, and this prior is NOT calibrated evidence of authority — it is an
-# inherited constant that still gives LONG a flat advantage. Changing either
-# value requires a measured sibling/non-sibling calibration set, not intuition.
-TIER_RETRIEVAL_PRIOR = {
-    MemoryTier.SHORT: 0.35,
-    MemoryTier.LONG: 0.60,
-}
 
 
 @dataclass(frozen=True)
@@ -57,10 +52,16 @@ def _record_text(record: MemoryRecord) -> str:
 
 
 def score_memory(
-    record: MemoryRecord, query: str, *, now: datetime | None = None,
+    record: MemoryRecord, query: str, *,
     include_retired: bool = False,
 ) -> MemorySearchHit | None:
-    now = now or utc_now()
+    """Score one record on query/content term overlap alone.
+
+    Returns None when the record is structurally ineligible (closed revision
+    without ``include_retired``) or shares no term with a non-empty query.
+    The score is the fraction of query terms the record matches — a pure
+    relevance quantity with no lifecycle or classifier contribution.
+    """
     # Closed revisions are excluded from normal recall. Historical lookup opts in
     # so a query can find an older revision and resolve its successor chain.
     if not include_retired and not record.is_current:
@@ -70,48 +71,29 @@ def score_memory(
     overlap = q_terms & r_terms
     if q_terms and not overlap:
         return None
-    strength = current_strength(record, now=now)
-    score = (
-        (0.30 * len(overlap))
-        + (2.0 * strength)
-        + TIER_RETRIEVAL_PRIOR[record.tier]
-        + (0.12 * record.successful_use_count)
-        + (0.18 * record.validated_use_count)
-        + (0.08 * min(record.recall_count, 10))
-        + (0.15 * (record.facet_confidence or 0.0))
-        - (0.25 * record.conflict_count)
-    )
-    reasons = [
-        f'overlap={len(overlap)}',
-        f'strength={strength:.3f}',
-        f'tier={record.tier.value}',
-        (
-            f'facet_confidence={record.facet_confidence:.2f}'
-            if record.facet_confidence is not None
-            else 'facet_confidence=null'
-        ),
-    ]
-    if record.validated_use_count:
-        reasons.append(f'validated={record.validated_use_count}')
-    if record.successful_use_count:
-        reasons.append(f'used={record.successful_use_count}')
-    return MemorySearchHit(record=record, score=round(score, 6), reasons=reasons)
+    score = round(len(overlap) / len(q_terms), 6) if q_terms else 0.0
+    reasons = [f'overlap={len(overlap)}/{len(q_terms)}']
+    return MemorySearchHit(record=record, score=score, reasons=reasons)
 
 
 def search_memory(
     store,
     query: str,
     *,
-    now: datetime | None = None,
     limit: int | None = 10,
     tier: MemoryTier | str | None = None,
     include_retired: bool = False,
-    include_dormant: bool = False,
+    include_dormant: bool = True,
 ) -> list[MemorySearchHit]:
     """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
     caller then applies its own filter+cap) — needed when a post-fetch filter
-    must not be starved by a window pre-capped before the filter runs."""
-    now = now or utc_now()
+    must not be starved by a window pre-capped before the filter runs.
+
+    Dormant current records are searchable by default and surface with their
+    attention label; ``include_dormant=False`` is the explicit exclusion.
+    Ties order by record id so equal-relevance output stays deterministic
+    without a lifecycle or recency tiebreak.
+    """
     tier_filter = MemoryTier(tier) if tier else None
     hits: list[MemorySearchHit] = []
     for record in store.list_records(
@@ -123,8 +105,8 @@ def search_memory(
             continue
         if tier_filter and record.tier != tier_filter:
             continue
-        hit = score_memory(record, query, now=now, include_retired=include_retired)
+        hit = score_memory(record, query, include_retired=include_retired)
         if hit:
             hits.append(hit)
-    hits.sort(key=lambda h: (h.score, h.record.updated_at), reverse=True)
+    hits.sort(key=lambda h: (-h.score, h.record.id))
     return hits if limit is None else hits[:limit]
