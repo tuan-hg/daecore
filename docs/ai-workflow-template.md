@@ -294,7 +294,7 @@ name = "lessons_archive"
 path_glob = "docs/agents/logs/archive/lessons-*.md"
 ```
 
-Both sources are indexed and reached through `recall_risks` — the recall
+Both sources are indexed and reached through `recall` — the recall
 surface is fixed and does not grow with the source list.
 
 When to add it: the live `lessons.md` exceeds **~500 entries** or
@@ -304,9 +304,8 @@ operations start showing perceptible latency in editor preview.
 
 The rotation strategy that works: **at quarter boundaries**, move
 older-than-6-months entries to `archive/lessons-<YYYY>-Q<N>.md`. Both
-live and archive sources stay indexed; trap recall returns from both through
-`recall_risks`.
-The agent doesn't notice; you regain a scannable live file.
+live and archive sources stay indexed; a `recall(..., focus="failures")`
+returns from both. The agent doesn't notice; you regain a scannable live file.
 
 ---
 

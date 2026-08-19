@@ -6,28 +6,79 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
-- **Changed: composed retrieval now preserves one relevance order and exposes
-  its accounting (2026-08-18).** `brief` uses one `max_results` budget across
-  corpus and generated memory; the retired per-channel caps and OCI ranking
-  layer, environment switch, and telemetry commands have no compatibility
-  aliases. Pending memory projections retain read-your-write visibility,
-  exact duplicates collapse only when their complete selected text matches,
-  and every omitted or merged atom remains accounted for. Dormant current
-  memories remain available to reactive retrieval and duplicate detection but
-  are not revived by a read or duplicate write. Composed output also reports
-  how many scoped sealed source chunks were excluded from current-state
-  retrieval.
+- **Changed: the owned-memory lifecycle is derived from typed events and exact
+  deadlines (2026-08-18).** Strength, half-life, decay, demotion thresholds,
+  reinforcement counters, and per-tier population caps are removed with no
+  successor field and no compatibility alias. A revision now carries a
+  `tier_mode` (`auto` / `pinned_short` / `pinned_long`) and becomes dormant a
+  fixed interval after its latest qualifying event — 30 days short, 180 long.
+  Qualifying events are creation, receipt-backed delivery of that exact
+  revision at a visible top-five rank, an explicit grounded/confirmed
+  annotation or validated assessment, exact-duplicate reaffirmation, and
+  explicit revival. Receipt-backed top-five delivery on three distinct UTC
+  dates inside a rolling 30-day window promotes an automatic revision to long
+  for a year, renewed by each later qualifying delivery; a pin is an operator
+  decision policy never overrides. Attention is a two-state axis
+  (`active` / `dormant`) — the retired `candidate` / `established` third state
+  has no successor, and dormancy means outside the working set, never erased
+  or unsearchable. Every stored lifecycle field is a projection of one
+  derivation and can be revalidated against the revision's own events.
+
+- **Changed: one recall operation replaces the per-facet tool family
+  (2026-08-18).** `recall(query, focus, max_results, as_of)` ranks eligible
+  source projections and owned memory together in a single pass and returns
+  one flat packet in one shared relevance order. `focus` is presentation
+  intent — it selects headings and cue emphasis and never changes the query,
+  the candidates, the scores, the order, the delivered identities, or the
+  excerpts. `brief`, `recall_memory`, `recall_decisions`,
+  `recall_constraints`, `recall_mechanism`, `recall_procedure`,
+  `recall_risks`, and `inspect_evidence` are removed without aliases;
+  `recall_timeline`, `recall_history`, and `inspect_memory` remain.
+  `max_results` is the item cap only — the packet's evidence budget is a
+  separate character bound that shortens excerpts down a deterministic ladder
+  before omitting any higher-ranked distinct atom, and records every omission
+  with its reason. An excerpt that is only a prefix says so. Sealed source
+  chunks excluded from current-state retrieval are reported in both the
+  rendered packet and the empty-result reply.
+
+- **Added: delivery receipts as the sole automatic lifecycle-credit path
+  (2026-08-18).** Lifecycle credit is granted only at a trusted
+  acknowledgement boundary: a recall attaches a sealed, response-digest-bound
+  receipt, the host relay acknowledges it through the `daecore/receipt/ack`
+  extension method, and the server settles the delivery in one transaction
+  that revalidates eligibility under lock. Being surfaced, ranked, or read is
+  not evidence about a record. Retained delivered-query occurrences and their
+  final ranks are inspectable per revision; an operator can erase one whole
+  query occurrence without withdrawing credit already earned from it.
+
+- **Changed: encrypted memory schema v6 completes the clean lifecycle cutover
+  (2026-08-18).** Schema v6 rebuilds the record and event tables and
+  drops the retired lifecycle columns rather than translating them: a deadline
+  computed from a decayed score would be fabricated evidence. Record bodies,
+  identities, lineage, and the full typed event ledger transfer unchanged; a
+  legacy tier pin is cleared rather than reinterpreted as new operator
+  evidence, a legacy-dormant revision stays dormant through a retained
+  `DORMANCY` latch, and every other owned revision becomes active as of the
+  cutover through an explicit `REVIVED` event — so a migrated record satisfies
+  the same stored-equals-derived invariant as one the runtime wrote. The
+  The development cutover was performed offline against a verified backup and
+  compared field-by-field against a fresh lifecycle derivation. Existing
+  recall-query telemetry and its derived weak-evaluation candidates move
+  byte-for-byte out of active production paths into a private diagnostic
+  archive only after the store verifies; unrelated operational logs stay in
+  place. Its temporary command, implementation, and migration-only tests were
+  removed after verification; the released runtime contains no legacy branch
+  or forwarding behavior and opens only the current store schema.
 
 - **Added: exact evidence inspection for retrieved references
-  (2026-08-18).** The `inspect_evidence` tool and matching CLI inspection
-  surface resolve one corpus chunk or generated-memory record by identity,
-  returning provenance, nearby corpus context, or bounded memory events and
-  revision links without rerunning relevance search. New unpinned memory writes
-  take the conservative short tier; an explicit tier is recorded as a
-  revision-scoped pin and classifier restamping does not rewrite it. Those
-  provenance fields are an additive memory-v5 payload extension, while the
-  record-hold validator carries a new semantic revision so existing holds are
-  rechecked under the current parser.
+  (2026-08-18).** The `inspect_memory` tool and matching CLI inspection
+  surface resolve one source-projection chunk or generated-memory record by
+  identity, returning provenance, nearby corpus context, or bounded memory
+  events and revision links without rerunning relevance search. An owned
+  revision also exposes its derived lifecycle state together with the exact
+  qualifying event the deadline runs from, so the derivation is inspectable
+  rather than asserted. Event pagination is an opaque continuation token this
+  surface issued; an unrecognized token is refused rather than silently reset.
 
 - **Removed: the content scanner and its quarantine workflow are retired
   (2026-08-15).** Daecore performs structural admission and format validation,

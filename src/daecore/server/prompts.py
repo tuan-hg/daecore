@@ -19,7 +19,7 @@ Steps:
 4. Whenever maintenance surfaces something a future session would benefit from knowing -- a trap, pattern, decision, constraint, observation, or anything durable -- call `remember(content)` right then. Content is free-form; the classifier stamps the facets. Do not write secrets, raw PII, or transient scratch notes.
 5. There is no forgetting sweep to preview: an owned memory's tier and attention are derived from its retained lifecycle events and exact deadlines. Nothing is deleted by the passage of time.
 6. Run `daecore memory map --json` to inspect composition, derived tier/attention state, and durable coactivation edges/clusters in one dashboard.
-7. Use `merge_memories` for an explicit, reversible consolidation of duplicate or fragment memories, and `inspect_memory(memory_id)` to read one record's events, lifecycle derivation, and delivered queries before acting on it.
+7. Use `merge_memories` for an explicit, reversible consolidation of duplicate or fragment memories, and `inspect_memory(memory_id)` to expand one exact recall reference into owned-memory lineage and lifecycle evidence or current source context before acting on it.
 8. Use `annotate_memory(..., annotation_class="conflicts_with")` for unresolved canon conflicts; use supersede, merge, annotate, or revert for the corresponding lifecycle action.
 9. Before any model-tuning claim, run a governed source-tree evaluation campaign and require its recall and suppression gates to pass.
 10. Treat labeled retriever/reranker datasets as tuning inputs, never as proof that training improved the system.

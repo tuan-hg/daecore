@@ -142,13 +142,16 @@ The authority accepts these top-level tables:
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
 | `[recall.cross_workspace]` | `default` (`active`, `all`, or `global`) | daemon restart |
 | `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
-| `[maintenance]` | `decay_enabled`, `synthesis_enabled`, `interval_sec` | daemon restart |
+| `[maintenance]` | `synthesis_enabled`, `interval_sec` | daemon restart |
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
-`live_reindex.enabled` and `update.auto` are retired and rejected. Automatic
-synchronization is controlled installation-wide with `daecore sync --auto` or
-`daecore sync --off`.
+`live_reindex.enabled`, `update.auto`, and `maintenance.decay_enabled` are
+retired and rejected. Automatic synchronization is controlled
+installation-wide with `daecore sync --auto` or `daecore sync --off`.
+Owned-memory lifecycle is derived from delivery, reaffirmation, and
+explicit assessment against a dormancy deadline, so there is no decay
+sweep to arm or disarm.
 
 Generated/imported memory remains installation-global regardless of
 `[recall.cross_workspace]`; that setting scopes only canonical corpus recall.

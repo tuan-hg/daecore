@@ -198,12 +198,14 @@ the default, so one setup can serve all workspaces without repository churn.
 Use `daecore setup --scope project` only when the user deliberately wants
 team-shared in-repository wiring. Restart the MCP host after setup changes.
 
-The fixed recall surface includes `recall_decisions`, `recall_constraints`,
-`recall_mechanism`, `recall_procedure`, `recall_risks`, `recall_timeline`,
-`recall_history`, `recall_memory`, `brief`, and the generated-memory lifecycle
-tools. Workspace source stanzas control indexed content, not which tools
-exist. Generated and imported memory remains installation-global;
-`workspace_id` is provenance rather than membership.
+The fixed read surface is `recall` (relevance across canonical sources and
+owned memory in one ranked packet), `recall_timeline` (chronology),
+`recall_history` (recent continuity), and `inspect_memory` (one exact record),
+alongside the generated-memory lifecycle tools. `recall` takes a `focus` that
+shapes presentation only; the same query returns the same evidence under every
+focus. Workspace source stanzas control indexed content, not which tools exist.
+Generated and imported memory remains installation-global; `workspace_id` is
+provenance rather than membership.
 
 ## Avoid retired or unsafe advice
 

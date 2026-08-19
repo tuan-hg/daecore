@@ -184,54 +184,55 @@ surface is fixed and hand-built — workspace `[[sources]]` blocks in
 `~/.daecore/daecore.toml` control what gets indexed, not what tools exist.
 The agent sees:
 
-- `recall_risks(query, ...)` — past failures (TRAPs), resolved errors
-  with root cause, and known pitfalls.
-- `recall_decisions(query, ...)` — ADRs and decision rationale.
-- `recall_constraints(query, ...)` — active rules, policies, conventions,
-  and invariants that must be followed.
-- `recall_mechanism(query, ...)` — how a system works: how a system,
-  component, schema, or API is structured, connected, or behaves.
-- `recall_procedure(query, ...)` — how to perform an operation: sequenced
-  steps, commands, or checklists for a task, runbook, or migration.
+- `recall(query, focus='general', max_results=20, as_of?)` — the one
+  relevance operation. Source documents and generated memory are ranked
+  together in a single pass and returned as one flat packet ordered by
+  relevance alone. `max_results` is a single budget shared across both
+  channels, not a cap each: the cut runs on the shared order, so neither
+  channel is owed a slot it did not earn. Results carry explicit provenance,
+  standing, governance, and lifecycle labels rather than a cross-channel
+  authority score; the packet invents no automatic winner. `focus` selects
+  presentation only — headings and cue emphasis — and never changes the
+  query, the candidates, the scores, the order, or the excerpts, so the same
+  query returns the same evidence under every focus. Use `rationale` for
+  decisions and ADRs, `requirements` for rules and invariants, `behavior` for
+  how a system works, `steps` for runbooks and sequenced operations,
+  `failures` for past pitfalls and resolved errors, or the default `general`.
+  Corpus selection is workspace-aware; the generated-memory channel is
+  installation-global under every corpus workspace selection, and a record's
+  `workspace_id` is provenance, not membership.
 - `recall_timeline(query, since?, until?, ...)` — a topic's date-ordered
   evolution: corpus hits merged with generated-memory's bi-temporal chain,
   sorted by date rather than relevance.
-- `recall_history(include_candidates=true)` — zero-query recency browse answering "what
+- `recall_history()` — zero-query recency browse answering "what
   was just worked on": the most-recently-modified items across corpus and
-  written + imported memory (derived excluded), newest first. Pass
-  `include_candidates=false` for an established-only view.
-- `recall_memory(query, max_results=20, include_candidates=true)` — semantic search over the
-  generated adaptive memory channel. Results carry explicit provenance,
-  standing, governance, and lifecycle labels rather than a cross-channel
-  authority score. Candidate memories are relevance-ranked and visibly
-  labeled by default; pass `include_candidates=false` to exclude them.
-  Generated and imported memory is installation-global
-  under every corpus workspace selection. There is no per-call or
-  install-wide memory workspace selector; a record's `workspace_id` is
-  provenance, not membership.
+  written + imported memory (derived excluded), newest first.
+- `inspect_memory(memory_id)` — resolve one exact reference a recall
+  returned into its retained evidence: revision lineage, classifier
+  posteriors with their producing identities, the derived lifecycle state
+  together with the exact event its deadline runs from, and the typed events
+  on that revision. A reference the serving state no longer carries fails
+  explicitly rather than substituting similar text.
 - `remember(content)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a classifier stamps the facet set
   (trap / decision / constraint / mechanism / procedure; observation
   residual) from the content. Stamps describe what a passage does; they never
-  set importance, which stays on the conservative short derivation unless an
-  operator pins a tier explicitly. The
+  set importance or durability. The
   server stamps the record's origin `workspace_id` from the caller's working
   directory (unattributed if it falls outside every registered workspace).
   Generated memory always uses a SQLCipher `store.enc`; retired plaintext
-  store files are refused rather than opened. Records start as lower-trust
-  candidates and are promoted only by lifecycle signals. A success
+  store files are refused rather than opened. A new record starts in
+  automatic tier mode — effectively short and active — until an operator
+  pins a tier or its own evidence promotes it. A success
   response means the canonical record and its encrypted projection obligation
   committed together with FULL durability; index projection may finish just
   afterward. Lock, disk, and fsync failures return explicit unpersisted-write
   errors.
-- `brief(task, max_results=20)` — one budget-aware packet that keeps corpus
-  retrieval and lifecycle-gated generated memory in separate, labeled
-  channels. `max_results` is a single budget shared across both channels, not
-  a cap each: the cut runs on the shared relevance order, so neither channel
-  is owed a slot it did not earn. The bundle does not invent a cross-channel
-  score or automatic winner. Corpus selection is workspace-aware; the
-  generated-memory channel remains installation-global.
+- `set_memory_tier(memory_id, mode)` / `revive_memory(memory_id)` — the two
+  explicit lifecycle controls: pin a record short or long (or return it to
+  `auto`), and bring a dormant record back into the working set. Changing
+  tier never revives a dormant record; revival is its own audited act.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id)`.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction.
 - `annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)` — attach a non-mutating signal to a generated memory without disposing it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canon disagreement when certainty is insufficient to supersede.
@@ -352,13 +353,12 @@ described in [`eval/README.md`](../eval/README.md). Evaluation is deliberately
 not part of the installed CLI.
 
 **Recommended agent loop.** Before non-trivial planning, review,
-debugging, or implementation, call `brief` or a targeted recall tool
-(`recall_risks`, `recall_decisions`, `recall_constraints`,
-`recall_mechanism`, `recall_procedure`, or `recall_timeline`). During work, prefer targeted recalls over broad
-fan-out when the intent is clear. After discovering a durable reusable
-trap, pattern, decision, constraint, observation, or handoff state, call
-`remember`; generated memories are lower-trust candidates until
-future recall traffic proves they are useful. Treat any unpersisted-write
+debugging, or implementation, call `recall` with the question you actually
+have, shaping the packet with `focus` when one reading dominates; reach for
+`recall_timeline` when the need is chronology rather than relevance. One
+faithful question beats a fan-out of speculative ones. After discovering a
+durable reusable trap, pattern, decision, constraint, observation, or
+handoff state, call `remember`. Treat any unpersisted-write
 error as a failed save and retry intentionally after fixing the underlying
 store issue. If generated memory conflicts with canonical corpus evidence,
 flag and resolve the conflict instead of deleting either side.

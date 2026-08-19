@@ -34,8 +34,8 @@ The rule applies on every Cursor turn (`alwaysApply: true`, `globs: ["**/*"]`):
 
 - Renders the same versioned agent-use policy as the MCP server and other
   managed hosts.
-- Routes natural-language evidence questions across `recall_*`,
-  `recall_history`, and `brief`, with a bounded repair/stop rule.
+- Routes natural-language evidence questions across `recall`,
+  `recall_timeline`, and `recall_history`, with a bounded repair/stop rule.
 - Requires evidence preflight before memory lifecycle choices and permits an
   explicit no-op when nothing new should be stored.
 - Restates authority, provenance, uncertainty, and excerpt trust boundaries.

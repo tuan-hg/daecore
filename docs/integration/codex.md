@@ -74,14 +74,13 @@ Then re-run `daecore setup --host codex --refresh-templates` (or let the
 next `daecore update` pick it up) to render it into every tool block:
 
 ```toml
-[mcp_servers.daecore.tools.recall_risks]
+[mcp_servers.daecore.tools.recall]
 approval_mode = "auto"
 ```
 
-The setting applies uniformly to all four tool blocks — there is no
-per-tool override. `recall_*` tools are read-only over the local corpus;
-`remember` is local-only with lifecycle gating — both are safe candidates
-for `auto`.
+The setting applies uniformly to every rendered tool block — there is no
+per-tool override. The recall tools are read-only over the local corpus;
+`remember` is local-only and audited — both are safe candidates for `auto`.
 
 ## Handling an existing non-sentinel block
 
