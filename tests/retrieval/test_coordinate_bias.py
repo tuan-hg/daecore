@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.config.schema import SpatialBiasConfig
-from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.schema import MemoryRecord, TierMode
 from daecore.retrieval.coordinate_bias import (
     QueryContext,
     apply_coordinate_bias,
@@ -32,7 +32,8 @@ def _rec(rid, *, zone='unanchored', code_anchors=None, valid_at=None,
     return MemoryRecord(
         id=rid,
         content=f'content {rid}',
-        tier=next(iter(MemoryTier)),
+        # Tier is derived from the mode plus the clock, never stored directly.
+        tier_mode=TierMode.AUTO,
         zone=zone,
         code_anchors=list(code_anchors or []),
         valid_at=valid_at,

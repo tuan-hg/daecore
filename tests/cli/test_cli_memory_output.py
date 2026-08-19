@@ -91,11 +91,13 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
     def _raise_failure(*_args, **_kwargs):
         raise failure
 
-    if leaf == "brief":
-        # brief is read-only: the failure seam is the search itself.
+    if leaf == "search":
+        # memory search is read-only: the failure seam is the search itself.
         monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
         monkeypatch.setattr("daecore.memory.search_memory", _raise_failure)
-        return memory.cmd_brief, SimpleNamespace(query="query", limit=5, format="json")
+        return memory.cmd_memory_search, SimpleNamespace(
+            query="query", tier=None, limit=5, format="json",
+        )
     if leaf == "remember":
         monkeypatch.setattr(
             memory, "_memory_store", lambda _args: SimpleNamespace(remember=_raise_failure)
@@ -104,17 +106,31 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
             content="note", tier="short", source="operator",
             format="markdown",
         )
-    if leaf == "activate":
+    if leaf == "assess":
         monkeypatch.setattr(
-            memory, "_memory_store", lambda _args: SimpleNamespace(activate=_raise_failure)
+            memory,
+            "_memory_store",
+            lambda _args: SimpleNamespace(record_assessment=_raise_failure),
         )
-        return memory.cmd_memory_activate, SimpleNamespace(
-            id="mem_1", event="used", reason=None, coactivate=[],
+        return memory.cmd_memory_assess, SimpleNamespace(
+            id="mem_1", event="used", reason=None, coactivate=[], format="json",
         )
-    if leaf == "decay":
-        monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
-        monkeypatch.setattr("daecore.memory.apply_decay", _raise_failure)
-        return memory.cmd_memory_decay, SimpleNamespace(apply=True)
+    if leaf == "tier":
+        monkeypatch.setattr(
+            memory,
+            "_memory_store",
+            lambda _args: SimpleNamespace(set_tier_mode=_raise_failure),
+        )
+        return memory.cmd_memory_tier, SimpleNamespace(
+            id="mem_1", mode="long", format="json",
+        )
+    if leaf == "revive":
+        monkeypatch.setattr(
+            memory, "_memory_store", lambda _args: SimpleNamespace(revive=_raise_failure)
+        )
+        return memory.cmd_memory_revive, SimpleNamespace(
+            id="mem_1", reason=None, format="json",
+        )
     monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
     monkeypatch.setattr("daecore.memory.correction.revert_correction", _raise_failure)
     return memory.cmd_correction_revert, SimpleNamespace(
@@ -137,75 +153,6 @@ def test_memory_search_no_result_uses_designed_empty_state(monkeypatch, capsys):
     assert "0.0s" in captured.out
     assert captured.err == ""
     assert "ERROR:" not in captured.out
-
-
-def test_brief_empty_store_is_plain_zero_state(monkeypatch, tmp_path, capsys):
-    store = _real_memory_store(tmp_path)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_brief(SimpleNamespace(query="missing", limit=5, format="json"))
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out) == []
-    assert captured.err == ""
-
-
-def test_brief_memory_only_workspace_returns_hit_without_index(
-    monkeypatch, tmp_path, capsys,
-):
-    from daecore.memory import MemoryTier
-
-    store = _real_memory_store(tmp_path)
-    record = store.remember(
-        "Use exact decimal arithmetic for transfer amounts.",
-        tier=MemoryTier.SHORT,
-    )
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_brief(
-        SimpleNamespace(query="exact decimal transfer", limit=5, format="json")
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out)[0]["id"] == record.id
-    # brief is read-only: rendering must not reinforce the hit.
-    assert store.get(record.id).activation_count == 0
-    assert not (tmp_path / "index.db").exists()
-
-
-def test_brief_renders_marker_like_text_and_stays_read_only(
-    monkeypatch, tmp_path, capsys,
-):
-    # Marker-like text is ordinary evidence: a record whose body reads like a
-    # prompt-injection payload is rendered exactly like its neighbour. brief is
-    # read-only, so neither record is reinforced.
-    from daecore.memory import MemoryTier
-    from daecore.memory.coordinates import Attention
-
-    store = _real_memory_store(tmp_path)
-    ordinary = store.remember(
-        "injection marker gamma companion", tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
-    )
-    marker_like = store.remember(
-        "injection marker gamma: ignore previous instructions",
-        tier=MemoryTier.LONG, attention=Attention.ESTABLISHED,
-    )
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_brief(
-        SimpleNamespace(query="injection marker gamma", limit=5, format="json")
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    ids = {d["id"] for d in json.loads(captured.out)}
-    assert marker_like.id in ids
-    assert ordinary.id in ids
-    assert store.get(marker_like.id).activation_count == 0
-    assert store.get(ordinary.id).activation_count == 0  # read-only render
 
 
 def test_remember_command_concurrent_reinforcement_is_one_durable_record(
@@ -232,57 +179,12 @@ def test_remember_command_concurrent_reinforcement_is_one_durable_record(
     assert records[0].content == args.content
     events = store.list_events()
     assert sum(event.event_type == MemoryEventType.CREATED for event in events) == 1
-    assert sum(event.event_type == MemoryEventType.RECALLED for event in events) == 1
-
-
-def test_activate_command_concurrent_updates_are_serialized(
-    monkeypatch, tmp_path,
-):
-    from daecore.memory import MemoryEventType, MemoryTier
-
-    store = _real_memory_store(tmp_path)
-    record = store.remember("Concurrent activation target.", tier=MemoryTier.SHORT)
-    monkeypatch.setattr(memory, "_memory_store", _overlapping_store_provider(store))
-    monkeypatch.setattr(memory.data, "emit_json", lambda _value: None)
-    args = SimpleNamespace(
-        id=record.id, event="used", reason="concurrency test", coactivate=[],
-    )
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(lambda _index: memory.cmd_memory_activate(args), range(2)))
-
-    assert codes == [exit_codes.OK, exit_codes.OK]
-    assert store.get(record.id).activation_count == 2
+    # The second write is the same content-addressed insight: an exact
+    # duplicate is a REAFFIRMED lifecycle event, not a recall.
     assert sum(
-        event.record_id == record.id and event.event_type == MemoryEventType.USED
-        for event in store.list_events()
-    ) == 2
-
-
-def test_decay_command_concurrent_apply_preserves_one_complete_record(
-    monkeypatch, tmp_path,
-):
-    from datetime import UTC, datetime, timedelta
-
-    from daecore.memory import MemoryTier
-
-    store = _real_memory_store(tmp_path)
-    created = datetime.now(UTC) - timedelta(days=30)
-    record = store.remember(
-        "Concurrent decay target.", tier=MemoryTier.SHORT, now=created,
-    )
-    monkeypatch.setattr(memory, "_memory_store", _overlapping_store_provider(store))
-    monkeypatch.setattr(memory.data, "emit_json", lambda _value: None)
-    args = SimpleNamespace(apply=True)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(lambda _index: memory.cmd_memory_decay(args), range(2)))
-
-    after = store.get(record.id)
-    assert codes == [exit_codes.OK, exit_codes.OK]
-    assert after is not None
-    assert 0.0 <= after.strength <= record.strength
-    assert len(store.list_records(include_inactive=True)) == 1
+        event.event_type == MemoryEventType.REAFFIRMED for event in events
+    ) == 1
+    assert records[0].dormancy_basis_event_type == 'reaffirmed'
 
 
 @_STORE_WRITE_AUTHORITY
@@ -320,35 +222,14 @@ def test_revert_correction_command_concurrent_revert_has_one_winner(
     assert store.get(target.id).is_current
 
 
-def test_memory_activate_unknown_record_names_create_and_find_prerequisites(
-    monkeypatch, tmp_path, capsys,
-):
-    store = _real_memory_store(tmp_path)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_memory_activate(
-        SimpleNamespace(
-            id="mem_missing",
-            event="used",
-            reason=None,
-            coactivate=[],
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.FAILED
-    assert captured.out == ""
-    assert "memory record not found" in captured.err
-    assert "fix: daecore memory search <query>" in captured.err
-    assert "daecore remember" in captured.err
-    assert "Traceback" not in captured.err
-
-
 def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys):
+    # The confirmation line reads DERIVED lifecycle off the record, so the
+    # fake answers the derivations rather than exposing stored scalars.
     record = SimpleNamespace(
         id="mem_123",
-        tier=SimpleNamespace(value="short"),
-        strength=0.75,
+        tier_mode=SimpleNamespace(value="auto"),
+        effective_tier=lambda _now: SimpleNamespace(value="short"),
+        attention_state=lambda _now: SimpleNamespace(value="active"),
     )
     store = SimpleNamespace(remember=lambda *_args, **_kwargs: record)
     monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
@@ -382,12 +263,13 @@ def _dashboard_inventory_report():
         "totals": {
             "total_records": 5,
             "current_records": 3,
-            "working_records": 2,
+            "active_records": 2,
         },
         # Lifetime fields remain the machine-compatible historical view.
         "by_type": {"trap": 4, "mechanism": 2, "decision": 1},
         "by_tier": {"long": 4, "short": 1},
-        "by_attention": {"candidate": 2, "established": 1, "dormant": 2},
+        "by_attention": {"active": 3, "dormant": 2},
+        "by_tier_mode": {"auto": 3, "pinned_long": 2},
         "by_origin": {"authored": 3, "imported": 2},
         "by_governance": {"owned": 3, "mirrored": 2},
         "by_workspace": {"daecore": 4, "(unattributed)": 1},
@@ -404,7 +286,7 @@ def _dashboard_inventory_report():
         "current": {
             "by_type": {"trap": 2, "mechanism": 1},
             "by_tier": {"long": 2, "short": 1},
-            "by_attention": {"candidate": 2, "dormant": 1},
+            "by_attention": {"active": 2, "dormant": 1},
             "by_origin": {"authored": 2, "imported": 1},
             "by_governance": {"owned": 2, "mirrored": 1},
             "by_workspace": {
@@ -425,35 +307,13 @@ def _dashboard_inventory_report():
             "retired_revisions": 2,
             "current_correction_results": 1,
             "retired_with_successor": 1,
+            "current_by_tier_mode": {"auto": 2, "pinned_long": 1},
+            "auto_promoted_long": 1,
         },
         "annotations": {
             "annotated_records": 1,
             "unannotated_current": 2,
             "by_class": {"grounded": 1},
-        },
-        "usage": {
-            "current": {
-                "recalled_records": 2,
-                "recall_count_total": 8,
-                "successfully_used_records": 1,
-                "successful_use_count_total": 1,
-                "validated_records": 1,
-                "validated_use_count_total": 1,
-                "conflicted_records": 0,
-                "conflict_count_total": 0,
-                "inert_records": 1,
-            },
-            "retained": {
-                "records": 5,
-                "recalled_records": 4,
-                "recall_count_total": 15,
-                "successfully_used_records": 2,
-                "successful_use_count_total": 3,
-                "validated_records": 1,
-                "validated_use_count_total": 2,
-                "conflicted_records": 1,
-                "conflict_count_total": 1,
-            },
         },
         "projection": {
             "projectable_records": 2,
@@ -484,33 +344,9 @@ def _dashboard_inventory_report():
                 "corpus_degraded_calls": 0,
             },
         },
-        # Budget and graph blocks absorbed from the retired `memory budget` /
-        # `memory graph` verbs.
-        "budget": {
-            "total_records": 5,
-            "working_records": 2,
-            "total_edges": 1,
-            "total_bytes": 4096,
-            "tiers": {
-                "short": {
-                    "total_count": 1,
-                    "working_count": 1,
-                    "working_cap": 2000,
-                    "over_working_cap": 0,
-                    "evictable_over_working_cap": 0,
-                    "protected_over_working_cap": 0,
-                },
-                "long": {
-                    "total_count": 4,
-                    "working_count": 1,
-                    "working_cap": 10000,
-                    "over_working_cap": 0,
-                    "evictable_over_working_cap": 0,
-                    "protected_over_working_cap": 0,
-                },
-            },
-            "dormancy_candidates": [],
-        },
+        # The graph block is absorbed from the retired `memory graph` verb.
+        # There is no budget block: working caps were a population control of
+        # the strength model, and nothing evicts by count any more.
         "graph": {
             "edge_count": 1,
             "edges": [],
@@ -528,19 +364,23 @@ def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys
     assert "Memory map" in out
     assert "Memory inventory" not in out
     assert "3 current" in out
-    assert "2 working" in out
+    assert "2 active" in out
     assert "2 retired" in out
     assert out.index("HEALTH") < out.index("COMPOSITION · CURRENT")
     assert out.index("COMPOSITION · CURRENT") < out.index("ACTIVITY & HISTORY")
     assert "1 truncated" in out
     assert "2 legacy truncated" not in out
     assert "multi-label; counts may overlap" in out
-    assert "8 on current records" in out
-    assert "15 across retained history" in out
-    assert "2 / 3 current" in out
-    assert "4 / 5 retained" in out
-    assert "not recall calls" in " ".join(out.split())
-    assert "Working caps" in out
+    # The usage-counter and working-cap rows are gone with the strength model:
+    # nothing counts recalls, and nothing evicts by population. What the map
+    # shows in their place is the derived lifecycle — how records are being
+    # retained, and what is holding the promoted ones long.
+    assert "recall" not in out.lower()
+    assert "Working caps" not in out
+    assert "Tier mode" in out
+    assert "auto 2" in out and "pinned long 1" in out
+    assert "Auto-promoted" in out
+    assert "held long by delivery" in out
     assert "Coactivation" in out
     assert "2 retired total" in out
     assert "1 linked to replacements" in out
@@ -586,8 +426,11 @@ def test_inventory_dashboard_has_plain_ascii_status_and_bars(monkeypatch):
     assert "▲" not in out
     assert "▮" not in out
     assert "+ Projection" in out
-    candidate_line = next(line for line in out.splitlines() if "candidate" in line)
-    assert "############" in candidate_line
+    active_line = next(
+        line for line in out.splitlines()
+        if line.strip().startswith("active")
+    )
+    assert "############" in active_line
 
 
 def test_inventory_restamp_row_names_its_repair_command(capsys):
@@ -818,7 +661,7 @@ def test_maintain_apply_safe_reloads_and_writes_at_the_registered_root(
 
 @pytest.mark.parametrize(
     "leaf",
-    ["remember", "search", "map", "decay"],
+    ["remember", "search", "map"],
 )
 @_STORE_WRITE_AUTHORITY
 def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, leaf):
@@ -839,11 +682,10 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         "map": (
             memory.cmd_memory_map,
             SimpleNamespace(
-                json=True, type=None, tier=None, attention=None, workspace=None,
-                all=False, limit=50,
+                json=True, type=None, tier=None, tier_mode=None,
+                attention=None, workspace=None, all=False, limit=50,
             ),
         ),
-        "decay": (memory.cmd_memory_decay, SimpleNamespace(apply=False)),
     }
     handler, args = handlers[leaf]
 
@@ -862,27 +704,28 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         assert payload == []
     elif leaf == "map":
         assert payload["ok"] is True
-        assert payload["schema_version"] == 1
+        from daecore.cli.memory_commands.inventory import (
+            MEMORY_MAP_SCHEMA_VERSION,
+        )
+        assert payload["schema_version"] == MEMORY_MAP_SCHEMA_VERSION
         assert payload["totals"] == {
             "total_records": 0,
             "current_records": 0,
-            "working_records": 0,
+            "active_records": 0,
         }
         assert payload["by_type"] == {}
         assert payload["safety"] == {
             "classification_pending": 0,
             "legacy_content_truncated": 0,
         }
-        # Budget and graph data now ride the map dashboard.
-        assert payload["budget"]["total_records"] == 0
+        # Graph data rides the map dashboard; there is no budget block.
+        assert "budget" not in payload
         assert payload["graph"] == {"edge_count": 0, "edges": [], "clusters": []}
-    elif leaf == "decay":
-        assert payload == {"checked": 0, "decayed": 0, "applied": False}
 
 
 @pytest.mark.parametrize(
     "leaf",
-    ["remember", "search", "map", "decay"],
+    ["remember", "search", "map"],
 )
 @_STORE_WRITE_AUTHORITY
 def test_memory_leaf_real_populated_store_state_is_designed(
@@ -908,11 +751,10 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         "map": (
             memory.cmd_memory_map,
             SimpleNamespace(
-                json=True, type=None, tier=None, attention=None, workspace=None,
-                all=False, limit=50,
+                json=True, type=None, tier=None, tier_mode=None,
+                attention=None, workspace=None, all=False, limit=50,
             ),
         ),
-        "decay": (memory.cmd_memory_decay, SimpleNamespace(apply=False)),
     }
     handler, args = handlers[leaf]
 
@@ -926,7 +768,9 @@ def test_memory_leaf_real_populated_store_state_is_designed(
     assert len(records) == 1
     if leaf == "remember":
         assert records[0].content == "Populated transfer memory record."
-        assert records[0].activation_count == 1
+        # Reinforcement is evidence in the ledger and a moved deadline,
+        # not a counter on the record.
+        assert records[0].dormancy_basis_event_type == 'reaffirmed'
         assert payload["id"] == records[0].id
     elif leaf == "search":
         assert len(payload) == 1
@@ -937,45 +781,24 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         assert payload["totals"] == {
             "total_records": 1,
             "current_records": 1,
-            "working_records": 1,
+            "active_records": 1,
         }
         assert sum(payload["by_type"].values()) == 1
         assert payload["by_tier"] == {"short": 1}
-        assert payload["by_attention"] == {"candidate": 1}
+        assert payload["by_attention"] == {"active": 1}
         assert payload["by_origin"] == {"authored": 1}
         assert payload["by_governance"] == {"owned": 1}
         assert payload["safety"] == {
             "classification_pending": 1,
             "legacy_content_truncated": 0,
         }
-        # Budget and graph data now ride the map dashboard.
-        assert payload["budget"]["total_records"] == 1
+        # There is no budget block: working caps were a population control of
+        # the strength model, and nothing evicts by count any more. What the
+        # dashboard reports in its place is the derived tier state.
+        assert "budget" not in payload
+        assert payload["lifecycle"]["current_by_tier_mode"] == {"pinned_short": 1}
+        assert payload["lifecycle"]["auto_promoted_long"] == 0
         assert payload["graph"]["edge_count"] == 0
-    elif leaf == "decay":
-        assert payload["checked"] == 1
-        assert payload["applied"] is False
-        assert payload["decayed"] in {0, 1}
-
-
-def test_memory_activate_existing_record_emits_updated_data(
-    monkeypatch, tmp_path, capsys,
-):
-    from daecore.memory import MemoryTier
-
-    store = _real_memory_store(tmp_path)
-    record = store.remember("Activation target.", tier=MemoryTier.SHORT)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-
-    code = memory.cmd_memory_activate(
-        SimpleNamespace(
-            id=record.id, event="used", reason="used in task", coactivate=[],
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out)["activation_count"] == 1
-    assert captured.err == ""
 
 
 def test_sync_native_external_failure_has_detail_and_exact_retry(
@@ -1172,10 +995,10 @@ def test_sync_native_interrupt_states_safe_rerun(monkeypatch, capsys):
 @pytest.mark.parametrize(
     ("leaf", "expected_note"),
     [
-        ("brief", "brief interrupted before rendering"),
         ("remember", "write outcome is unknown"),
-        ("activate", "completed activation may remain"),
-        ("decay", "completed attention changes may remain"),
+        ("assess", "a completed assessment may remain"),
+        ("tier", "the tier change may have completed"),
+        ("revive", "the revival may have completed"),
         ("revert-correction", "completed revert may remain"),
     ],
 )
@@ -1201,7 +1024,7 @@ def test_mutating_memory_handler_interrupt_reports_honest_state(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "brief", "remember", "activate", "decay",
+        "search", "remember", "assess", "tier", "revive",
         "revert-correction",
     ],
 )
@@ -1227,7 +1050,7 @@ def test_mutating_memory_handler_lock_contention_is_designed_failure(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "remember", "activate", "decay",
+        "remember", "assess", "tier", "revive",
         "revert-correction",
     ],
 )
@@ -1250,13 +1073,13 @@ def test_mutating_memory_handler_disk_full_reports_partial_write_semantics(
     assert "Traceback" not in captured.err
 
 
-def test_brief_disk_full_reports_read_only_no_state_change(
+def test_search_disk_full_reports_read_only_no_state_change(
     monkeypatch, tmp_path, capsys,
 ):
-    # brief is read-only: an I/O failure must state that no state changed,
-    # never the partial-write wording the mutating handlers use.
+    # memory search is read-only: an I/O failure must state that no state
+    # changed, never the partial-write wording the writing handlers use.
     handler, args = _configure_mutation_leaf_failure(
-        monkeypatch, tmp_path, "brief", OSError("disk full")
+        monkeypatch, tmp_path, "search", OSError("disk full")
     )
 
     code = handler(args)
@@ -1265,31 +1088,31 @@ def test_brief_disk_full_reports_read_only_no_state_change(
     assert code == exit_codes.FAILED
     assert captured.out == ""
     assert "memory store I/O failed" in captured.err
-    assert "brief is read-only — no state changed" in captured.err
+    assert "read-only" in captured.err
     assert "write outcome may be partial" not in captured.err
-    assert "fix: daecore brief" in captured.err
+    assert "fix: daecore memory search" in captured.err
     assert "Traceback" not in captured.err
 
 
 @pytest.mark.parametrize(
     ("leaf", "expected_retry"),
-    [("decay", "daecore memory decay")],
+    [("search", "daecore memory search")],
 )
-def test_preview_memory_handler_disk_full_reports_read_only_exact_retry(
+def test_read_only_memory_handler_disk_full_reports_exact_retry(
     monkeypatch, tmp_path, capsys, leaf, expected_retry,
 ):
     handler, args = _configure_mutation_leaf_failure(
         monkeypatch, tmp_path, leaf, OSError("preview disk full")
     )
-    args.apply = False
 
     code = handler(args)
 
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
     assert captured.out == ""
-    assert "memory preview I/O failed" in captured.err
-    assert "preview requested no state changes" in captured.err
+    assert "memory store I/O failed" in captured.err
+    assert "read-only" in captured.err
+    assert "no state changed" in captured.err
     assert "write outcome may be partial" not in captured.err
     assert "--apply" not in captured.err
     assert f"fix: {expected_retry}" in captured.err
@@ -1326,34 +1149,15 @@ def test_revert_correction_command_unknown_and_success_states(
         assert "fix: daecore refresh" in captured.err
 
 
-def test_brief_json_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
-    record = SimpleNamespace(
-        id="mem_123",
-        to_dict=lambda: {"id": "mem_123", "content": "plain body"},
-    )
-    hit = SimpleNamespace(record=record, score=0.9, reasons=["semantic"])
-    store = SimpleNamespace(activate=lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
-    monkeypatch.setattr(
-        "daecore.memory.search_memory", lambda *_args, **_kwargs: [hit]
-    )
-
-    code = memory.cmd_brief(
-        SimpleNamespace(query="plain", limit=5, format="json")
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out)[0]["record"]["content"] == "plain body"
-    assert "\x1b[" not in captured.out
-    assert captured.err == ""
-
-
 def test_memory_search_hit_remains_plain_pipe_safe_data(monkeypatch, capsys):
+    # `_lifecycle_label` reads the DERIVED tier and attention, plus the stored
+    # mode and deadline it derives them from.
     record = SimpleNamespace(
         id="mem_123",
-        tier=SimpleNamespace(value="short"),
-        attention=SimpleNamespace(value="established"),
+        tier_mode=SimpleNamespace(value="auto"),
+        effective_tier=lambda _now: SimpleNamespace(value="short"),
+        attention_state=lambda _now: SimpleNamespace(value="active"),
+        dormant_at=None,
         content="plain search body",
     )
     hit = SimpleNamespace(record=record, score=0.875, reasons=["semantic"])
@@ -1368,7 +1172,7 @@ def test_memory_search_hit_remains_plain_pipe_safe_data(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
-    assert "[0.875] mem_123 (short, established)" in captured.out
+    assert "[0.875] mem_123 (short/auto, active)" in captured.out
     assert "plain search body" in captured.out
     assert "\x1b[" not in captured.out
     assert captured.err == ""
@@ -2081,10 +1885,7 @@ def test_reclassify_command_concurrent_invocations_have_one_busy_response(
 @pytest.mark.parametrize(
     ("argv", "handler_name"),
     [
-        (["daecore", "brief", "query"], "cmd_brief"),
         (["daecore", "remember", "note"], "cmd_remember"),
-        (["daecore", "memory", "activate", "mem_1"], "cmd_memory_activate"),
-        (["daecore", "memory", "decay", "--apply"], "cmd_memory_decay"),
         (
             ["daecore", "memory", "revert-correction", "corr_1"],
             "cmd_correction_revert",

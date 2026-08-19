@@ -7,11 +7,13 @@ from pathlib import Path
 import pytest
 
 from daecore.memory import MemoryRecord, MemoryTier
-from daecore.memory.coordinates import Attention, Origin
+from daecore.memory.coordinates import Origin
 from daecore.memory.inventory import filter_memory_records, memory_inventory_report
+from daecore.memory.lifecycle import TierMode
 from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
+DORMANT_SINCE = NOW - timedelta(days=1)
 
 
 @pytest.fixture
@@ -27,26 +29,27 @@ def _record(
     record_id: str,
     *,
     content: str = "content",
-    tier: MemoryTier = MemoryTier.LONG,
+    tier_mode: TierMode = TierMode.PINNED_LONG,
     content_type: str | None = "trap",
     content_types: list[str] | None = None,
     origin: Origin = Origin.AUTHORED,
     origin_subtype: str | None = "pytest",
     workspace_id: str | None = "ws-daecore",
-    attention: Attention = Attention.ESTABLISHED,
+    dormant_at: datetime | None = None,
     current: bool = True,
     metadata: dict | None = None,
     created_at: datetime = NOW,
 ) -> MemoryRecord:
+    """One record. ``dormant_at`` in the past makes it read dormant at NOW."""
     record = MemoryRecord(
         id=record_id,
         content=content,
-        tier=tier,
+        tier_mode=tier_mode,
         content_types=content_types or [content_type or "observation"],
         origin=origin,
         origin_subtype=origin_subtype,
         workspace_id=workspace_id,
-        attention=attention,
+        dormant_at=dormant_at,
         metadata=metadata or {},
         created_at=created_at,
         updated_at=created_at,
@@ -69,7 +72,7 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
         _record(
             "m2",
             content_type="decision",
-            tier=MemoryTier.SHORT,
+            tier_mode=TierMode.AUTO,
             origin=Origin.IMPORTED,
             origin_subtype="claude",
             workspace_id="ws-other",
@@ -82,7 +85,7 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
             content_type="trap",
             origin=Origin.DERIVED,
             origin_subtype="coactivation",
-            attention=Attention.DORMANT,
+            dormant_at=DORMANT_SINCE,
             current=False,
             created_at=NOW - timedelta(days=2),
         )
@@ -97,11 +100,14 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
     assert report["totals"] == {
         "total_records": 3,
         "current_records": 2,
-        "working_records": 2,
+        "active_records": 1,
     }
     assert report["by_type"] == {"trap": 2, "decision": 1}
-    assert report["by_tier"] == {"long": 2, "short": 1}
-    assert report["by_attention"] == {"established": 2, "dormant": 1}
+    # The imported record is mirrored: it has no Daecore lifecycle at all, so
+    # it contributes to neither tier nor attention.
+    assert report["by_tier"] == {"long": 2}
+    assert report["by_attention"] == {"active": 1, "dormant": 1}
+    assert report["by_tier_mode"] == {"pinned_long": 2}
     assert report["by_origin"] == {"authored": 1, "imported": 1, "derived": 1}
     assert report["by_governance"] == {"owned": 2, "mirrored": 1}
     assert report["safety"] == {
@@ -117,10 +123,9 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
     current = _record(
         "current",
         content_types=["mechanism", "trap"],
-        tier=MemoryTier.SHORT,
-        origin=Origin.IMPORTED,
-        origin_subtype="claude",
-        attention=Attention.CANDIDATE,
+        tier_mode=TierMode.AUTO,
+        origin=Origin.AUTHORED,
+        origin_subtype="pytest",
         workspace_id=None,
         metadata={"content_budget": {"truncated": True}},
         created_at=NOW - timedelta(days=1),
@@ -128,7 +133,7 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
     retired = _record(
         "retired",
         content_type="decision",
-        attention=Attention.DORMANT,
+        dormant_at=DORMANT_SINCE,
         current=False,
         created_at=NOW - timedelta(days=10),
     )
@@ -137,7 +142,7 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
 
     # Existing JSON fields retain their lifetime semantics.
     assert report["by_type"] == {"mechanism": 1, "trap": 1, "decision": 1}
-    assert report["by_attention"] == {"candidate": 1, "dormant": 1}
+    assert report["by_attention"] == {"active": 1, "dormant": 1}
     assert report["safety"] == {
         "classification_pending": 2,
         "legacy_content_truncated": 1,
@@ -148,9 +153,9 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
     assert report["current"] == {
         "by_type": {"mechanism": 1, "trap": 1},
         "by_tier": {"short": 1},
-        "by_attention": {"candidate": 1},
-        "by_origin": {"imported": 1},
-        "by_governance": {"mirrored": 1},
+        "by_attention": {"active": 1},
+        "by_origin": {"authored": 1},
+        "by_governance": {"owned": 1},
         "by_workspace": {"(unattributed)": 1},
         "safety": {
             "classification_pending": 1,
@@ -164,45 +169,75 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
     }
 
 
-def test_usage_separates_counter_volume_from_record_reach_and_retained_history() -> None:
-    current = _record("current")
-    current.recall_count = 7
-    current.successful_use_count = 2
-    current.validated_use_count = 1
-    current.conflict_count = 3
+def test_lifecycle_block_reports_modes_and_promotion_not_counters() -> None:
+    """The successor reports what policy owns a record, not how often it was hit.
+
+    Retrieval frequency was never evidence of usefulness, so the retired
+    reinforcement counters have no successor field. What the operator can act
+    on is the tier-mode split (which records an operator has pinned) and the
+    auto-promotion count (which the policy raised on delivery evidence).
+    """
+    pinned = _record("pinned", tier_mode=TierMode.PINNED_LONG)
+    auto = _record("auto", tier_mode=TierMode.AUTO)
+    promoted = _record("promoted", tier_mode=TierMode.AUTO)
+    promoted.auto_long_until = NOW + timedelta(days=300)
     retired = _record("retired", current=False)
-    retired.recall_count = 11
-    retired.conflict_count = 4
 
-    usage = memory_inventory_report(
-        [current, retired],
-        now=NOW,
-    )["usage"]
+    report = memory_inventory_report(
+        [pinned, auto, promoted, retired], now=NOW,
+    )
 
-    # Explicit scopes prevent callers from mistaking record reach for
-    # event/counter volume.
-    assert usage["current"] == {
-        "recalled_records": 1,
-        "recall_count_total": 7,
-        "successfully_used_records": 1,
-        "successful_use_count_total": 2,
-        "validated_records": 1,
-        "validated_use_count_total": 1,
-        "conflicted_records": 1,
-        "conflict_count_total": 3,
-        "inert_records": 0,
+    assert "usage" not in report
+    # Current-scope only: the retired revision's own pin is history, not a
+    # mode anyone can still act on.
+    assert report["lifecycle"]["current_by_tier_mode"] == {
+        "pinned_long": 1, "auto": 2,
     }
-    assert usage["retained"] == {
-        "records": 2,
-        "recalled_records": 2,
-        "recall_count_total": 18,
-        "successfully_used_records": 1,
-        "successful_use_count_total": 2,
-        "validated_records": 1,
-        "validated_use_count_total": 1,
-        "conflicted_records": 2,
-        "conflict_count_total": 7,
+    assert report["lifecycle"]["auto_promoted_long"] == 1
+    assert report["lifecycle"]["retired_revisions"] == 1
+
+
+def test_a_pinned_record_is_never_counted_as_held_long_by_delivery() -> None:
+    """`auto_promoted_long` counts delivery-earned promotion, not any long tier.
+
+    A pin and an auto-promotion window are independent: pinning short does not
+    clear an `auto_long_until` a record already earned. `tier_for_mode` keeps
+    that record SHORT, so counting it would render "held long by delivery" for
+    a record that in fact goes dormant at the short deadline — the operator
+    plans around retention the record does not have. A pinned-long record is
+    excluded for the mirror-image reason: it is held by the pin, not earned.
+    """
+    pinned_short = _record("pinned-short", tier_mode=TierMode.PINNED_SHORT)
+    pinned_short.auto_long_until = NOW + timedelta(days=300)
+    pinned_long = _record("pinned-long", tier_mode=TierMode.PINNED_LONG)
+    pinned_long.auto_long_until = NOW + timedelta(days=300)
+    earned = _record("earned", tier_mode=TierMode.AUTO)
+    earned.auto_long_until = NOW + timedelta(days=300)
+
+    report = memory_inventory_report(
+        [pinned_short, pinned_long, earned], now=NOW,
+    )
+
+    assert report["lifecycle"]["auto_promoted_long"] == 1
+    # The pin still governs the tier it actually has.
+    assert pinned_short.effective_tier(NOW) is MemoryTier.SHORT
+
+
+def test_annotations_block_separates_assessed_records_from_untested_ones() -> None:
+    """An unannotated record is untested, not wrong — the report must say so."""
+    assessed = _record("assessed")
+    assessed.metadata = {
+        "annotations": [{"class": "confirmed", "note": "still true"}],
     }
+    untested = _record("untested")
+
+    annotations = memory_inventory_report(
+        [assessed, untested], now=NOW,
+    )["annotations"]
+
+    assert annotations["annotated_records"] == 1
+    assert annotations["unannotated_current"] == 1
+    assert annotations["by_class"] == {"confirmed": 1}
 
 
 def test_classification_pending_excludes_a_completely_stamped_record() -> None:
@@ -305,11 +340,11 @@ def test_filters_and_listing_shape_use_current_axes() -> None:
             "mid",
             content="x" * 500,
             content_type="trap",
-            attention=Attention.CANDIDATE,
+            dormant_at=DORMANT_SINCE,
             created_at=NOW - timedelta(days=2),
         ),
     ]
     trap_rows = filter_memory_records(records, content_type="trap", limit=2)
     assert [row["id"] for row in trap_rows] == ["mid", "old"]
-    assert filter_memory_records(records, attention="candidate")[0]["id"] == "mid"
+    assert filter_memory_records(records, attention="dormant")[0]["id"] == "mid"
     assert len(trap_rows[0]["summary"]) == 160

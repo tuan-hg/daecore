@@ -64,12 +64,15 @@ def test_search_timeline_threads_cwd_to_corpus_and_not_as_memory_filter(monkeypa
         since,
         until,
         max_results,
-        include_candidates=True,
-        include_dormant=False,
+        # Required, not defaulted: a stub that defaults an argument the caller
+        # is supposed to pass turns the assertion below into a restatement of
+        # the stub's own default, which is how the retired `include_candidates`
+        # kept "passing" after production stopped passing it.
+        include_dormant,
         request_cwd=None,
     ):
         seen['memory_cwd'] = request_cwd
-        seen['include_candidates'] = include_candidates
+        seen['include_dormant'] = include_dormant
         return []
 
     monkeypatch.setattr(search_mod, '_search_corpus', probe_corpus)
@@ -77,11 +80,14 @@ def test_search_timeline_threads_cwd_to_corpus_and_not_as_memory_filter(monkeypa
     search_mod._search_timeline_merged(
         'query', object(), max_results=5, dense_threshold=0.2,
         request_cwd='C:/repo/alpha',
+        # Non-default on purpose, so the assertion proves the value threaded
+        # rather than matching what either side would have defaulted to.
+        include_dormant=False,
     )
     assert seen == {
         'corpus_cwd': 'C:/repo/alpha',
         'memory_cwd': 'C:/repo/alpha',
-        'include_candidates': True,
+        'include_dormant': False,
     }
 
 
@@ -98,23 +104,24 @@ def test_search_history_threads_cwd_to_both_channel_builders(monkeypatch):
     def probe_memory(
         max_results,
         *,
-        include_candidates=True,
-        include_dormant=False,
+        include_dormant,
         request_cwd=None,
         strict=False,
     ):
         seen['memory_cwd'] = request_cwd
-        seen['include_candidates'] = include_candidates
+        seen['include_dormant'] = include_dormant
         seen['memory_strict'] = strict
         return []
 
     monkeypatch.setattr(search_mod, '_recent_corpus_items', probe_corpus)
     monkeypatch.setattr(search_mod, '_recent_memory_items', probe_memory)
-    search_mod._search_history_merged(5, request_cwd='C:/repo/alpha')
+    search_mod._search_history_merged(
+        5, request_cwd='C:/repo/alpha', include_dormant=False,
+    )
     assert seen == {
         'corpus_cwd': 'C:/repo/alpha',
         'corpus_strict': True,
         'memory_cwd': 'C:/repo/alpha',
-        'include_candidates': True,
+        'include_dormant': False,
         'memory_strict': True,
     }

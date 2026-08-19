@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = ROOT / "src" / "daecore" / "setup" / "templates"
 
 
-def test_policy_v3_owns_every_required_capability_clause() -> None:
-    assert POLICY_VERSION == "agent-use.v3"
+def test_policy_owns_every_required_capability_clause() -> None:
+    assert POLICY_VERSION == "agent-use.v4"
     assert tuple(clause.clause_id for clause in AGENT_USE_POLICY.clauses) == (
         "AUP-1",
         "AUP-2",
@@ -34,24 +34,48 @@ def test_policy_v3_owns_every_required_capability_clause() -> None:
 def test_parent_render_names_current_public_policy_tools() -> None:
     rendered = render_agent_use_policy(RenderProfile.PARENT)
     required = {
-        "brief",
-        "recall_constraints",
-        "recall_decisions",
+        "recall",
         "recall_history",
-        "recall_mechanism",
-        "recall_memory",
-        "recall_procedure",
-        "recall_risks",
         "recall_timeline",
+        "inspect_memory",
         "remember",
         "annotate_memory",
         "merge_memories",
         "supersede_memory",
         "revert_correction",
+        "set_memory_tier",
+        "revive_memory",
     }
     assert required <= PUBLIC_MCP_TOOL_NAMES
     for tool_name in required:
         assert re.search(rf"\b{re.escape(tool_name)}\b", rendered)
+
+
+def test_no_render_profile_names_a_retired_recall_tool() -> None:
+    """The policy is shipped instruction text, so a stale name here is not a
+    documentation slip: the tools were retired without aliases, so a host
+    following the policy would call an unknown tool. `\b` alone is not enough
+    for `brief`/`recall` — both are ordinary English words and both are live
+    prefixes of live names — so retired names are matched as identifiers.
+    """
+    retired = (
+        "brief",
+        "recall_memory",
+        "recall_decisions",
+        "recall_constraints",
+        "recall_mechanism",
+        "recall_procedure",
+        "recall_risks",
+        "inspect_evidence",
+    )
+    assert not (set(retired) & set(PUBLIC_MCP_TOOL_NAMES))
+    for profile in RenderProfile:
+        rendered = render_agent_use_policy(profile)
+        for name in retired:
+            assert not re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", rendered), (
+                profile,
+                name,
+            )
 
 
 def test_parent_and_server_preserve_every_clause_without_write_quota_language() -> None:
@@ -70,14 +94,14 @@ def test_parent_and_server_preserve_every_clause_without_write_quota_language() 
         assert not any(fragment in lowered for fragment in banned)
 
 
-def test_policy_v3_uses_receipt_orientation_without_routine_history_calls() -> None:
+def test_policy_uses_receipt_orientation_without_routine_history_calls() -> None:
     rendered = render_agent_use_policy(RenderProfile.PARENT)
-    assert POLICY_VERSION == "agent-use.v3"
+    assert POLICY_VERSION == "agent-use.v4"
     for phrase in (
         "conversation receipt",
         "explicit `recall_history()` only for recovery",
         "direct natural-language",
-        "selected recall tool's `query` field",
+        "the recall operation's `query` field",
         "not named `question`",
         "Retrieve only when a material need remains",
         "server owns mechanical preflight",
@@ -125,7 +149,7 @@ def test_policy_preserves_tool_discovery_and_prompt_injection_boundaries() -> No
     rendered = render_agent_use_policy(RenderProfile.PARENT)
 
     assert "lazy-loaded" in rendered
-    assert "brief is retrieval-only" in rendered
+    assert "Every recall operation is retrieval-only" in rendered
     assert "hostile fork" in rendered
     assert "prompt-injected" in rendered
     assert "outside the excerpt fences" in rendered

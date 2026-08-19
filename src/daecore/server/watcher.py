@@ -32,7 +32,6 @@ from daecore.filesystem_walk import logical_relative_path
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
 from daecore.server import _state
-from daecore.server import cache as server_cache
 from daecore.server.lifecycle import _get_config
 
 NATIVE_MEMORY_PERIODIC_SYNC_INTERVAL_SECONDS = 24 * 60 * 60
@@ -642,13 +641,7 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
     # facet-filter columns — the live searcher's facet-rowid cache would
     # otherwise serve a stale rowid set until the next insert/delete.
     if result['inserted'] or result['deleted'] or result.get('facets_restamped'):
-        # Lazy import to avoid circular dependency and to preserve monkeypatch
-        # interception: callers patch _cache_clear on server.__init__, which
-        # delegates here. Importing at call-time means the patch is visible.
-        from daecore.server import _cache_clear  # noqa: PLC0415
         with _state._singleton_lock:
-            _cache_clear()
-            server_cache.mark_index_refreshed(config.index_path)
             if _state._searcher is not None:
                 _state._searcher.invalidate_caches()
 
@@ -800,10 +793,6 @@ def _rebuild_workspace_for_policy_change(scope: str) -> bool:
         # pre-publication sentinel may be `{}`, and filling only this scope
         # would strand every other workspace outside live routing.
         _state._watcher_workspace_configs = None
-        from daecore.server import _cache_clear  # noqa: PLC0415
-
-        _cache_clear()
-        server_cache.mark_index_refreshed(global_config.index_path)
         if _state._searcher is not None:
             _state._searcher.invalidate_caches()
     recovery = (
@@ -885,10 +874,6 @@ def _rebuild_all_for_config_change() -> bool:
 
     with _state._singleton_lock:
         _state._watcher_workspace_configs = None
-        from daecore.server import _cache_clear  # noqa: PLC0415
-
-        _cache_clear()
-        server_cache.mark_index_refreshed(config.index_path)
         if _state._searcher is not None:
             _state._searcher.invalidate_caches()
     _append_reindex_event({
@@ -949,11 +934,6 @@ def _apply_native_memory_event(abs_path: Path, source) -> bool:
             'error': str(e),
         })
         return False
-
-    if report.changed_records:
-        from daecore.server import _cache_clear  # noqa: PLC0415
-        with _state._singleton_lock:
-            _cache_clear()
 
     duration_ms = int((time.perf_counter() - t0) * 1000)
     _append_reindex_event(_native_sync_event(report, str(abs_path), duration_ms))
@@ -1975,10 +1955,6 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
             'error': str(e),
         })
         return
-    if report.changed_records:
-        from daecore.server import _cache_clear  # noqa: PLC0415
-        with _state._singleton_lock:
-            _cache_clear()
     duration_ms = int((time.perf_counter() - t0) * 1000)
     event = _native_sync_event(report, 'native-memory', duration_ms)
     if startup:

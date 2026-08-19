@@ -44,10 +44,18 @@ def _resolve_context_path(file_path: str, config: Config) -> Path | str:
     return resolved
 
 
-def _count_attr(records: list, attr: str) -> dict[str, int]:
+def _count_lifecycle(records: list, derive) -> dict[str, int]:
+    """Tally one derived lifecycle coordinate over records.
+
+    ``derive`` returns the coordinate or None. Mirrored records carry no
+    Daecore lifecycle, so None is skipped rather than tallied under a
+    default state that would misreport imported memory as owned.
+    """
     counts: dict[str, int] = {}
     for record in records:
-        value = getattr(record, attr)
+        value = derive(record)
+        if value is None:
+            continue
         key = getattr(value, 'value', str(value))
         counts[key] = counts.get(key, 0) + 1
     return counts
@@ -70,7 +78,9 @@ def _memory_health_block(config: Config) -> str:
     """
     try:
         import daecore.server as _server
+        from daecore.time_utils import utc_now
 
+        at = utc_now()
         store = _server._get_memory_store()
         records = store.list_records(include_inactive=True)
         events = len(store.list_events())
@@ -79,11 +89,16 @@ def _memory_health_block(config: Config) -> str:
 
         pending = store.backend.pending_projection(limit=None)
         backlog = summarize_pending(pending)
-        by_attention = _count_attr(records, 'attention')
-        by_tier = _count_attr(records, 'tier')
+        by_attention = _count_lifecycle(
+            records, lambda record: record.attention_state(at)
+        )
+        by_tier = _count_lifecycle(
+            records, lambda record: record.effective_tier(at)
+        )
         current = sum(record.is_current for record in records)
-        working = sum(
-            record.is_current and record.attention is not Attention.DORMANT
+        active = sum(
+            record.is_current
+            and record.attention_state(at) is Attention.ACTIVE
             for record in records
         )
         attention_summary = _format_counts(by_attention)
@@ -91,7 +106,7 @@ def _memory_health_block(config: Config) -> str:
         return (
             f"  memory_path:   {store.memory_dir}\n"
             f"  memories:      {len(records)} records ({current} current, "
-            f"{working} working), "
+            f"{active} active), "
             f"{events} events, {edges} edges\n"
             f"  attention:     {attention_summary or '-'}\n"
             f"  memory_tiers:  {tier_summary or '-'}\n"

@@ -1,4 +1,4 @@
-"""Operator evidence-inspection CLI — the mirror of `inspect_evidence`.
+"""Operator evidence-inspection CLI — the mirror of `inspect_memory`.
 
 `daecore reports inspect <reference>` routes any recall reference (memory id
 or corpus chunk id) through the same read-only core the MCP tool serves.
@@ -107,11 +107,7 @@ def _render_markdown(payload: dict) -> str:
         lines += [
             f"- current: `{record['current']}`",
             f"- revision_identity: `{record['revision_identity']}`",
-            f"- tier: `{record['tier']}` (pinned={record['tier_pinned']}, "
-            f"derivation={record['tier_derivation'] or 'legacy'})",
-            f"- attention: `{record['attention']}` "
-            f"strength=`{record['strength']:.3f}` "
-            f"half_life_hours=`{record['base_half_life_hours']:.0f}`",
+            f"- kind: `{record.get('kind')}`",
             f"- origin: `{record['origin']}"
             + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
             + f"` standing=`{record['standing']}` governance=`{record['governance']}`",
@@ -134,6 +130,49 @@ def _render_markdown(payload: dict) -> str:
                 "```",
                 "",
             ]
+        lifecycle = payload.get('lifecycle')
+        if lifecycle:
+            lines += [
+                "## Lifecycle",
+                "",
+                f"- tier: `{lifecycle.get('effective_tier')}` "
+                f"(mode=`{lifecycle.get('tier_mode')}`)",
+                f"- attention: `{lifecycle.get('attention')}`",
+                f"- dormant_at: `{lifecycle.get('dormant_at')}`",
+                f"- auto_long_until: `{lifecycle.get('auto_long_until')}`",
+                f"- basis event: `{lifecycle.get('basis_event_type')}` at "
+                f"`{lifecycle.get('basis_event_at')}`",
+                f"- policy: `{lifecycle.get('policy_id')}`",
+                "",
+                lifecycle.get('reason') or '',
+                "",
+            ]
+        delivered = payload.get('delivered_queries') or {}
+        rows = delivered.get('rows') or []
+        if delivered.get('unavailable'):
+            # An unreadable delivery ledger and a record that was never
+            # delivered both arrive here as zero rows. Saying so is the
+            # difference between "retrieval never surfaced this" and "the
+            # evidence for that claim could not be read".
+            lines += [
+                "## Delivered queries",
+                "",
+                "- delivery ledger unavailable; retained deliveries unknown",
+                "",
+            ]
+        elif rows:
+            lines += [
+                f"## Delivered queries ({delivered.get('total', 0)} retained)",
+                "",
+            ]
+            for row in rows:
+                credit = 'credit' if row.get('lifecycle_credit') else 'no credit'
+                lines.append(
+                    f"- `{row.get('created_at')}` rank {row.get('final_rank')} "
+                    f"({credit}) focus=`{row.get('focus')}`: "
+                    f"{(row.get('query') or '')[:120]}"
+                )
+            lines.append("")
         lineage = payload.get('lineage')
         if lineage:
             lines.append("## Lineage")
@@ -158,8 +197,9 @@ def _render_markdown(payload: dict) -> str:
             lines += [f"_{payload['lineage_note']}_", ""]
         events = payload.get('events') or {}
         lines.append(
-            f"## Events ({events.get('total', 0)} retained; showing "
-            f"{len(events.get('rows') or [])} from offset {events.get('offset', 0)})"
+            f"## Events ({events.get('total', 0)} retained, "
+            f"{events.get('own_total', 0)} owned by this revision; showing "
+            f"{events.get('returned', 0)})"
         )
         lines.append("")
         for event in events.get('rows') or []:
@@ -167,6 +207,11 @@ def _render_markdown(payload: dict) -> str:
             lines.append(
                 f"- `{event['created_at']}` `{event['event_type']}` {reason}".rstrip()
             )
+        if events.get('continuation'):
+            lines += [
+                "",
+                f"_more events: rerun with --cursor {events['continuation']}_",
+            ]
     else:
         occurrence = payload['occurrence']
         lines += [
@@ -206,8 +251,9 @@ def cmd_inspect(args) -> int:
 
         return cmd_inspect_salience(args)
     from daecore.memory.evidence_inspection import (
+        InvalidContinuation,
         StaleEvidenceReference,
-        inspect_evidence,
+        inspect_memory,
     )
 
     try:
@@ -218,17 +264,23 @@ def cmd_inspect(args) -> int:
     config = _load_config(args)
     store, index_conn = _open_lanes(config)
     try:
-        events_limit = getattr(args, 'events_limit', None)
-        payload = inspect_evidence(
+        payload = inspect_memory(
             reference,
             store=store,
             index_conn=index_conn,
             include_bodies=bool(getattr(args, 'include_bodies', False)),
-            # A typed 0 means "no events", not "give me the default 50" — the
-            # core clamps it; `or 50` would silently overrule the operator.
-            events_limit=50 if events_limit is None else events_limit,
-            events_offset=getattr(args, 'events_offset', 0) or 0,
+            # One opaque continuation token is the whole pagination surface;
+            # no offsets or limits are exposed to the operator either.
+            cursor=getattr(args, 'cursor', None),
         )
+    except InvalidContinuation as exc:
+        term.step(
+            "fail",
+            "invalid continuation token",
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        return exit_codes.USAGE
     except StaleEvidenceReference as exc:
         term.step(
             "fail",

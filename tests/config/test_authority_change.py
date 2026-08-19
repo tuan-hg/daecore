@@ -142,7 +142,7 @@ def test_geometry_edit_stages_refresh_not_rebuild(table_body: str) -> None:
     ('salience', 'enabled = false'),
     ('recall.cross_workspace', 'default = "all"'),
     ('memory', 'near_dup_dedup = false'),
-    ('maintenance', 'decay_enabled = true'),
+    ('maintenance', 'synthesis_enabled = true'),
 ])
 def test_process_stable_edit_stages_restart(table: str, key: str) -> None:
     edited = BASE + f'\n[{table}]\n'

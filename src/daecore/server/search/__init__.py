@@ -1,7 +1,7 @@
 """Search helpers and MCP input validators for the Daecore server.
 
 Package facade: the implementation lives in the domain modules (``clamps``,
-``corpus``, ``timeline``, ``history``, ``brief``) and every consumed
+``corpus``, ``timeline``, ``history``, ``recall``) and every consumed
 module-level name from the pre-split module is re-exported here.
 
 Patching through this namespace is honored for the routed collaborator
@@ -40,10 +40,6 @@ from daecore.server.scoping import (  # noqa: F401
     _resolve_workspace_ids,  # noqa: F401 — re-exported via daecore.server
     _workspace_rowids_for,
 )
-from daecore.server.search.brief import (  # noqa: F401
-    _BRIEF_CORPUS_PIPELINE,
-    _search_brief_channels,
-)
 from daecore.server.search.clamps import (  # noqa: F401
     _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,
@@ -56,16 +52,11 @@ from daecore.server.search.clamps import (  # noqa: F401
     _extract_request_cwd,
 )
 from daecore.server.search.corpus import (  # noqa: F401
-    _CORPUS_RECALL_PIPELINE,
     MEMORY_STORE_UNAVAILABLE,
-    _corpus_recall_policy,
-    _CorpusRecallPolicy,
     _memory_hits_from_rows,
     _MemoryStoreUnavailable,
     _query_variant_pairs,
     _search_corpus,
-    _search_corpus_by_facets,
-    _search_recall_channels,
 )
 from daecore.server.search.history import (  # noqa: F401
     _HISTORY_MAX_RESULTS,
@@ -77,6 +68,10 @@ from daecore.server.search.history import (  # noqa: F401
     _row_col,
     _search_history_merged,
     _to_utc_iso,
+)
+from daecore.server.search.recall import (  # noqa: F401
+    _RECALL_CORPUS_PIPELINE,
+    _search_recall_channels,
 )
 from daecore.server.search.timeline import (  # noqa: F401
     _memory_timeline_date,

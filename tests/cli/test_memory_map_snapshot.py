@@ -33,7 +33,7 @@ def test_memory_map_reads_records_and_edges_once(monkeypatch, tmp_path, capsys):
         lambda: {},
     )
     args = types.SimpleNamespace(
-        type=None, tier=None, attention=None, workspace=None,
+        type=None, tier=None, tier_mode=None, attention=None, workspace=None,
         all=False, limit=50, json=True,
     )
 

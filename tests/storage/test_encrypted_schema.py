@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.storage.encrypted_schema import (
     ENCRYPTED_SCHEMA_VERSION,
     EXPECTED_ENCRYPTED_INDEXES,
@@ -77,14 +78,14 @@ def test_fresh_schema_writes_current_versions_and_disabled_future_seams() -> Non
 
     assert metadata == {
         "encrypted_schema_version": str(ENCRYPTED_SCHEMA_VERSION),
-        "memory_schema_version": "5",
+        "memory_schema_version": str(MEMORY_SCHEMA_VERSION),
     }
-    assert runtime == {
-        "evidence_promoted_producer": "disabled",
-        "receipt_producer": "disabled",
-        "relation_query_projection": "disabled",
-        "semantic_query_policy": "disabled",
-    }
+    # A fresh store arms exactly one thing: the delivery-receipt epoch, which
+    # every issued receipt is bound to. The two "disabled" seams that used to
+    # sit beside it were seeded but never read by anything, so they recorded a
+    # mechanism the code no longer has — the equality below is what keeps a
+    # future placeholder from accumulating the same way.
+    assert runtime == {"delivery_receipt_epoch": "1"}
 
 
 @pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records"])

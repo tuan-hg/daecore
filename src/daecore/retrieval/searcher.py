@@ -191,8 +191,8 @@ _SQLITE_VEC_KNN_LIMIT = 4096
 # ACCESS, but a fallback comparison key needs nowhere near that depth, and a
 # candidate past it in both lanes still orders by its corpus-wide dense
 # cosine (`_shared_rank` tier 2), never by channel identity. Without this
-# bound every `brief`/`recall_*` RRF-fused corpus-length rank lists per
-# variant on the hottest serving path, growing linearly with every refresh.
+# bound every `recall` RRF-fused corpus-length rank lists per variant on the
+# hottest serving path, growing linearly with every refresh.
 _SHARED_RANK_BASIS_DEPTH = 4 * _SQLITE_VEC_KNN_LIMIT
 
 # Exact fp32 cosine over every stored vector — the tier-0 dense posture, with
@@ -694,7 +694,6 @@ class SemanticSearcher:
                 'origin': r['origin'],
                 'origin_subtype': r['origin_subtype'],
                 'corpus_state': r['corpus_state'],
-                'attention': r['attention'],
                 # Per-document temporal stamp (NULL until ingest resolves one).
                 'corpus_date': r['corpus_date'],
             }
@@ -1434,7 +1433,6 @@ class SemanticSearcher:
             "standing": row_standing,
             "governance": row_governance,
             "corpus_state": self._row_get(row, "corpus_state"),
-            "attention": self._row_get(row, "attention"),
             "overload": metadata.get("overload") is True,
             "zone": self._row_get(row, "zone"),
             "valid_at": self._row_get(row, "valid_at"),
@@ -2891,41 +2889,26 @@ class SemanticSearcher:
         self._facet_rowids_cache[cache_key] = result
         return result
 
-    def _rowids_for_memory(
-        self,
-        *,
-        include_candidates: bool = True,
-        include_dormant: bool = False,
-    ) -> set[int]:
-        """Prefilter projected memory rows for one attention posture.
+    def _rowids_for_memory(self) -> set[int]:
+        """Prefilter every current projected memory row.
 
-        This SQL boundary keeps ineligible rows out of retrieval work. The
-        canonical record is revalidated after hydration because projection
-        state may lag the store; neither check substitutes for the other.
+        Reactive search is lossless across attention states — dormancy never
+        narrows index membership, so the only gates here are structural
+        (projected, current, still served). The canonical record is
+        revalidated after hydration because projection state may lag the
+        store; neither check substitutes for the other.
         """
 
-        cache_key = (
-            'memory',
-            bool(include_candidates),
-            bool(include_dormant),
-        )
+        cache_key = ('memory',)
         cached = self._facet_rowids_cache.get(cache_key)
         if cached is not None:
             return cached
         if self.conn is None:
             return set()
-        attentions = ['established']
-        if include_candidates:
-            attentions.append('candidate')
-        if include_dormant:
-            attentions.append('dormant')
-        placeholders = ','.join('?' for _ in attentions)
         rows = _fetchall_or_degrade(
             self,
             "SELECT rowid FROM chunks WHERE memory_id IS NOT NULL "
-            "AND invalid_at IS NULL AND served_to IS NULL AND "
-            f"attention IN ({placeholders})",
-            attentions,
+            "AND invalid_at IS NULL AND served_to IS NULL",
         )
         result = {int(row['rowid']) for row in rows}
         self._facet_rowids_cache[cache_key] = result

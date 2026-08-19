@@ -89,25 +89,39 @@ def _query_log_summary(limit: int = 500) -> dict[str, Any]:
 
 
 def _memory_summary(config) -> dict[str, Any]:
-    from daecore.memory import Attention, apply_decay
+    """Derived tier/attention composition of the store.
+
+    Both axes are computed from each record's materialized lifecycle
+    deadlines at the current clock. There is no decay preview: attention is
+    derived, so nothing sweeps it and nothing is pending.
+    """
+    from daecore.memory import Attention
     from daecore.memory.store import MemoryStore
 
     store = MemoryStore(config)
     records = store.list_records(include_inactive=True)
-    by_tier: Counter[str] = Counter(r.tier.value for r in records)
-    by_attention: Counter[str] = Counter(r.attention.value for r in records)
-    decay_preview = apply_decay(store, apply=False)
+    now = datetime.now(UTC)
+    by_tier: Counter[str] = Counter(
+        tier.value
+        for record in records
+        if (tier := record.effective_tier(now)) is not None
+    )
+    by_attention: Counter[str] = Counter(
+        attention.value
+        for record in records
+        if (attention := record.attention_state(now)) is not None
+    )
     return {
         'path': str(store.memory_dir),
         'record_count': len(records),
         'by_tier': dict(by_tier),
         'by_attention': dict(by_attention),
         'current_record_count': sum(record.is_current for record in records),
-        'working_record_count': sum(
-            record.is_current and record.attention is not Attention.DORMANT
+        'active_record_count': sum(
+            record.is_current
+            and record.attention_state(now) is Attention.ACTIVE
             for record in records
         ),
-        'decay_preview': decay_preview,
     }
 
 

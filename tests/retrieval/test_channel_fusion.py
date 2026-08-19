@@ -13,7 +13,8 @@ import pytest
 
 from daecore.retrieval.channel_fusion import (
     RerankChannel,
-    apply_fused_budget,
+    reserve_pending,
+    shared_order,
 )
 from daecore.retrieval.searcher import SemanticSearcher
 
@@ -208,25 +209,42 @@ def test_empty_membership_returns_empty_channels(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# Budget policy
+# Shared order and the pending reservation
+#
+# `shared_order` decides WHICH rows outrank which; `reserve_pending` decides
+# how many acknowledged-but-unindexed writes are held inside a returned-result
+# window. The Composer is the only production caller of both, and it applies
+# them exactly once — these tests own the policies, not a second copy of them.
 # --------------------------------------------------------------------------
 
 def _item(channel, rank):
     return {'chunk_id': f'{channel}-{rank}', 'fused_rank': rank}
 
 
+def _cut(results_by_channel, *, budget):
+    """The shared order truncated to ``budget`` — one relevance-first cut."""
+    return shared_order(results_by_channel)[:max(0, budget)]
+
+
+def _ranks(rows, channel):
+    return [
+        row['fused_rank'] for row in rows
+        if str(row.get('chunk_id', '')).startswith(f'{channel}-')
+    ]
+
+
 def test_budget_is_one_shared_cut_not_a_quota_each():
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': [_item('c', r) for r in (0, 1, 2, 3, 6)],
             'memory': [_item('m', r) for r in (4, 5, 7, 8)],
         },
         budget=6,
     )
-    assert len(out['corpus']) + len(out['memory']) == 6
+    assert len(kept) == 6
     # Relevance-first: the six best fused ranks win, regardless of channel.
-    assert [i['fused_rank'] for i in out['corpus']] == [0, 1, 2, 3]
-    assert [i['fused_rank'] for i in out['memory']] == [4, 5]
+    assert _ranks(kept, 'c') == [0, 1, 2, 3]
+    assert _ranks(kept, 'm') == [4, 5]
 
 
 def test_no_channel_is_owed_a_slot_it_did_not_earn():
@@ -238,27 +256,27 @@ def test_no_channel_is_owed_a_slot_it_did_not_earn():
     retrieval and scoring both remain relevance-ordered, and memory can lose
     every slot on the merits.
     """
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': [_item('c', r) for r in range(0, 10)],
             'memory': [_item('m', r) for r in (50, 51, 52)],
         },
         budget=6,
     )
-    assert [i['fused_rank'] for i in out['corpus']] == [0, 1, 2, 3, 4, 5]
-    assert out['memory'] == []
+    assert _ranks(kept, 'c') == [0, 1, 2, 3, 4, 5]
+    assert _ranks(kept, 'm') == []
 
 
 def test_memory_wins_slots_on_relevance_alone():
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': [_item('c', r) for r in (0, 4, 5)],
             'memory': [_item('m', r) for r in (1, 2, 3)],
         },
         budget=4,
     )
-    assert [i['fused_rank'] for i in out['corpus']] == [0]
-    assert [i['fused_rank'] for i in out['memory']] == [1, 2, 3]
+    assert _ranks(kept, 'c') == [0]
+    assert _ranks(kept, 'm') == [1, 2, 3]
 
 
 def test_shared_cut_preserves_each_channels_policy_order():
@@ -274,7 +292,7 @@ def test_shared_cut_preserves_each_channels_policy_order():
         {'chunk_id': 'c-raw-best', 'fused_rank': 2},
         {'chunk_id': 'c-raw-next', 'fused_rank': 5},
     ]
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': promoted,
             'memory': [_item('m', r) for r in (3, 4)],
@@ -282,8 +300,20 @@ def test_shared_cut_preserves_each_channels_policy_order():
         budget=3,
     )
 
-    assert [item['chunk_id'] for item in out['corpus']] == ['c-promoted']
-    assert [item['fused_rank'] for item in out['memory']] == [3, 4]
+    corpus_kept = [
+        row['chunk_id'] for row in kept
+        if str(row['chunk_id']).startswith('c-')
+    ]
+    assert corpus_kept == ['c-promoted']
+    assert _ranks(kept, 'm') == [3, 4]
+
+
+def _only_channel(kept, channel):
+    return [
+        row for row in kept
+        if str(row.get('chunk_id', '')).startswith(f'{channel}-')
+        or row.get('chunk_id') == channel
+    ]
 
 
 def test_unscored_rows_order_by_the_shared_dense_score():
@@ -293,37 +323,37 @@ def test_unscored_rows_order_by_the_shared_dense_score():
     whichever channel the caller listed first — corpus, always, by dict order
     rather than by relevance.
     """
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': [{'chunk_id': 'c-low', 'score': 0.41}],
             'memory': [{'chunk_id': 'm-high', 'score': 0.88}],
         },
         budget=1,
     )
-    assert out['memory'] and not out['corpus']
+    assert [row['chunk_id'] for row in kept] == ['m-high']
 
 
 def test_scored_rows_still_outrank_every_unscored_row():
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': [{'chunk_id': 'c-dense', 'score': 0.99}],
             'memory': [_item('m', 3)],
         },
         budget=1,
     )
-    assert out['memory'] and not out['corpus']
+    assert [row['chunk_id'] for row in kept] == ['m-3']
 
 
 def test_incomparable_lexical_scores_never_rank_against_a_cosine():
     """A lexical-fallback memory row shares no scale with a dense cosine."""
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': [{'chunk_id': 'c', 'score': 0.31}],
             'memory': [{'chunk_id': 'm', 'score': 9.4, 'score_kind': 'lexical_overlap'}],
         },
         budget=1,
     )
-    assert out['corpus'] and not out['memory']
+    assert [row['chunk_id'] for row in kept] == ['c']
 
 
 def test_shared_hybrid_rank_keeps_a_bm25_only_hit_competitive():
@@ -334,7 +364,7 @@ def test_shared_hybrid_rank_keeps_a_bm25_only_hit_competitive():
     throws away the hybrid order on the keyword-shaped queries where BM25 is
     most useful.
     """
-    out = apply_fused_budget(
+    kept = _cut(
         {
             'corpus': [
                 {'chunk_id': 'c-keyword', 'score': None, 'hybrid_rank': 0},
@@ -346,7 +376,25 @@ def test_shared_hybrid_rank_keeps_a_bm25_only_hit_competitive():
         budget=1,
     )
 
-    assert out['corpus'] and not out['memory']
+    assert [row['chunk_id'] for row in kept] == ['c-keyword']
+
+
+def test_pending_rows_are_excluded_from_the_shared_order():
+    """A pending row carries no comparable signal, so it earns no rank.
+
+    It must not be scored against indexed evidence on some substitute scale —
+    that would be ranking by availability. It leaves the order entirely and is
+    reinstated only by the bounded reservation below.
+    """
+    order = shared_order({
+        'corpus': [_item('c', 0)],
+        'memory': [
+            _item('m', 1),
+            {'memory_id': 'm-new', 'pending_projection': True},
+        ],
+    })
+
+    assert [row['chunk_id'] for row in order] == ['c-0', 'm-1']
 
 
 def test_acknowledged_writes_survive_the_shared_cut():
@@ -356,54 +404,48 @@ def test_acknowledged_writes_survive_the_shared_cut():
     drops them every time — a caller that just wrote a memory would not see it
     in the very next recall.
     """
-    out = apply_fused_budget(
-        {
-            'corpus': [_item('c', r) for r in range(0, 5)],
-            'memory': [{'memory_id': 'm-new', 'pending_projection': True}],
-        },
+    reserved, overflow = reserve_pending(
+        [{'memory_id': 'm-new', 'pending_projection': True}],
         budget=5,
+        ranked_available=True,
     )
-    assert [i['memory_id'] for i in out['memory']] == ['m-new']
-    assert [i['fused_rank'] for i in out['corpus']] == [0, 1, 2, 3]
+    assert [row['memory_id'] for row in reserved] == ['m-new']
+    assert overflow == []
 
 
 def test_pending_backlog_keeps_the_newest_write_and_one_ranked_result():
-    out = apply_fused_budget(
-        {
-            'corpus': [_item('c', 0)],
-            'memory': [
-                {'memory_id': f'm{i}', 'pending_projection': True} for i in range(4)
-            ],
-        },
+    reserved, overflow = reserve_pending(
+        [{'memory_id': f'm{i}', 'pending_projection': True} for i in range(4)],
         budget=2,
+        ranked_available=True,
     )
     # A backlog may use the availability exception, but not consume every slot
     # while comparable indexed evidence exists. Outbox order is oldest-first,
     # so the newest acknowledged write wins the reserved pending slot.
-    assert [i['memory_id'] for i in out['memory']] == ['m3']
-    assert [i['fused_rank'] for i in out['corpus']] == [0]
+    assert [row['memory_id'] for row in reserved] == ['m3']
+    # The rest is RETURNED, not discarded: the caller has to account for it.
+    assert [row['memory_id'] for row in overflow] == ['m0', 'm1', 'm2']
 
 
 def test_pending_only_window_keeps_the_newest_acknowledged_writes():
-    out = apply_fused_budget(
-        {
-            'corpus': [],
-            'memory': [
-                {'memory_id': f'm{i}', 'pending_projection': True} for i in range(4)
-            ],
-        },
+    reserved, overflow = reserve_pending(
+        [{'memory_id': f'm{i}', 'pending_projection': True} for i in range(4)],
         budget=2,
+        ranked_available=False,
     )
 
-    assert [i['memory_id'] for i in out['memory']] == ['m2', 'm3']
+    assert [row['memory_id'] for row in reserved] == ['m2', 'm3']
+    assert [row['memory_id'] for row in overflow] == ['m0', 'm1']
 
 
 @pytest.mark.parametrize('budget', [0, -1])
-def test_non_positive_budget_returns_nothing(budget):
-    out = apply_fused_budget(
-        {'corpus': [_item('c', 0)], 'memory': [_item('m', 1)]}, budget=budget,
+def test_non_positive_budget_reserves_nothing(budget):
+    pending = [{'memory_id': 'm-new', 'pending_projection': True}]
+    reserved, overflow = reserve_pending(
+        pending, budget=budget, ranked_available=True,
     )
-    assert out == {'corpus': [], 'memory': []}
+    assert reserved == []
+    assert overflow == pending
 
 
 def test_reconstituted_entries_keep_their_place_in_the_shared_order():
@@ -431,15 +473,15 @@ def test_reconstituted_entries_keep_their_place_in_the_shared_order():
     merged = reconstitute_errors_entries(corpus_rows)
     assert len(merged) == 3, 'three incidents, two sibling bullets each'
 
-    out = apply_fused_budget(
+    kept = _cut(
         {'corpus': merged, 'memory': [_item('m', r) for r in (10, 11, 12)]},
         budget=3,
     )
     # Corpus holds ranks 0/2/4 against memory's 10/11/12, so relevance-first
     # selection keeps corpus outright. Without the carry the merged entries
     # would fall to the unscored tier and memory would take every slot.
-    assert [i['fused_rank'] for i in out['corpus']] == [0, 2, 4]
-    assert out['memory'] == []
+    assert [row['fused_rank'] for row in kept] == [0, 2, 4]
+    assert _ranks(kept, 'm') == []
 
 
 def test_rerank_mode_off_disables_the_fused_pass_too(tmp_path, monkeypatch):
@@ -595,12 +637,14 @@ def test_keyword_skip_carries_the_global_hybrid_order_across_channels(
         budget=1,
         top_n=2,
     )
-    out = apply_fused_budget(ranked, budget=1)
+    kept = _cut(ranked, budget=1)
 
     assert ranked['corpus'][0]['score'] is None
     assert ranked['corpus'][0]['hybrid_rank'] == 0
     assert ranked['memory'][0]['hybrid_rank'] == 1
-    assert out['corpus'] and not out['memory']
+    assert [row['chunk_id'] for row in kept] == [
+        ranked['corpus'][0]['chunk_id'],
+    ]
 
 
 def test_paraphrase_route_fires_on_the_fused_path_too(tmp_path, monkeypatch):

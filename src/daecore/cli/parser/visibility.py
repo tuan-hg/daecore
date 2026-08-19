@@ -50,7 +50,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'use': VisibilityClass.OPERATOR,
     # Retrieval & memory core
     'search': VisibilityClass.OPERATOR,
-    'brief': VisibilityClass.OPERATOR,
     'remember': VisibilityClass.OPERATOR,
     # Install lifecycle & kill-switch
     'setup': VisibilityClass.OPERATOR,
@@ -134,8 +133,9 @@ _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'search': VisibilityClass.OPERATOR,
-    'activate': VisibilityClass.OPERATOR,
-    'decay': VisibilityClass.OPERATOR,
+    'assess': VisibilityClass.OPERATOR,
+    'tier': VisibilityClass.OPERATOR,
+    'revive': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
     'map': VisibilityClass.OPERATOR,
     'sync-native': VisibilityClass.OPERATOR,

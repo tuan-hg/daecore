@@ -374,10 +374,12 @@ class OrchestratorTests:
         assert (
             fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js'
         ).exists()
+        from daecore.agent_use.policy import POLICY_VERSION
+
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
         assert user_claude_md.exists()
         assert (
-            'Daecore agent-use policy (agent-use.v3)'
+            f'Daecore agent-use policy ({POLICY_VERSION})'
             in user_claude_md.read_text(encoding='utf-8')
         )
 

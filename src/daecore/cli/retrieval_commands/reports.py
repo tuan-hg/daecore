@@ -642,7 +642,8 @@ def cmd_telemetry_report(args):
     """`reports telemetry` — query-log tuning views and the telemetry reset.
 
     One verb, two modes (the parser requires exactly one): ``--routing`` for
-    composer-vs-facet recall adoption, ``--reset`` to clear the query log.
+    focus-share and browse-share recall adoption, ``--reset`` to clear the
+    query log.
     The reset mode is leaf-blocked while a lifecycle sentinel holds Daecore
     off (see ``parser.dispatch._disabled_blocked_leaf``) — it erases exactly
     the evidence an operator may be preserving.

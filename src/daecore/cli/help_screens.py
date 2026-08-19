@@ -33,7 +33,7 @@ _TAGLINE = 'local context infrastructure for AI agents'
 # parser commands missing here are appended under the last non-group section
 # so a new verb can never silently vanish from help.
 _ROOT_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ('core', ('search', 'brief', 'remember')),
+    ('core', ('search', 'remember')),
     ('workspace', ('absorb', 'use', 'sync', 'refresh')),
     ('machine', (
         'install', 'setup', 'update', 'doctor', 'status',
@@ -53,7 +53,7 @@ _GROUP_ORDER = (
 # Front-door layout: the short list a first glance needs, not the full map.
 _FRONT_DOOR_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('getting started', ('install', 'absorb', 'doctor')),
-    ('everyday', ('search', 'brief', 'remember', 'sync', 'update')),
+    ('everyday', ('search', 'remember', 'sync', 'update')),
 )
 
 _INDENT = '  '

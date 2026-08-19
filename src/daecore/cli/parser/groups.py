@@ -378,7 +378,7 @@ def _wire_reports(reports_sub):
     telemetry_mode = telemetry_p.add_mutually_exclusive_group(required=True)
     telemetry_mode.add_argument(
         '--routing', action='store_true',
-        help='How agents route recalls — composer vs facet-specific (from the query log)',
+        help='How agents route recalls — focus and browse share (from the query log)',
     )
     telemetry_mode.add_argument(
         '--reset', action='store_true',
@@ -439,12 +439,12 @@ def _wire_reports(reports_sub):
         help='expand exact predecessor/successor bodies on an owned chain',
     )
     inspect_p.add_argument(
-        '--events-limit', type=int, default=50,
-        help='retained-event page size (max 200)',
-    )
-    inspect_p.add_argument(
-        '--events-offset', type=int, default=0,
-        help='retained-event page offset',
+        '--cursor',
+        default=None,
+        help=(
+            'opaque continuation token from a previous response, to read the '
+            'next page of retained events'
+        ),
     )
     inspect_p.add_argument(
         '--format',
@@ -636,29 +636,60 @@ def _wire_memory(memory_sub):
         memory_func=lazy('memory_commands.verbs', 'cmd_memory_search'),
     )
 
-    memory_activate_p = memory_sub.add_parser('activate', help='Reinforce or weaken memory')
-    memory_activate_p.add_argument('id')
-    memory_activate_p.add_argument(
-        '--event',
-        choices=['recalled', 'brief', 'used', 'validated', 'contradicted'],
-        default='used',
+    memory_assess_p = memory_sub.add_parser(
+        'assess',
+        help='Record an attributed operator assessment against a memory',
     )
-    memory_activate_p.add_argument('--reason')
-    memory_activate_p.add_argument('--coactivate', action='append', default=[])
-    memory_activate_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_activate'),
+    memory_assess_p.add_argument('id')
+    memory_assess_p.add_argument(
+        '--event',
+        choices=['used', 'validated', 'contradicted'],
+        default='used',
+        help=(
+            'validated is a qualifying lifecycle event; used and contradicted '
+            'are retained evidence without automatic lifecycle credit'
+        ),
+    )
+    memory_assess_p.add_argument('--reason')
+    memory_assess_p.add_argument('--coactivate', action='append', default=[])
+    memory_assess_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_assess'),
     )
 
-    memory_decay_p = memory_sub.add_parser('decay', help='Preview or apply adaptive forgetting')
-    memory_decay_p.add_argument('--apply', action='store_true')
-    memory_decay_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_decay'),
+    memory_tier_p = memory_sub.add_parser(
+        'tier',
+        help="Set a memory's tier mode (auto, or an explicit short/long pin)",
+    )
+    memory_tier_p.add_argument('id')
+    memory_tier_p.add_argument(
+        'mode', choices=['auto', 'short', 'long'],
+        help='auto recomputes from retained evidence; short/long pin the tier',
+    )
+    memory_tier_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help=_unstable_json_help(),
+    )
+    memory_tier_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_tier'),
+    )
+
+    memory_revive_p = memory_sub.add_parser(
+        'revive',
+        help="Reset a memory's attention deadline without changing its tier",
+    )
+    memory_revive_p.add_argument('id')
+    memory_revive_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help=_unstable_json_help(),
+    )
+    memory_revive_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_revive'),
     )
 
     memory_map_p = memory_sub.add_parser(
         'map',
         help=(
-            'Show current memory health, composition, budget, and graph — '
+            'Show current memory health, composition, lifecycle, and graph — '
             'or list filtered records'
         ),
     )
@@ -671,8 +702,13 @@ def _wire_memory(memory_sub):
     )
     memory_map_p.add_argument(
         '--attention',
-        choices=['candidate', 'established', 'dormant'],
-        help='Filter by current attention state',
+        choices=['active', 'dormant'],
+        help='Filter by derived attention state',
+    )
+    memory_map_p.add_argument(
+        '--tier-mode',
+        choices=['auto', 'pinned_short', 'pinned_long'],
+        help='Filter by tier mode',
     )
     memory_map_p.add_argument(
         '--workspace',
@@ -751,6 +787,26 @@ def _wire_memory(memory_sub):
     memory_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
     memory_revert_p.set_defaults(
         memory_func=lazy('memory_commands.verbs', 'cmd_correction_revert'),
+    )
+
+    memory_erase_query_p = memory_sub.add_parser(
+        'erase-query',
+        help='Erase one retained delivered-query record (operator-only)',
+    )
+    memory_erase_query_p.add_argument(
+        'occurrence_id',
+        help='Occurrence id from `daecore reports inspect <memory-id>`',
+    )
+    memory_erase_query_p.add_argument(
+        '--yes', action='store_true',
+        help='Confirm the erasure; without it the command only previews',
+    )
+    memory_erase_query_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help=_unstable_json_help(),
+    )
+    memory_erase_query_p.set_defaults(
+        memory_func=lazy('memory_commands.verbs', 'cmd_memory_erase_query'),
     )
 
     memory_maintain_p = memory_sub.add_parser(

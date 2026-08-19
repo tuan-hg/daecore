@@ -1,8 +1,9 @@
-"""Schemas for generated Daecore memory records and activation events."""
+"""Schemas for generated Daecore memory records and typed lifecycle events."""
 from __future__ import annotations
 
 import hashlib
 import math
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -11,20 +12,27 @@ from typing import Any, ClassVar
 from daecore.memory.coordinates import (
     CLASSIFIER_FACETS,
     ROUTING_FACETS,
-    Attention,
     ContentType,
+    Governance,
     Origin,
+    governance,
     normalize_origin_subtype,
     primary_content_type,
+)
+from daecore.memory.lifecycle import (
+    LIFECYCLE_POLICY_ID,
+    Attention,
+    MemoryTier,
+    TierMode,
+    dormancy_deadline,
+    tier_for_mode,
 )
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.time_utils import format_time, utc_now
 
-# The store schema remains v5 because tier provenance is an additive optional
-# payload extension: legacy v5 rows decode with explicit neutral defaults and
-# re-emit deterministically. Record-hold revalidation still needs to notice
-# that parser/validator semantics changed, so it carries this separate identity.
-MEMORY_RECORD_VALIDATOR_REVISION = 'tier-provenance-v1'
+# Payload-validator identity for record-hold revalidation: bumped whenever the
+# parser/validator semantics for the current schema change.
+MEMORY_RECORD_VALIDATOR_REVISION = 'memory-record-v6'
 
 
 def _require_current_payload_schema(
@@ -171,51 +179,41 @@ def origin_workspaces(record) -> frozenset:
     )
 
 
-class MemoryTier(str, Enum):
-    SHORT = 'short'
-    LONG = 'long'
-
-
 class MemoryEventType(str, Enum):
+    """Typed lifecycle and audit events for one memory revision.
+
+    Members below the ``historical`` markers remain readable ledger values for
+    events retained through the schema cutover; the current runtime no longer
+    emits them.
+    """
+
     CREATED = 'created'
+    # Receipt-backed actual delivery of this exact revision at its final
+    # visible rank; the sole automatic lifecycle-credit producer. Metadata
+    # carries rank, receipt_id, occurrence_id, and score identity. Written
+    # only at the trusted acknowledgement boundary, never at composition.
+    DELIVERED = 'delivered'
+    # Exact-duplicate reaffirmation through `remember` — the same content-
+    # addressed insight was written again, which resets the dormancy timer.
+    REAFFIRMED = 'reaffirmed'
+    # A near-duplicate write was suppressed and preserved as an alternate
+    # phrasing of the matched record. Similarity is not reaffirmed identity,
+    # so this audit event carries no lifecycle credit.
     REINFORCED = 'reinforced'
-    RECALLED = 'recalled'
-    BRIEF = 'brief'
+    # Explicit tier-mode change (auto / pinned_short / pinned_long) through
+    # the dedicated mutation surface. Never revives a dormant revision.
+    TIER_MODE_CHANGED = 'tier_mode_changed'
+    # Explicit revival: resets the attention deadline without changing tier.
+    REVIVED = 'revived'
+    # Attributed operator assessments. VALIDATED is a qualifying lifecycle
+    # event; USED and CONTRADICTED remain attributed evidence without
+    # automatic lifecycle credit.
     USED = 'used'
     VALIDATED = 'validated'
-    # `CONTRADICTED` is emitted by the agent-resolution path when a
-    # human / agent decides one memory supersedes another. It penalises
-    # strength via ACTIVATION_PROFILES.
     CONTRADICTED = 'contradicted'
-    # `CONFLICT_WITH_CANONICAL` — retained only to read events written before
-    # the SAC soft-tier removal. It was emitted by the former `flag_conflict`
-    # tool, now removed; recording a memory↔canonical disagreement is done with
-    # `annotate_memory` (class `conflicts_with`). No code emits this anymore;
-    # the member stays so `from_dict` can still read historical events.
-    CONFLICT_WITH_CANONICAL = 'conflict_with_canonical'
-    # `CONFLICT_RESOLVED` — likewise retained for historical event audit. Emitted by
-    # the former `resolve_conflict` confidence-nudge tool, removed in the SAC
-    # soft-tier kill (a wrong memory is now corrected with `supersede_memory`,
-    # not nudged). No code emits this anymore.
-    CONFLICT_RESOLVED = 'conflict_resolved'
     SYNTHESIZED = 'synthesized'
-    STRENGTH_DECAYED = 'strength_decayed'
-    DORMANCY = 'dormancy'
-    REVIVED = 'revived'
     RESOLVED = 'resolved'
     BLOCKED = 'blocked'
-    # Historical store-upgrade audit events. These remain valid ledger values
-    # even though the one-time commands that produced them are retired.
-    MIGRATION_TO_ENCRYPTED_SUCCEEDED = 'migration_to_encrypted_succeeded'
-    MIGRATION_TO_ENCRYPTED_FAILED = 'migration_to_encrypted_failed'
-    # Emitted by the one-shot epistemic backfill migration when a mislabeled
-    # agent write is re-stamped imported -> agent_authored, so the
-    # trust-pedigree rewrite is audited.
-    EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
-    # Historical event value retained for stores that recorded the
-    # workspace-attribution migration. Its synthetic record id identifies a
-    # store-wide migration rather than an ordinary memory record.
-    WORKSPACE_ATTRIBUTED = 'workspace_attributed'
     # Emitted by the content migration when an original record is replaced
     # by its rewritten successor(s) — the original survives with
     # a closed validity interval and a parent link; never deleted.
@@ -232,44 +230,53 @@ class MemoryEventType(str, Enum):
     CORRECTION_REVERTED = 'correction_reverted'
     # Emitted by the SAC annotate verb — a non-mutating signal (stale /
     # confirmed / rejected / corrected / grounded / conflicts_with / custom)
-    # recorded against a generated memory. Lifecycle/trust are untouched; the
-    # signal is denormalised onto the record's metadata for O(1) recall surfacing
-    # and audited here. Replaces flag_conflict's CONFLICT_WITH_CANONICAL sidecar.
+    # recorded against a generated memory. The signal is denormalised onto the
+    # record's metadata for O(1) recall surfacing and audited here. A
+    # grounded/confirmed annotation is a qualifying lifecycle assessment.
     ANNOTATED = 'annotated'
     SOURCE_WITHDRAWN = 'source_withdrawn'
     HOLD_CREATED = 'hold_created'
     HOLD_RELEASED = 'hold_released'
     HOLD_REVALIDATION_FAILED = 'hold_revalidation_failed'
+    # --- historical members: readable ledger values with no current writer ---
+    # Strength-era activation telemetry (the retired continuous-decay model).
+    RECALLED = 'recalled'
+    BRIEF = 'brief'
+    STRENGTH_DECAYED = 'strength_decayed'
+    # Retired sweep-written dormancy. The current model derives dormancy from
+    # deadlines; a retained event still latches it in the derivation so
+    # legacy-dormant revisions remain dormant through the cutover.
+    DORMANCY = 'dormancy'
+    # Retired conflict tools (pre-SAC).
+    CONFLICT_WITH_CANONICAL = 'conflict_with_canonical'
+    CONFLICT_RESOLVED = 'conflict_resolved'
+    # Historical store-upgrade audit events. These audit the STORE, not one
+    # memory: their `record_id` is a synthetic store-wide identifier that never
+    # resolves to a row in `records` (see STORE_WIDE_AUDIT_EVENT_TYPES).
+    MIGRATION_TO_ENCRYPTED_SUCCEEDED = 'migration_to_encrypted_succeeded'
+    MIGRATION_TO_ENCRYPTED_FAILED = 'migration_to_encrypted_failed'
+    WORKSPACE_ATTRIBUTED = 'workspace_attributed'
+    # Per-record: the one-shot epistemic backfill re-stamped one mislabeled
+    # agent write, so this one does name an ordinary memory record.
+    EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
+
+
+# Event types whose `record_id` identifies a store-wide upgrade rather than a
+# memory record — the encrypted-store migration wrote the literal synthetic id
+# `__migration_to_encrypted__`, and the workspace-attribution migration its own
+# equivalent. A referential check that treats every event as pointing at a row
+# in `records` counts each of these as an integrity fault on every single
+# inspection of a store that carries one — a permanent, unfixable fault report
+# for correctly retained history.
+STORE_WIDE_AUDIT_EVENT_TYPES = frozenset({
+    MemoryEventType.MIGRATION_TO_ENCRYPTED_SUCCEEDED,
+    MemoryEventType.MIGRATION_TO_ENCRYPTED_FAILED,
+    MemoryEventType.WORKSPACE_ATTRIBUTED,
+})
 
 
 class MemoryEdgeType(str, Enum):
     COACTIVATED = 'coactivated'
-
-
-TIER_DEFAULT_STRENGTH = {
-    MemoryTier.SHORT: 0.55,
-    MemoryTier.LONG: 0.82,
-}
-
-TIER_DEFAULT_HALF_LIFE_HOURS = {
-    # Gentle rank-decay favoring recency; decay never auto-deletes (records
-    # move to dormant attention, remain recoverable, and only `forget` removes them).
-    # SHORT covers a multi-week follow-up, LONG stays high-ranked across
-    # release cycles. APT tunes within the ceiling.
-    MemoryTier.SHORT: 1080.0,
-    MemoryTier.LONG: 8760.0,
-}
-
-
-# Tier derivation provenance. Tier is an importance view of one owned
-# revision, never a semantic-type projection: classifier facets describe what
-# a passage does and cannot set importance. Without an explicit pin — and
-# until a separately evaluated automatic importance policy is promoted — every
-# new revision takes the conservative short derivation. Existing records
-# written before this contract carry `tier_derivation=None` (legacy value,
-# preserved as-is and restamp-safe).
-TIER_DERIVATION_PIN = 'pin'
-TIER_DERIVATION_CONSERVATIVE_SHORT = 'conservative-short.v1'
 
 
 # Canonical generated-memory bodies are exact once accepted. This is a hard
@@ -316,17 +323,6 @@ def normalize_content(content: str) -> str:
     return ' '.join((content or '').split())
 
 
-def normalize_query(query: str) -> str:
-    """Lowercase + whitespace-collapse for the candidate→active promotion gate.
-
-    The candidate-promotion gate counts distinct queries per record after
-    this normalisation. Keep this single source of truth — recall-side wiring
-    that feeds queries into `MemoryStore.activate(..., query=...)` MUST
-    use the same helper, otherwise the gate's notion of "distinct" drifts.
-    """
-    return ' '.join((query or '').lower().split())
-
-
 def memory_id(content: str) -> str:
     """Content-addressed record id over normalized content ALONE.
 
@@ -334,11 +330,16 @@ def memory_id(content: str) -> str:
     across workspaces is ONE memory that reinforces, not N fragments.
     Workspace attribution lives on `MemoryRecord.workspace_id` as provenance
     only, never narrowing identity or ranking. Tier is likewise per-revision
-    importance metadata and an id encoding it would orphan the record on any
+    lifecycle metadata and an id encoding it would orphan the record on any
     tier change.
     """
     key = normalize_content(content).lower()
     return 'mem_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
+
+
+def memory_event_id() -> str:
+    """Mint one typed lifecycle-event identity."""
+    return 'evt_' + uuid.uuid4().hex[:24]
 
 
 def correction_revision_identity(record_id: str, content: str) -> str:
@@ -444,28 +445,13 @@ class MemoryEdge:
 class MemoryRecord:
     id: str
     content: str
-    tier: MemoryTier
-    attention: Attention = Attention.CANDIDATE
     origin: Origin = Origin.AUTHORED
     origin_subtype: str | None = 'agent'
     content_types: list[str] = field(default_factory=lambda: ['observation'])
     facet_confidence: float | None = None
-    strength: float | None = None
-    base_half_life_hours: float | None = None
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
-    last_activated_at: datetime | None = None
-    recall_count: int = 0
-    successful_use_count: int = 0
-    validated_use_count: int = 0
-    conflict_count: int = 0
-    activation_count: int = 0
     linked_memory_ids: list[str] = field(default_factory=list)
-    # Distinct (normalised) recall queries this record has surfaced under.
-    # Retained for future receipt-backed candidate establishment. Capped FIFO in
-    # `MemoryStore.activate()` so a re-recall loop
-    # cannot bloat the record. An empty list means no query-backed recall yet.
-    distinct_recall_queries: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
@@ -496,14 +482,19 @@ class MemoryRecord:
     workspace_id: str | None = None
     corroboration_count: int = 1
     correction_revision_identity: str | None = None
-    # Tier provenance: `tier_pinned` marks an explicit revision-scoped pin
-    # (caller-supplied at a pin-capable write surface); `tier_derivation`
-    # names the derivation version that produced an automatic value, or None
-    # for records written before derivation provenance existed. Pins and
-    # derivation stay on the exact revision that earned them — a restamp
-    # never rewrites tier, and a correction successor derives fresh.
-    tier_pinned: bool = False
-    tier_derivation: str | None = None
+    # Owned-memory lifecycle materialization — projections of the single
+    # event-derived lifecycle (`memory/lifecycle.py`), recomputed by every
+    # lifecycle writer and always revalidatable against the typed events.
+    # ``dormant_at`` is the exact instant dormancy takes (or took) effect;
+    # attention and effective tier derive from these fields plus the clock.
+    # Imported/mirrored records carry no Daecore lifecycle: all None.
+    tier_mode: TierMode | None = None
+    dormant_at: datetime | None = None
+    auto_long_until: datetime | None = None
+    dormancy_basis_event_id: str | None = None
+    dormancy_basis_event_type: str | None = None
+    dormancy_basis_event_at: datetime | None = None
+    lifecycle_policy_id: str | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -511,23 +502,12 @@ class MemoryRecord:
             self.schema_version,
             kind='record',
         )
-        self.tier = MemoryTier(self.tier)
-        self.tier_pinned = bool(self.tier_pinned)
-        if self.tier_derivation is not None:
-            self.tier_derivation = str(self.tier_derivation)
-        self.attention = Attention(self.attention)
         self.origin = Origin(self.origin)
         self.origin_subtype = normalize_origin_subtype(
             self.origin,
             self.origin_subtype,
             allow_reserved=(self.origin is Origin.AUTHORED),
         )
-        if self.strength is None:
-            self.strength = TIER_DEFAULT_STRENGTH[self.tier]
-        if self.base_half_life_hours is None:
-            self.base_half_life_hours = TIER_DEFAULT_HALF_LIFE_HOURS[self.tier]
-        self.strength = max(0.0, min(1.0, float(self.strength)))
-        self.base_half_life_hours = max(1.0, float(self.base_half_life_hours))
         self.content_types = validate_content_types(self.content_types)
         self.content_type = primary_content_type(self.content_types)
         self.facet_posteriors = _normalize_facet_posteriors(
@@ -552,36 +532,74 @@ class MemoryRecord:
             self.invalid_at = self.invalid_at or self.superseded_at
         elif self.superseded_at is not None:
             raise ValueError('superseded_at requires superseded_by')
+        if self.is_owned:
+            # A new owned revision starts auto, effectively short, and active:
+            # creation is itself the first qualifying anchor. Writers that
+            # replay richer histories overwrite these defaults explicitly.
+            if self.tier_mode is None:
+                self.tier_mode = TierMode.AUTO
+            else:
+                self.tier_mode = TierMode(self.tier_mode)
+            if self.dormant_at is None:
+                # The same deadline `derive_lifecycle` computes from a lone
+                # CREATED anchor, so a record built with an explicit pin is
+                # never briefly inconsistent with its own derivation.
+                self.dormant_at = self.created_at + dormancy_deadline(
+                    tier_for_mode(self.tier_mode, auto_long=False),
+                )
+            if self.dormancy_basis_event_type is None:
+                self.dormancy_basis_event_type = MemoryEventType.CREATED.value
+            if self.dormancy_basis_event_at is None:
+                self.dormancy_basis_event_at = self.created_at
+            if self.lifecycle_policy_id is None:
+                self.lifecycle_policy_id = LIFECYCLE_POLICY_ID
+        else:
+            # Mirrored content has no Daecore tier, attention, or lineage;
+            # the external source owns its lifecycle.
+            self.tier_mode = None
+            self.dormant_at = None
+            self.auto_long_until = None
+            self.dormancy_basis_event_id = None
+            self.dormancy_basis_event_type = None
+            self.dormancy_basis_event_at = None
+            self.lifecycle_policy_id = None
 
     @property
     def is_current(self) -> bool:
         return self.invalid_at is None and self.superseded_by is None
+
+    @property
+    def is_owned(self) -> bool:
+        """Whether Daecore owns this record's lifecycle and lineage."""
+        return governance(self.origin) is Governance.OWNED
+
+    def effective_tier(self, now: datetime | None = None) -> MemoryTier | None:
+        """Derived short/long tier at ``now``; None for mirrored records."""
+        if self.tier_mode is None:
+            return None
+        at = now or utc_now()
+        auto_long = self.auto_long_until is not None and at < self.auto_long_until
+        return tier_for_mode(self.tier_mode, auto_long=auto_long)
+
+    def attention_state(self, now: datetime | None = None) -> Attention | None:
+        """Derived active/dormant state at ``now``; None for mirrored records."""
+        if self.dormant_at is None:
+            return None
+        at = now or utc_now()
+        return Attention.ACTIVE if at < self.dormant_at else Attention.DORMANT
 
     def to_dict(self) -> dict[str, Any]:
         return {
             'schema_version': self.schema_version,
             'id': self.id,
             'content': self.content,
-            'tier': self.tier.value,
-            'tier_pinned': self.tier_pinned,
-            'tier_derivation': self.tier_derivation,
-            'attention': self.attention.value,
             'origin': self.origin.value,
             'origin_subtype': self.origin_subtype,
             'content_types': list(self.content_types),
             'facet_confidence': self.facet_confidence,
-            'strength': self.strength,
-            'base_half_life_hours': self.base_half_life_hours,
             'created_at': format_time(self.created_at),
             'updated_at': format_time(self.updated_at),
-            'last_activated_at': format_time(self.last_activated_at) if self.last_activated_at else None,
-            'recall_count': self.recall_count,
-            'successful_use_count': self.successful_use_count,
-            'validated_use_count': self.validated_use_count,
-            'conflict_count': self.conflict_count,
-            'activation_count': self.activation_count,
             'linked_memory_ids': list(self.linked_memory_ids),
-            'distinct_recall_queries': list(self.distinct_recall_queries),
             'tags': list(self.tags),
             'evidence': dict(self.evidence),
             'superseded_by': self.superseded_by,
@@ -600,6 +618,19 @@ class MemoryRecord:
             'workspace_id': self.workspace_id,
             'corroboration_count': self.corroboration_count,
             'correction_revision_identity': self.correction_revision_identity,
+            'tier_mode': self.tier_mode.value if self.tier_mode else None,
+            'dormant_at': format_time(self.dormant_at) if self.dormant_at else None,
+            'auto_long_until': (
+                format_time(self.auto_long_until) if self.auto_long_until else None
+            ),
+            'dormancy_basis_event_id': self.dormancy_basis_event_id,
+            'dormancy_basis_event_type': self.dormancy_basis_event_type,
+            'dormancy_basis_event_at': (
+                format_time(self.dormancy_basis_event_at)
+                if self.dormancy_basis_event_at
+                else None
+            ),
+            'lifecycle_policy_id': self.lifecycle_policy_id,
         }
 
     @classmethod
@@ -609,10 +640,6 @@ class MemoryRecord:
         record = cls(
             id=data['id'],
             content=data['content'],
-            tier=MemoryTier(data['tier']),
-            tier_pinned=bool(data.get('tier_pinned', False)),
-            tier_derivation=data.get('tier_derivation'),
-            attention=Attention(data['attention']),
             origin=Origin(data['origin']),
             origin_subtype=data.get('origin_subtype'),
             content_types=content_types,
@@ -620,22 +647,9 @@ class MemoryRecord:
                 float(data['facet_confidence'])
                 if data.get('facet_confidence') is not None else None
             ),
-            strength=float(data.get('strength')) if data.get('strength') is not None else None,
-            base_half_life_hours=(
-                float(data.get('base_half_life_hours'))
-                if data.get('base_half_life_hours') is not None
-                else None
-            ),
             created_at=parse_time(data.get('created_at')),
             updated_at=parse_time(data.get('updated_at')),
-            last_activated_at=parse_time(data.get('last_activated_at')) if data.get('last_activated_at') else None,
-            recall_count=int(data.get('recall_count', 0)),
-            successful_use_count=int(data.get('successful_use_count', 0)),
-            validated_use_count=int(data.get('validated_use_count', 0)),
-            conflict_count=int(data.get('conflict_count', 0)),
-            activation_count=int(data.get('activation_count', 0)),
             linked_memory_ids=list(data.get('linked_memory_ids') or []),
-            distinct_recall_queries=list(data.get('distinct_recall_queries') or []),
             tags=list(data.get('tags') or []),
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
@@ -661,6 +675,25 @@ class MemoryRecord:
             workspace_id=data.get('workspace_id'),
             corroboration_count=max(1, int(data.get('corroboration_count', 1))),
             correction_revision_identity=data.get('correction_revision_identity'),
+            tier_mode=(
+                TierMode(data['tier_mode']) if data.get('tier_mode') else None
+            ),
+            dormant_at=(
+                parse_time(data['dormant_at']) if data.get('dormant_at') else None
+            ),
+            auto_long_until=(
+                parse_time(data['auto_long_until'])
+                if data.get('auto_long_until')
+                else None
+            ),
+            dormancy_basis_event_id=data.get('dormancy_basis_event_id'),
+            dormancy_basis_event_type=data.get('dormancy_basis_event_type'),
+            dormancy_basis_event_at=(
+                parse_time(data['dormancy_basis_event_at'])
+                if data.get('dormancy_basis_event_at')
+                else None
+            ),
+            lifecycle_policy_id=data.get('lifecycle_policy_id'),
             schema_version=schema_version,
         )
         from daecore.memory.validation import validate_record
@@ -675,10 +708,9 @@ class MemoryEvent:
     event_type: MemoryEventType
     created_at: datetime = field(default_factory=utc_now)
     reason: str | None = None
-    delta_strength: float = 0.0
-    half_life_multiplier: float = 1.0
     coactivated_ids: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    event_id: str = field(default_factory=memory_event_id)
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -687,16 +719,17 @@ class MemoryEvent:
             kind='event',
         )
         self.event_type = MemoryEventType(self.event_type)
+        if not str(self.event_id or '').strip():
+            self.event_id = memory_event_id()
 
     def to_dict(self) -> dict[str, Any]:
         return {
             'schema_version': self.schema_version,
+            'event_id': self.event_id,
             'record_id': self.record_id,
             'event_type': self.event_type.value,
             'created_at': format_time(self.created_at),
             'reason': self.reason,
-            'delta_strength': self.delta_strength,
-            'half_life_multiplier': self.half_life_multiplier,
             'coactivated_ids': list(self.coactivated_ids),
             'metadata': dict(self.metadata),
         }
@@ -704,14 +737,15 @@ class MemoryEvent:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryEvent:
         schema_version = _require_current_payload_schema(data, kind='event')
+        if not str(data.get('event_id') or '').strip():
+            raise ValueError('memory event payload is missing event_id')
         return cls(
             record_id=data['record_id'],
             event_type=MemoryEventType(data['event_type']),
             created_at=parse_time(data.get('created_at')),
             reason=data.get('reason'),
-            delta_strength=float(data.get('delta_strength', 0.0)),
-            half_life_multiplier=float(data.get('half_life_multiplier', 1.0)),
             coactivated_ids=list(data.get('coactivated_ids') or []),
             metadata=dict(data.get('metadata') or {}),
+            event_id=str(data['event_id']),
             schema_version=schema_version,
         )

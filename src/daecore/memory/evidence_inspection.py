@@ -1,20 +1,24 @@
-"""One bounded, read-only evidence-inspection core serving both lanes.
+"""One bounded, read-only inspection core serving both evidence lanes.
 
-``inspect_evidence(reference)`` resolves an exact recall reference — a
-store-owned memory id or a current corpus chunk id — and returns the retained
+``inspect_memory(memory_id)`` resolves an exact recall reference — an owned
+memory id or a current source-projection chunk id — and returns the retained
 evidence behind it. Owned memory exposes exact revision lineage, classifier
-posteriors, tier/attention derivation, and the revision-scoped events it
-earned. Corpus and mirrored-source references expose only the exact current
-occurrence plus its current surrounding source context; Daecore keeps no
-corpus revision chain, and a reference the serving index no longer carries
-fails explicitly as stale — similar text is never silently substituted.
+posteriors, the derived lifecycle state with its basis event and deadlines,
+the typed lifecycle events it earned, and its retained delivered-query
+occurrences. Source projections expose only the exact current occurrence plus
+its current surrounding source context; Daecore keeps no source revision
+chain, and a reference the serving index no longer carries fails explicitly
+as stale — similar text is never substituted.
 
-Inspection is strictly read-only: it records no delivery, use, attention
-credit, tier evidence, or query occurrence. The MCP tool and the operator CLI
-share this one core.
+Inspection is strictly read-only: it records no delivery, use, tier,
+attention, or query credit, invokes no model, and generates no summary. The
+MCP tool and the operator CLI share this one core.
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 from typing import Any
 
 from daecore.memory.coordinates import governance as _governance
@@ -28,17 +32,20 @@ from daecore.memory.correction import (
 )
 from daecore.memory.schema import MemoryRecord
 from daecore.storage import decode_content_types, decode_posteriors
-from daecore.time_utils import format_time
+from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 2
+INSPECTION_SCHEMA_VERSION = 3
 
-_EVENTS_LIMIT_MAX = 200
+_EVENTS_PAGE_MAX = 200
+_EVENTS_PAGE_DEFAULT = 50
 _SIBLING_LIMIT = 8
 _CONTEXT_EXCERPT_CHARS = 400
 _PARENT_EXCERPT_CHARS = 1200
 _EDGES_LIMIT = 32
 _CHAIN_DEPTH_MAX = 256
 _PREDECESSOR_LIMIT = 32
+_QUERY_OCCURRENCE_LIMIT = 50
+_CURSOR_VERSION = 1
 
 
 class StaleEvidenceReference(LookupError):
@@ -48,6 +55,56 @@ class StaleEvidenceReference(LookupError):
     was edited, re-chunked, or removed since. Run recall again for a current
     reference — inspection never retargets to similar text.
     """
+
+
+class InvalidContinuation(ValueError):
+    """The supplied continuation token is not one this surface issued."""
+
+
+def _encode_cursor(payload: dict[str, Any]) -> str:
+    """One opaque continuation token — never a set of caller-tunable offsets."""
+    raw = json.dumps(payload, sort_keys=True, separators=(',', ':'))
+    return base64.urlsafe_b64encode(raw.encode('utf-8')).decode('ascii').rstrip('=')
+
+
+def _decode_cursor(cursor: str | None) -> dict[str, Any]:
+    if not cursor:
+        return {}
+    padded = cursor + '=' * (-len(cursor) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode('ascii')))
+    except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
+        raise InvalidContinuation(
+            'continuation token is not one this surface issued; '
+            'call inspect_memory again without a cursor'
+        ) from exc
+    if not isinstance(payload, dict):
+        raise InvalidContinuation('continuation token payload is malformed')
+    # The version is CHECKED, not merely carried. An unchecked field is not a
+    # version, and the day a second layout ships an old token would be read
+    # under the new rules instead of refused.
+    if payload.get('v') != _CURSOR_VERSION:
+        raise InvalidContinuation(
+            'continuation token was issued under a different pagination '
+            'layout; call inspect_memory again without a cursor'
+        )
+    return payload
+
+
+def _require_cursor_reference(page: dict[str, Any], reference: str) -> None:
+    """Refuse a token issued for a different reference.
+
+    The token carries an offset into ONE record's event list. Applied to
+    another record it does not fail — it silently returns that record's events
+    from an unrelated position, which reads as a complete page of evidence
+    while quietly omitting everything before the offset.
+    """
+    issued_for = page.get('reference')
+    if issued_for is not None and str(issued_for) != reference:
+        raise InvalidContinuation(
+            f'continuation token was issued for {str(issued_for)!r}, not '
+            f'{reference!r}; call inspect_memory again without a cursor'
+        )
 
 
 def _time(value) -> str | None:
@@ -61,19 +118,72 @@ def _excerpt(text: str | None, limit: int) -> str | None:
     return text if len(text) <= limit else text[:limit]
 
 
+def _lifecycle_payload(record: MemoryRecord, *, now) -> dict[str, Any] | None:
+    """The derived lifecycle state with the exact evidence behind it.
+
+    Every value here is either a stored materialization of the single
+    event-derived lifecycle or computed from it plus the clock — never a
+    separate authority. ``basis_event_*`` names the exact qualifying event
+    the current deadline runs from, so the derivation is inspectable rather
+    than asserted.
+    """
+    if record.tier_mode is None:
+        return None
+    tier = record.effective_tier(now)
+    attention = record.attention_state(now)
+    boundary = _time(record.dormant_at)
+    inspected_at = _time(now)
+    if attention is None:
+        attention_reason = 'no owned-memory attention lifecycle applies'
+    elif attention.value == 'active':
+        attention_reason = (
+            f'active at {inspected_at}: inspection time is before the stored '
+            f'dormancy boundary {boundary}'
+        )
+    else:
+        attention_reason = (
+            f'dormant at {inspected_at}: inspection time is on or after the '
+            f'stored dormancy boundary {boundary}'
+        )
+    if record.tier_mode.value == 'pinned_long':
+        tier_reason = 'long-term because tier mode is explicitly pinned long'
+    elif record.tier_mode.value == 'pinned_short':
+        tier_reason = 'short-term because tier mode is explicitly pinned short'
+    elif record.auto_long_until is not None and now < record.auto_long_until:
+        tier_reason = (
+            'long-term automatically through '
+            f'{_time(record.auto_long_until)} from recurring delivery evidence'
+        )
+    else:
+        tier_reason = 'short-term automatically; no current auto-long window applies'
+    return {
+        'tier_mode': record.tier_mode.value,
+        'effective_tier': tier.value if tier else None,
+        'attention': attention.value if attention else None,
+        'dormant_at': _time(record.dormant_at),
+        'auto_long_until': _time(record.auto_long_until),
+        'basis_event_id': record.dormancy_basis_event_id,
+        'basis_event_type': record.dormancy_basis_event_type,
+        'basis_event_at': _time(record.dormancy_basis_event_at),
+        'policy_id': record.lifecycle_policy_id,
+        'attention_reason': attention_reason,
+        'tier_reason': tier_reason,
+        'basis_reason': (
+            'latest qualifying lifecycle anchor is '
+            f'{record.dormancy_basis_event_type} at '
+            f'{_time(record.dormancy_basis_event_at)}'
+        ),
+    }
+
+
 def _record_payload(record: MemoryRecord) -> dict[str, Any]:
     """Exact per-revision record evidence, typed by axis."""
     return {
         'memory_id': record.id,
         'revision_identity': record.correction_revision_identity,
+        'kind': 'owned_memory' if record.is_owned else 'source_projection',
         'current': record.is_current,
         'content': record.content,
-        'tier': record.tier.value,
-        'tier_pinned': record.tier_pinned,
-        'tier_derivation': record.tier_derivation,
-        'attention': record.attention.value,
-        'strength': record.strength,
-        'base_half_life_hours': record.base_half_life_hours,
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
         'standing': _standing(record.origin, record.origin_subtype).value,
@@ -89,18 +199,11 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'declared_types': list(record.declared_types) if record.declared_types else None,
         'created_at': _time(record.created_at),
         'updated_at': _time(record.updated_at),
-        'last_activated_at': _time(record.last_activated_at),
         'valid_at': _time(record.valid_at),
         'invalid_at': _time(record.invalid_at),
         'observed_at': _time(record.observed_at),
         'superseded_at': _time(record.superseded_at),
-        'recall_count': record.recall_count,
-        'activation_count': record.activation_count,
-        'successful_use_count': record.successful_use_count,
-        'validated_use_count': record.validated_use_count,
-        'conflict_count': record.conflict_count,
         'corroboration_count': record.corroboration_count,
-        'distinct_recall_queries': list(record.distinct_recall_queries),
         'tags': list(record.tags),
         'linked_memory_ids': list(record.linked_memory_ids),
         'evidence_refs': dict(record.evidence),
@@ -157,7 +260,7 @@ def _lineage_payload(
 def _events_payload(
     store, memory_id: str, *, limit: int, offset: int,
 ) -> dict[str, Any]:
-    """Retained events naming this revision, paginated.
+    """Typed lifecycle events naming this revision, paginated.
 
     Two kinds, counted separately so neither inflates the other: events whose
     subject IS this revision, and events owned by another record that list it
@@ -165,19 +268,57 @@ def _events_payload(
     the coactivation half rides inside the payload, so the membership test is
     re-applied here rather than trusted from the SQL prefilter.
     """
-    limit = max(1, min(int(limit), _EVENTS_LIMIT_MAX))
+    limit = max(1, min(int(limit), _EVENTS_PAGE_MAX))
     offset = max(0, int(offset))
     rows = [
         event for event in store.events_for_record(memory_id)
         if event.record_id == memory_id or memory_id in event.coactivated_ids
     ]
     rows.sort(key=lambda event: (event.created_at, event.event_type.value))
+    page = rows[offset:offset + limit]
+    next_offset = offset + len(page)
     return {
         'total': len(rows),
         'own_total': sum(1 for event in rows if event.record_id == memory_id),
-        'offset': offset,
-        'limit': limit,
-        'rows': [event.to_dict() for event in rows[offset:offset + limit]],
+        'returned': len(page),
+        'rows': [event.to_dict() for event in page],
+        'continuation': (
+            _encode_cursor({
+                'v': _CURSOR_VERSION,
+                # Bound to the record it pages, so the token cannot be replayed
+                # against another one.
+                'reference': memory_id,
+                'events_offset': next_offset,
+            })
+            if next_offset < len(rows)
+            else None
+        ),
+    }
+
+
+def _delivered_queries_payload(store, memory_id: str) -> dict[str, Any]:
+    """Bounded newest delivered queries plus their exact retained count.
+
+    Only actually delivered results are linked, so an occurrence here is
+    positive evidence the packet reached the requesting host. ``lifecycle_credit``
+    marks the receipt-backed top-five links that earned a qualifying event;
+    a lower-ranked link is retained evidence without credit.
+    """
+    empty = {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}
+    reader = getattr(store, 'delivered_queries_for', None)
+    if not callable(reader):
+        return empty
+    try:
+        rows = reader(memory_id, limit=_QUERY_OCCURRENCE_LIMIT)
+        counter = getattr(store, 'delivered_query_count_for', None)
+        total = int(counter(memory_id)) if callable(counter) else len(rows)
+    except Exception:  # noqa: BLE001 — inspection degrades, never breaks
+        return {**empty, 'unavailable': True}
+    return {
+        'total': total,
+        'returned': len(rows),
+        'truncated': total > len(rows),
+        'rows': rows,
     }
 
 
@@ -194,8 +335,9 @@ def _inspect_store_record(
     include_bodies: bool,
     events_limit: int,
     events_offset: int,
+    now,
 ) -> dict[str, Any]:
-    owned = _governance(record.origin).value == 'owned'
+    owned = record.is_owned
     payload: dict[str, Any] = {
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
@@ -208,6 +350,8 @@ def _inspect_store_record(
         'edges': _edges_payload(store, record.id),
     }
     if owned:
+        payload['lifecycle'] = _lifecycle_payload(record, now=now)
+        payload['delivered_queries'] = _delivered_queries_payload(store, record.id)
         priors = sorted(store.predecessors_of(record.id), key=lambda r: r.id)
         payload['lineage'] = _lineage_payload(store, record, priors)
         if include_bodies:
@@ -225,13 +369,15 @@ def _inspect_store_record(
                     bodies[successor.id] = successor.content
             payload['expanded_bodies'] = dict(sorted(bodies.items()))
     else:
-        # Mirrored records (imported): the external source owns any history.
-        # Owned annotations survive on the record itself; no Daecore revision
-        # chain exists or is fabricated.
+        # Mirrored records (imported): the external source owns any history,
+        # and they carry no Daecore lifecycle at all. Owned annotations
+        # survive on the record itself; no revision chain is fabricated.
+        payload['lifecycle'] = None
+        payload['delivered_queries'] = None
         payload['lineage'] = None
         payload['lineage_note'] = (
-            'mirrored record — the external source owns content history; '
-            'owned annotations, if any, appear on the record metadata'
+            'mirrored record — the external source owns content history and '
+            'liveness; owned annotations, if any, appear on the record metadata'
         )
     return payload
 
@@ -342,9 +488,11 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
         'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
         'reference': str(row['id']),
-        'lane': 'corpus',
+        'lane': 'source_projection',
         'occurrence': {
+            'memory_id': str(row['id']),
             'chunk_id': str(row['id']),
+            'kind': 'source_projection',
             'content': row['content'],
             'source': _row_get(row, 'source'),
             'source_path': _row_get(row, 'source_path'),
@@ -381,62 +529,85 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'passage_count': _row_get(row, 'passage_count'),
         },
         'context': _corpus_context(index_conn, row),
-        # No per-occurrence query/delivery evidence is retained for corpus
-        # rows today; absence is stated rather than fabricated.
-        'retained_events': None,
+        # Source projections carry no Daecore lifecycle, revision chain, or
+        # per-occurrence delivery history. Absence is stated, never fabricated.
+        'lifecycle': None,
+        'delivered_queries': None,
         'lineage': None,
         'lineage_note': (
-            'corpus occurrence — the source owns any history; Daecore keeps '
+            'source projection — the source owns any history; Daecore keeps '
             'only the current projection'
         ),
     }
 
 
-def inspect_evidence(
-    reference: str,
+def inspect_memory(
+    memory_id: str,
     *,
     store=None,
     index_conn=None,
     include_bodies: bool = False,
-    events_limit: int = 50,
-    events_offset: int = 0,
+    cursor: str | None = None,
+    now=None,
 ) -> dict[str, Any]:
     """Resolve one exact recall reference into its retained evidence.
 
     ``store`` (a MemoryStore) serves memory references; ``index_conn`` (the
-    serving index connection) serves corpus references. Either may be None
-    when that lane is unavailable — resolution then covers only the supplied
-    lane. Raises :class:`StaleEvidenceReference` when neither lane carries
-    the reference; a memory id is tried against the store first, everything
-    else against the current corpus projection.
+    serving index connection) serves source-projection references. Either may
+    be None when that lane is unavailable — resolution then covers only the
+    supplied lane. Raises :class:`StaleEvidenceReference` when neither lane
+    carries the reference; a memory id is tried against the store first,
+    everything else against the current source projection.
+
+    ``cursor`` is one opaque continuation token this surface issued; it is the
+    only pagination control, so no offsets or limits leak into the public
+    call. A token that is unreadable, carries a different layout version, or
+    was issued for another reference is refused rather than silently reset or
+    applied to the wrong record's event list.
     """
-    reference = str(reference or '').strip()
+    reference = str(memory_id or '').strip()
     if not reference:
         raise StaleEvidenceReference('empty evidence reference')
+    page = _decode_cursor(cursor)
+    at = now or utc_now()
+    events_offset = int(page.get('events_offset', 0) or 0)
+    events_limit = _EVENTS_PAGE_DEFAULT
     if store is not None:
         record = store.get(reference)
         if record is not None:
+            _require_cursor_reference(page, record.id)
             return _inspect_store_record(
                 store,
                 record,
                 include_bodies=include_bodies,
                 events_limit=events_limit,
                 events_offset=events_offset,
+                now=at,
             )
     if index_conn is not None:
         row = _chunk_row(index_conn, reference)
         if row is not None:
-            memory_id = _row_get(row, 'memory_id')
-            if memory_id and store is not None:
-                record = store.get(str(memory_id))
+            row_memory_id = _row_get(row, 'memory_id')
+            if row_memory_id and store is not None:
+                record = store.get(str(row_memory_id))
                 if record is not None:
+                    _require_cursor_reference(page, record.id)
                     return _inspect_store_record(
                         store,
                         record,
                         include_bodies=include_bodies,
                         events_limit=events_limit,
                         events_offset=events_offset,
+                        now=at,
                     )
+            if page:
+                # A corpus occurrence has no paginated section, so it never
+                # issued a token. Accepting one here would silently ignore it.
+                raise InvalidContinuation(
+                    f'reference {reference!r} resolves to a source occurrence, '
+                    'which is not paginated; call inspect_memory again without '
+                    'a cursor'
+                )
             return _inspect_corpus_occurrence(index_conn, row)
     raise StaleEvidenceReference(
         f'reference {reference!r} is not present in the current memory store '
@@ -448,6 +619,7 @@ def inspect_evidence(
 
 __all__ = [
     'INSPECTION_SCHEMA_VERSION',
+    'InvalidContinuation',
     'StaleEvidenceReference',
-    'inspect_evidence',
+    'inspect_memory',
 ]

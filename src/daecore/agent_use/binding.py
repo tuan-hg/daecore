@@ -16,10 +16,15 @@ from typing import Literal
 
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
+from daecore.agent_use.policy import POLICY_VERSION as AGENT_USE_POLICY_VERSION
 
 BIND_REQUEST_SCHEMA_VERSION = "conversation-bind.request.v1"
 RECEIPT_SCHEMA_VERSION = 1
-POLICY_ID = "agent-use.v3"
+# The policy module owns the identity; a second literal here is how the two
+# drifted apart the last time the policy was revised. A receipt or bind
+# request naming a different policy is refused, so a stale one re-establishes
+# orientation rather than binding under instructions that no longer exist.
+POLICY_ID = AGENT_USE_POLICY_VERSION
 FINGERPRINT_VERSION = "hmac-sha256.v1"
 MAX_RETAINED_RECEIPTS = 200
 
@@ -423,6 +428,17 @@ def _retain_receipts(
 
 
 def read_receipts(path: Path) -> list[ConversationContextReceipt]:
+    """Every receipt in this state file that THIS build can use.
+
+    A row stamped with a different policy generation is skipped rather than
+    raised on. It is not corruption: the logical key includes ``policy_id``,
+    so such a row could never be matched or reused anyway, and retention will
+    drop it at the next write. Failing the whole read instead would make one
+    upgrade-era line permanently poison the file — every later conversation
+    would report unavailable receipt state, with nothing able to prune it.
+    Malformed JSON and an unsupported *schema* version stay hard failures:
+    those say the file format itself cannot be trusted.
+    """
     try:
         payload = path.read_bytes()
     except FileNotFoundError:
@@ -437,6 +453,12 @@ def read_receipts(path: Path) -> list[ConversationContextReceipt]:
             value = json.loads(line)
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise ReceiptStateIntegrityError("conversation receipt state is malformed") from exc
+        # Only a row that positively declares a DIFFERENT policy generation is
+        # skipped. An absent or non-string `policy_id` is not a foreign
+        # receipt, it is a malformed one, and must still fail the read.
+        foreign = value.get("policy_id") if isinstance(value, dict) else None
+        if isinstance(foreign, str) and foreign != POLICY_ID:
+            continue
         rows.append(ConversationContextReceipt.from_mapping(value))
     keys = [(row.policy_id, row.host_adapter_id, row.session_fingerprint, row.workspace_ref) for row in rows]
     if len(keys) != len(set(keys)):

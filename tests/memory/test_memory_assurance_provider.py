@@ -5,14 +5,18 @@ from datetime import UTC, datetime
 
 
 def _connection_with_record(*, metadata: dict | None = None):
-    from daecore.memory.coordinates import Attention, Origin
+    from daecore.memory.coordinates import Origin
     from daecore.memory.schema import (
         MemoryEvent,
         MemoryEventType,
         MemoryRecord,
-        MemoryTier,
+        TierMode,
     )
-    from daecore.memory.sqlcipher_backend import _event_row, _record_row
+    from daecore.memory.sqlcipher_backend import (
+        _EVENT_INSERT_SQL,
+        _event_row,
+        _record_row,
+    )
     from daecore.storage.encrypted_schema import (
         CURRENT_DDL,
         RECORD_COLUMNS,
@@ -28,8 +32,7 @@ def _connection_with_record(*, metadata: dict | None = None):
     record = MemoryRecord(
         id="mem_assurance_1",
         content="memory lifecycle assurance",
-        tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="test",
         content_types=["mechanism"],
@@ -52,12 +55,9 @@ def _connection_with_record(*, metadata: dict | None = None):
         event_type=MemoryEventType.CREATED,
         created_at=now,
     )
-    connection.execute(
-        "INSERT INTO events (record_id, event_type, created_at, reason, "
-        "delta_strength, half_life_multiplier, schema_version, payload) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        _event_row(event),
-    )
+    # Use the store's own INSERT rather than a hand-written column list: two
+    # writers against one table is exactly how the ledger drifted before.
+    connection.execute(_EVENT_INSERT_SQL, _event_row(event))
     return connection
 
 
@@ -95,6 +95,53 @@ def test_memory_lifecycle_deep_validator_detects_event_and_projection_drift() ->
     assert inspection.event_faults == 1
     assert inspection.projection_faults == 1
     assert inspection.consistency_faults == 2
+    connection.close()
+
+
+def test_a_retained_store_wide_audit_event_is_not_an_integrity_fault() -> None:
+    """Store-upgrade audits name the STORE, not a memory record.
+
+    Their `record_id` is a synthetic store-wide identifier that resolves to no
+    row in `records`. A referential check that treats every event as pointing
+    at a record would report a permanent fault on every inspection of a
+    correctly migrated store — one no operator action could ever clear.
+    """
+    from daecore.memory.assurance_provider import inspect_memory_connection
+    from daecore.memory.schema import (
+        STORE_WIDE_AUDIT_EVENT_TYPES,
+        MemoryEvent,
+        MemoryEventType,
+    )
+    from daecore.memory.sqlcipher_backend import _EVENT_INSERT_SQL, _event_row
+
+    connection = _connection_with_record()
+    for event_type in sorted(STORE_WIDE_AUDIT_EVENT_TYPES, key=lambda e: e.value):
+        connection.execute(_EVENT_INSERT_SQL, _event_row(MemoryEvent(
+            record_id="store_wide_migration",
+            event_type=event_type,
+            created_at=datetime(2026, 8, 14, 12, tzinfo=UTC),
+        )))
+
+    inspection = inspect_memory_connection(
+        connection,
+        record_count=1,
+        projection_outbox_count=0,
+    )
+
+    assert inspection.event_faults == 0
+    assert inspection.consistency_faults == 0
+    assert inspection.event_count == 1 + len(STORE_WIDE_AUDIT_EVENT_TYPES)
+
+    # The exemption is narrow: an ordinary event naming a missing record is
+    # still a fault, so the referential check has not simply been disarmed.
+    connection.execute(_EVENT_INSERT_SQL, _event_row(MemoryEvent(
+        record_id="mem_does_not_exist",
+        event_type=MemoryEventType.VALIDATED,
+        created_at=datetime(2026, 8, 14, 12, tzinfo=UTC),
+    )))
+    assert inspect_memory_connection(
+        connection, record_count=1, projection_outbox_count=0,
+    ).event_faults == 1
     connection.close()
 
 

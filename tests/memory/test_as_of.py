@@ -12,8 +12,8 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.memory.as_of import apply_as_of, parse_as_of, version_at, walk_chain
-from daecore.memory.coordinates import Attention
-from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.lifecycle import Attention, TierMode
+from daecore.memory.schema import MemoryRecord
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)   # v1 born
 T1 = datetime(2026, 3, 1, tzinfo=UTC)   # v1 -> v2
@@ -22,12 +22,13 @@ NOW = datetime(2026, 9, 1, tzinfo=UTC)
 
 
 def _rec(rid, content, *, created_at, superseded_by=None, superseded_at=None,
-         invalid_at=None, attention=Attention.ESTABLISHED,
-         content_types=None):
+         invalid_at=None, dormant_at=None, content_types=None):
+    """One long-pinned owned revision. ``dormant_at`` in the past = dormant."""
     return MemoryRecord(
-        id=rid, content=content, tier=MemoryTier.LONG, attention=attention,
+        id=rid, content=content, tier_mode=TierMode.PINNED_LONG,
         created_at=created_at, superseded_by=superseded_by,
         superseded_at=superseded_at, invalid_at=invalid_at,
+        dormant_at=dormant_at,
         content_types=content_types or ['observation'],
     )
 
@@ -49,7 +50,10 @@ class _FakeStore:
         recs = list(self._by_id.values())
         if include_inactive:
             return recs
-        return [r for r in recs if r.is_current and r.attention is not Attention.DORMANT]
+        return [
+            r for r in recs
+            if r.is_current and r.attention_state(NOW) is not Attention.DORMANT
+        ]
 
 
 @pytest.fixture
@@ -80,39 +84,39 @@ def test_version_at_per_t(thread, at, expected):
 
 def test_apply_as_of_keeps_head_at_now(thread):
     items = [{'memory_id': 'v3', 'text': 'stable release', 'content': 'stable release',
-              'attention': 'established', 'score': 0.9}]
+              'attention': 'active', 'score': 0.9}]
     out, sub, drop, _ = apply_as_of(items, NOW, thread)
     assert (sub, drop) == (0, 0)
     assert out[0]['memory_id'] == 'v3' and out[0]['text'] == 'stable release'
 
 
-def test_apply_as_of_preserves_explicit_candidate_filter():
-    candidate = _rec(
-        'candidate',
-        'candidate belief',
+def test_apply_as_of_keeps_a_dormant_record():
+    """Dormancy is "outside the working set", never "excluded from reads".
+
+    The retired model had a third attention state that recall could filter
+    out; the successor has no such filter, and a time-travel read that
+    silently dropped dormant history would be answering a different question
+    than the one asked.
+    """
+    dormant = _rec(
+        'dormant',
+        'a dormant durable observation',
         created_at=T0,
-        attention=Attention.CANDIDATE,
+        dormant_at=T1,
     )
-    store = _FakeStore([candidate])
+    assert dormant.attention_state(NOW) is Attention.DORMANT
+    store = _FakeStore([dormant])
     items = [{
-        'memory_id': candidate.id,
-        'text': candidate.content,
-        'attention': 'candidate',
+        'memory_id': dormant.id,
+        'text': dormant.content,
+        'attention': 'dormant',
         'score': 0.9,
     }]
 
-    included, _sub, included_drop, _exp = apply_as_of(items, NOW, store)
-    filtered, _sub, filtered_drop, _exp = apply_as_of(
-        items,
-        NOW,
-        store,
-        include_candidates=False,
-    )
+    out, _sub, dropped, _exp = apply_as_of(items, NOW, store)
 
-    assert [item['memory_id'] for item in included] == [candidate.id]
-    assert included_drop == 0
-    assert filtered == []
-    assert filtered_drop == 1
+    assert [item['memory_id'] for item in out] == [dormant.id]
+    assert dropped == 0
 
 
 def test_apply_as_of_substitutes_predecessor(thread):
@@ -120,7 +124,7 @@ def test_apply_as_of_substitutes_predecessor(thread):
         'memory_id': 'v3',
         'text': 'stable release',
         'content': 'stable release',
-        'attention': 'established',
+        'attention': 'active',
         'origin': 'imported',
         'standing': 'unknown',
         'governance': 'mirrored',
@@ -131,7 +135,7 @@ def test_apply_as_of_substitutes_predecessor(thread):
     assert out[0]['memory_id'] == 'v2'
     assert out[0]['text'] == 'beta release' and out[0]['content'] == 'beta release'
     assert out[0]['score'] == 0.9                 # inherits the head's slot/score
-    assert out[0]['attention'] == 'established'
+    assert out[0]['attention'] == 'active'
     assert out[0]['origin'] == 'authored'
     assert out[0]['standing'] == 'provisional'
     assert out[0]['governance'] == 'owned'
@@ -289,14 +293,20 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     assert 'authority' not in recovered
 
 
-def test_resolve_history_does_not_reintroduce_an_explicitly_filtered_candidate():
+def test_resolve_history_recovers_a_dormant_predecessor():
+    """A phrase that lives only in a retired, dormant version is still history.
+
+    The retired attention filter is gone, so admission here is relevance and
+    closed-revision only: a dormant predecessor is exactly the version a
+    time-travel read exists to recover.
+    """
     from daecore.memory.as_of import resolve_history
 
     predecessor = _rec(
-        'candidate-predecessor',
-        'candidate-only historical phrase',
+        'dormant-predecessor',
+        'retired-only historical phrase',
         created_at=T0,
-        attention=Attention.CANDIDATE,
+        dormant_at=T1,
         superseded_by='head',
         superseded_at=T2,
     )
@@ -304,20 +314,8 @@ def test_resolve_history_does_not_reintroduce_an_explicitly_filtered_candidate()
     store = _FakeStore([predecessor, head])
     at = datetime(2026, 4, 1, tzinfo=UTC)
 
-    included, *_ = resolve_history(
-        [],
-        'candidate-only historical phrase',
-        at,
-        store,
-        include_candidates=True,
-    )
-    filtered, *_ = resolve_history(
-        [],
-        'candidate-only historical phrase',
-        at,
-        store,
-        include_candidates=False,
+    recovered, *_ = resolve_history(
+        [], 'retired-only historical phrase', at, store,
     )
 
-    assert [item['memory_id'] for item in included] == [predecessor.id]
-    assert filtered == []
+    assert [item['memory_id'] for item in recovered] == [predecessor.id]

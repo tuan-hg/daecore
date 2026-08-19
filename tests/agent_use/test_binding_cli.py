@@ -10,6 +10,7 @@ import threading
 
 from daecore.agent_use.binding import (
     BIND_REQUEST_SCHEMA_VERSION,
+    POLICY_ID,
     ConversationBindResult,
     read_receipts,
 )
@@ -31,7 +32,7 @@ def _payload(*, session_id: str | None = "private-session-id") -> bytes:
     return json.dumps(
         {
             "schema_version": BIND_REQUEST_SCHEMA_VERSION,
-            "policy_id": "agent-use.v3",
+            "policy_id": POLICY_ID,
             "host_adapter_id": "claude-code",
             "host_version": "2.1.216",
             "adapter_contract_version": "1",

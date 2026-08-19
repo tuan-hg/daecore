@@ -2026,3 +2026,78 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     assert captured["cmd"][-4:] == ["--host", "127.0.0.1", "--port", "7424"]
     text = (tmp_path / "daemon-boot.log").read_text(encoding="utf-8")
     assert text.startswith("--- spawn ")
+
+
+def _receipt_response(relay, *, request_id=7):
+    return {
+        'jsonrpc': '2.0',
+        'id': request_id,
+        'result': {
+            'content': [{'type': 'text', 'text': 'delivered body'}],
+            '_meta': {relay._RECEIPT_META_KEY: 'sealed-token'},
+        },
+    }
+
+
+def test_delivery_receipt_is_acknowledged_after_the_same_turn_reaches_the_host(
+    monkeypatch,
+):
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    state = relay._RelayState()
+    request = {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call'}
+    state.observe_downstream(request)
+    order = []
+    written = []
+
+    def write(_out, frame):
+        order.append('host-write')
+        written.append(frame)
+
+    def post(_url, frame, **_kwargs):
+        order.append('ack-post')
+        assert frame['method'] == relay._RECEIPT_ACK_METHOD
+        return [], None
+
+    monkeypatch.setattr(relay, '_write_frame', write)
+    monkeypatch.setattr(relay, '_post_jsonrpc', post)
+
+    relay._deliver_responses(
+        object(),
+        state,
+        request,
+        [_receipt_response(relay)],
+        url='http://127.0.0.1:7424/mcp',
+        session={'id': 'session-1'},
+        era=relay._ERA_LEGACY,
+    )
+
+    assert order == ['host-write', 'ack-post']
+    assert relay._RECEIPT_META_KEY not in written[0]['result'].get('_meta', {})
+    assert not relay._RECEIPT_QUEUE
+
+
+def test_a_response_write_failure_never_queues_credit_for_an_undelivered_frame(
+    monkeypatch,
+):
+    relay = _load_relay()
+    relay._RECEIPT_QUEUE.clear()
+    response = _receipt_response(relay)
+    monkeypatch.setattr(
+        relay,
+        '_write_frame',
+        lambda _out, _frame: (_ for _ in ()).throw(BrokenPipeError('host left')),
+    )
+
+    with pytest.raises(BrokenPipeError, match='host left'):
+        relay._deliver_responses(
+            object(),
+            relay._RelayState(),
+            {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call'},
+            [response],
+            url='http://127.0.0.1:7424/mcp',
+            session={'id': 'session-1'},
+            era=relay._ERA_LEGACY,
+        )
+
+    assert not relay._RECEIPT_QUEUE

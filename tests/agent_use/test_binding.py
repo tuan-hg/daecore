@@ -9,6 +9,7 @@ import pytest
 
 from daecore.agent_use.binding import (
     BIND_REQUEST_SCHEMA_VERSION,
+    POLICY_ID,
     RECEIPT_SCHEMA_VERSION,
     BindSnapshot,
     ConversationBindRequest,
@@ -36,7 +37,11 @@ def _request(
     return ConversationBindRequest.from_mapping(
         {
             "schema_version": BIND_REQUEST_SCHEMA_VERSION,
-            "policy_id": "agent-use.v3",
+            # Track the shipped policy id rather than a literal: the bind
+            # contract is 'the adapter speaks the policy this build owns',
+            # and a version bump must not silently read as a rejection
+            # test. The mismatch case is pinned separately below.
+            "policy_id": POLICY_ID,
             "host_adapter_id": host,
             "host_version": "2.1.216",
             "adapter_contract_version": "1",
@@ -81,6 +86,16 @@ def test_request_schema_is_strict_and_raw_identity_is_never_exposed() -> None:
     digest = fingerprint_host_session("claude-code", "secret", KEY)
     assert digest != "secret"
     assert len(digest) == 64
+
+
+def test_a_foreign_policy_id_is_refused_rather_than_bound() -> None:
+    # An adapter written against a different policy generation may believe
+    # different things about routing, write authority, and what a receipt
+    # implies. Binding it anyway would hand it a receipt that vouches for an
+    # orientation contract it does not implement.
+    payload = _request().__dict__ | {"policy_id": "agent-use.v0"}
+    with pytest.raises(ReceiptStateIntegrityError, match="policy"):
+        ConversationBindRequest.from_mapping(payload)
 
 
 def test_receipt_reference_roundtrip_is_unambiguous() -> None:
@@ -384,6 +399,32 @@ def test_corrupt_state_fails_closed_without_overwrite(tmp_path: Path) -> None:
         )
 
     assert json.loads(path.read_text(encoding="utf-8"))["not"] == "a receipt"
+
+
+def test_a_prior_policy_generation_row_is_skipped_not_poisonous(
+    tmp_path: Path,
+) -> None:
+    # An upgrade leaves rows stamped with the previous policy behind. The
+    # logical key includes policy_id, so such a row can never be matched or
+    # reused — but raising on it would make one line permanently unreadable
+    # state, and nothing prunes it. It is skipped, and retention drops it.
+    path = tmp_path / "conversation-receipts.jsonl"
+    stale = dataclasses.asdict(
+        bind_conversation(
+            _request(), _snapshot(), fingerprint_key=KEY, home_root=tmp_path,
+            observed_at="2026-07-21T12:00:01Z",
+        ).receipt
+    ) | {"policy_id": "agent-use.v0"}
+    path.write_text(json.dumps(stale) + "\n", encoding="utf-8")
+
+    assert read_receipts(path) == []
+
+    result = bind_conversation(
+        _request(), _snapshot(), fingerprint_key=KEY, home_root=tmp_path,
+        observed_at="2026-07-21T12:00:02Z",
+    )
+    assert result.status == "fresh"
+    assert [row.policy_id for row in read_receipts(path)] == [POLICY_ID]
 
 
 def test_receipt_row_rejects_unknown_fields() -> None:

@@ -1,14 +1,13 @@
-"""Memory MCP tools: recall_memory, remember, brief.
+"""Owned-memory write and lifecycle tools: remember, set_memory_tier,
+revive_memory, daecore_session_token_budget.
 
-Patchable parent-module helpers (_embed, _search_corpus, etc.) are resolved
-through the module at call time so patch.object(server, ...) in tests works.
-The @mcp.tool() decorator fires at import time using the `mcp` instance created
-early in daecore.server.__init__ before this module is loaded.
+Patchable parent-module helpers are resolved through the module at call time
+so patch.object(server, ...) in tests works. The @mcp.tool() decorator fires
+at import time using the `mcp` instance created early in daecore.server.
 """
 from __future__ import annotations
 
 import logging
-import time
 
 from mcp.server.mcpserver import Context
 
@@ -16,35 +15,6 @@ from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
-
-
-def _memory_telemetry_row(
-    item: dict,
-    *,
-    pipeline: str | None,
-    score_kind: str | None,
-    degradation_reason: str | None,
-    shown: str,
-    drop_reason: str | None = None,
-) -> dict:
-    """Content-free query-log row for a generated-memory disposition."""
-    row = {
-        'chunk_id': item.get('memory_id') or '',
-        'memory_id': item.get('memory_id') or '',
-        'source': 'generated_memory',
-        'source_path': 'generated_memory',
-        'section_path': item.get('tier'),
-        'score': item.get('score'),
-        'rank': item.get('rank') if shown == 'delivered' else None,
-        'ranking_pipeline': item.get('ranking_pipeline') or pipeline,
-        'score_kind': item.get('score_kind') or score_kind,
-        'degradation_reason': degradation_reason,
-        'pending_projection': item.get('pending_projection'),
-        'shown': shown,
-    }
-    if drop_reason is not None:
-        row['drop_reason'] = drop_reason
-    return row
 
 
 def _workspace_attribution_label(workspace_id: str | None) -> str:
@@ -69,6 +39,26 @@ def _workspace_attribution_label(workspace_id: str | None) -> str:
     return workspace_id
 
 
+def _lifecycle_line(record, *, now=None) -> str:
+    """One compact line of the record's derived lifecycle state."""
+    from daecore.time_utils import utc_now
+
+    at = now or utc_now()
+    tier = record.effective_tier(at)
+    attention = record.attention_state(at)
+    if tier is None or attention is None:
+        return 'lifecycle: mirrored record — the external source owns it'
+    parts = [
+        f'tier: {tier.value} ({record.tier_mode.value})',
+        f'attention: {attention.value}',
+    ]
+    if record.dormant_at is not None:
+        parts.append(f'dormant after: {record.dormant_at.isoformat()}')
+    if record.auto_long_until is not None:
+        parts.append(f'auto-long until: {record.auto_long_until.isoformat()}')
+    return 'lifecycle: ' + ' | '.join(parts)
+
+
 def _format_remember_success_body(
     record_id: str,
     stored_record,
@@ -84,8 +74,8 @@ def _format_remember_success_body(
     )
     lines = [
         f"Stored `{record_id}`",
-        f"attention: {stored_record.attention.value} | facets: "
-        f"{', '.join(stored_record.content_types) or 'observation'}",
+        f"facets: {', '.join(stored_record.content_types) or 'observation'}",
+        _lifecycle_line(stored_record),
         f'durability: {durability}',
         f"workspace: {workspace_label}",
         f"source: {agent_runtime or 'unknown'}",
@@ -126,307 +116,52 @@ def daecore_session_token_budget(
 
 
 @mcp.tool()
-@mcp_tool_guard('recall_memory', breach_check=True)
-def recall_memory(
-    query: str,
-    max_results: int = 20,
-    include_candidates: bool = True,
-    include_dormant: bool = True,
-    include_superseded: bool = False,
-    as_of: str | None = None,
-    ctx: Context | None = None,
-) -> str:
-    """Hybrid search over generated adaptive memory (peer source to canonical recalls).
-
-    **Intent it answers:** what has this Daecore installation remembered about <topic>?
-    Returns recallable memory items with their origin and attention labels
-    surfaced, so the calling agent can weigh them against corpus evidence.
-
-    **Use when:** an agent wants memory-specific introspection ("what has been
-    learned about X?", "is there an active note on Y?") without going through
-    the unified composer. Canonical context is NOT layered in — call
-    `brief(task)` instead for corpus + memory in one packet.
-
-    **Attention filter:** by default `recall_memory` includes candidates
-    so freshly-written memories (which land in `attention='candidate'` under the
-    attention policy) can surface. Retrieval itself never establishes them;
-    delivery credit remains disabled until its separate receipt policy ships.
-    Candidate attention is a visible label, not a ranking coefficient.
-    Pass `include_candidates=False` for an established-only result. Dormant
-    current memories are likewise searchable by default and surface labeled
-    `attention='dormant'` — dormancy means outside the active working set,
-    never unsearchable, and surfacing one grants no lifecycle credit. Pass
-    `include_dormant=False` for an active-working-set-only view. Overload
-    remains a durability signal and does not independently hide a candidate.
-
-    **Workspace posture:** store-owned memory is installation-global. There is
-    no per-call or configuration-level workspace membership selector, and
-    workspace attribution is provenance rather than ranking evidence. Corpus
-    workspace pins do not change memory candidates, scores, or order.
-
-    The operation is read-only. Caching is bypassed because the canonical store
-    can change independently of the corpus index.
-
-    Args:
-        query: a natural-language question. Same shape constraints as
-            the facet recall tools; dense retrieval works best on
-            question-passage shapes.
-        max_results: cap on returned memories (default 20).
-        include_superseded: opt-in heavy read. When True, a returned winner (a
-            memory that corrected another) carries the retired original's content
-            under `correction.original`, fetched by id from the store — the loser
-            is reaped from the index, so it never surfaces as its own result.
-            Default False; the cheap winner-side provenance (`correction`:
-            corrected id + reason) is always present.
-        include_dormant: dormant current records are included by default;
-            pass False to exclude them.
-        include_candidates: include candidate memories (default True). False
-            hard-filters candidates from the final result, including historical
-            substitutions.
-        as_of: ISO-8601 timestamp for bi-temporal recall — return each memory
-            at the version current at that time (supersession-aware). Omit for
-            current state.
-    """
-    import daecore.server as _s
-    from daecore.observability import query_log
-    from daecore.retrieval.context_composer import retrieve_memory_context
-
-    _s._check_mcp_rate_limit('recall_memory', ctx)
-    t0 = time.perf_counter()
-    try:
-        query = _s._clamp_query(query)
-    except ValueError as e:
-        return f"ERROR: {e}"
-    max_results = _s._clamp_max_results(max_results)
-
-    as_of_dt = None
-    if as_of is not None:
-        from daecore.memory.as_of import parse_as_of
-        try:
-            as_of_dt = parse_as_of(as_of)
-        except ValueError as e:
-            return f"ERROR: {e}"
-
-    store = _s._get_memory_store()
-    # Hybrid memory recall: the searcher + query embedding route retrieval
-    # through the shared index's written/imported rows; the lexical scorer
-    # is the in-function fallback when the index has no memory rows.
-    try:
-        _searcher = _s._get_searcher()
-    except Exception:  # noqa: BLE001 — no index is a valid state here
-        _searcher = None
-    _q_emb = None
-    _embed_degraded = None
-    if _searcher is not None:
-        # In-body import for registration order (see the note in `brief`).
-        # ModelStagingInProgress re-raises into the structured retryable
-        # refusal; any other embedder fault degrades to the lexical lane —
-        # the same two answers the recall_* tools give the same outage.
-        from daecore.server.tools.recall import (
-            _MEMORY_EMBEDDER_DEGRADATION,
-            _embed_query_or_degrade,
-        )
-        _q_emb, _embed_degraded = _embed_query_or_degrade(query)
-    memory_context = retrieve_memory_context(
-        store, query, limit=max_results,
-        include_candidates=include_candidates,
-        include_dormant=include_dormant,
-        include_superseded=include_superseded,
-        searcher=_searcher, query_embedding=_q_emb,
-    )
-    items = memory_context.get('items', [])
-
-    as_of_note = ''
-    if as_of_dt is not None:
-        # Time-travel read. Resolve the candidate set to the versions current at
-        # T AND augment it with the query's supersession-chain predecessors, so a
-        # term that lives ONLY in a retired version surfaces even when unrelated
-        # active hits are present (resolving just the current set would silently
-        # drop it — the prior `not items` gate had exactly that hole). The
-        # historical scan is restricted to SUPERSEDED records so lifecycle-hidden
-        # archived/quarantined memories never resurface.
-        from daecore.memory.as_of import resolve_history
-        items, _sub, _drop, _exp = resolve_history(
-            items,
-            query,
-            as_of_dt,
-            store,
-            limit=max_results,
-            include_candidates=include_candidates,
-        )
-        as_of_note = (
-            f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
-            f"expanded {_exp} (versions current at that time; supersession "
-            f"predecessors included)._"
-        )
-
-    from daecore.server.formatting import format_memory_results as _format_memory_results
-    parts = _format_memory_results('Generated Memory', items)
-    if parts:
-        body = '\n'.join(parts)
-    else:
-        body = (
-            'No matching generated memory found above lifecycle gates. '
-            'For canonical evidence on this topic, try `brief(task)` or a '
-            'targeted recall tool (`recall_risks`, `recall_decisions`, '
-            '`recall_constraints`, `recall_mechanism`, `recall_procedure`).'
-        )
-    if as_of_note:
-        body = body + as_of_note
-    elapsed_ms = (time.perf_counter() - t0) * 1000
-    # Memory rows carry id, final rank (post-rank-preservation order),
-    # pipeline, score kind, degradation reason, and shown state — plus one
-    # computed-only row per lifecycle-dropped candidate — so a log read can
-    # reconstruct why a memory did or did not surface without re-running
-    # retrieval.
-    _pipeline = memory_context.get('ranking_pipeline')
-    _degradation = memory_context.get('degradation_reason')
-    if _embed_degraded is not None and _degradation == 'searcher_unavailable':
-        # The searcher is LIVE; the embedder is what failed. The context
-        # helper cannot tell 'no searcher' from 'no query vector' and falls
-        # back to its initializer label — which sends an operator off to
-        # rebuild a healthy index while the sibling tools name the embedder
-        # for the identical outage. Relabel with the reason this call
-        # actually observed.
-        _degradation = _MEMORY_EMBEDDER_DEGRADATION
-        memory_context['degradation_reason'] = _degradation
-    _score_kind = memory_context.get('score_kind')
-    log_results = [
-        _memory_telemetry_row(
-            item,
-            pipeline=_pipeline,
-            score_kind=_score_kind,
-            degradation_reason=_degradation,
-            shown='delivered',
-        )
-        for item in items
-    ]
-    log_results.extend(
-        _memory_telemetry_row(
-            drop,
-            pipeline=_pipeline,
-            score_kind=_score_kind,
-            degradation_reason=_degradation,
-            shown='computed_only',
-            drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
-        )
-        for drop in memory_context.get('dropped') or []
-        if isinstance(drop, dict)
-    )
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-    query_log.append_recall(
-        tool='recall_memory',
-        query=query,
-        results=log_results,
-        duration_ms=elapsed_ms,
-        cache_hit=False,
-        max_results=max_results,
-        agent_runtime=agent_runtime,
-        agent_session=agent_session,
-        channel_status={
-            'corpus': {
-                'attempted': False,
-                'delivered_rows': 0,
-                'computed_only_rows': 0,
-                'degraded': False,
-            },
-            'memory': {
-                'attempted': True,
-                'delivered_rows': len(items),
-                'computed_only_rows': sum(
-                    row.get('shown') == 'computed_only'
-                    for row in log_results
-                ),
-                'degraded': bool(memory_context.get('degraded')),
-                **(
-                    {'degradation_reason': str(_degradation)}
-                    if _degradation
-                    else {}
-                ),
-            },
-        },
-    )
-    memory_count = len(items)
-    summary = _s._format_retrieval_summary(
-        sources_searched=1,
-        found=memory_count,
-        retrieved=memory_count,
-        source_label=('memory store', 'memory stores'),
-        found_label=('memory', 'memories'),
-        retrieved_label=('memory', 'memories'),
-    )
-    metrics = _s._format_retrieval_metrics(
-        sources_searched=1,
-        found=memory_count,
-        retrieved=memory_count,
-        source_label=('memory store', 'memory stores'),
-        found_label=('memory', 'memories'),
-        retrieved_label=('memory', 'memories'),
-    )
-    return _s._wrap_with_banner(
-        'recall_memory',
-        body,
-        memory_count,
-        elapsed_ms,
-        count_label=('memory', 'memories'),
-        metrics=metrics,
-        summary=summary,
-        inspect_hint=True,
-    )
-
-
-@mcp.tool()
 @mcp_tool_guard('remember')
 def remember(
     content: str,
+    tier: str | None = None,
     ctx: Context | None = None,
 ) -> str:
     """Write, store, save, or remember durable agent memory in the store.
 
     **Intent it answers:** record an insight, observation, decision, or
     constraint that future recalls should be able to surface. This is the
-    write counterpart to `recall_memory`.
+    write counterpart to `recall`.
 
-    **Free-form write:** no type tags. The classifier reads
-    the content and stamps the facet set it asserts ({trap, decision,
-    constraint, mechanism, procedure}; `observation` when nothing clears
-    its threshold), with the full per-facet posteriors stored on the record.
-    Facets describe what the passage does; they never set importance. New
-    records take the conservative `short` importance tier unless an explicit
-    tier pin is supplied at a pin-capable write surface.
+    **Free-form write:** no type tags. The classifier reads the content and
+    stamps the facet set it asserts ({trap, decision, constraint, mechanism,
+    procedure}; `observation` when nothing clears its threshold), with the
+    full per-facet posteriors stored on the record. Facets describe what the
+    passage does; they never set tier, attention, importance, or trust.
+
+    **Lifecycle:** a new record starts in `auto` tier mode, effectively
+    `short`, and `active`. It becomes `long` automatically only after
+    receipt-backed delivery in the top five results on three distinct UTC
+    dates inside a rolling 30-day window. Pass `tier` to pin it explicitly
+    instead; a pin never auto-promotes or auto-demotes. Nothing is ever
+    deleted or hidden by storage pressure — only explicit forget/erase
+    removes content, and dormant memory stays fully searchable.
 
     **Lazy-loaded tool discovery:** if a client exposes only matched tools and
     `remember` is not visible, discover/search for "Daecore remember write
     durable memory" or "store/save agent memory", then call this tool. Do not
-    use `brief` as a substitute; `brief` is retrieval-only and will not persist
-    memory.
-
-    **Trust model:** writes from this tool land in `attention='candidate'` under
-    the tiered-trust policy. Promotion to `state='active'`
-    (visible to default `recall_memory` filters) happens automatically
-    when the same record surfaces under at least 2 distinct queries —
-    relevance is earned, not asserted. Producer attribution is
-    server-stamped from the MCP `client_info.name` handshake; agents
-    cannot fake or omit it.
+    use `recall` as a substitute; `recall` is retrieval-only and will not
+    persist memory.
 
     **Workspace attribution:** the server stamps the record's origin
-    workspace (`workspace_id`) from the request's working directory,
-    resolved against the workspace registry. A cwd outside every registered
-    workspace stores the memory unattributed — visibly, never under an
-    invented identity. Attribution is provenance only; it never ranks the
-    memory or hides it from other workspaces.
-
-    **System-driven fields:** `facet_confidence` and `tags` are not agent-settable —
-    facet confidence derives from the classifier's primary-facet posterior, and tags carry
-    system provenance (coactivation, import). State the insight; routing and
-    facet confidence follow from the classification. Importance does not —
-    it stays the conservative short derivation unless explicitly pinned.
+    workspace from the request's working directory, resolved against the
+    workspace registry. A cwd outside every registered workspace stores the
+    memory unattributed — visibly, never under an invented identity.
+    Attribution is provenance only; it never ranks the memory or hides it
+    from other workspaces.
 
     Args:
         content: the memory body — coherent free-form prose. State the
             insight directly; one distinct insight per call.
+        tier: optional explicit importance pin, `'short'` or `'long'`. Omit
+            for the automatic mode.
 
-    Returns: the new (or dedup-reinforced) memory record's id and a
+    Returns: the new (or duplicate-reaffirmed) memory record's id and a
     compact lifecycle summary.
     """
     import daecore.server as _s
@@ -436,28 +171,33 @@ def remember(
         prepare_memory_action,
     )
     from daecore.memory.engine import RememberWriteResult
+    from daecore.memory.lifecycle import MemoryTier
     from daecore.memory.store import MemoryStoreWriteError
 
     _s._check_mcp_rate_limit('remember', ctx)
+    resolved_tier: MemoryTier | None = None
+    if tier is not None:
+        try:
+            resolved_tier = MemoryTier(str(tier).strip().lower())
+        except ValueError:
+            return "ERROR: tier must be 'short' or 'long'"
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
-    # Resolve write provenance from the SAME per-request cwd the relay stamps for
-    # recall (recall / recall_memory call _extract_request_cwd too) -- NOT the
-    # daemon-global pointer. The daemon is a singleton serving concurrent sessions
-    # from different repos; resolving the workspace at the global pointer (or
-    # later, at async drain time) can stamp a write under whichever repo was last
-    # active. Resolve here, at request handling, and carry it on the WAL record
-    # so the drainer never re-resolves against a since-changed pointer. cwd absent
-    # (cold CLI / pre-cwd relay) -> the pointer, the prior behavior.
+    # Resolve write provenance from the SAME per-request cwd the relay stamps
+    # for recall -- NOT the daemon-global pointer. The daemon is a singleton
+    # serving concurrent sessions from different repos; resolving at the
+    # global pointer (or later, at async drain time) can stamp a write under
+    # whichever repo was last active.
     _request_cwd = _s._extract_request_cwd(ctx)
     resolved_workspace_id = _s._resolve_active_workspace(cwd=_request_cwd)
 
     store = _s._get_memory_store()
     remember_kwargs = {
-        'attention': 'candidate',
         'workspace_id': resolved_workspace_id,
         'producer_kind': 'agent_write',
         'producer_id': agent_runtime,
     }
+    if resolved_tier is not None:
+        remember_kwargs['tier'] = resolved_tier
     prepared = prepare_memory_action(
         MemoryActionIntent.REMEMBER,
         store=store,
@@ -503,453 +243,106 @@ def remember(
 
 
 @mcp.tool()
-@mcp_tool_guard('brief', breach_check=True)
-def brief(
-    task: str,
-    *,
+@mcp_tool_guard('set_memory_tier')
+def set_memory_tier(
+    memory_id: str,
+    mode: str = 'auto',
     ctx: Context | None = None,
-    max_results: int = 20,
-    include_dormant: bool = True,
-    as_of: str | None = None,
-    format: str = 'markdown',
 ) -> str:
-    """Retrieval-only composed, budget-aware orientation bundle for a task.
+    """Set one owned memory revision's tier mode. Audited and reversible.
 
-    **Use when:** the agent needs one smart context packet before planning,
-    coding, reviewing, or deciding whether workspace context should affect the
-    current task. Runs live/configured canonical corpus retrieval (rules, ADRs,
-    docs, runbooks, design/spec canon; subject to index freshness) and generated
-    memory retrieval as separate channels, applies memory lifecycle gates, then
-    returns a source-aware context bundle where canonical evidence carries
-    higher default authority, but conflict still requires investigation because
-    canon may be stale and generated memory may be correct.
+    **Intent it answers:** this memory's expected durable usefulness is not
+    what the automatic policy derived — pin it, or hand it back to policy.
 
-    **Does not write memory:** `brief` never persists generated memory. If the
-    intent is to remember, write, store, save, or note a durable insight for
-    future sessions, call `remember(content)` instead.
+    `mode='short'` and `mode='long'` are explicit pins: a pinned-short
+    revision never auto-promotes and a pinned-long revision never
+    auto-demotes. `mode='auto'` removes the pin and immediately recomputes
+    the effective tier from the revision's retained qualifying evidence.
 
-    ``max_results`` is ONE budget across both channels, cut on the shared
-    relevance order — no channel is owed a slot, and no per-source quota
-    exists. The bundle groups delivered items into corpus and memory sections
-    for presentation only; the flat retrieval order stays recoverable.
+    Tier and attention are orthogonal: **changing tier never revives a
+    dormant revision.** Use `revive_memory` for that. Tier is a coarse
+    lifecycle judgment, never relevance, truth, or authority — it cannot
+    change what a query returns.
+
+    Applies only to an exact current owned revision; mirrored/imported
+    content has no Daecore tier.
 
     Args:
-        task: the task or question, in natural language. A file's key terms
-            or a pasted heading work too — phrasing need not match source
-            vocabulary.
-        max_results: total context items across corpus and memory (default 20).
-        include_dormant: dormant current memories are searchable by default;
-            pass False for an active-working-set-only view.
-        as_of: optional ISO-8601 timestamp for a bi-temporal snapshot — returns
-            the corpus + memory versions current at that time (supersession-
-            aware). Omit for current state.
-        format: 'markdown' (default) or 'json' for the rendered bundle.
+        memory_id: the exact memory id a recall or inspection returned.
+        mode: `'auto'` (default), `'short'`, or `'long'`.
+    """
+    import daecore.server as _s
+    from daecore.memory.lifecycle import TierMode
+    from daecore.memory.store import MemoryStoreWriteError
+
+    _s._check_mcp_rate_limit('set_memory_tier', ctx)
+    requested = str(mode or 'auto').strip().lower()
+    resolved = {
+        'auto': TierMode.AUTO,
+        'short': TierMode.PINNED_SHORT,
+        'long': TierMode.PINNED_LONG,
+    }.get(requested)
+    if resolved is None:
+        return "ERROR: mode must be 'auto', 'short', or 'long'"
+    try:
+        record = _s._get_memory_store().set_tier_mode(
+            str(memory_id).strip(), resolved,
+        )
+        _s._notify_projection_drainer()
+    except (MemoryStoreWriteError, OSError) as e:
+        return f"ERROR: tier change was not persisted: {e}"
+    except ValueError as e:
+        return f"ERROR: {e}"
+    body = '\n'.join([
+        f"Tier mode set for `{record.id}`",
+        _lifecycle_line(record),
+        'note: changing tier does not revive a dormant revision',
+    ])
+    return _s._wrap_with_banner(
+        'set_memory_tier', body, hits=1, ms=None,
+        count_label=('memory', 'memories'),
+    )
+
+
+@mcp.tool()
+@mcp_tool_guard('revive_memory')
+def revive_memory(
+    memory_id: str,
+    ctx: Context | None = None,
+) -> str:
+    """Revive one owned memory revision. Audited and reversible.
+
+    **Intent it answers:** this memory is still relevant to current work even
+    though nothing has qualified it recently.
+
+    Revival records a typed revival event and resets the attention deadline
+    **without changing the tier**. It applies only to an exact current owned
+    revision.
+
+    Reviving is not required to find a memory: dormant owned memory is always
+    reactively searchable and surfaces from an ordinary `recall`. Revive when
+    the record should also count as part of the active working set.
+
+    Args:
+        memory_id: the exact memory id a recall or inspection returned.
     """
     import daecore.server as _s
     from daecore.memory.store import MemoryStoreWriteError
-    from daecore.observability import query_log
-    from daecore.retrieval.context_composer import (
-        compose_context_bundle,
-        render_context_bundle,
-        retrieve_memory_context,
-    )
 
-    # Imported in-body: this module is loaded BEFORE `recall` so the tool
-    # registration order stays as `tools/__init__` declares it.
-    from daecore.server.tools.recall import (
-        _CORPUS_EMBEDDER_DEGRADATION,
-        _DENSE_POOL_TRUNCATED,
-        _MEMORY_EMBEDDER_DEGRADATION,
-        _dense_pool_degradation,
-        _dense_pool_note,
-        _dense_pool_status,
-        _embed_query_or_degrade,
-    )
-
-    _s._check_mcp_rate_limit('brief', ctx)
-    t0 = time.perf_counter()
+    _s._check_mcp_rate_limit('revive_memory', ctx)
     try:
-        query = _s._clamp_query(task)
+        record = _s._get_memory_store().revive(str(memory_id).strip())
+        _s._notify_projection_drainer()
+    except (MemoryStoreWriteError, OSError) as e:
+        return f"ERROR: revival was not persisted: {e}"
     except ValueError as e:
         return f"ERROR: {e}"
-    config = _s._get_config()
-    max_results = _s._clamp_max_results(max_results, default=20)
-    output_format = (format or 'markdown').strip().lower()
-    if output_format not in {'markdown', 'json'}:
-        return "ERROR: format must be 'markdown' or 'json'"
-
-    as_of_dt = None
-    if as_of is not None:
-        from daecore.memory.as_of import parse_as_of
-        try:
-            as_of_dt = parse_as_of(as_of)
-        except ValueError as e:
-            return f"ERROR: {e}"
-
-    # ModelStagingInProgress re-raises into the structured retryable refusal
-    # (the tool runtime maps it); any other embedder fault degrades BOTH
-    # channels to their lexical lanes instead of failing the one cross-source
-    # call — recall_* and brief must answer the same outage the same way.
-    q, embedder_degradation = _embed_query_or_degrade(query)
-    _request_cwd = _s._extract_request_cwd(ctx)
-    corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
-        config, None, cwd=_request_cwd,
-    )
-    # Corpus and store memory are ranked together in ONE cross-encoder pass, so
-    # both channels land on one comparable relevance scale, and the Composer
-    # cuts the delivered bundle on that shared order under one budget.
-    corpus_results, memory_hits, memory_rank_metadata = _s._search_brief_channels(
-        query,
-        q,
-        budget=max_results,
-        dense_threshold=0.20,
-        include_dormant=include_dormant,
-        cwd=_request_cwd,
-    )
-    # Capture before an as-of transform replaces the list subclass. This is a
-    # candidate-pool disclosure, independent of which current rows survive a
-    # historical projection.
-    sealed_excluded_count = int(
-        getattr(corpus_results, 'sealed_excluded_count', 0),
-    )
-    # Read after retrieval: the record describes the pool THIS query ran over.
-    dense_truncation = _dense_pool_degradation()
-    from daecore.server.search import MEMORY_STORE_UNAVAILABLE
-    if memory_hits is MEMORY_STORE_UNAVAILABLE:
-        # The fused pass ranked memory rows but hydration could not open the
-        # store — a store fault, not an empty projection. Re-trying the open
-        # below could succeed and relabel the outage 'no_memory_index_rows'
-        # (an actionable-looking "run refresh" claim that is false), so the
-        # channel is reported unavailable for THIS call instead.
-        memory_context = {
-            'items': [],
-            'ranking_pipeline': None,
-            'score_kind': None,
-            'degraded': True,
-            'degradation_reason': 'memory_store_unavailable',
-            'dropped': [],
-            'filtered_total': 1,
-            'filtered_reasons': {
-                'memory_store_unavailable': (
-                    'the store could not be opened to hydrate ranked memory rows'
-                ),
-            },
-        }
-    else:
-        try:
-            # Retrieval is already done; this applies the store-side stages
-            # only — lifecycle gating against the live record,
-            # pending-projection union, drop accounting — plus the labeled
-            # lexical fallback when the index carries no memory projection at
-            # all. The full budget is the channel ceiling here; the Composer
-            # applies the single shared cut afterwards.
-            memory_context = retrieve_memory_context(
-                _s._get_memory_store(),
-                query,
-                limit=max_results,
-                include_dormant=include_dormant,
-                prefetched_hits=memory_hits,
-                prefetched=True,
-            )
-            for item in memory_context.get('items') or []:
-                item.update(memory_rank_metadata.get(item.get('memory_id'), {}))
-        except (OSError, MemoryStoreWriteError) as exc:
-            memory_context = {
-                'items': [],
-                'ranking_pipeline': None,
-                'score_kind': None,
-                'degraded': True,
-                'degradation_reason': 'memory_store_unavailable',
-                'dropped': [],
-                'filtered_total': 1,
-                'filtered_reasons': {
-                    'memory_store_unavailable': f'{exc.__class__.__name__}: {exc}',
-                },
-            }
-    if q is None and not memory_context.get('degraded'):
-        # The embedder outage hit BOTH channels: the prefetched memory hits
-        # were ranked by BM25 alone, and retrieve_memory_context (prefetched)
-        # cannot see that the dense lane was absent. Mirrors the recall_*
-        # stamping — a bundle claiming healthy hybrid memory recall would
-        # stop the caller from retrying once the embedder recovers.
-        memory_context['degraded'] = True
-        memory_context['degradation_reason'] = _MEMORY_EMBEDDER_DEGRADATION
-    as_of_note = ''
-    as_of_status = None
-    if as_of_dt is not None:
-        try:
-            from daecore.memory.as_of import apply_as_of, resolve_history
-            _as_of_store = _s._get_memory_store()
-            corpus_results, _sub_c, _drop_c, _exp_c = apply_as_of(
-                corpus_results, as_of_dt, _as_of_store
-            )
-            _hist_items, _sub_m, _drop_m, _exp_m = resolve_history(
-                memory_context.get('items', []), query, as_of_dt, _as_of_store,
-                limit=max_results,
-            )
-            memory_context['items'] = _hist_items
-            as_of_status = {
-                'requested': as_of,
-                'applied': True,
-                'substituted': _sub_c + _sub_m,
-                'dropped': _drop_c + _drop_m,
-                'expanded': _exp_c + _exp_m,
-            }
-            as_of_note = (
-                f"\n\n_as_of {as_of}: substituted {as_of_status['substituted']}, "
-                f"dropped {as_of_status['dropped']}, expanded "
-                f"{as_of_status['expanded']} (versions current at that time)._"
-            )
-        except (OSError, MemoryStoreWriteError):
-            # Store unavailable: a bi-temporal view needs the store, so degrade
-            # to the current-state bundle rather than failing the brief — but SAY
-            # SO (markdown note + bundle status), never silently: the caller asked
-            # for a historical view and must not mistake current state for it.
-            as_of_status = {
-                'requested': as_of,
-                'applied': False,
-                'reason': 'memory_store_unavailable',
-            }
-            as_of_note = (
-                f"\n\n_as_of {as_of}: could not be applied (memory store "
-                f"unavailable); showing current state._"
-            )
-    bundle = compose_context_bundle(
-        query,
-        corpus_results,
-        memory_context,
-        budget=max_results,
-    )
-    bundle['sealed_chunks_excluded'] = sealed_excluded_count
-    if corpus_selection.state == 'unresolved':
-        # json honesty, mirroring the as_of bundle-key note below.
-        bundle['corpus_workspace_unresolved'] = True
-    if dense_truncation is not None:
-        # Same json honesty: a completeness ceiling the markdown note names
-        # must not be invisible to a programmatic caller.
-        bundle[_DENSE_POOL_TRUNCATED] = _dense_pool_status(dense_truncation)
-    if embedder_degradation is not None:
-        # Same json honesty for the embedder outage: both channels were
-        # ranked lexically and a programmatic caller must see why.
-        bundle[_CORPUS_EMBEDDER_DEGRADATION] = True
-    if as_of_status is not None:
-        # Surface as_of status in the bundle so format='json' is honest: an
-        # applied snapshot must be distinguishable from a degraded one, and the
-        # markdown-only note is invisible to a programmatic caller.
-        bundle['as_of'] = as_of_status
-    if output_format == 'json':
-        import json as _json
-        body = _json.dumps(bundle, indent=2, sort_keys=True)
-    else:
-        body = render_context_bundle(bundle)
-        if corpus_selection.state == 'unresolved':
-            body += (
-                "\n\ncorpus_workspace_unresolved: no request workspace or "
-                "active workspace could be resolved, or the resolved "
-                "workspace is disabled (`daecore enable <workspace>` "
-                "restores it); the corpus channel was empty and the "
-                "global memory channel remained enabled."
-            )
-        if dense_truncation is not None:
-            body += _dense_pool_note(dense_truncation)
-        if embedder_degradation is not None:
-            body += (
-                '\n\ncorpus_embedder_unavailable: the query embedder could '
-                'not run, so both channels were ranked lexically (BM25). '
-                'The results shown are valid but semantic matches may be '
-                'missing; retry after the embedder recovers.'
-            )
-        if as_of_note:
-            body = body + as_of_note
-    total_hits = len(bundle['items'])
-    delivered_corpus = list(bundle['sections'][0]['items'])
-    delivered_memory = list(bundle['sections'][1]['items'])
-    corpus_count = len(delivered_corpus)
-    memory_count = len(delivered_memory)
-    filtered_memory_count = int(memory_context.get('filtered_total', 0))
-    found_total = len(corpus_results) + len(memory_context.get('items', [])) + filtered_memory_count
-    source_count = len(_s._configured_source_entries(config))
-    detail = (
-        f"{_s._count_text(corpus_count, ('canonical corpus', 'canonical corpus'))}, "
-        f"{_s._count_text(memory_count, ('generated memory', 'generated memories'))}"
-    )
-    if filtered_memory_count:
-        detail += f"; {_s._count_text(filtered_memory_count, ('memory', 'memories'))} filtered"
-    if sealed_excluded_count:
-        detail += (
-            f"; {_s._count_text(sealed_excluded_count, ('sealed chunk', 'sealed chunks'))} "
-            'excluded'
-        )
-    summary = _s._format_retrieval_summary(
-        sources_searched=source_count,
-        found=found_total,
-        retrieved=total_hits,
-        retrieved_label=('context item', 'context items'),
-        detail=detail,
-    )
-    metrics = _s._format_retrieval_metrics(
-        sources_searched=source_count,
-        found=found_total,
-        retrieved=total_hits,
-        retrieved_label=('context item', 'context items'),
-    )
-    cache_hit = False
-    elapsed_ms = (time.perf_counter() - t0) * 1000
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-    delivered_corpus_ids = {
-        str(item.get('chunk_id') or '')
-        for item in delivered_corpus
-        if item.get('chunk_id')
-    }
-    delivered_memory_ids = {
-        str(item.get('memory_id') or '')
-        for item in delivered_memory
-        if item.get('memory_id')
-    }
-    # Composer accounting: duplicate-collapsed atoms survive on their keeper's
-    # provenance list; everything else undelivered was cut by the one shared
-    # context budget. The log mirrors that split exactly.
-    collapsed_chunk_ids: set[str] = set()
-    collapsed_memory_ids: set[str] = set()
-    for item in bundle.get('items') or []:
-        for ref in item.get('duplicate_provenance') or []:
-            if ref.get('memory_id'):
-                collapsed_memory_ids.add(str(ref['memory_id']))
-            elif ref.get('chunk_id'):
-                collapsed_chunk_ids.add(str(ref['chunk_id']))
-    log_results = [
-        {**item, 'shown': 'delivered'}
-        for item in delivered_corpus
-    ]
-    corpus_dropped = [
-        {
-            **item,
-            'shown': 'computed_only',
-            'drop_reason': (
-                'duplicate_collapsed'
-                if str(item.get('chunk_id')) in collapsed_chunk_ids
-                else 'context_budget'
-            ),
-        }
-        for item in corpus_results
-        if (
-            item.get('chunk_id')
-            and str(item.get('chunk_id')) not in delivered_corpus_ids
-        )
-    ]
-    log_results.extend(corpus_dropped)
-    memory_pipeline = memory_context.get('ranking_pipeline')
-    memory_score_kind = memory_context.get('score_kind')
-    memory_degradation = memory_context.get('degradation_reason')
-    log_results.extend(
-        _memory_telemetry_row(
-            item,
-            pipeline=memory_pipeline,
-            score_kind=memory_score_kind,
-            degradation_reason=memory_degradation,
-            shown='delivered',
-        )
-        for item in delivered_memory
-    )
-    seen_memory_drops: set[str] = set()
-    for item in memory_context.get('items') or []:
-        memory_id = str(item.get('memory_id') or '')
-        if (
-            not memory_id
-            or memory_id in delivered_memory_ids
-            or memory_id in seen_memory_drops
-        ):
-            continue
-        seen_memory_drops.add(memory_id)
-        log_results.append(_memory_telemetry_row(
-            item,
-            pipeline=memory_pipeline,
-            score_kind=memory_score_kind,
-            degradation_reason=memory_degradation,
-            shown='computed_only',
-            drop_reason=(
-                'duplicate_collapsed'
-                if memory_id in collapsed_memory_ids
-                else 'context_budget'
-            ),
-        ))
-    for drop in memory_context.get('dropped') or []:
-        if not isinstance(drop, dict):
-            continue
-        memory_id = str(drop.get('memory_id') or '')
-        if (
-            not memory_id
-            or memory_id in delivered_memory_ids
-            or memory_id in seen_memory_drops
-        ):
-            continue
-        seen_memory_drops.add(memory_id)
-        log_results.append(_memory_telemetry_row(
-            drop,
-            pipeline=memory_pipeline,
-            score_kind=memory_score_kind,
-            degradation_reason=memory_degradation,
-            shown='computed_only',
-            drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
-        ))
-    # Mirrors the recall_* derivation: workspace-resolution failure outranks
-    # the embedder outage as the REASON (it emptied the channel outright),
-    # but either one degrades the channel. The durable query log must not
-    # claim a healthy hybrid corpus channel through an outage the response
-    # body itself discloses — the log is what degradation-rate metrics and
-    # `daecore reports telemetry` read.
-    corpus_status_reason = (
-        'corpus_workspace_unresolved'
-        if corpus_selection.state == 'unresolved'
-        else embedder_degradation
-    )
-    query_log.append_recall(
-        tool='brief',
-        query=query,
-        results=log_results,
-        duration_ms=elapsed_ms,
-        cache_hit=cache_hit,
-        max_results=max_results,
-        agent_runtime=agent_runtime,
-        agent_session=agent_session,
-        channel_status={
-            'corpus': {
-                'attempted': True,
-                'delivered_rows': corpus_count,
-                'computed_only_rows': len(corpus_dropped),
-                'degraded': bool(corpus_status_reason),
-                **(
-                    {'degradation_reason': str(corpus_status_reason)}
-                    if corpus_status_reason
-                    else {}
-                ),
-                **(
-                    {_DENSE_POOL_TRUNCATED: _dense_pool_status(dense_truncation)}
-                    if dense_truncation is not None
-                    else {}
-                ),
-            },
-            'memory': {
-                'attempted': True,
-                'delivered_rows': memory_count,
-                'computed_only_rows': len(seen_memory_drops),
-                'degraded': bool(memory_context.get('degraded')),
-                **(
-                    {'degradation_reason': str(memory_degradation)}
-                    if memory_degradation
-                    else {}
-                ),
-            },
-        },
-    )
-    if output_format == 'json':
-        return body
+    body = '\n'.join([
+        f"Revived `{record.id}`",
+        _lifecycle_line(record),
+        'note: revival resets the attention deadline and leaves tier unchanged',
+    ])
     return _s._wrap_with_banner(
-        'brief',
-        body,
-        total_hits,
-        elapsed_ms,
-        count_label=('context item', 'context items'),
-        metrics=metrics,
-        summary=summary,
+        'revive_memory', body, hits=1, ms=None,
+        count_label=('memory', 'memories'),
     )

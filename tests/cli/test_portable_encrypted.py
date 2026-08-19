@@ -95,14 +95,13 @@ def _make_record(
     content: str | None = None,
     metadata: dict | None = None,
 ):
-    from daecore.memory.coordinates import Attention, Origin
-    from daecore.memory.schema import MemoryRecord, MemoryTier
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.schema import MemoryRecord, TierMode
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
         id=f'mem_test_{idx:04d}',
         content=content if content is not None else f'portable export test content {idx}',
-        tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype='test',
         content_types=['trap'],
@@ -125,8 +124,6 @@ def _make_event(record_id: str, idx: int):
         event_type=MemoryEventType.RECALLED,
         created_at=datetime(2026, 5, 26, 13, 0, 0, tzinfo=UTC) + timedelta(seconds=idx),
         reason=f'portable-{idx}',
-        delta_strength=0.05 * idx,
-        half_life_multiplier=1.0,
         coactivated_ids=[],
         metadata={'idx': idx},
     )
@@ -1067,7 +1064,13 @@ class PortableEncryptedExportTests(unittest.TestCase):
                 dest_records[rid].facet_confidence,
                 src_rec.facet_confidence,
             )
-            self.assertEqual(dest_records[rid].tier, src_rec.tier)
+            # Tier and attention are DERIVED, so the round trip has to
+            # preserve the inputs they derive from, not a stored verdict.
+            self.assertEqual(dest_records[rid].tier_mode, src_rec.tier_mode)
+            self.assertEqual(dest_records[rid].dormant_at, src_rec.dormant_at)
+            self.assertEqual(
+                dest_records[rid].auto_long_until, src_rec.auto_long_until,
+            )
             self.assertEqual(dest_records[rid].observed_at, src_rec.observed_at)
         self.assertEqual(len(dest_events), len(src_events))
         for src_ev, dest_ev in zip(src_events, dest_events, strict=False):

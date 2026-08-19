@@ -210,7 +210,6 @@ class CorpusProjector:
                 origin_subtype=source.origin_subtype,
                 corpus_state=corpus_state,
                 corpus_state_reason=state_reason,
-                attention=None,
                 correction_revision_identity=None,
                 valid_at=chunk.get("valid_at") or source_authored_at or observed_at,
                 source_authored_at=source_authored_at,

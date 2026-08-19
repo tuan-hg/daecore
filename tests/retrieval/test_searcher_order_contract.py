@@ -14,38 +14,72 @@ if 'sqlite_vec' not in sys.modules:
 from daecore.retrieval import searcher  # noqa: E402
 
 
+class _Result:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _RecordingConnection:
+    """Return every staged row and remember the SQL it was asked for."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.sql = None
+        self.params = None
+
+    def execute(self, sql, params=()):
+        self.sql = sql
+        self.params = params
+        return _Result([{'rowid': rowid} for rowid in self.rows])
+
+
 class MemoryRowidPostureTests(unittest.TestCase):
-    def test_candidate_query_mirrors_candidate_and_dormant_flags(self):
-        attentions = {1: 'established', 2: 'candidate', 3: 'dormant'}
-
-        class _Result:
-            def __init__(self, rows):
-                self._rows = rows
-
-            def fetchall(self):
-                return self._rows
-
-        class _Connection:
-            def execute(self, _sql, params):
-                return _Result([
-                    {'rowid': rowid}
-                    for rowid, attention in attentions.items()
-                    if attention in tuple(params)
-                ])
-
+    def _searcher(self, rows):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        instance.conn = _Connection()
+        instance.conn = _RecordingConnection(rows)
         instance._facet_rowids_cache = {}
+        return instance
 
-        self.assertEqual(instance._rowids_for_memory(), {1, 2})
-        self.assertEqual(instance._rowids_for_memory(include_dormant=True), {1, 2, 3})
+    def test_membership_is_structural_and_takes_no_posture_arguments(self):
+        # Index membership is projected/current/served only. Dormancy bounds
+        # unsolicited delivery, not searchability, so there is no attention
+        # predicate to parameterise and no caller-facing posture switch: a
+        # dormant record must remain reachable by an explicit query.
+        instance = self._searcher([1, 2, 3])
+
+        self.assertEqual(instance._rowids_for_memory(), {1, 2, 3})
+
+        sql = instance.conn.sql
+        self.assertIn('memory_id IS NOT NULL', sql)
+        self.assertIn('invalid_at IS NULL', sql)
+        self.assertIn('served_to IS NULL', sql)
+        self.assertNotIn('attention', sql)
+        # No predicate is parameterised: a bound value here would mean some
+        # posture is being filtered on after all.
+        self.assertEqual(tuple(instance.conn.params or ()), ())
+
+        import inspect
         self.assertEqual(
-            instance._rowids_for_memory(
-                include_candidates=False,
-                include_dormant=True,
-            ),
-            {1, 3},
+            [
+                name
+                for name in inspect.signature(
+                    searcher.SemanticSearcher._rowids_for_memory
+                ).parameters
+                if name != 'self'
+            ],
+            [],
         )
+
+    def test_the_membership_set_is_cached_per_searcher(self):
+        instance = self._searcher([7])
+        self.assertEqual(instance._rowids_for_memory(), {7})
+        instance.conn.rows = [7, 8]
+        # A second call must not re-query: the prefilter is stable for the
+        # lifetime of a served generation.
+        self.assertEqual(instance._rowids_for_memory(), {7})
 
 
 class RelevanceOnlyOrderTests(unittest.TestCase):

@@ -33,6 +33,7 @@ from daecore.memory.action_preflight import (
     ensure_evidence_refs_available,
 )
 from daecore.memory.coordinate_runtime import correction_rights
+from daecore.memory.lifecycle import is_qualifying_event, materialize_lifecycle
 from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
@@ -245,8 +246,9 @@ def apply_supersession_fields(
     """Close ``target``'s validity interval and link an optional successor.
 
     Mutates in place; does NOT persist and does NOT emit events — callers own
-    persistence and event semantics. ``conflict_count`` is deliberately untouched
-    (higher-level conflict metadata is not a property of supersession).
+    persistence and event semantics. The lifecycle fields are deliberately
+    untouched: they are derived from the revision's events, and closing a
+    validity interval is not one of them.
 
     ``winner=None`` is a pure retire: the interval closes without claiming a
     successor. A replacement sets both successor fields.
@@ -771,7 +773,11 @@ def revert_correction(
         result = {
             'correction_id': correction_id,
             'target_id': target.id,
-            'restored_attention': target.attention.value,
+            'restored_attention': (
+                attention.value
+                if (attention := target.attention_state(now))
+                else None
+            ),
             'restored_current': target.is_current,
             'replacement_retired': cycle_back_winner,
             'winner_id': winner_id,
@@ -905,7 +911,11 @@ def _revert_merge(
             # `target_ids` is the full restored set.
             'target_id': resolved[0].id,
             'target_ids': [t.id for t in resolved],
-            'restored_attention': resolved[0].attention.value,
+            'restored_attention': (
+                attention.value
+                if (attention := resolved[0].attention_state(now))
+                else None
+            ),
             'restored_current': resolved[0].is_current,
             'replacement_retired': winner_retired,
             'winner_id': winner_id,
@@ -985,9 +995,11 @@ def annotate_record(
     """Record a non-mutating signal against a memory record.
 
     Denormalises a capped entry onto the record (so recall surfaces it O(1)) and
-    appends an ``ANNOTATED`` audit event. Lifecycle, state, facet confidence, and
-    ``conflict_count`` are deliberately untouched — a memory that is *wrong* is
-    fixed with supersede, not nudged. Refused only for the corpus-anchored
+    appends an ``ANNOTATED`` audit event. Content and facet confidence are
+    deliberately untouched — a memory that is *wrong* is fixed with supersede,
+    not nudged. A ``grounded``/``confirmed`` annotation is an explicit
+    assessment and so resets the dormancy anchor; every other class leaves the
+    lifecycle alone. Refused only for the corpus-anchored
     classes (``canonical`` / ``expertise_canonical``): their content re-syncs
     from the source, so the signal would be lost; reference the source via
     ``evidence_refs`` (e.g. a canonical chunk id) instead. ``imported`` records
@@ -1042,6 +1054,23 @@ def annotate_record(
                 'session': session,
             },
         )
+        # A grounded/confirmed annotation is an explicit assessment, so it is
+        # a qualifying lifecycle event: rematerialize the derived deadlines
+        # from this revision's own events plus the pending one. Every other
+        # class stays a non-mutating signal that leaves lifecycle untouched.
+        if (
+            is_qualifying_event(event)
+            and target.is_current
+            and target.is_owned
+        ):
+            own_events = [
+                past
+                for past in store.subject_events_for_record(target.id)
+                if past.record_id == target.id
+            ]
+            materialize_lifecycle(
+                target, events=[*own_events, event], now=now,
+            )
         result = {
             'target_id': target.id,
             'annotation_class': annotation_class,

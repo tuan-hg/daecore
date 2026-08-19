@@ -76,7 +76,7 @@ function buildRequest(input) {
     : null;
   return {
     schema_version: 'conversation-bind.request.v1',
-    policy_id: 'agent-use.v3',
+    policy_id: '{{agent_use_policy_version}}',
     host_adapter_id: HOST_ADAPTER_ID,
     host_version: typeof input.host_version === 'string' && input.host_version
       ? input.host_version

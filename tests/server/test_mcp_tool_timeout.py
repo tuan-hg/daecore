@@ -23,7 +23,7 @@ def test_guard_returns_success_before_deadline(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.5')
     tool_runtime._reset_tool_runtime_for_tests()
 
-    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(lambda ctx=None: 'ok')
+    wrapped = tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: 'ok')
 
     assert wrapped() == 'ok'
     assert _events(tmp_path) == []
@@ -38,7 +38,7 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
         time.sleep(0.2)
         return 'too late'
 
-    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(_slow)
+    wrapped = tool_runtime.mcp_tool_guard('recall')(_slow)
     started = time.perf_counter()
 
     with pytest.raises(tool_runtime.McpError) as exc_info:
@@ -48,7 +48,7 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
     assert elapsed < 0.18
     err = exc_info.value.error
     assert err.code == tool_runtime.MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert err.data['tool'] == 'recall_memory'
+    assert err.data['tool'] == 'recall'
 
     events = _events(tmp_path)
     assert any(ev['kind'] == 'mcp_tool_timed_out' for ev in events)
@@ -78,7 +78,7 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
         release.wait(timeout=1.0)
         return 'late'
 
-    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(_blocked)
+    wrapped = tool_runtime.mcp_tool_guard('recall')(_blocked)
     with pytest.raises(tool_runtime.McpError):
         wrapped()
 
@@ -108,7 +108,7 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
         release.wait(timeout=1.0)
         return 'too late'
 
-    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(_stuck)
+    wrapped = tool_runtime.mcp_tool_guard('recall')(_stuck)
 
     with pytest.raises(tool_runtime.McpError):
         wrapped()
@@ -129,7 +129,7 @@ def test_guard_can_be_disabled_with_zero_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     tool_runtime._reset_tool_runtime_for_tests()
 
-    wrapped = tool_runtime.mcp_tool_guard('recall_memory')(
+    wrapped = tool_runtime.mcp_tool_guard('recall')(
         lambda ctx=None: time.sleep(0.02) or 'ok',
     )
 
@@ -147,7 +147,7 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
     def _broken(ctx=None):
         raise storage.EmbedderMismatchError('index embedder does not match active embedder')
 
-    wrapped = tool_runtime.mcp_tool_guard('brief')(_broken)
+    wrapped = tool_runtime.mcp_tool_guard('recall')(_broken)
 
     with pytest.raises(tool_runtime.McpError) as exc_info:
         wrapped()
@@ -241,7 +241,7 @@ def test_locked_store_refuses_every_content_tool_structurally(monkeypatch):
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
     lock_state.set_locked('test keychain unavailable')
     try:
-        wrapped = tool_runtime.mcp_tool_guard('recall_memory')(
+        wrapped = tool_runtime.mcp_tool_guard('recall')(
             lambda ctx=None: pytest.fail('locked content handler must not run')
         )
         with pytest.raises(tool_runtime.McpError) as exc_info:
@@ -281,7 +281,7 @@ def test_locked_store_precedes_recall_breach_probe(monkeypatch):
         lambda _name: pytest.fail('breach state must not be read while locked'),
     )
     wrapped = tool_runtime.mcp_tool_guard(
-        'recall_memory', breach_check=True,
+        'recall', breach_check=True,
     )(lambda ctx=None: 'must not run')
     lock_state.set_locked('test keychain unavailable')
     try:

@@ -555,7 +555,6 @@ class TestRowidsForWorkspace:
                        correction_revision_identity = 'rev-test',
                        corpus_state = NULL,
                        corpus_state_reason = NULL,
-                       attention = 'established',
                        coverage_state = NULL,
                        coverage_gap_evidence = NULL,
                        clock_confidence = NULL
@@ -1091,7 +1090,7 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import Attention, MemoryTier
+        from daecore.memory import MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
         from daecore.memory.store import MemoryStore
 
@@ -1100,7 +1099,9 @@ class TestMemoryAxisScoping:
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
             try:
-                kw = {"tier": MemoryTier.LONG, "attention": Attention.ESTABLISHED}
+                # Attention derives from the dormancy deadline; tier is the
+                # only lifecycle kwarg a caller still supplies.
+                kw = {"tier": MemoryTier.LONG}
                 clean_a = store.remember("stale marker record alpha", **kw)
                 clean_b = store.remember("stale marker record beta", **kw)
                 stranded = store.remember("stale marker record stranded", **kw)
@@ -1137,7 +1138,7 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import Attention, MemoryTier
+        from daecore.memory import MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
         from daecore.memory.store import MemoryStore
 
@@ -1146,7 +1147,9 @@ class TestMemoryAxisScoping:
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
             try:
-                kw = {"tier": MemoryTier.LONG, "attention": Attention.ESTABLISHED}
+                # Attention derives from the dormancy deadline; tier is the
+                # only lifecycle kwarg a caller still supplies.
+                kw = {"tier": MemoryTier.LONG}
                 indexed = store.remember("union guard record alpha", **kw)
                 not_returned = store.remember("union guard record beta", **kw)
 

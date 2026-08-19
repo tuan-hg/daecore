@@ -13,11 +13,10 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.as_of import apply_as_of, resolve_history
-from daecore.memory.coordinates import Attention
 from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.schema import (
     MemoryRecord,
-    MemoryTier,
+    TierMode,
     origin_workspaces,
 )
 from daecore.memory.store import MemoryStore
@@ -44,8 +43,7 @@ def _record(
     return MemoryRecord(
         id=rid,
         content=content,
-        tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_LONG,
         content_types=['observation'],
         facet_posteriors={
             'trap': 0.02,

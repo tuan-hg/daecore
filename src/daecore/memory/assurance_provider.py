@@ -46,7 +46,12 @@ def inspect_memory_connection(
         SAC_PENDING_WINNER_MARKER,
     )
     from daecore.memory.record_holds import decode_record, payload_sha256
-    from daecore.memory.schema import MemoryEvent, MemoryEventType, format_time
+    from daecore.memory.schema import (
+        STORE_WIDE_AUDIT_EVENT_TYPES,
+        MemoryEvent,
+        MemoryEventType,
+        format_time,
+    )
 
     holds = {
         str(row["record_id"]): row
@@ -87,13 +92,12 @@ def inspect_memory_connection(
                 raise ValueError("event payload is not an object")
             event = MemoryEvent.from_dict(payload)
             if (
-                event.record_id != str(row["record_id"])
+                event.event_id != str(row["event_id"])
+                or event.record_id != str(row["record_id"])
                 or event.event_type.value != str(row["event_type"])
                 or format_time(event.created_at) != str(row["created_at"])
                 or event.reason != row["reason"]
                 or event.schema_version != int(row["schema_version"])
-                or event.delta_strength != float(row["delta_strength"])
-                or event.half_life_multiplier != float(row["half_life_multiplier"])
             ):
                 raise ValueError("event columns and payload differ")
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
@@ -102,12 +106,14 @@ def inspect_memory_connection(
         parsed_events.append((int(row["rowid"]), event))
 
     record_ids = {str(row["id"]) for row in record_rows}
-    for row in connection.execute("SELECT record_id, payload FROM attention_events"):
-        try:
-            payload = json.loads(row["payload"])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            payload = None
-        if not isinstance(payload, dict) or str(row["record_id"]) not in record_ids:
+    for _rowid, event in parsed_events:
+        # Store-wide upgrade audits carry a synthetic record id by design, so
+        # they are exempt from the referential check. Counting them would make
+        # a correctly migrated store report an integrity fault on every
+        # inspection, with no action that could ever clear it.
+        if event.event_type in STORE_WIDE_AUDIT_EVENT_TYPES:
+            continue
+        if event.record_id not in record_ids:
             event_faults += 1
 
     hold_faults = 0
@@ -235,10 +241,26 @@ def inspect_memory_connection(
             "LEFT JOIN records r ON r.id=b.record_id WHERE r.id IS NULL"
         ).fetchone()[0]
     )
-    dangling_representatives = int(
+    # Delivery settlement. A result link must resolve to a retained
+    # occurrence; an occurrence must resolve to a retained receipt; and any
+    # link that GRANTED lifecycle credit must still name a retained record.
+    # A break in that chain means credit was earned against evidence the
+    # store can no longer produce. Source-projection links are exempt from
+    # the record join: their identity is a corpus chunk, not a record.
+    dangling_result_links = int(
         connection.execute(
-            "SELECT COUNT(*) FROM attention_query_representatives q "
-            "LEFT JOIN records r ON r.id=q.record_id WHERE r.id IS NULL"
+            "SELECT COUNT(*) FROM query_result_links l "
+            "LEFT JOIN query_occurrences q ON q.occurrence_id=l.occurrence_id "
+            "LEFT JOIN records r ON r.id=l.memory_id "
+            "WHERE q.occurrence_id IS NULL "
+            "OR (l.lifecycle_credit=1 AND r.id IS NULL)"
+        ).fetchone()[0]
+    )
+    unreceipted_occurrences = int(
+        connection.execute(
+            "SELECT COUNT(*) FROM query_occurrences q "
+            "LEFT JOIN delivery_receipts d ON d.receipt_id=q.receipt_id "
+            "WHERE d.receipt_id IS NULL"
         ).fetchone()[0]
     )
     missing_superseders = int(
@@ -254,7 +276,8 @@ def inspect_memory_connection(
             dangling_relations,
             dangling_memory_endpoints,
             dangling_bindings,
-            dangling_representatives,
+            dangling_result_links,
+            unreceipted_occurrences,
             missing_superseders,
         )
     )

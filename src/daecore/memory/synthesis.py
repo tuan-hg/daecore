@@ -5,7 +5,7 @@ import logging
 from datetime import datetime
 
 from daecore.memory.coordinates import Origin
-from daecore.memory.policy import is_activatable
+from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.schema import (
     MemoryEdgeType,
     MemoryEventType,
@@ -39,7 +39,7 @@ def synthesize_coactivations(
         records = [store.get(record_id) for record_id in group]
         records = [
             r for r in records
-            if r is not None and is_activatable(r)
+            if r is not None and may_earn_lifecycle_events(r)
         ]
         if len(records) < 2:
             continue
@@ -75,12 +75,12 @@ def synthesize_coactivations(
                 now=now,
                 metadata={'coactivation_count': count, 'edge_ids': graph['edge_ids']},
             )
-            synthesized = store.activate(
+            store.append_event_type(
                 synthesized.id,
                 MemoryEventType.SYNTHESIZED,
-                now=now,
+                created_at=now,
                 reason='created from repeated coactivation',
-                coactivated_ids=list(group),
+                metadata={'coactivated_ids': list(group)},
             )
             created.append(synthesized)
         else:
@@ -107,8 +107,8 @@ def _edge_groups(store, threshold: int) -> dict[tuple[str, ...], dict]:
         if (
             left is None
             or right is None
-            or not is_activatable(left)
-            or not is_activatable(right)
+            or not may_earn_lifecycle_events(left)
+            or not may_earn_lifecycle_events(right)
         ):
             continue
         adjacency.setdefault(edge.source_id, set()).add(edge.target_id)

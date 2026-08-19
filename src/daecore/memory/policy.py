@@ -1,50 +1,43 @@
-"""Shared generated-memory visibility and durability policy helpers."""
+"""Shared generated-memory visibility policy helpers."""
 from __future__ import annotations
 
-from daecore.memory.coordinates import Attention
-from daecore.memory.schema import MemoryRecord, MemoryTier
-
-MAX_HALF_LIFE_MULTIPLIER = 4.0
+from daecore.memory.lifecycle import Attention
+from daecore.memory.schema import MemoryRecord
 
 
-def max_half_life_hours(tier: MemoryTier) -> float:
-    from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
+def may_earn_lifecycle_events(record: MemoryRecord) -> bool:
+    """Whether ``record`` is an exact current owned revision.
 
-    return TIER_DEFAULT_HALF_LIFE_HOURS[tier] * MAX_HALF_LIFE_MULTIPLIER
+    Only such revisions may receive qualifying lifecycle events (delivery
+    credit, assessments, reaffirmation, revival, tier changes). Mirrored
+    content has no Daecore lifecycle, and a retired revision's history is
+    frozen on the revision that earned it.
+    """
 
-
-def clamp_half_life(tier: MemoryTier, value: float) -> float:
-    return max(1.0, min(float(value), max_half_life_hours(tier)))
-
-
-def is_activatable(record: MemoryRecord) -> bool:
-    """Return whether ordinary lifecycle events may mutate ``record``."""
-
-    return record.is_current and record.attention in {
-        Attention.CANDIDATE,
-        Attention.ESTABLISHED,
-    }
+    return record.is_current and record.is_owned
 
 
 def memory_context_filter_reason(
     record: MemoryRecord,
     *,
-    include_candidates: bool = True,
     include_dormant: bool = True,
+    now=None,
 ) -> str | None:
     """Revalidate one hydrated memory before reactive agent context.
 
-    Candidate and dormant attention are visible by default; each explicit
-    ``include_*=False`` is a caller-selected exclusion, and overload remains
-    a durability signal that never acts as a second, implicit gate. Retired
-    revisions stay hidden from current-state context unconditionally. This
-    post-hydration check deliberately mirrors the index candidate predicate:
-    canonical store state can advance before its projection does.
+    Reactive search is lossless across attention states, so dormancy filters
+    only when a proactive consumer explicitly excludes it
+    (``include_dormant=False`` — orientation and Salience pin this because
+    dormancy gates unsolicited delivery). Retired revisions stay hidden from
+    current-state context unconditionally. This post-hydration check
+    deliberately mirrors the index candidate predicate: canonical store state
+    can advance before its projection does.
     """
     if not record.is_current:
         return 'retired_revision'
-    if record.attention is Attention.DORMANT and not include_dormant:
+    if (
+        not include_dormant
+        and record.attention_state(now) is Attention.DORMANT
+    ):
         return 'dormant'
-    if record.attention is Attention.CANDIDATE and not include_candidates:
-        return 'candidate_filtered'
     return None

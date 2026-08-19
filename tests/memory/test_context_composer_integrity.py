@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
+from daecore.retrieval import context_composer
 from daecore.retrieval.context_composer import compose_context_bundle
 
 
@@ -16,16 +18,23 @@ class ComposerExactDuplicateTests(unittest.TestCase):
                 {'chunk_id': 'c2', 'text': prefix + ' second', 'source_path': 'b.md'},
             ],
             {'items': [], 'filtered_total': 0, 'filtered_reasons': {}},
-            budget=10,
+            max_results=10,
         )
 
         self.assertEqual(bundle['duplicates_collapsed'], 0)
         self.assertEqual(
-            [item['chunk_id'] for item in bundle['sections'][0]['items']],
+            [item['chunk_id'] for item in bundle['items']],
             ['c1', 'c2'],
         )
-        self.assertTrue(all(len(item['text']) == 500 for item in bundle['items']))
+        # Duplicate identity uses the COMPLETE passage, so two rows sharing
+        # only a 500-character display prefix stay distinct. The complete text
+        # never leaves the composer: the bounded excerpt is what is published,
+        # and it is where the shared prefix would have collided.
+        self.assertTrue(all('text' not in item for item in bundle['items']))
         self.assertTrue(all('_dedup_text' not in item for item in bundle['items']))
+        self.assertEqual(
+            len({item['excerpt'] for item in bundle['items']}), 1,
+        )
 
     def test_full_identical_long_text_collapses_across_channels(self):
         exact_text = ('same complete passage ' * 40).strip()
@@ -46,7 +55,7 @@ class ComposerExactDuplicateTests(unittest.TestCase):
                 'filtered_total': 0,
                 'filtered_reasons': {},
             },
-            budget=10,
+            max_results=10,
         )
 
         self.assertEqual(bundle['duplicates_collapsed'], 1)
@@ -82,58 +91,128 @@ class ComposerPendingProjectionTests(unittest.TestCase):
             for i in range(count)
         ]
 
-    def test_pending_row_is_delivered_when_the_budget_has_headroom(self):
+    def test_a_pending_row_is_delivered_and_labelled_as_pending(self):
         bundle = compose_context_bundle(
-            "q", self._corpus(1), self._memory(), budget=10,
+            "q", self._corpus(1), self._memory(), max_results=10,
         )
-        delivered = [
-            item.get("memory_id") or item.get("chunk_id")
-            for item in bundle["items"]
-        ]
+        delivered = [item["memory_id"] for item in bundle["items"]]
         self.assertIn("m-pending", delivered)
-        self.assertEqual(delivered[-1], "m-pending")
         self.assertEqual(bundle["omitted"], [])
-
-    def test_pending_row_keeps_its_slot_under_budget_pressure(self):
-        bundle = compose_context_bundle(
-            "q", self._corpus(5), self._memory(), budget=3,
+        pending = next(
+            item for item in bundle["items"] if item["memory_id"] == "m-pending"
         )
-        delivered = [
-            item.get("memory_id") or item.get("chunk_id")
-            for item in bundle["items"]
-        ]
-        self.assertEqual(len(delivered), 3)
+        # Read-your-write survives composition, and the packet says so rather
+        # than presenting an unprojected row as an ordinary indexed hit.
+        self.assertIs(pending["pending_projection"], True)
+
+    def test_the_composer_never_reorders_the_ranked_atoms(self):
+        """The Composer is retrieval-closed: it labels and packs the returned
+        prefix and creates no second relevance order among SCORED atoms.
+
+        A `pending_projection` row is the one bounded exception, and it is not
+        a rescoring: it carries no comparable signal at all, so there is no
+        rank to respect. It is reserved inside the result window because an
+        acknowledged write a relevance-first cut drops every time means a
+        caller cannot see its own write in the very next recall. The primary
+        tail trims first; the ranked atoms above keep their exact order.
+        """
+        def _ids(rows):
+            return [row.get("memory_id") or row.get("chunk_id") for row in rows]
+
+        # The unconstrained run establishes the one order the Composer has.
+        full = compose_context_bundle(
+            "q", self._corpus(5), self._memory(), max_results=10,
+        )
+        order = _ids(full["items"])
+        self.assertEqual(full["omitted"], [])
+
+        cut = compose_context_bundle(
+            "q", self._corpus(5), self._memory(), max_results=3,
+        )
+
+        ranked_order = [row for row in order if row != "m-pending"]
+        delivered = _ids(cut["items"])
+        # The pending row holds the last slot; everything above it is the
+        # unconstrained ranked order, unpermuted, trimmed from the tail.
         self.assertEqual(delivered[-1], "m-pending")
-        omitted = {
-            entry.get("memory_id") or entry.get("chunk_id")
-            for entry in bundle["omitted"]
-        }
-        self.assertNotIn("m-pending", omitted)
-        self.assertTrue(omitted)
+        self.assertEqual(delivered[:-1], ranked_order[:len(delivered) - 1])
+        self.assertEqual(
+            _ids(cut["omitted"]), ranked_order[len(delivered) - 1:],
+        )
+        self.assertTrue(
+            all(entry["reason"] == "max_results" for entry in cut["omitted"])
+        )
 
     def test_guardrail_asserts_conservation_of_every_incoming_atom(self):
         for budget, corpus_count in ((10, 3), (3, 5), (2, 5)):
-            with self.subTest(budget=budget):
+            with self.subTest(max_results=budget):
                 corpus = self._corpus(corpus_count)
                 memory = self._memory()
-                bundle = compose_context_bundle("q", corpus, memory, budget=budget)
+                bundle = compose_context_bundle("q", corpus, memory, max_results=budget)
                 handed_in = len(corpus) + len(memory["items"])
                 accounted = (
                     len(bundle["items"])
                     + len(bundle["omitted"])
                     + bundle["duplicates_collapsed"]
+                    + bundle["fragments_stitched"]
                 )
                 self.assertEqual(accounted, handed_in)
-                self.assertIs(bundle["guardrails"]["rank_preserving"], True)
+                # The falsifiable claim is CONSERVATION: every atom handed in
+                # is delivered, omitted, collapsed, or stitched into a keeper.
+                self.assertIs(bundle["guardrails"]["conserved"], True)
+                self.assertEqual(bundle["guardrails"]["atoms_handed_in"], handed_in)
 
     def test_guardrail_goes_false_when_an_atom_disappears(self):
         corpus = self._corpus(3)
         memory = self._memory()
-        bundle = compose_context_bundle("q", corpus, memory, budget=10)
-        handed_in = len(corpus) + len(memory["items"])
-        starved = (
-            len(bundle["items"]) - 1
-            + len(bundle["omitted"])
-            + bundle["duplicates_collapsed"]
+        real_pack = context_composer._pack
+
+        def lossy_pack(*args, **kwargs):
+            delivered, omitted = real_pack(*args, **kwargs)
+            return delivered[:-1], omitted
+
+        with patch.object(context_composer, '_pack', side_effect=lossy_pack):
+            with self.assertRaisesRegex(RuntimeError, 'atom conservation'):
+                compose_context_bundle("q", corpus, memory, max_results=10)
+
+
+class ComposerPresentationBudgetTests(unittest.TestCase):
+    def test_all_optional_annotations_are_measured_without_evicting_evidence(self):
+        memory = {
+            'items': [
+                {
+                    'memory_id': f'm{index}',
+                    'text': f'evidence {index}',
+                    'hybrid_rank': index,
+                    'score_kind': 'hybrid_fused',
+                    'facet_posteriors': {
+                        'trap': 0.99,
+                        'decision': 0.99,
+                        'constraint': 0.99,
+                        'mechanism': 0.99,
+                        'procedure': 0.99,
+                    },
+                    'classifier_version': 'classifier',
+                    'tau_version': 'thresholds',
+                    'lifecycle': {
+                        'effective_tier': 'long',
+                        'attention': 'active',
+                        'auto_long_until': '2027-01-01T00:00:00Z',
+                        'tier_mode': 'auto',
+                    },
+                    'correction': {'kind': 'replacement'},
+                }
+                for index in range(100)
+            ],
+            'filtered_total': 0,
+            'filtered_reasons': {},
+        }
+
+        bundle = compose_context_bundle(
+            'q' * 4000, [], memory, max_results=100,
         )
-        self.assertNotEqual(starved, handed_in)
+
+        self.assertEqual(len(bundle['items']), 100)
+        self.assertLessEqual(bundle['budget']['presentation_chars_used'], 2000)
+        self.assertTrue(bundle['budget']['presentation_omitted'])
+        self.assertLessEqual(len(bundle['display_query']), 502)

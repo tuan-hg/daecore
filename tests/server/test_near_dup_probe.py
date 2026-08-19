@@ -12,6 +12,11 @@ index) to pin three things the engine-level stub tests cannot:
      drainer thread inside the store lock;
   3. every degraded path (empty index, no memory rows, no in-set hit, no
      memory_id, embed error) returns None so the engine inserts as new.
+
+The probe swallows every exception by design, so a fake whose signature drifts
+from the production searcher would turn a real TypeError into a silent "no
+duplicate exists" and pass. ``test_the_fake_matches_the_production_signature``
+is what keeps that from happening again.
 """
 from __future__ import annotations
 
@@ -32,9 +37,9 @@ class _FakeSearcher:
     """No-ONNX stand-in exposing only the surface the probe touches."""
     chunk_count = 3
 
-    def _rowids_for_memory(self, *, include_dormant=False):
-        # Dormant current records still own their duplicate identity.
-        assert include_dormant is True
+    def _rowids_for_memory(self):
+        # Membership is structural only: every current projected row, dormant
+        # included, because a dormant record still owns its duplicate identity.
         return {10, 11}  # 12 is a corpus row -> excluded
 
     def _dense_retrieve_within(self, embedding, rowids, top_n=None):
@@ -105,8 +110,7 @@ def test_empty_index_returns_none(monkeypatch):
 
 def test_no_memory_rows_returns_none(monkeypatch):
     class NoMem(_FakeSearcher):
-        def _rowids_for_memory(self, *, include_dormant=False):
-            assert include_dormant is True
+        def _rowids_for_memory(self):
             return set()
     _set_searcher(monkeypatch, NoMem())
     assert L._make_near_dup_probe()('x') is None
@@ -135,3 +139,23 @@ def test_embed_error_fails_soft_to_none(monkeypatch):
     monkeypatch.setattr(L._state, '_searcher', _FakeSearcher())
     monkeypatch.setattr(L._state, '_model', BoomModel())
     assert L._make_near_dup_probe()('x') is None
+
+
+def test_the_fake_matches_the_production_signature():
+    """The fake must not model a searcher the production code cannot call.
+
+    The probe returns None on ANY exception, so a signature the real searcher
+    does not have degrades to "no near-duplicate exists" — and the engine
+    inserts a twin — with no error anywhere. That is exactly the failure this
+    file's fakes must never be able to hide.
+    """
+    import inspect
+
+    from daecore.retrieval.searcher import SemanticSearcher
+
+    # Parameters only: the return annotation is documentation, not a
+    # call-compatibility fact, and pinning it would fail on a pure re-typing.
+    assert (
+        list(inspect.signature(_FakeSearcher._rowids_for_memory).parameters)
+        == list(inspect.signature(SemanticSearcher._rowids_for_memory).parameters)
+    )

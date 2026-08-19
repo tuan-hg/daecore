@@ -135,47 +135,34 @@ def shared_order(results_by_channel: dict[str, list[dict]]) -> list[dict]:
     return [item for _name, item in _policy_ranked_pairs(results_by_channel)]
 
 
-def apply_fused_budget(
-    results_by_channel: dict[str, list[dict]],
+def reserve_pending(
+    pending: list[dict],
     *,
     budget: int,
-) -> dict[str, list[dict]]:
-    """Cut fused-ordered per-channel results to ONE budget, relevance-first.
+    ranked_available: bool,
+) -> tuple[list[dict], list[dict]]:
+    """Split acknowledged-but-unindexed writes into reserved and overflow.
 
-    Selection is a plain relevance sort across channels on the shared order
-    (see :func:`_shared_rank`). `channel` labels a result; it never ranks one,
-    and no channel is owed a slot it did not earn.
+    Selection across channels is a plain relevance sort on the shared order
+    (see :func:`_shared_rank`); `channel` labels a result and never ranks one.
+    One reservation survives the returned-result cut, and it is not about
+    channels: rows carrying `pending_projection` are acknowledged writes that
+    nothing has scored yet, because they are not in the index. A
+    relevance-first cut would drop them every time, so a caller that just
+    wrote a memory would not see it in the very next recall.
 
-    One reservation survives, and it is not about channels: rows carrying
-    `pending_projection` are acknowledged writes that nothing has scored yet,
-    because they are not in the index. A relevance-first cut would drop them
-    every time, so a caller that just wrote a memory would not see it in the
-    very next recall. They are reserved ahead of the cut, newest first, while
-    budgets above one leave a slot available to comparable indexed evidence
-    when any exists. This keeps read-your-write visibility without allowing a
-    projection backlog to turn a normal shared window into unscored rows.
+    They are reserved newest-first, and while comparable indexed evidence
+    exists (``ranked_available``) a budget above one keeps at least one slot
+    for that order — an outbox backlog must not turn a whole recall into
+    unscored writes. A pending-only window may use the full budget.
+
+    This is the ONE owner of that policy: the composer applies it when placing
+    the flat prefix, and a second copy would let placement and the documented
+    rule drift apart silently. Returns ``(reserved, overflow)``; the overflow
+    is the caller's to account for, never to discard quietly.
     """
-    out: dict[str, list[dict]] = {name: [] for name in results_by_channel}
-    if budget <= 0:
-        return out
-
-    flat: list[tuple[str, dict]] = [
-        (name, item)
-        for name, items in results_by_channel.items()
-        for item in items
-    ]
-    ranked = _policy_ranked_pairs(results_by_channel)
-    # Pending rows are an availability exception, not an alternate ranking
-    # system. When comparable indexed evidence exists and the budget permits,
-    # keep one slot for that order so an outbox backlog cannot turn the entire
-    # recall into unscored writes. This is deliberately channel-neutral: the
-    # ranked head may belong to corpus or memory. A pending-only recall still
-    # uses the full window.
-    pending_limit = budget if not ranked else max(1, budget - 1)
-    pending = [
-        pair for pair in flat if pair[1].get('pending_projection')
-    ][-pending_limit:]
-    kept = ranked[:max(0, budget - len(pending))] + pending
-    for name, item in kept:
-        out[name].append(item)
-    return out
+    if budget <= 0 or not pending:
+        return [], list(pending)
+    limit = budget if not ranked_available else max(1, budget - 1)
+    reserved = pending[-limit:]
+    return reserved, pending[:len(pending) - len(reserved)]

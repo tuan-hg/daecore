@@ -33,8 +33,6 @@ def _start_scheduler(
       ``release_notice_refresh``  — stable-release/source-revision awareness;
                                     never installs code and returns immediately
                                     after starting its worker thread.
-      ``memory_decay``            — gated on ``maintenance.decay_enabled``
-                                    (DEFAULT-OFF); calls ``apply_decay``.
       ``coactivation_synthesis``  — gated on ``maintenance.synthesis_enabled``
                                     (DEFAULT-OFF); calls
                                     ``synthesize_coactivations``.
@@ -66,12 +64,11 @@ def _start_scheduler(
 
     _release_checks_enabled = passive_update_checks_enabled()
     _maint = getattr(config, 'maintenance', None)
-    _decay_enabled = getattr(_maint, 'decay_enabled', False)
     _synthesis_enabled = getattr(_maint, 'synthesis_enabled', False)
     _interval_sec = getattr(_maint, 'interval_sec', 86400)
 
     # Nothing to do — return None, no thread started.
-    if not (_release_checks_enabled or _decay_enabled or _synthesis_enabled):
+    if not (_release_checks_enabled or _synthesis_enabled):
         return None
 
     _log = _logging.getLogger(__name__)
@@ -98,29 +95,6 @@ def _start_scheduler(
             ),
         )
 
-    if _decay_enabled:
-        def _decay_task():
-            from daecore.memory.decay import apply_decay
-            from daecore.memory.store import MemoryStore
-            try:
-                store = MemoryStore(config)
-                result = apply_decay(store, apply=True)
-                _log.info(
-                    "daecore maintenance [memory_decay]: checked=%d decayed=%d applied=%s",
-                    result['checked'], result['decayed'], result['applied'],
-                )
-            except Exception as exc:
-                _log.error(
-                    "daecore maintenance [memory_decay]: failed — %s: %s",
-                    type(exc).__name__, exc,
-                )
-                raise
-
-        scheduler.register(
-            'memory_decay',
-            float(_interval_sec),
-            _admitted_task('memory-decay', _decay_task),
-        )
 
     if not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED'):
         def _prune_task():
@@ -203,7 +177,7 @@ def _start_convergence_executor(
     Converges drift the boot pass detected (schema / embedder / classifier)
     and retries backed-off rules on a slow cadence. ALWAYS started —
     convergence is a core lifecycle guarantee, not a maintenance opt-in like
-    decay/synthesis, so it must not sit behind ``_start_scheduler``'s
+    coactivation synthesis, so it must not sit behind ``_start_scheduler``'s
     enablement gate. A DEDICATED thread rather than a scheduler task: the
     per-rule backoff state (`reconcile-failures.json`) already owns retry
     timing, so a scheduler `last_run` would be a second, conflicting source of

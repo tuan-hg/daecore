@@ -8,12 +8,8 @@ from unittest import mock
 
 import pytest
 
-from daecore.memory import (
-    Attention,
-    MemoryEventType,
-    MemoryTier,
-    apply_decay,
-)
+from daecore.memory import Attention, MemoryEventType, MemoryTier
+from daecore.memory.lifecycle import SHORT_DORMANCY, TierMode
 from daecore.memory.schema import memory_id
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
 
@@ -39,18 +35,49 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
         loaded = reopened.get(record.id)
         assert loaded is not None
         assert loaded.content == record.content
-        assert loaded.attention is Attention.CANDIDATE
+        # A new revision is active and, having been written with an explicit
+        # tier, pinned short. There is no probationary third state.
+        assert loaded.attention_state() is Attention.ACTIVE
+        assert loaded.tier_mode is TierMode.PINNED_SHORT
         assert loaded.tags == ["mirror", "daecore"]
 
 
-def test_duplicate_remember_reinforces_without_bloating_store(tmp_path) -> None:
+def test_a_new_record_is_active_until_its_derived_deadline(tmp_path) -> None:
+    now = datetime(2026, 5, 7, tzinfo=UTC)
     with _store(tmp_path) as store:
-        first = store.remember("Use parity check after syncing Daecore.")
-        first_recall_count = first.recall_count
-        second = store.remember("Use parity check after syncing Daecore.")
+        record = store.remember("A durable observation.", now=now)
+
+        assert record.tier_mode is TierMode.AUTO
+        assert record.dormant_at == now + SHORT_DORMANCY
+        assert record.dormancy_basis_event_type == MemoryEventType.CREATED.value
+        assert record.attention_state(record.dormant_at - timedelta(seconds=1)) is (
+            Attention.ACTIVE
+        )
+        assert record.attention_state(record.dormant_at) is Attention.DORMANT
+
+
+def test_duplicate_remember_reaffirms_and_resets_the_deadline(tmp_path) -> None:
+    now = datetime(2026, 5, 7, tzinfo=UTC)
+    later = now + timedelta(days=10)
+    with _store(tmp_path) as store:
+        first = store.remember("Use parity check after syncing Daecore.", now=now)
+        second = store.remember(
+            "Use parity check after syncing Daecore.", now=later,
+        )
+
         assert second.id == first.id
         assert len(store.list_records(include_inactive=True)) == 1
-        assert second.recall_count > first_recall_count
+        # Exact-duplicate reaffirmation is a qualifying event: the anchor moves
+        # to the second write, so the record stays active 30 days from THEN.
+        assert second.dormant_at == later + SHORT_DORMANCY
+        assert second.dormancy_basis_event_type == (
+            MemoryEventType.REAFFIRMED.value
+        )
+        kinds = [
+            event.event_type
+            for event in store.events_for_record(first.id)
+        ]
+        assert MemoryEventType.REAFFIRMED in kinds
 
 
 def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
@@ -73,26 +100,31 @@ def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
         assert store.backend.pending_projection() == pending_before
 
 
-def test_overload_governor_keeps_burst_write_in_candidate_attention(tmp_path) -> None:
+def test_overload_governor_records_pressure_without_penalising_lifecycle(
+    tmp_path,
+) -> None:
+    # Write pressure is an operator signal, not a lifecycle verdict: the
+    # retired model docked strength and half-life for it. The successor derives
+    # the deadline from events alone, so a burst write is a normal active
+    # record that carries the pressure evidence in its metadata.
     now = datetime(2026, 5, 7, tzinfo=UTC)
     with _store(tmp_path) as store:
         for index in range(3):
             store.remember(
                 f"Burst memory {index}",
-                tier=MemoryTier.SHORT,
                 now=now + timedelta(minutes=index),
                 overload_threshold=3,
             )
         overloaded = store.remember(
-            "Burst memory that should enter overload probation.",
-            tier=MemoryTier.SHORT,
+            "Burst memory that should be recorded under pressure.",
             now=now + timedelta(minutes=4),
             overload_threshold=3,
         )
-        assert overloaded.attention is Attention.CANDIDATE
-        assert overloaded.strength < 0.55
-        assert overloaded.base_half_life_hours < 1080.0
+
+        at = now + timedelta(minutes=4)
         assert overloaded.metadata["overload"]["pressure"] > 0
+        assert overloaded.attention_state(at) is Attention.ACTIVE
+        assert overloaded.dormant_at == at + SHORT_DORMANCY
 
 
 def test_content_limit_refuses_without_mutating_or_rewriting(tmp_path) -> None:
@@ -156,47 +188,68 @@ def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:
         store.close()
 
 
-def test_decay_demotes_weak_record_while_validation_establishes_strong_record(tmp_path) -> None:
+def test_an_untouched_record_goes_dormant_while_a_validated_one_stays_active(
+    tmp_path,
+) -> None:
+    """Dormancy is a deadline, not a swept score.
+
+    Nothing runs to demote the weak record: its anchor is simply old. The
+    validated record's anchor moved, so the same clock reads it as active.
+    """
     now = datetime(2026, 5, 7, tzinfo=UTC)
     with _store(tmp_path) as store:
         weak = store.remember(
             "Temporary import-order failure.",
-            tier=MemoryTier.SHORT,
             now=now - timedelta(days=150),
         )
         strong = store.remember(
             "Mirror parity check is required after Daecore changes.",
-            tier=MemoryTier.SHORT,
-            now=now - timedelta(days=30),
+            now=now - timedelta(days=150),
         )
-        for _ in range(5):
-            strong = store.activate(
-                strong.id,
-                MemoryEventType.VALIDATED,
-                now=now - timedelta(days=20),
-                reason="Repeatedly validated by mirror parity runs.",
-                operator_attributed=True,
-            )
-        apply_decay(store, now=now, apply=True)
-        weak_after = store.get(weak.id)
-        strong_after = store.get(strong.id)
-        assert weak_after.attention is Attention.DORMANT
-        assert strong_after.attention is Attention.ESTABLISHED
-        assert strong_after.strength > weak_after.strength
-
-
-def test_operator_use_is_stronger_than_delivery_only(tmp_path) -> None:
-    now = datetime(2026, 5, 7, tzinfo=UTC)
-    with _store(tmp_path) as store:
-        record = store.remember("Maybe useful memory.", now=now)
-        recalled = store.activate(record.id, MemoryEventType.RECALLED, now=now)
-        recalled_strength = recalled.strength
-        recalled_uses = recalled.successful_use_count
-        used = store.activate(
-            record.id,
-            MemoryEventType.USED,
-            now=now,
+        strong = store.record_assessment(
+            strong.id,
+            MemoryEventType.VALIDATED,
+            now=now - timedelta(days=5),
+            reason="Validated by a mirror parity run.",
             operator_attributed=True,
         )
-        assert used.strength > recalled_strength
-        assert used.successful_use_count > recalled_uses
+
+        assert store.get(weak.id).attention_state(now) is Attention.DORMANT
+        assert store.get(strong.id).attention_state(now) is Attention.ACTIVE
+        assert strong.dormant_at > weak.dormant_at
+
+
+def test_only_validation_earns_lifecycle_credit_among_assessments(tmp_path) -> None:
+    """`used` is retained evidence; `validated` is an explicit assessment.
+
+    Both are operator-attributed, and neither is a passive measurement — but
+    only one of them resets the dormancy anchor.
+    """
+    now = datetime(2026, 5, 7, tzinfo=UTC)
+    later = now + timedelta(days=10)
+    with _store(tmp_path) as store:
+        record = store.remember("Maybe useful memory.", now=now)
+        baseline = record.dormant_at
+
+        used = store.record_assessment(
+            record.id, MemoryEventType.USED, now=later, operator_attributed=True,
+        )
+        assert used.dormant_at == baseline
+
+        validated = store.record_assessment(
+            record.id,
+            MemoryEventType.VALIDATED,
+            now=later,
+            operator_attributed=True,
+        )
+        assert validated.dormant_at == later + SHORT_DORMANCY
+        assert validated.dormancy_basis_event_type == (
+            MemoryEventType.VALIDATED.value
+        )
+
+
+def test_an_assessment_without_operator_attribution_is_refused(tmp_path) -> None:
+    with _store(tmp_path) as store:
+        record = store.remember("A claim awaiting assessment.")
+        with pytest.raises(ValueError, match="operator attribution"):
+            store.record_assessment(record.id, MemoryEventType.VALIDATED)

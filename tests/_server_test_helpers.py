@@ -267,11 +267,6 @@ def _load_server_with_config(toml_text: str):
     except AttributeError:
         pass
 
-    # Clear the result cache (module-level dict that survives reload).
-    try:
-        server._cache_clear()
-    except AttributeError:
-        pass
 
     # Warm the singleton from the same production authority loader the daemon
     # uses.  There is no environment selector or parallel test-only mechanism.

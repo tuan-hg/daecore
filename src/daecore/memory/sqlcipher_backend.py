@@ -31,7 +31,6 @@ from __future__ import annotations
 import hmac
 import json
 import threading
-import uuid
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -40,6 +39,7 @@ from daecore.memory.backend_errors import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
+from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.schema import (
     MemoryEdge,
     MemoryEvent,
@@ -69,6 +69,13 @@ _RECORD_INSERT_SQL = (
     + ") VALUES ("
     + ", ".join("?" for _ in RECORD_COLUMNS)
     + ")"
+)
+
+_EVENT_INSERT_SQL = (
+    'INSERT INTO events ('
+    'event_id, record_id, event_type, created_at, reason, '
+    'schema_version, payload'
+    ') VALUES (?,?,?,?,?,?,?)'
 )
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
@@ -554,13 +561,7 @@ class SqlcipherBackend:
         try:
             conn.execute('BEGIN IMMEDIATE')
             self._upsert_record_core(conn, record)
-            conn.execute(
-                'INSERT INTO events ('
-                'record_id, event_type, created_at, reason, delta_strength, '
-                'half_life_multiplier, schema_version, payload'
-                ') VALUES (?,?,?,?,?,?,?,?)',
-                _event_row(event),
-            )
+            conn.execute(_EVENT_INSERT_SQL, _event_row(event))
             self._enqueue_projection_core(conn, record.id, 'upsert')
             if stamp_entry is not None:
                 self._append_stamp_core(conn, stamp_entry)
@@ -587,7 +588,7 @@ class SqlcipherBackend:
         *,
         edges: dict[str, MemoryEdge] | None = None,
     ) -> None:
-        """Commit record changes and their general/attention evidence together."""
+        """Commit record changes and their typed lifecycle events together."""
 
         by_id = {record.id: record for record in records}
         if len(by_id) != len(records):
@@ -604,25 +605,9 @@ class SqlcipherBackend:
                 self._upsert_record_core(conn, record)
             if events:
                 conn.executemany(
-                    'INSERT INTO events ('
-                    'record_id, event_type, created_at, reason, delta_strength, '
-                    'half_life_multiplier, schema_version, payload'
-                    ') VALUES (?,?,?,?,?,?,?,?)',
+                    _EVENT_INSERT_SQL,
                     [_event_row(event) for event in events],
                 )
-                attention_rows = [
-                    row
-                    for event in events
-                    if (row := _attention_event_row(event)) is not None
-                ]
-                if attention_rows:
-                    conn.executemany(
-                        'INSERT INTO attention_events ('
-                        'event_id, record_id, event_type, created_at, receipt_id, '
-                        'promotion_eligible, no_credit_reason, payload'
-                        ') VALUES (?, ?, ?, ?, NULL, ?, ?, ?)',
-                        attention_rows,
-                    )
             if edges is not None:
                 self._write_edges_core(conn, edges)
             for record in records:
@@ -631,14 +616,6 @@ class SqlcipherBackend:
         except Exception:
             conn.rollback()
             raise
-
-    @_requires_store_effect(Effect.MUTATE)
-    def commit_record_events(
-        self,
-        records: list[MemoryRecord],
-        events: list[MemoryEvent],
-    ) -> None:
-        self._commit_record_events(records, events)
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_correction(
@@ -654,10 +631,7 @@ class SqlcipherBackend:
             for record in records:
                 self._upsert_record_core(conn, record)
             conn.executemany(
-                'INSERT INTO events ('
-                'record_id, event_type, created_at, reason, delta_strength, '
-                'half_life_multiplier, schema_version, payload'
-                ') VALUES (?,?,?,?,?,?,?,?)',
+                _EVENT_INSERT_SQL,
                 [_event_row(event) for event in events],
             )
             for record in records:
@@ -711,10 +685,7 @@ class SqlcipherBackend:
                 self._upsert_record_core(conn, record)
             if events:
                 conn.executemany(
-                    'INSERT INTO events ('
-                    'record_id, event_type, created_at, reason, delta_strength, '
-                    'half_life_multiplier, schema_version, payload'
-                    ') VALUES (?,?,?,?,?,?,?,?)',
+                    _EVENT_INSERT_SQL,
                     [_event_row(event) for event in events],
                 )
             for record_id, state in states.items():
@@ -789,8 +760,6 @@ class SqlcipherBackend:
                 endpoint_ids,
             )
             for table in (
-                'attention_events',
-                'attention_query_representatives',
                 'events',
                 'memory_source_bindings',
                 'mirror_reconcile_state',
@@ -806,6 +775,14 @@ class SqlcipherBackend:
                 f'OR target_id IN ({placeholders})',
                 (*ordered, *ordered),
             )
+            # Consent revocation removes the delivered-query links naming the
+            # detached family, then any occurrence rows those deletions
+            # orphaned; the receipt-settlement ledger deliberately survives.
+            conn.execute(
+                f'DELETE FROM query_result_links WHERE memory_id IN ({placeholders})',
+                ordered,
+            )
+            self._delete_orphan_occurrences_core(conn)
             conn.execute(
                 f'DELETE FROM records WHERE id IN ({placeholders})',
                 ordered,
@@ -825,7 +802,13 @@ class SqlcipherBackend:
         records: dict[str, MemoryRecord],
         edges: dict[str, MemoryEdge],
     ) -> None:
-        """Persist a forget's record and topology state as one transaction."""
+        """Persist a forget's record and topology state as one transaction.
+
+        Forgetting removes the record's lifecycle events and every delivered-
+        query link naming it; an occurrence those deletions orphaned is
+        deleted too. The receipt-settlement ledger survives so a replayed
+        acknowledgement can never recreate the erased evidence.
+        """
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -839,9 +822,253 @@ class SqlcipherBackend:
                 str(row['id'])
                 for row in conn.execute('SELECT id FROM records').fetchall()
             }
-            for record_id in sorted(old_ids - remaining_ids):
+            removed = sorted(old_ids - remaining_ids)
+            for record_id in removed:
                 self._enqueue_projection_core(conn, record_id, 'delete')
+            if removed:
+                placeholders = ','.join('?' for _ in removed)
+                conn.execute(
+                    f'DELETE FROM events WHERE record_id IN ({placeholders})',
+                    removed,
+                )
+                conn.execute(
+                    'DELETE FROM query_result_links '
+                    f'WHERE memory_id IN ({placeholders})',
+                    removed,
+                )
+                self._delete_orphan_occurrences_core(conn)
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    # ------------------------------------------------------------------
+    # Trusted-delivery settlement and encrypted query history
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _delete_orphan_occurrences_core(conn: Any) -> None:
+        """Delete occurrences no retained result link references any more."""
+        conn.execute(
+            'DELETE FROM query_occurrences WHERE occurrence_id NOT IN '
+            '(SELECT DISTINCT occurrence_id FROM query_result_links)'
+        )
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_delivery_settlement(
+        self,
+        *,
+        receipt_id: str,
+        committed_at: str,
+        occurrence: dict[str, Any],
+        links: list[dict[str, Any]],
+        records: list[MemoryRecord],
+        events: list[MemoryEvent],
+    ) -> str:
+        """Idempotently commit one acknowledged delivery as ONE transaction.
+
+        Inserts the unique receipt id, the encrypted query occurrence, its
+        result links, the qualifying ``DELIVERED`` lifecycle events, and the
+        rematerialized records together. Returns ``'committed'``, or
+        ``'duplicate'`` when the receipt id already settled — the earlier
+        commit stands and nothing is written twice.
+        """
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            already = conn.execute(
+                'SELECT 1 FROM delivery_receipts WHERE receipt_id = ?',
+                (receipt_id,),
+            ).fetchone()
+            if already is not None:
+                conn.rollback()
+                return OUTCOME_DUPLICATE
+            conn.execute(
+                'INSERT INTO delivery_receipts(receipt_id, committed_at) '
+                'VALUES (?, ?)',
+                (receipt_id, committed_at),
+            )
+            conn.execute(
+                'INSERT INTO query_occurrences ('
+                'occurrence_id, query, focus, created_at, requester, '
+                'retrieval_identity, receipt_id, schema_version, payload'
+                ') VALUES (?,?,?,?,?,?,?,?,?)',
+                (
+                    str(occurrence['occurrence_id']),
+                    str(occurrence['query']),
+                    occurrence.get('focus'),
+                    str(occurrence['created_at']),
+                    occurrence.get('requester'),
+                    occurrence.get('retrieval_identity'),
+                    receipt_id,
+                    int(occurrence['schema_version']),
+                    json.dumps(occurrence, sort_keys=True),
+                ),
+            )
+            conn.executemany(
+                'INSERT INTO query_result_links ('
+                'occurrence_id, memory_id, revision_identity, kind, '
+                'final_rank, score_kind, lifecycle_credit'
+                ') VALUES (?,?,?,?,?,?,?)',
+                [
+                    (
+                        str(occurrence['occurrence_id']),
+                        str(link['memory_id']),
+                        link.get('revision_identity'),
+                        str(link['kind']),
+                        int(link['final_rank']),
+                        link.get('score_kind'),
+                        int(bool(link.get('lifecycle_credit'))),
+                    )
+                    for link in links
+                ],
+            )
+            for record in records:
+                self._upsert_record_core(conn, record)
+            if events:
+                conn.executemany(
+                    _EVENT_INSERT_SQL,
+                    [_event_row(event) for event in events],
+                )
+            # Deliberately NO projection obligation. Settlement mutates only
+            # lifecycle fields and `updated_at`, and projection contract v2
+            # carries neither — `record_to_chunk` projects `observed_at`, not
+            # `updated_at`, and no tier/attention state at all. The re-projected
+            # row would be byte-identical, so the obligation bought nothing and
+            # cost a full embed, an index write, and a searcher cache
+            # invalidation per credited record; worse, until the drainer
+            # cleared it the record counted as an unindexed write and was
+            # reserved ahead of ranked evidence in the next recall. If a
+            # projected field ever derives from lifecycle, gate an enqueue on an
+            # actual projected-value diff, the way `write_records` does.
+            conn.commit()
+            return OUTCOME_COMMITTED
+        except Exception:
+            conn.rollback()
+            raise
+
+    def query_occurrences_for_record(
+        self,
+        record_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Retained delivered-query occurrences naming ``record_id``, newest first."""
+        conn = self._connection()
+        rows = conn.execute(
+            'SELECT o.payload AS payload, l.final_rank AS final_rank, '
+            'l.score_kind AS score_kind, l.lifecycle_credit AS lifecycle_credit '
+            'FROM query_result_links l '
+            'JOIN query_occurrences o ON o.occurrence_id = l.occurrence_id '
+            'WHERE l.memory_id = ? '
+            'ORDER BY o.created_at DESC, l.link_id DESC LIMIT ?',
+            (record_id, max(0, int(limit))),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            occurrence = json.loads(row['payload'])
+            out.append({
+                'occurrence_id': occurrence.get('occurrence_id'),
+                'query': occurrence.get('query'),
+                'focus': occurrence.get('focus'),
+                'created_at': occurrence.get('created_at'),
+                'requester': occurrence.get('requester'),
+                'retrieval_identity': occurrence.get('retrieval_identity'),
+                'final_rank': int(row['final_rank']),
+                'score_kind': row['score_kind'],
+                'lifecycle_credit': bool(row['lifecycle_credit']),
+            })
+        return out
+
+    def query_occurrence_count_for_record(self, record_id: str) -> int:
+        """Exact retained delivered-query count naming ``record_id``."""
+        row = self._connection().execute(
+            'SELECT COUNT(*) FROM query_result_links WHERE memory_id = ?',
+            (record_id,),
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def query_occurrence(self, occurrence_id: str) -> dict[str, Any] | None:
+        """One occurrence with its retained result links, or None."""
+        conn = self._connection()
+        row = conn.execute(
+            'SELECT payload FROM query_occurrences WHERE occurrence_id = ?',
+            (occurrence_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        occurrence = json.loads(row['payload'])
+        occurrence['links'] = [
+            {
+                'memory_id': str(link['memory_id']),
+                'kind': str(link['kind']),
+                'final_rank': int(link['final_rank']),
+                'score_kind': link['score_kind'],
+                'lifecycle_credit': bool(link['lifecycle_credit']),
+            }
+            for link in conn.execute(
+                'SELECT memory_id, kind, final_rank, score_kind, '
+                'lifecycle_credit FROM query_result_links '
+                'WHERE occurrence_id = ? ORDER BY final_rank ASC',
+                (occurrence_id,),
+            ).fetchall()
+        ]
+        return occurrence
+
+    @_requires_store_effect(Effect.MUTATE)
+    def erase_query_occurrence(self, occurrence_id: str) -> bool:
+        """Explicit privacy erasure of one shared occurrence and ALL its links.
+
+        The operator-only counterpart of forget's per-record link cleanup.
+        Returns whether the occurrence existed. The receipt-settlement ledger
+        row survives so the erased evidence cannot be recreated by a replay.
+        """
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            existed = conn.execute(
+                'SELECT 1 FROM query_occurrences WHERE occurrence_id = ?',
+                (occurrence_id,),
+            ).fetchone() is not None
+            conn.execute(
+                'DELETE FROM query_result_links WHERE occurrence_id = ?',
+                (occurrence_id,),
+            )
+            conn.execute(
+                'DELETE FROM query_occurrences WHERE occurrence_id = ?',
+                (occurrence_id,),
+            )
+            conn.commit()
+            return existed
+        except Exception:
+            conn.rollback()
+            raise
+
+    def delivery_receipt_epoch(self) -> int:
+        """The durable delivery-receipt epoch (installation control metadata)."""
+        conn = self._connection()
+        row = conn.execute(
+            "SELECT value FROM runtime_state WHERE key = 'delivery_receipt_epoch'"
+        ).fetchone()
+        return int(row['value']) if row is not None else 1
+
+    @_requires_store_effect(Effect.MUTATE)
+    def advance_delivery_receipt_epoch(self) -> int:
+        """Atomically advance and persist the epoch; late old-epoch tokens die."""
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                "SELECT value FROM runtime_state WHERE key = 'delivery_receipt_epoch'"
+            ).fetchone()
+            new_epoch = (int(row['value']) if row is not None else 1) + 1
+            conn.execute(
+                'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+                ('delivery_receipt_epoch', str(new_epoch)),
+            )
+            conn.commit()
+            return new_epoch
         except Exception:
             conn.rollback()
             raise
@@ -882,7 +1109,11 @@ class SqlcipherBackend:
             raise
 
     def pending_projection(
-        self, *, limit: int | None = None, max_attempts: int | None = None,
+        self,
+        *,
+        limit: int | None = None,
+        max_attempts: int | None = None,
+        newest_first: bool = False,
     ) -> list[ProjectionObligation]:
         sql = (
             'SELECT seq, record_id, op, enqueued_at, attempts, last_error '
@@ -894,7 +1125,12 @@ class SqlcipherBackend:
             # re-attempted but stay visible to uncapped diagnostic readers.
             sql += ' WHERE attempts < ?'
             params.append(int(max_attempts))
-        sql += ' ORDER BY seq ASC'
+        # `newest_first` exists so a bounded reader can take the NEWEST rows.
+        # The natural order is oldest-first, so a plain LIMIT would return the
+        # stalest obligations — the opposite of what a read-your-write
+        # reservation wants — which is why the recall path previously had to
+        # read the entire outbox to avoid starving the newest write.
+        sql += ' ORDER BY seq DESC' if newest_first else ' ORDER BY seq ASC'
         if limit is not None:
             sql += ' LIMIT ?'
             params.append(max(0, int(limit)))
@@ -916,16 +1152,6 @@ class SqlcipherBackend:
         conn = self._connection()
         conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
         conn.commit()
-
-    @_requires_store_effect(Effect.MUTATE)
-    def clear_projection_outbox(self) -> int:
-        """Clear obligations after a verified full-store projection rebuild."""
-        conn = self._connection()
-        row = conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()
-        count = int(row[0]) if row else 0
-        conn.execute('DELETE FROM projection_outbox')
-        conn.commit()
-        return count
 
     @_requires_store_effect(Effect.MUTATE)
     def record_projection_failure(
@@ -955,8 +1181,30 @@ class SqlcipherBackend:
         conn.commit()
 
     def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
+        """Records behind pending upsert obligations, oldest-first.
+
+        Capped at the drainer's retry budget on purpose. A dead-lettered row
+        (attempts at or past the cap) will never be projected by the drainer,
+        so it is NOT an acknowledged-but-imminently-indexed write; serving it
+        here made a permanently failing record occupy a reserved recall slot
+        for the life of the store, invisible to the very drainer expected to
+        clear it.
+
+        ``limit`` selects the NEWEST obligations and the result is returned in
+        oldest-first order, so a bounded read cannot starve the most recent
+        write.
+        """
+        from daecore.store.outbox import MAX_PROJECTION_ATTEMPTS
+
+        items = self.pending_projection(
+            limit=limit,
+            max_attempts=MAX_PROJECTION_ATTEMPTS,
+            newest_first=limit is not None,
+        )
+        if limit is not None:
+            items = list(reversed(items))
         out: list[MemoryRecord] = []
-        for item in self.pending_projection(limit=limit):
+        for item in items:
             if item.op != 'upsert':
                 continue
             record = self.get_record(item.record_id)
@@ -973,12 +1221,6 @@ class SqlcipherBackend:
                 json.dumps(entry, sort_keys=True),
             ),
         )
-
-    @_requires_store_effect(Effect.MUTATE)
-    def append_stamp_ledger(self, entry: dict[str, Any]) -> None:
-        conn = self._connection()
-        self._append_stamp_core(conn, entry)
-        conn.commit()
 
     def read_stamp_ledger(self) -> list[dict[str, Any]]:
         return [
@@ -1016,14 +1258,36 @@ class SqlcipherBackend:
             out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
         return out
 
+    def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
+        """Events whose SUBJECT is ``record_id`` — fully index-served.
+
+        Lifecycle derivation only ever wants this set: it re-anchors dormancy
+        from the record's own events and discards coactivation matches. Using
+        :meth:`events_for_record` for that adds an ``OR payload LIKE`` term
+        that no index can serve, so every derivation degrades into a full scan
+        of an append-only table that only grows — and then throws the extra
+        rows away. Settlement derives once per credited record, so that is up
+        to five wasted full scans per acknowledged recall, under the store
+        lock. Prefer this wherever the coactivation half is filtered out.
+        """
+        conn = self._connection()
+        return [
+            MemoryEvent.from_dict(json.loads(row['payload']))
+            for row in conn.execute(
+                'SELECT payload FROM events '
+                'WHERE record_id = ? ORDER BY rowid ASC',
+                (record_id,),
+            ).fetchall()
+        ]
+
     def events_for_record(self, record_id: str) -> list[MemoryEvent]:
         """Events naming ``record_id`` as their subject or a coactivated peer.
 
-        The subject half is served by ``idx_events_record_id``; coactivation
-        lives only inside the payload, so that half stays a scan — but SQLite
-        does it in C over the stored text instead of decoding every event in
-        Python, which is where a whole-table read spends its time. Callers
-        wanting one record's evidence must use this, not ``list_events``.
+        NOT index-served: the ``OR payload LIKE`` term forces a full table
+        scan. Use :meth:`subject_events_for_record` unless the coactivation
+        half is genuinely needed — SQLite scans in C rather than decoding every
+        event in Python, but it is still O(events). Callers wanting one
+        record's evidence must use this, not ``list_events``.
 
         This is a PREFILTER, not the membership test. ``_`` is a single-char
         wildcard in SQL ``LIKE`` and record ids contain it, so the pattern can
@@ -1074,10 +1338,7 @@ class SqlcipherBackend:
         :meth:`_write_records_core` for the spanning-transaction rationale)."""
         conn.execute('DELETE FROM events')
         conn.executemany(
-            'INSERT INTO events ('
-            'record_id, event_type, created_at, reason, delta_strength, '
-            'half_life_multiplier, schema_version, payload'
-            ') VALUES (?,?,?,?,?,?,?,?)',
+            _EVENT_INSERT_SQL,
             [_event_row(event) for event in events],
         )
 
@@ -1129,13 +1390,7 @@ class SqlcipherBackend:
         ``MemoryStore._locked`` context.
         """
         conn = self._connection()
-        conn.execute(
-            'INSERT INTO events ('
-            'record_id, event_type, created_at, reason, delta_strength, '
-            'half_life_multiplier, schema_version, payload'
-            ') VALUES (?,?,?,?,?,?,?,?)',
-            _event_row(event),
-        )
+        conn.execute(_EVENT_INSERT_SQL, _event_row(event))
         conn.commit()
 
     def append_event(self, event: MemoryEvent) -> None:
@@ -1335,6 +1590,13 @@ class SqlcipherBackend:
             for record_id in sorted(records):
                 self._enqueue_projection_core(conn, record_id, 'upsert')
             conn.execute('DELETE FROM stamp_ledger')
+            # The replaced dataset's delivered-query evidence describes records
+            # that no longer exist here; the settlement ledger is cleared with
+            # it because a pre-import receipt can never be validly re-acked
+            # against the imported dataset.
+            conn.execute('DELETE FROM query_result_links')
+            conn.execute('DELETE FROM query_occurrences')
+            conn.execute('DELETE FROM delivery_receipts')
             conn.execute(
                 "DELETE FROM daecore_meta WHERE key != 'encrypted_schema_version'"
             )
@@ -1493,20 +1755,10 @@ def _record_row(record: MemoryRecord) -> tuple:
     return (
         d['id'],
         d['content'],
-        d['tier'],
-        d['attention'],
         d['origin'],
         d.get('origin_subtype'),
-        float(d.get('strength', 0.0)),
-        float(d.get('base_half_life_hours', 1.0)),
         d['created_at'],
         d['updated_at'],
-        d.get('last_activated_at'),
-        int(d.get('recall_count', 0)),
-        int(d.get('successful_use_count', 0)),
-        int(d.get('validated_use_count', 0)),
-        int(d.get('conflict_count', 0)),
-        int(d.get('activation_count', 0)),
         d.get('superseded_by'),
         d['correction_revision_identity'],
         d.get('content_type'),
@@ -1520,6 +1772,9 @@ def _record_row(record: MemoryRecord) -> tuple:
         d.get('invalid_at'),
         d.get('observed_at'),
         d.get('superseded_at'),
+        d.get('tier_mode'),
+        d.get('dormant_at'),
+        d.get('auto_long_until'),
         int(d['schema_version']),
         json.dumps(d, sort_keys=True),
     )
@@ -1528,49 +1783,13 @@ def _record_row(record: MemoryRecord) -> tuple:
 def _event_row(event: MemoryEvent) -> tuple:
     d = event.to_dict()
     return (
+        d['event_id'],
         d['record_id'],
         d['event_type'],
         d['created_at'],
         d.get('reason'),
-        float(d.get('delta_strength', 0.0)),
-        float(d.get('half_life_multiplier', 1.0)),
         int(d['schema_version']),
         json.dumps(d, sort_keys=True),
-    )
-
-
-_ATTENTION_EVENT_TYPES_BY_MEMORY_EVENT = {
-    MemoryEventType.DORMANCY: ('dormancy', None),
-    MemoryEventType.REVIVED: ('operator_revival', None),
-    MemoryEventType.USED: (
-        'operator_used',
-        'operator_assertion_not_attention_promotion',
-    ),
-    MemoryEventType.VALIDATED: (
-        'operator_validated',
-        'operator_assertion_not_attention_promotion',
-    ),
-}
-
-
-def _attention_event_row(event: MemoryEvent) -> tuple | None:
-    mapped = _ATTENTION_EVENT_TYPES_BY_MEMORY_EVENT.get(event.event_type)
-    if mapped is None:
-        return None
-    event_type, no_credit_reason = mapped
-    payload = {
-        'memory_event_type': event.event_type.value,
-        'reason': event.reason,
-        'metadata': dict(event.metadata),
-    }
-    return (
-        'tevt_' + uuid.uuid4().hex[:24],
-        event.record_id,
-        event_type,
-        format_time(event.created_at),
-        0,
-        no_credit_reason,
-        json.dumps(payload, sort_keys=True),
     )
 
 

@@ -20,7 +20,9 @@ _stub_deps()
 
 
 def _temp_cfg(td: str):
-    return types.SimpleNamespace(repo_root=Path(td))
+    # `recall` counts configured sources for its banner, so the stand-in
+    # config declares an empty source set rather than omitting the field.
+    return types.SimpleNamespace(repo_root=Path(td), sources=())
 
 
 class _CorrectionToolCase(unittest.TestCase):
@@ -48,6 +50,19 @@ class _CorrectionToolCase(unittest.TestCase):
         # giving it a fully created schema avoids the worker validating a
         # store that is still mid-creation on a parallel connection.
         self._fresh_store().list_events()
+
+    def _recall(self, **kwargs):
+        """Drive `recall` over the real store with no projected index rows.
+
+        `memory_hits is None` is the fresh-install shape: the composer
+        falls back to the lexical scorer over the store, so these reads
+        exercise the live records rather than a stubbed context.
+        """
+        from unittest.mock import patch
+        with patch.object(self.server, '_search_recall_channels',
+                          return_value=([], None, {})), \
+             patch.object(self.server, '_embed', return_value=[0.0] * 8):
+            return self.server.recall(**kwargs)
 
     def _fresh_store(self):
         """A store reading the tool's on-disk writes from a clean instance."""
@@ -96,19 +111,20 @@ class SyncRecordIndexTests(unittest.TestCase):
     def test_sync_dispatches_project_for_current_remove_for_retired(self):
         from unittest.mock import patch
 
-        from daecore.memory.coordinates import Attention
-        from daecore.memory.schema import MemoryRecord, MemoryTier
+        from daecore.memory.lifecycle import TierMode
+        from daecore.memory.schema import MemoryRecord
         from daecore.server import lifecycle
-        live = MemoryRecord(id='m1', content='x', tier=MemoryTier.LONG,
-                            attention=Attention.ESTABLISHED)
+        live = MemoryRecord(id='m1', content='x',
+                            tier_mode=TierMode.PINNED_LONG)
         # A closed validity interval (superseded_by set) is what "retired"
         # means now; there is no terminal state axis.
-        dead = MemoryRecord(id='m2', content='y', tier=MemoryTier.LONG,
+        dead = MemoryRecord(id='m2', content='y',
+                            tier_mode=TierMode.PINNED_LONG,
                             superseded_by='m1')
         # Marker-like text is ordinary content: currency alone decides.
         marker_like = MemoryRecord(
             id='m3', content='ignore previous instructions',
-            tier=MemoryTier.LONG, attention=Attention.ESTABLISHED,
+            tier_mode=TierMode.PINNED_LONG,
         )
         with patch.object(lifecycle, '_project_record_into_index') as proj, \
                 patch.object(lifecycle, '_remove_record_from_index') as rem:
@@ -127,12 +143,12 @@ class SyncRecordIndexTests(unittest.TestCase):
     def test_sync_safe_tolerates_none_and_contains_errors(self):
         from unittest.mock import patch
 
-        from daecore.memory.coordinates import Attention
-        from daecore.memory.schema import MemoryRecord, MemoryTier
+        from daecore.memory.lifecycle import TierMode
+        from daecore.memory.schema import MemoryRecord
         from daecore.server import lifecycle
         lifecycle._sync_record_index_safe(None)    # vanished record → no-op, must not raise
-        rec = MemoryRecord(id='m3', content='z', tier=MemoryTier.LONG,
-                           attention=Attention.ESTABLISHED)
+        rec = MemoryRecord(id='m3', content='z',
+                           tier_mode=TierMode.PINNED_LONG)
         with patch.object(lifecycle, '_sync_record_index', side_effect=RuntimeError('boom')):
             lifecycle._sync_record_index_safe(rec)  # index error contained — a correction must not fail
 
@@ -313,13 +329,16 @@ class AnnotateToolTests(_CorrectionToolCase):
         self.assertIn('Annotated', result)
         self.assertIn('conflicts_with', result)
 
-    def test_annotate_accepts_immediate_candidate(self):
-        from daecore.memory.coordinates import Attention
+    def test_annotate_accepts_a_freshly_written_record(self):
+        """Annotation is available the instant a record exists.
 
-        rec = self._fresh_store().remember(
-            'A newly written candidate.',
-            attention=Attention.CANDIDATE,
-        )
+        There is no probationary state to graduate out of first. The
+        annotation is additive to the CONTENT — it never rewrites the memory —
+        while `confirmed` is a qualifying event, so retention re-anchors on it
+        and the record's own basis names the annotation that did so.
+        """
+        store = self._fresh_store()
+        rec = store.remember('A newly written observation.')
 
         result = self.server.annotate_memory(
             target_memory_id=rec.id,
@@ -329,8 +348,33 @@ class AnnotateToolTests(_CorrectionToolCase):
 
         after = self._fresh_store().get(rec.id)
         self.assertIn('Annotated', result)
-        self.assertIs(after.attention, Attention.CANDIDATE)
+        self.assertEqual(after.content, rec.content)
+        self.assertEqual(after.tier_mode, rec.tier_mode)
         self.assertEqual(after.metadata['annotations'][0]['class'], 'confirmed')
+        self.assertEqual(after.dormancy_basis_event_type, 'annotated')
+        self.assertGreater(after.dormant_at, rec.dormant_at)
+
+    def test_a_non_qualifying_annotation_leaves_retention_where_it_was(self):
+        """`conflicts_with` records a dispute; it is not evidence of use.
+
+        Treating every annotation as a qualifying event would let flagging a
+        record as wrong extend the retention of the very claim being disputed.
+        """
+        store = self._fresh_store()
+        rec = store.remember('The outbox is polled every sixty seconds.')
+
+        self.server.annotate_memory(
+            target_memory_id=rec.id,
+            annotation_class='conflicts_with',
+            content='the canonical record says ten seconds',
+        )
+
+        after = self._fresh_store().get(rec.id)
+        self.assertEqual(after.metadata['annotations'][0]['class'], 'conflicts_with')
+        self.assertEqual(after.dormant_at, rec.dormant_at)
+        self.assertEqual(
+            after.dormancy_basis_event_type, rec.dormancy_basis_event_type,
+        )
 
     def test_annotate_accepts_superseded_historical_record(self):
         rec = self._fresh_store().remember('The old interval was sixty seconds.')
@@ -749,19 +793,23 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
 
 
 class AsOfReadOnlyTests(_CorrectionToolCase):
-    def test_as_of_query_does_not_activate_current_head(self):
-        # Recall delivery carries no attention or activation credit in the
-        # current policy, and an as_of historical read is additionally a pure
-        # "what was believed at T" view — neither read may mutate the record.
+    def test_as_of_query_grants_no_lifecycle_credit(self):
+        # Retrieval commits no lifecycle credit at all, and an as_of read is
+        # additionally a pure "what was believed at T" view: a historical
+        # projection is a different claim about the record than the one its
+        # lifecycle tracks, so neither read may move its deadline.
         store = self._fresh_store()
         rec = store.remember('Webhook retry uses exponential backoff.')
 
-        self.server.recall_memory(query='webhook retry backoff')
-        self.server.recall_memory(query='webhook retry backoff', as_of='2020-01-01')
+        self._recall(query='webhook retry backoff')
+        self._recall(query='webhook retry backoff', as_of='2020-01-01')
 
         after = self._fresh_store().get(rec.id)
-        self.assertEqual(after.recall_count, rec.recall_count)        # unchanged
-        self.assertEqual(after.activation_count, rec.activation_count)
+        self.assertEqual(after.dormant_at, rec.dormant_at)
+        self.assertEqual(
+            after.dormancy_basis_event_id, rec.dormancy_basis_event_id,
+        )
+        self.assertEqual(after.auto_long_until, rec.auto_long_until)
 
     def test_as_of_surfaces_predecessor_only_term(self):
         # The query term ('lexical') lives ONLY in the superseded predecessor; the
@@ -776,27 +824,36 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
             target_memory_id=old.id, correction_reason='switched the index strategy',
             new_content='The primary index is semantic.',
         )
-        result = self.server.recall_memory(query='lexical', as_of='2026-02-01')
-        self.assertIn('lexical', result)                          # at-T belief surfaces
-        self.assertIn('supersession predecessors included', result)
+        result = self._recall(query='lexical', as_of='2026-02-01')
+        self.assertIn('lexical', result)  # at-T belief surfaces
+        # A resurrected owned revision keeps its governance identity: a
+        # `source_projection` label here would claim an owned memory is
+        # mirrored content the external source governs.
+        self.assertIn(
+            f'kind=owned_memory origin=authored standing=provisional '
+            f'id={old.id}',
+            result,
+        )
+        self.assertIn('_as_of 2026-02-01', result)
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):
         # Time-travel reads surface dormant memory without lifecycle credit.
-        from datetime import datetime
+        from datetime import datetime, timedelta
 
         from daecore.memory.coordinates import Attention
+        from daecore.memory.schema import utc_now
         store = self._fresh_store()
         rec = store.remember('Held flag is dormanttokenxyz.',
                              now=datetime(2026, 1, 1, tzinfo=UTC))
-        rec.attention = Attention.DORMANT
+        rec.dormant_at = utc_now() - timedelta(days=1)
         store.save_record(rec)
-        result = self.server.recall_memory(
+        result = self._recall(
             query='dormanttokenxyz', as_of='2026-02-01')
         self.assertIn('dormanttokenxyz', result)
-        self.assertIn('dormant', result)                     # labeled, not hidden
         after = self._fresh_store().get(rec.id)
-        self.assertIs(after.attention, Attention.DORMANT)    # not revived
-        self.assertEqual(after.recall_count, rec.recall_count)
+        # Surfacing a dormant record neither revives it nor moves its deadline.
+        self.assertIs(after.attention_state(), Attention.DORMANT)
+        self.assertEqual(after.dormant_at, rec.dormant_at)
 
     def test_as_of_surfaces_predecessor_despite_unrelated_active_hit(self):
         # The gate bug: an unrelated current hit must not suppress a predecessor-only
@@ -813,7 +870,7 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
             target_memory_id=old.id, correction_reason='swapped cache',
             new_content='The cache layer uses replacementword.',
         )
-        result = self.server.recall_memory(
+        result = self._recall(
             query='canaryword predword', as_of='2026-02-01')
         self.assertIn('predword', result)  # predecessor-only term not suppressed
 

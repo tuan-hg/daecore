@@ -1,9 +1,16 @@
+"""A zero-result reply must diagnose the absence, not merely report it.
+
+With one relevance operation there is no sibling tool to route to, so the
+metadata answers the question a caller actually has: is this corpus empty, is
+it still indexing, or did nothing clear the threshold? Reading "0 results" as
+"nothing exists" is the failure this metadata exists to prevent.
+"""
 from __future__ import annotations
 
 from unittest import mock
 
 
-def test_empty_result_metadata_includes_suggested_next_tool():
+def test_empty_result_metadata_reports_the_query_conditions():
     from daecore.server.tools.recall import empty_result_metadata
 
     metadata = empty_result_metadata(
@@ -14,28 +21,19 @@ def test_empty_result_metadata_includes_suggested_next_tool():
 
     assert metadata["warmup"] is True
     assert metadata["corpus_size_in_zone"] == 0
-    # Knowledge-shaped query ("how ... failures") routes to the learnings facet
-    # recall; the dangling `recall_expertise` suggestion was removed.
-    assert metadata["suggested_next_tool"] == "recall_risks"
+    assert metadata["reason"] == "warmup_mode_active"
 
 
-def test_empty_result_metadata_non_knowledge_query_suggests_brief():
+def test_empty_result_metadata_routes_to_no_sibling_tool():
+    # The fixed surface is one relevance operation; a "try X instead"
+    # suggestion would name a tool that no longer exists.
     from daecore.server.tools.recall import empty_result_metadata
 
-    metadata = empty_result_metadata(
-        query="quarterly revenue numbers",
-        corpus_size_in_zone=0,
-        warmup=True,
-    )
-    assert metadata["suggested_next_tool"] == "brief"
-
-
-def test_empty_result_metadata_never_suggests_recall_expertise():
-    from daecore.server.tools.recall import empty_result_metadata
-
-    for q in ("how do retries work", "what is the rule", "plain lookup"):
-        md = empty_result_metadata(query=q, corpus_size_in_zone=0, warmup=False)
-        assert md["suggested_next_tool"] != "recall_expertise"
+    for query in ("how do retries work", "what is the rule", "plain lookup"):
+        metadata = empty_result_metadata(
+            query=query, corpus_size_in_zone=0, warmup=False,
+        )
+        assert "suggested_next_tool" not in metadata
 
 
 def test_empty_result_metadata_flags_index_building():
@@ -47,6 +45,18 @@ def test_empty_result_metadata_flags_index_building():
         md = empty_result_metadata(query="anything", corpus_size_in_zone=0, warmup=False)
     assert md["index_status"] == "building"
     assert md["reason"] == "index_build_in_progress"
+
+
+def test_empty_result_metadata_names_an_unabsorbed_installation():
+    from daecore.server.tools.recall import empty_result_metadata
+    from daecore.workspace.registry import Registry
+
+    with mock.patch("daecore.server.index_build_in_progress", return_value=False), \
+         mock.patch("daecore.server.tools.recall.load_registry",
+                    return_value=Registry(workspaces=())):
+        md = empty_result_metadata(query="x", corpus_size_in_zone=0, warmup=False)
+    assert md["reason"] == "no_workspaces_absorbed"
+    assert "daecore absorb" in md["hint"]
 
 
 def test_empty_result_metadata_ready_when_not_building():
@@ -66,9 +76,9 @@ def test_empty_result_metadata_ready_when_not_building():
 
 
 def test_retrieval_summary_surfaces_index_building():
-    # Every retrieval response (recall_<source>, recall_memory,
-    # brief) flows through the summary, so the building notice
-    # reaches all of them, not just `health`.
+    # Every retrieval response (recall, recall_timeline, recall_history) flows
+    # through the summary, so the building notice reaches all of them, not
+    # just `health`.
     from daecore.server.banner import _format_retrieval_summary
 
     with mock.patch("daecore.server.lifecycle.index_build_in_progress", return_value=True):

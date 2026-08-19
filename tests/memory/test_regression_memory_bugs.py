@@ -21,7 +21,7 @@ from daecore.memory.schema import (  # noqa: E402
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryTier,
+    TierMode,
 )
 
 
@@ -29,7 +29,9 @@ class MemoryEventFutureVersionGuardTests(unittest.TestCase):
     """Bug 1: from_dict must reject a future schema_version, like its siblings."""
 
     def _payload(self, version: int) -> dict:
+        from daecore.memory.schema import memory_event_id
         return {
+            'event_id': memory_event_id(),
             'record_id': 'rec-1',
             'event_type': next(iter(MemoryEventType)).value,
             'schema_version': version,
@@ -61,7 +63,7 @@ class ContentTypeDerivationReadTests(unittest.TestCase):
     ) -> dict:
         rec = MemoryRecord(
             id='mem_derived_field', content='some design-doc knowledge',
-            tier=MemoryTier.LONG, content_types=content_types or ['observation'],
+            tier_mode=TierMode.PINNED_LONG, content_types=content_types or ['observation'],
         )
         data = rec.to_dict()
         data['content_type'] = content_type  # stamp a divergent value onto the row

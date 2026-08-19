@@ -44,7 +44,7 @@ def test_infer_normalizes_both_surfaces():
     gen = next(c for c in out if c.source == 'generated_memory')
     assert gen.content == 'gen lesson' and gen.zone == 'payments'
     assert gen.origin == 'authored' and gen.standing == 'provisional'
-    assert gen.attention == 'established'
+    assert gen.attention == 'active'
     corp = next(c for c in out if c.source == 'corpus')
     # An unstamped corpus hit resolves to the declared entry channel.
     assert corp.origin == 'declared' and corp.standing == 'canonical'
@@ -169,16 +169,17 @@ def test_daemon_backend_inference_never_activates(monkeypatch):
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
     backend.memory_items('q', limit=5)
     assert set(captured['kwargs']) == {
-        'searcher', 'query_embedding', 'include_candidates', 'include_dormant',
+        'searcher', 'query_embedding', 'include_dormant',
     }
-    assert captured['kwargs']['include_candidates'] is False
     assert captured['kwargs']['include_dormant'] is False
 
 
-def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_store_authority):
-    # Activation-neutrality end-to-end against a real MemoryStore: retrieving through the salience
-    # backend leaves recall_count / distinct-query promotion evidence unchanged
-    # (gated, computed-only, and monitor-only candidates never look delivered).
+def test_daemon_backend_lifecycle_neutral_on_a_real_store(
+    tmp_path, canonical_store_authority,
+):
+    # Lifecycle-neutrality end-to-end against a real MemoryStore: proactive
+    # retrieval is not delivery. It writes no event, so it cannot move a
+    # dormancy anchor — a monitor-only candidate must never look delivered.
     from types import SimpleNamespace
 
     from daecore.memory import MemoryEventType
@@ -187,17 +188,22 @@ def test_daemon_backend_activation_free_on_a_real_store(tmp_path, canonical_stor
 
     store = MemoryStore(SimpleNamespace(repo_root=tmp_path))
     record = store.remember('Ledger postings must use Decimal precision.')
-    # VALIDATED is an operator-attributed event on the current store.
-    store.activate(record.id, MemoryEventType.VALIDATED, operator_attributed=True)
+    store.record_assessment(
+        record.id, MemoryEventType.VALIDATED, operator_attributed=True,
+    )
     before = store.get(record.id)
+    events_before = len(store.events_for_record(record.id))
 
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=store)
     items = backend.memory_items('ledger decimal precision', limit=5)
     assert any(item['memory_id'] == record.id for item in items)
 
     after = store.get(record.id)
-    assert after.recall_count == before.recall_count
-    assert after.distinct_recall_queries == before.distinct_recall_queries
+    assert after.dormant_at == before.dormant_at
+    assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
+    assert after.auto_long_until == before.auto_long_until
+    assert len(store.events_for_record(record.id)) == events_before
+    assert store.delivered_queries_for(record.id) == []
 
 
 def test_daemon_backend_uses_injected_searcher_and_embedder(monkeypatch):

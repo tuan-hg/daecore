@@ -174,7 +174,26 @@ class SentinelRegistryTests(unittest.TestCase):
         registered = {
             (str(key), version) for key, version in registry.all_items().items()
         }
-        self.assertEqual(registered, expected)
+        self.assertEqual(expected - registered, set())
+
+        # Every ACTIVE key must actually be shipped by a template: an owned
+        # surface nothing writes is a surface Daecore claims and never installs.
+        active = {
+            (str(key), version) for key, version in registry.all_items().items()
+            if key in registry.known_keys()
+        }
+        self.assertEqual(active - expected, set())
+
+        # A retired key may be absent from every template. Some retirements
+        # need a removal op (a RENAMED hook leaves its old sentinel behind);
+        # others do not, because the TOML engine prunes owned blocks in its own
+        # namespace that the template stopped shipping. Either way the key
+        # stays registered so drift tooling reads a leftover as Daecore's own
+        # retired sentinel rather than a foreign one — but it must never be
+        # active, which the assertion above already enforces.
+        self.assertTrue(
+            registry.retired_keys().isdisjoint(registry.known_keys())
+        )
 
 
 class OwnershipLineTests(unittest.TestCase):

@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 
 from daecore.memory.coordinates import (
-    Attention,
     ContentType,
     Origin,
+    TierMode,
     normalize_origin_subtype,
 )
 from daecore.memory.schema import (
@@ -25,7 +25,6 @@ def validate_record(record: MemoryRecord) -> None:
     """Validate one current record without coercion or legacy fallbacks."""
 
     try:
-        Attention(record.attention)
         origin = Origin(record.origin)
         normalize_origin_subtype(
             origin,
@@ -62,6 +61,44 @@ def validate_record(record: MemoryRecord) -> None:
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'
         )
+    if record.is_owned:
+        try:
+            TierMode(record.tier_mode)
+        except ValueError as exc:
+            raise RecordValidationError(str(exc)) from exc
+        if record.dormant_at is None:
+            raise RecordValidationError(
+                'owned memory requires a materialized dormancy deadline'
+            )
+        if not record.dormancy_basis_event_type:
+            raise RecordValidationError(
+                'owned memory requires its dormancy basis event type'
+            )
+        if record.dormancy_basis_event_at is None:
+            raise RecordValidationError(
+                'owned memory requires its dormancy basis event timestamp'
+            )
+        if not record.lifecycle_policy_id:
+            raise RecordValidationError(
+                'owned memory requires its lifecycle policy identity'
+            )
+    else:
+        # Mirrored content carries no Daecore lifecycle; the schema layer
+        # strips these on construction, so any survivor is a producer bug.
+        for field_name in (
+            'tier_mode',
+            'dormant_at',
+            'auto_long_until',
+            'dormancy_basis_event_id',
+            'dormancy_basis_event_type',
+            'dormancy_basis_event_at',
+            'lifecycle_policy_id',
+        ):
+            if getattr(record, field_name) is not None:
+                raise RecordValidationError(
+                    'mirrored memory must not carry owned lifecycle field '
+                    f'{field_name!r}'
+                )
 
 
 __all__ = ['RecordValidationError', 'validate_record']

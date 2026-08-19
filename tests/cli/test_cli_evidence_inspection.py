@@ -1,4 +1,4 @@
-"""CLI behavior for `daecore reports inspect` — the `inspect_evidence` mirror.
+"""CLI behavior for `daecore reports inspect` — the `inspect_memory` mirror.
 
 The rendering fidelity of the inspection payload itself is pinned in
 tests/memory/test_evidence_inspection.py; these tests cover the CLI seams: reference
@@ -20,8 +20,7 @@ def _args(**overrides):
         memory_id=None,
         format='json',
         include_bodies=False,
-        events_limit=50,
-        events_offset=0,
+        cursor=None,
     )
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -49,7 +48,7 @@ def _stub_core(monkeypatch, *, result=None, error=None):
             raise error
         return dict(result)
 
-    monkeypatch.setattr(core, 'inspect_evidence', _inspect)
+    monkeypatch.setattr(core, 'inspect_memory', _inspect)
     return calls
 
 
@@ -61,15 +60,14 @@ def test_direct_reference_routes_through_the_core_as_json(
     )
 
     code = inspect_commands.cmd_inspect(
-        _args(events_limit=7, events_offset=3, include_bodies=True),
+        _args(cursor='issued-token', include_bodies=True),
     )
 
     assert code == exit_codes.OK
     assert calls['reference'] == 'mem_x'
-    # The CLI threads its pagination and body knobs into the shared core
-    # instead of paginating or expanding on its own.
-    assert calls['kwargs']['events_limit'] == 7
-    assert calls['kwargs']['events_offset'] == 3
+    # The CLI threads the issued continuation and the body knob into the
+    # shared core instead of paginating or expanding on its own.
+    assert calls['kwargs']['cursor'] == 'issued-token'
     assert calls['kwargs']['include_bodies'] is True
     payload = json.loads(capsys.readouterr().out)
     assert payload['reference'] == 'mem_x'
@@ -132,7 +130,12 @@ def test_owned_record_inspection_end_to_end_markdown(monkeypatch, capsys, tmp_pa
     assert code == exit_codes.OK
     assert f'# Evidence: {record.id}' in out
     assert 'lane: `owned_memory`' in out
-    assert 'pinned=False, derivation=conservative-short.v1' in out
+    # The lifecycle block shows the derived state AND the event it rests on,
+    # so an operator can check the derivation instead of taking it on faith.
+    assert '- tier: `short` (mode=`auto`)' in out
+    assert '- attention: `active`' in out
+    assert '- basis event: `created` at' in out
+    assert '- policy: `owned-lifecycle.v1`' in out
     assert 'Rollback uses the previous generation pointer.' in out
     # The operator audit event validated against the vocabulary and landed.
     audit = tmp_path / 'home' / 'audit.jsonl'

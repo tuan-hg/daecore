@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from daecore.memory.policy import is_activatable
 from daecore.memory.schema import MemoryEdgeType
 
 
@@ -28,8 +27,8 @@ def _clusters(records_by_id, edges) -> list[dict[str, Any]]:
         if (
             left is None
             or right is None
-            or not is_activatable(left)
-            or not is_activatable(right)
+            or not left.is_current
+            or not right.is_current
         ):
             continue
         adjacency.setdefault(edge.source_id, set()).add(edge.target_id)

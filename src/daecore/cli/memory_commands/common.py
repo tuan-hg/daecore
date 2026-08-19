@@ -34,6 +34,28 @@ def _record_json(record) -> dict:
     return record.to_dict()
 
 
+def _lifecycle_label(record, *, now=None) -> str:
+    """Compact derived tier/attention label for one record.
+
+    Both values are DERIVED at the current clock from the record's
+    materialized lifecycle deadlines; neither is a stored verdict. A mirrored
+    record has no Daecore lifecycle and says so.
+    """
+    if now is None:
+        from daecore.time_utils import utc_now
+
+        now = utc_now()
+    tier = record.effective_tier(now)
+    attention = record.attention_state(now)
+    if tier is None or attention is None:
+        return 'mirrored — the external source owns liveness'
+    mode = record.tier_mode.value if record.tier_mode else 'auto'
+    label = f'{tier.value}/{mode}, {attention.value}'
+    if record.dormant_at is not None:
+        label += f', dormant after {record.dormant_at.date().isoformat()}'
+    return label
+
+
 def _render_store_busy(exc: BaseException, retry_command: str) -> int:
     term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)
     term.fix_hint(retry_command, stream=sys.stderr)
@@ -67,11 +89,18 @@ def _render_write_refused(exc: ValueError, retry_command: str) -> int:
     return exit_codes.FAILED
 
 
-def _render_store_preview_io_failure(exc: OSError, retry_command: str) -> int:
+def _render_store_read_io_failure(exc: OSError, retry_command: str) -> int:
+    """Render an I/O failure on a read-only memory surface.
+
+    Distinct wording from the writing path on purpose: a read that failed
+    changed nothing, and telling an operator their write outcome "may be
+    partial" after a search would send them auditing a store that was never
+    touched.
+    """
     term.step(
         'fail',
-        'memory preview I/O failed',
-        detail=f'{exc}; preview requested no state changes',
+        'memory store I/O failed',
+        detail=f'{exc}; the operation is read-only — no state changed',
         stream=sys.stderr,
     )
     term.fix_hint(retry_command, stream=sys.stderr)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,9 +12,10 @@ from unittest.mock import patch
 import numpy as np
 
 from daecore import storage
-from daecore.memory import index_projection
+from daecore.memory import TierMode, index_projection
 from daecore.memory.coordinates import Attention
-from daecore.memory.schema import MemoryRecord, MemoryTier, memory_id
+from daecore.memory.schema import MemoryRecord, memory_id
+from daecore.time_utils import utc_now as _utc_now
 
 _DIM = 8
 
@@ -23,8 +25,7 @@ def _rec(content: str) -> MemoryRecord:
     return MemoryRecord(
         id=rid,
         content=content,
-        tier=MemoryTier.SHORT,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_SHORT,
         content_types=["observation"],
     )
 
@@ -118,18 +119,22 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(bytes(row["embedding"]), storage.pack_float32(vector))
 
-    def test_stranded_recovery_preserves_include_dormant(self) -> None:
-        """The live-store recovery scan must keep the caller's attention scope."""
+    def test_stranded_recovery_takes_no_posture_arguments(self) -> None:
+        """Recovery is structural, so it has no posture to thread through.
+
+        The lexical fallback used to be handed the caller's candidate/dormant
+        switches. There are none now: index membership is projected/current/
+        served, and dormancy bounds unsolicited delivery rather than
+        searchability. The recovery scan therefore asks for everything and
+        lets the caller decide what to deliver.
+        """
 
         class _LaggingSearcher:
-            def _rowids_for_memory(
-                self,
-                *,
-                include_candidates=True,
-                include_dormant=False,
-            ):
-                self.include_candidates = include_candidates
-                self.include_dormant = include_dormant
+            def __init__(self):
+                self.membership_calls = 0
+
+            def _rowids_for_memory(self):
+                self.membership_calls += 1
                 return {1}
 
             def hybrid_search(self, *_args, **_kwargs):
@@ -147,38 +152,45 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
                 "dormant recovery",
                 None,
                 limit=2,
-                include_candidates=False,
-                include_dormant=True,
             )
 
         self.assertEqual(hits, [])
-        self.assertFalse(searcher.include_candidates)
-        self.assertTrue(searcher.include_dormant)
-        fallback.assert_called_once_with(
-            store,
-            "dormant recovery",
-            limit=None,
-            include_dormant=True,
-        )
+        self.assertEqual(searcher.membership_calls, 1)
+        # A bounded over-fetch, and no posture argument at all: `search_memory`
+        # is lossless across attention by default, so the recovery scan can
+        # only narrow by relevance.
+        fallback.assert_called_once_with(store, "dormant recovery", limit=8)
 
-    def test_memory_rowids_apply_candidate_and_dormant_posture_before_search(self) -> None:
+    def test_every_current_projected_row_is_index_eligible(self) -> None:
+        """Membership is structural: dormancy never narrows the prefilter.
+
+        A dormant revision that vanished from the index would make "outside
+        the working set" mean "not searchable", which is exactly the
+        conflation the two-state lifecycle removes.
+        """
         from daecore.retrieval.searcher import SemanticSearcher
 
-        records = []
-        for attention in (
-            Attention.CANDIDATE,
-            Attention.ESTABLISHED,
-            Attention.DORMANT,
-        ):
-            records.append(
-                MemoryRecord(
-                    id=memory_id(f"{attention.value} projected memory"),
-                    content=f"{attention.value} projected memory",
-                    tier=MemoryTier.SHORT,
-                    attention=attention,
-                    content_types=["observation"],
-                )
-            )
+        now = _utc_now()
+        records = [
+            MemoryRecord(
+                id=memory_id("an active projected memory"),
+                content="an active projected memory",
+                tier_mode=TierMode.PINNED_SHORT,
+                content_types=["observation"],
+                dormant_at=now + timedelta(days=30),
+            ),
+            MemoryRecord(
+                id=memory_id("a dormant projected memory"),
+                content="a dormant projected memory",
+                tier_mode=TierMode.PINNED_SHORT,
+                content_types=["observation"],
+                dormant_at=now - timedelta(days=1),
+            ),
+        ]
+        self.assertEqual(
+            [record.attention_state(now) for record in records],
+            [Attention.ACTIVE, Attention.DORMANT],
+        )
         index_projection.project_all_records(
             self.conn,
             records,
@@ -190,19 +202,7 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
         searcher._facet_rowids_cache = {}
 
         self.assertEqual(len(searcher._rowids_for_memory()), 2)
-        self.assertEqual(
-            len(searcher._rowids_for_memory(include_candidates=False)),
-            1,
-        )
-        self.assertEqual(
-            len(
-                searcher._rowids_for_memory(
-                    include_candidates=False,
-                    include_dormant=True,
-                )
-            ),
-            2,
-        )
+
 
 
 if __name__ == "__main__":  # pragma: no cover

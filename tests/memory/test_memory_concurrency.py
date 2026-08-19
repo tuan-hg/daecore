@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore.memory import MemoryEventType, MemoryTier
+from daecore.memory import MemoryTier
 from daecore.memory.store import MemoryStore
 
 
@@ -108,7 +108,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
     # Test 2: activate_many re-entrancy — _lock_depth ≤ 2
     # ------------------------------------------------------------------
 
-    def test_activate_many_lock_depth_bounded(self):
+    def test_batch_write_lock_depth_bounded(self):
         """_lock_depth never exceeds 2 during activate_many (re-entrancy safe)."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
@@ -146,13 +146,9 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             import types as _types
             store._locked = _types.MethodType(patched_locked, store)
 
-            # RECALLED: an ordinary activation type — USED/VALIDATED require
-            # explicit operator attribution, which activate_many does not carry.
-            store.activate_many(
-                record_ids,
-                MemoryEventType.RECALLED,
-                coactivate_all=False,
-            )
+            # Coactivation is the surviving batch write: one call touching
+            # every named record plus the edges between them.
+            store.reinforce_edges(record_ids)
 
             self.assertTrue(
                 len(observed_depths) > 0,
@@ -162,16 +158,16 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             self.assertLessEqual(
                 max_depth,
                 2,
-                f"_lock_depth exceeded 2 during activate_many: max observed = {max_depth}. "
-                f"Depths: {observed_depths}",
+                f"_lock_depth exceeded 2 during reinforce_edges: max observed = "
+                f"{max_depth}. Depths: {observed_depths}",
             )
 
     # ------------------------------------------------------------------
-    # Test 3: activate_many re-entrancy — does NOT deadlock (RLock)
+    # Test 3: batch-write re-entrancy — does NOT deadlock (RLock)
     # ------------------------------------------------------------------
 
-    def test_activate_many_does_not_deadlock(self):
-        """activate_many with coactivate_all=True completes without deadlock."""
+    def test_a_batch_write_does_not_deadlock(self):
+        """The batch writers re-enter the store lock and must not deadlock."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             store = self._make_store(root)
@@ -189,12 +185,13 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
             def run():
                 try:
-                    activated = store.activate_many(
-                        record_ids,
-                        MemoryEventType.RECALLED,
-                        coactivate_all=True,
+                    edges = store.reinforce_edges(record_ids)
+                    result.extend(edges)
+                    # A second batch writer over the same records, in the same
+                    # thread, exercises the re-entrant path directly.
+                    store.update_many(
+                        [store.get(record_id) for record_id in record_ids],
                     )
-                    result.extend(activated)
                 except Exception as exc:  # noqa: BLE001
                     exc_holder.append(exc)
 
@@ -202,9 +199,13 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             t.start()
             t.join(timeout=10)
 
-            self.assertFalse(t.is_alive(), "activate_many deadlocked (thread still alive after 10s)")
-            self.assertFalse(exc_holder, f"activate_many raised: {exc_holder}")
-            self.assertEqual(len(result), 5, f"Expected 5 activations, got {len(result)}")
+            self.assertFalse(
+                t.is_alive(),
+                "a batch write deadlocked (thread still alive after 10s)",
+            )
+            self.assertFalse(exc_holder, f"batch write raised: {exc_holder}")
+            # Five records fully connected -> one edge per unordered pair.
+            self.assertEqual(len(result), 10, f"Expected 10 edges, got {len(result)}")
 
     # (The former Test 4 exercised merge_from atomicity; the cross-store merge
     # primitive was retired with the legacy per-repo memory migration.)

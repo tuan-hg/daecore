@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -69,52 +68,18 @@ def decode_record(
         return None, PayloadFailure("payload_schema_invalid", schema_version)
 
 
-def _event_payload(event: MemoryEvent) -> str:
-    return json.dumps(event.to_dict(), sort_keys=True, separators=(",", ":"))
-
-
 def _insert_event(conn: Any, event: MemoryEvent) -> None:
-    conn.execute(
-        "INSERT INTO events (record_id, event_type, created_at, reason, "
-        "delta_strength, half_life_multiplier, schema_version, payload) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            event.record_id,
-            event.event_type.value,
-            format_time(event.created_at),
-            event.reason,
-            event.delta_strength,
-            event.half_life_multiplier,
-            event.schema_version,
-            _event_payload(event),
-        ),
-    )
+    """Append one typed event through the store's single event writer.
 
+    Hold auditing used to carry its own INSERT and its own payload
+    serializer; two writers against one table drift in column list and in
+    stored bytes (separators differed), so the ledger's own rows were not
+    byte-comparable. Imported at call time because the backend reaches back
+    into this module for hold decisions.
+    """
+    from daecore.memory.sqlcipher_backend import _EVENT_INSERT_SQL, _event_row
 
-def _insert_attention_event(
-    conn: Any,
-    *,
-    record_id: str,
-    event_type: str,
-    created_at,
-    metadata: dict[str, Any],
-    no_credit_reason: str | None,
-) -> None:
-    """Append one collision-resistant structural attention event."""
-
-    conn.execute(
-        "INSERT INTO attention_events (event_id, record_id, event_type, "
-        "created_at, receipt_id, promotion_eligible, no_credit_reason, payload) "
-        "VALUES (?, ?, ?, ?, NULL, 0, ?, ?)",
-        (
-            "tevt_" + uuid.uuid4().hex[:24],
-            record_id,
-            event_type,
-            format_time(created_at),
-            no_credit_reason,
-            json.dumps(metadata, sort_keys=True),
-        ),
-    )
+    conn.execute(_EVENT_INSERT_SQL, _event_row(event))
 
 
 def create_hold(
@@ -164,14 +129,6 @@ def create_hold(
             reason=failure.reason_code,
             metadata=metadata,
         ),
-    )
-    _insert_attention_event(
-        conn,
-        record_id=record_id,
-        event_type="hold_created",
-        created_at=now,
-        metadata=metadata,
-        no_credit_reason="record_held",
     )
     return True
 
@@ -253,14 +210,6 @@ def release_hold(
             reason="exact_bytes_revalidated",
             metadata=metadata,
         ),
-    )
-    _insert_attention_event(
-        conn,
-        record_id=record_id,
-        event_type="hold_released",
-        created_at=now,
-        metadata=metadata,
-        no_credit_reason=None,
     )
     conn.execute("DELETE FROM record_holds WHERE record_id = ?", (record_id,))
 

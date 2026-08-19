@@ -256,7 +256,7 @@ class ReembedOnlyTests(unittest.TestCase):
             conn.execute(
                 "UPDATE chunks SET memory_id='mem-1', "
                 "correction_revision_identity='rev-1', "
-                "attention='established', corpus_state=NULL, "
+                "corpus_state=NULL, "
                 "corpus_state_reason=NULL, coverage_state=NULL, "
                 "coverage_gap_evidence=NULL, clock_confidence=NULL "
                 "WHERE source_path='lessons/1.md'"
@@ -318,11 +318,13 @@ class ReembedOnlyTests(unittest.TestCase):
                 # Memory row + FTS rows all survive — reembed touches ONLY
                 # vec_chunks, never the content-derived state.
                 mem = conn.execute(
-                    "SELECT memory_id, attention FROM chunks "
+                    "SELECT memory_id, correction_revision_identity FROM chunks "
                     "WHERE source_path='lessons/1.md'"
                 ).fetchone()
-                self.assertEqual((mem['memory_id'], mem['attention']),
-                                 ('mem-1', 'established'))
+                self.assertEqual(
+                    (mem['memory_id'], mem['correction_revision_identity']),
+                    ('mem-1', 'rev-1'),
+                )
                 fts_n = conn.execute('SELECT COUNT(*) FROM chunks_fts').fetchone()[0]
                 self.assertEqual(fts_n, 5)
                 # vec_chunks recreated at the new dim, re-keyed to every chunk.

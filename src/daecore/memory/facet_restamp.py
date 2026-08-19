@@ -58,9 +58,10 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
 def restamp_records(store, records, *, classifier=None, on_progress=None) -> int:
     """Reclassify records in one model batch and one atomic store patch.
 
-    A restamp rewrites classifier evidence only. Tier, half-life, attention,
-    and strength are lifecycle state orthogonal to semantic facets, so they
-    are never touched — which is what makes explicit tier pins restamp-safe.
+    A restamp rewrites classifier evidence only. Tier mode, lifecycle
+    deadlines, and attention are lifecycle state orthogonal to semantic
+    facets, so they are never touched — which is what makes explicit tier
+    pins restamp-safe.
     """
 
     from daecore.memory.coordinates import primary_content_type

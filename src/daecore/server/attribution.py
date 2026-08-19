@@ -46,6 +46,17 @@ def extract_agent_attribution(ctx) -> tuple[str, str]:
     return _runtime_name(ctx), _session_identity(ctx)
 
 
+def relay_episode(ctx) -> str | None:
+    """The relay-attested connection episode, or None when unattested.
+
+    Distinct from ``agent_session``, which falls back to a minted or
+    process-level identity so telemetry always has SOMETHING to group on.
+    A delivery receipt needs the attested value specifically: without a
+    relay episode there is no acknowledging party to bind the token to.
+    """
+    return _episode_from_meta(ctx)
+
+
 def _runtime_name(ctx) -> str:
     if ctx is None:
         return _UNKNOWN_RUNTIME

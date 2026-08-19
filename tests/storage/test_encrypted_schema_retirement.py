@@ -28,5 +28,8 @@ def test_retired_auxiliary_table_does_not_bump_store_schema() -> None:
     )
     conn.commit()
 
-    assert ENCRYPTED_SCHEMA_VERSION == 5
+    # Pinned so that "still current" is asserted against a known version rather
+    # than against whatever the code happens to declare — if the constant moves,
+    # this test must be re-read, not silently carried forward.
+    assert ENCRYPTED_SCHEMA_VERSION == 6
     validate_encrypted_schema(conn)

@@ -98,16 +98,15 @@ def _memory_timeline_items(
     since: str | None,
     until: str | None,
     max_results: int,
-    include_candidates: bool = True,
     include_dormant: bool = True,
     request_cwd: str | None = None,
 ) -> list[dict]:
     """Memory records matching `query_text`, shaped as timeline hits.
 
     Reads all retained revisions directly from the store because normal recall
-    excludes closed revisions. A light token-overlap filter (the same `_tokens` recall_memory
-    scores on) keeps "matches topic" consistent across the two tools without
-    re-running lifecycle scoring.
+    excludes closed revisions. A light token-overlap filter (the same `_tokens` the lexical
+    memory scorer uses) keeps "matches topic" consistent without re-running
+    relevance ranking.
 
     Store-owned memory is installation-global. Workspace attribution remains
     provenance and does not change timeline membership.
@@ -121,15 +120,21 @@ def _memory_timeline_items(
     import daecore.server as _s
     from daecore.memory.coordinates import Attention, governance, standing
     from daecore.memory.search import _tokens
+    from daecore.time_utils import utc_now
 
+    # A timeline is historical, so retired revisions belong in it; only an
+    # explicit proactive exclusion narrows by dormancy.
+
+    at = utc_now()
     store = _s._get_memory_store()
 
     q_terms = _tokens(query_text)
     items: list[dict] = []
     for record in store.list_records(include_inactive=True):
-        if record.attention is Attention.CANDIDATE and not include_candidates:
-            continue
-        if record.attention is Attention.DORMANT and not include_dormant:
+        if (
+            not include_dormant
+            and record.attention_state(at) is Attention.DORMANT
+        ):
             continue
         corpus_date = _memory_timeline_date(record)
         if corpus_date is None:
@@ -152,6 +157,12 @@ def _memory_timeline_items(
             'source_path': 'generated_memory',
             'lane': 'generated_memory',
             'memory_id': record.id,
+            # Settlement identity: a timeline hit is a real delivery of an
+            # exact revision, so it carries the same kind/revision pair a
+            # composed atom does. Without them a delivery receipt could not
+            # tell an owned revision from a source projection.
+            'kind': 'owned_memory' if record.is_owned else 'source_projection',
+            'revision_identity': record.correction_revision_identity,
             'title': f'memory:{record.id}',
             'text': record.content,
             'corpus_date': corpus_date,
@@ -159,13 +170,18 @@ def _memory_timeline_items(
             'origin_subtype': record.origin_subtype,
             'standing': standing(record.origin, record.origin_subtype).value,
             'governance': governance(record.origin).value,
-            'attention': record.attention.value,
-            'tier': record.tier.value,
+            'attention': (
+                attention.value
+                if (attention := record.attention_state(at))
+                else None
+            ),
+            'tier': (
+                tier.value if (tier := record.effective_tier(at)) else None
+            ),
             'evidence': {
                 'retrieval_pipeline': 'generated_memory_timeline',
                 'memory_id': record.id,
                 'corpus_date': corpus_date,
-                'attention': record.attention.value,
             },
         })
         # Bound the scan contribution; the merge re-sorts and caps anyway, but
@@ -184,7 +200,6 @@ def _search_timeline_merged(
     order: str = 'desc',
     max_results: int,
     dense_threshold: float,
-    include_candidates: bool = True,
     include_dormant: bool = True,
     request_cwd: str | None = None,
     telemetry_status: dict[str, object] | None = None,
@@ -212,10 +227,18 @@ def _search_timeline_merged(
         dense_threshold=dense_threshold,
         cwd=request_cwd,
     )
+    if telemetry_status is not None:
+        # Carry the fused pass's expansion record here. `_order_timeline_hits`
+        # post-processes into a PLAIN list, so the attribute the searcher
+        # attaches does not survive to the caller — reading it off the returned
+        # value reported `None` on every timeline call regardless of what the
+        # retrieval actually did.
+        telemetry_status['expansion'] = getattr(
+            corpus, 'expansion_metadata', None,
+        )
     try:
         memory_items = _pkg._memory_timeline_items(
             query_text, since=since, until=until, max_results=max_results,
-            include_candidates=include_candidates,
             include_dormant=include_dormant,
             request_cwd=request_cwd,
         )

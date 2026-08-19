@@ -5,8 +5,9 @@ Covers:
   - _resolve_watch_specs: one recursive root per registered workspace
   - _enqueue_event: bounded path coalescing and domain routing
   - _drain_pending_events: force-flush of bounded queues
-  - _apply_delta_event: cache-invalidation on insert/delete; outside-repo skip;
-    exclude_globs pre-filter; error path
+  - _apply_delta_event: searcher cache-invalidation on insert/delete/facet
+    restamp (and NOT on a no-op delta); outside-repo skip; exclude_globs
+    pre-filter; error path
 """
 from __future__ import annotations
 
@@ -470,48 +471,42 @@ class ApplyDeltaEventTests(unittest.TestCase):
         p.write_text('# test')
         return p
 
-    def test_cache_cleared_on_insert(self):
-        """When delta returns inserted>0, _cache_clear is called."""
+    def test_searcher_invalidate_called_on_delete(self):
+        """deleted>0 invalidates too — an insert-only check misses removals."""
         test_file = self._make_test_file()
-        with patch('daecore.retrieval.indexer.delta_update_for_file',
-                   return_value=self._make_delta_result(inserted=1)), \
-             patch.object(self.server, '_cache_clear') as mock_clear, \
-             patch('daecore.server.watcher._append_reindex_event'):
-            self.server._apply_delta_event(test_file)
-        mock_clear.assert_called_once()
+        mock_searcher = MagicMock()
+        with self.server._singleton_lock:
+            self.server._state._searcher = mock_searcher
+        try:
+            with patch('daecore.retrieval.indexer.delta_update_for_file',
+                       return_value=self._make_delta_result(deleted=1)), \
+                 patch('daecore.server.watcher._append_reindex_event'):
+                self.server._apply_delta_event(test_file)
+            mock_searcher.invalidate_caches.assert_called_once()
+        finally:
+            with self.server._singleton_lock:
+                self.server._state._searcher = None
 
-    def test_cache_cleared_on_delete(self):
-        """When delta returns deleted>0, _cache_clear is called."""
-        test_file = self._make_test_file()
-        with patch('daecore.retrieval.indexer.delta_update_for_file',
-                   return_value=self._make_delta_result(deleted=1)), \
-             patch.object(self.server, '_cache_clear') as mock_clear, \
-             patch('daecore.server.watcher._append_reindex_event'):
-            self.server._apply_delta_event(test_file)
-        mock_clear.assert_called_once()
+    def test_searcher_not_invalidated_when_nothing_moved(self):
+        """The negative case: a pure no-op delta must not invalidate.
 
-    def test_cache_not_cleared_on_unchanged(self):
-        """When delta returns inserted=0 and deleted=0, _cache_clear is NOT called."""
+        Without this, an unconditional invalidate would pass every positive
+        test above while throwing away the searcher's warm facet-rowid state
+        on every unchanged file event.
+        """
         test_file = self._make_test_file()
-        with patch('daecore.retrieval.indexer.delta_update_for_file',
-                   return_value=self._make_delta_result(unchanged=3)), \
-             patch.object(self.server, '_cache_clear') as mock_clear, \
-             patch('daecore.server.watcher._append_reindex_event'):
-            self.server._apply_delta_event(test_file)
-        mock_clear.assert_not_called()
-
-    def test_cache_cleared_on_facets_restamped_with_zero_inserts(self):
-        """A frontmatter facet flip (inserted=0, deleted=0, facets_restamped=True)
-        must still clear the cache — the facet-rowid cache would otherwise serve
-        a stale rowid set. inserted/deleted counts alone miss this."""
-        test_file = self._make_test_file()
-        with patch('daecore.retrieval.indexer.delta_update_for_file',
-                   return_value=self._make_delta_result(
-                       unchanged=2, facets_restamped=True)), \
-             patch.object(self.server, '_cache_clear') as mock_clear, \
-             patch('daecore.server.watcher._append_reindex_event'):
-            self.server._apply_delta_event(test_file)
-        mock_clear.assert_called_once()
+        mock_searcher = MagicMock()
+        with self.server._singleton_lock:
+            self.server._state._searcher = mock_searcher
+        try:
+            with patch('daecore.retrieval.indexer.delta_update_for_file',
+                       return_value=self._make_delta_result(unchanged=3)), \
+                 patch('daecore.server.watcher._append_reindex_event'):
+                self.server._apply_delta_event(test_file)
+            mock_searcher.invalidate_caches.assert_not_called()
+        finally:
+            with self.server._singleton_lock:
+                self.server._state._searcher = None
 
     def test_searcher_invalidate_called_on_facets_restamped(self):
         """facets_restamped=True with a live searcher invalidates its caches
@@ -524,7 +519,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             with patch('daecore.retrieval.indexer.delta_update_for_file',
                        return_value=self._make_delta_result(
                            unchanged=2, facets_restamped=True)), \
-                 patch.object(self.server, '_cache_clear'), \
                  patch('daecore.server.watcher._append_reindex_event'):
                 self.server._apply_delta_event(test_file)
             mock_searcher.invalidate_caches.assert_called_once()
@@ -541,7 +535,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
         try:
             with patch('daecore.retrieval.indexer.delta_update_for_file',
                        return_value=self._make_delta_result(inserted=1)), \
-                 patch.object(self.server, '_cache_clear'), \
                  patch('daecore.server.watcher._append_reindex_event'):
                 self.server._apply_delta_event(test_file)
             mock_searcher.invalidate_caches.assert_called_once()
@@ -874,7 +867,7 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             ), patch(
                 'daecore.retrieval.build.identity.passage_geometry_for_config',
                 return_value=geometry,
-            ), patch.object(self.server, '_cache_clear'), patch(
+            ), patch(
                 'daecore.server.watcher._append_reindex_event'
             ):
                 self.server._apply_delta_event(file_a)

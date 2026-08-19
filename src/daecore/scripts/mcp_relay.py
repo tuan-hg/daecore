@@ -90,6 +90,7 @@ import socket
 import sys
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -145,6 +146,131 @@ except OSError:
 # attribute telemetry and rate limiting to one stable logical session
 # instead of the SDK's per-request session proxy. Stdlib uuid only.
 _EPISODE = str(uuid.uuid4())
+
+# --------------------------------------------------------------------------- #
+# Delivery receipts.
+#
+# The daemon attaches a sealed token to a recall result under
+# ``result._meta['daecore/receipt']``. The relay STRIPS it before the frame
+# reaches the host and acknowledges it back over the same daemon connection.
+# The host never sees a token, so it can neither forge nor withhold one, and
+# the acknowledgement proves a real delivery rather than a server-side guess.
+#
+# Acknowledgement is fire-and-forget: it never delays a response frame, never
+# fails one, and never holds up the NEXT request either. A dropped ack costs
+# that delivery its lifecycle credit and nothing else, which is the correct
+# direction to fail — credit is withheld, never invented.
+#
+# That last point is why there is no retry ladder here. The relay pump is
+# synchronous, so anything spent flushing is silence the host experiences
+# between its request and its answer. A per-token retry ladder against an
+# unresponsive daemon would convert one `tools/call` into minutes of that.
+# One attempt per token under a hard whole-flush budget keeps the pump's
+# worst case bounded and loses only credit the token would likely have been
+# refused for anyway.
+# --------------------------------------------------------------------------- #
+
+_RECEIPT_META_KEY = "daecore/receipt"
+_RECEIPT_ACK_METHOD = "daecore/receipt/ack"
+# One attempt, short timeout, and a hard ceiling on the whole flush. The
+# daemon is a localhost process; an ack that cannot land in this budget is an
+# ack that is not going to land.
+_RECEIPT_ACK_TIMEOUT = 0.25
+_RECEIPT_FLUSH_BUDGET = 0.5
+# Unacknowledged tokens waiting for the next flush. Bounded by the daemon's
+# own per-episode issuance cap; the extra headroom absorbs a reconnect.
+_RECEIPT_QUEUE: deque[tuple[str, str]] = deque(maxlen=32)
+
+
+def _strip_receipt(frame: dict) -> tuple[str, str] | None:
+    """Remove a delivery receipt and return the acknowledgement material.
+
+    Mutates ``frame`` in place. Queueing is deliberately left to the caller
+    *after* the stripped frame has been written successfully. Otherwise a
+    broken host pipe could mint lifecycle credit for evidence the host never
+    received.
+    """
+    result = frame.get("result")
+    if not isinstance(result, dict):
+        return None
+    meta = result.get("_meta")
+    if not isinstance(meta, dict) or _RECEIPT_META_KEY not in meta:
+        return None
+    token = meta.pop(_RECEIPT_META_KEY, None)
+    if not meta:
+        result.pop("_meta", None)
+    if not isinstance(token, str) or not token:
+        return None
+    content = result.get("content")
+    body = None
+    if isinstance(content, list) and content:
+        first = content[0]
+        if isinstance(first, dict) and isinstance(first.get("text"), str):
+            body = first["text"]
+    if body is None:
+        return None
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    return token, digest
+
+
+def _ack_frame(token: str, digest: str) -> dict:
+    """One acknowledgement request frame.
+
+    ``responseDigest`` is camelCase because that is the MCP wire name the
+    daemon's params model validates against; the snake_case Python field
+    name is rejected on the wire.
+    """
+    return {
+        "jsonrpc": "2.0",
+        "id": f"daecore-ack-{uuid.uuid4()}",
+        "method": _RECEIPT_ACK_METHOD,
+        "params": {"token": token, "responseDigest": digest},
+    }
+
+
+def _flush_receipts(url: str, session: dict, *, era: str | None = None) -> None:
+    """Acknowledge queued receipts, oldest first. Never raises, never stalls.
+
+    Called immediately after the response frame has been flushed to the host;
+    a pre-request call also drains any tail left by the previous whole-flush
+    budget. The host never waits for the acknowledgement before receiving its
+    answer. Tokens still queued when the budget runs out stay queued for the
+    next request; if they age out first, those deliveries lose their credit.
+    """
+    deadline = time.monotonic() + _RECEIPT_FLUSH_BUDGET
+    while _RECEIPT_QUEUE and time.monotonic() < deadline:
+        token, digest = _RECEIPT_QUEUE.popleft()
+        try:
+            _post_jsonrpc(
+                url,
+                _ack_frame(token, digest),
+                session_id=None if era == _ERA_MODERN else session.get("id"),
+                timeout=_RECEIPT_ACK_TIMEOUT,
+                era=era or _ERA_LEGACY,
+            )
+        except Exception:  # noqa: BLE001 — an ack is never worth a failure
+            # Drop it. Retrying costs the host real latency and buys credit
+            # the daemon's epoch and expiry would likely refuse anyway.
+            pass
+
+
+def _refuse_host_ack(out, state: _RelayState, frame: dict) -> bool:
+    """Answer a host-originated acknowledgement with method-not-found.
+
+    The acknowledgement method exists for the relay alone. A host that
+    somehow learned the method name must not be able to reach it, because
+    reaching it is how delivery credit is claimed.
+    """
+    if frame.get("method") != _RECEIPT_ACK_METHOD:
+        return False
+    rid = _frame_id(frame)
+    if rid is not None:
+        state.settle(rid)
+        _write_frame(out, {
+            "jsonrpc": "2.0", "id": rid,
+            "error": {"code": -32601, "message": "Method not found"},
+        })
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -819,7 +945,16 @@ def _settle_retry(out, state: _RelayState, frame: dict) -> None:
         _write_frame(out, _retry_me_error(rid))
 
 
-def _deliver_responses(out, state: _RelayState, frame: dict, frames: list) -> None:
+def _deliver_responses(
+    out,
+    state: _RelayState,
+    frame: dict,
+    frames: list,
+    *,
+    url: str,
+    session: dict,
+    era: str | None = None,
+) -> None:
     """Relay the daemon's response frames and NEVER leave a request hanging.
 
     A bodyless HTTP error, a malformed 2xx body, or a 202 answered to a
@@ -832,13 +967,22 @@ def _deliver_responses(out, state: _RelayState, frame: dict, frames: list) -> No
     rid = _frame_id(frame)
     answered = rid is None
     for response in frames:
+        # Strip BEFORE the write: the token must never reach the host, and
+        # this is the single funnel every response frame passes through.
+        acknowledgement = _strip_receipt(response)
         _write_frame(out, response)
+        if acknowledgement is not None:
+            # Queue only after `_write_frame` completed (it flushes stdout).
+            _RECEIPT_QUEUE.append(acknowledgement)
         state.settle(_frame_id(response))
         if not answered and _frame_id(response) == rid:
             answered = True
     if not answered:
         state.settle(rid)
         _write_frame(out, _retry_me_error(rid))
+    # Same-turn acknowledgement: the response is already flushed, so the
+    # final recall in a conversation no longer depends on a later request.
+    _flush_receipts(url, session, era=era)
 
 
 def _stamp_transport_meta(
@@ -1207,6 +1351,8 @@ def _forward_request(
     # the frame, so both ride along on the reconnect replay too
     # (observe_downstream stores the same dict reference into state.pending /
     # initialize_request).
+    if _refuse_host_ack(out, state, frame):
+        return
     _stamp_transport_meta(frame)
     state.observe_downstream(frame)
     is_notification = _is_notification(frame)
@@ -1214,6 +1360,10 @@ def _forward_request(
     if session.get("era") == _ERA_MODERN:
         _forward_request_modern(url, frame, state, session, out)
         return
+    # Oldest receipt first, on the connection that delivered it, before this
+    # frame occupies the session. Never inside _deliver_responses: an ack
+    # must not sit between a response and the host that is waiting for it.
+    _flush_receipts(url, session)
     try:
         frames, new_session = _post_jsonrpc(
             url, frame, session_id=session["id"], timeout=session["timeout"],
@@ -1246,7 +1396,9 @@ def _forward_request(
     else:
         _set_session_id(session, url, new_session)
 
-    _deliver_responses(out, state, frame, frames)
+    _deliver_responses(
+        out, state, frame, frames, url=url, session=session, era=_ERA_LEGACY,
+    )
 
 
 def _forward_request_modern(
@@ -1321,6 +1473,7 @@ def _forward_request_modern(
             })
             return
     _stamp_modern_meta(frame, state)
+    _flush_receipts(url, session, era=_ERA_MODERN)
     try:
         frames, _sid = _post_jsonrpc(
             url, frame, session_id=None,
@@ -1336,7 +1489,9 @@ def _forward_request_modern(
         session["discover"] = None
         _settle_retry(out, state, frame)
         return
-    _deliver_responses(out, state, frame, frames)
+    _deliver_responses(
+        out, state, frame, frames, url=url, session=session, era=_ERA_MODERN,
+    )
 
 
 def _recover_unreachable_daemon(
@@ -1435,7 +1590,10 @@ def _recover_unreachable_daemon(
                 )
                 if era != _ERA_MODERN:
                     _set_session_id(session, url, new_session)
-                _deliver_responses(out, state, frame, frames)
+                _deliver_responses(
+                    out, state, frame, frames,
+                    url=url, session=session, era=era,
+                )
                 return
             except (_SessionTerminated, _DaemonUnreachable):
                 if request_id is not None:
@@ -1470,7 +1628,10 @@ def _recover_unreachable_daemon(
         )
         if era != _ERA_MODERN:
             _set_session_id(session, url, new_session)
-        _deliver_responses(out, state, frame, frames)
+        _deliver_responses(
+            out, state, frame, frames,
+            url=url, session=session, era=era,
+        )
     except (_SessionTerminated, _DaemonUnreachable):
         if request_id is not None:
             state.settle(request_id)
@@ -1564,7 +1725,7 @@ def run_relay(
             except Exception:  # noqa: BLE001 — recovery must never kill the pump
                 _settle_retry(out_stream, state, frame)
         except Exception:  # noqa: BLE001 — no single frame may kill the relay pump
-            # The relay is the transport every recall/memory/brief flow rides; an
+            # The relay is the transport every recall and memory flow rides; an
             # unexpected raise must fail THAT frame back to the host (retry-me) and
             # keep pumping, never exit the loop and leave the host MCP dead.
             _settle_retry(out_stream, state, frame)

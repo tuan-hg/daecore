@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import inspect
 from dataclasses import FrozenInstanceError
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from daecore.memory.correction import (
 )
 from daecore.memory.engine import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
+from daecore.time_utils import utc_now as _utc_now
 
 
 def _prepared(result: PreparedMemoryAction | MemoryActionRefusal) -> PreparedMemoryAction:
@@ -113,14 +115,11 @@ def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -
     assert result.degradation_codes == ("near_duplicate_probe_unavailable",)
 
 
-def test_annotate_allows_candidate_and_dormant_targets_and_requires_evidence(
+def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(tmp_path)
-    target = store.remember(
-        "the worker polls every ten seconds",
-        attention=Attention.CANDIDATE,
-    )
+    target = store.remember("the worker polls every ten seconds")
     evidence = store.remember("the deployed worker config confirms ten seconds")
 
     ready = prepare_memory_action(
@@ -145,8 +144,11 @@ def test_annotate_allows_candidate_and_dormant_targets_and_requires_evidence(
     )
     assert missing.code == "action_preflight.evidence_unavailable"
 
-    target.attention = Attention.DORMANT
+    # Dormancy is a derived deadline, not a flag: a record is dormant because
+    # its deadline has passed, so that is what the fixture moves.
+    target.dormant_at = _utc_now() - timedelta(days=1)
     store.save_record(target)
+    assert store.get(target.id).attention_state() is Attention.DORMANT
     dormant = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
         store=store,
@@ -196,7 +198,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
     after = store.get(target.id)
     assert after is not None
     assert not after.is_current
-    assert after.attention is Attention.CANDIDATE
+    assert after.attention_state() is Attention.ACTIVE
     assert annotations_for(after)[0]["class"] == "corrected"
 
 
@@ -283,8 +285,11 @@ def test_merge_refuses_cross_workspace_targets_before_winner_mint(tmp_path: Path
     )
 
     assert result.code == "action_preflight.workspace_mismatch"
-    assert store.get(first.id).attention is Attention.CANDIDATE
-    assert store.get(second.id).attention is Attention.CANDIDATE
+    # A refused merge leaves both records exactly as they were.
+    assert store.get(first.id).attention_state() is Attention.ACTIVE
+    assert store.get(second.id).attention_state() is Attention.ACTIVE
+    assert store.get(first.id).is_current
+    assert store.get(second.id).is_current
 
 
 def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path) -> None:

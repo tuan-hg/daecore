@@ -131,7 +131,7 @@ class SpatialBiasConfig:
     """`[retrieval.spatial_bias]` — proactive Salience coordinate-bias coefficients.
 
     These tune the Salience surface only. Reactive retrieval applies no
-    coordinate bias; changing them never reorders `recall_*` or `brief`.
+    coordinate bias; changing them never reorders `recall`.
 
     Conservative canon baseline. The search layer already produces the base
     relevance (alpha*cosine + beta*bm25); the coordinate-bias scorer normalizes
@@ -352,17 +352,17 @@ class CrossWorkspaceConfig:
 class MaintenanceConfig:
     """`[maintenance]` table — autonomous daemon maintenance tasks.
 
-    Both tasks are DEFAULT-OFF so a clean install changes nothing. Enable
-    per-task to let the daemon run memory decay sweeps and coactivation
-    synthesis on a configurable interval.
+    DEFAULT-OFF so a clean install changes nothing.
 
-      decay_enabled        Arm the periodic ``apply_decay`` sweep (default False).
       synthesis_enabled    Arm the periodic ``synthesize_coactivations`` pass
                            (default False).
       interval_sec         How often each enabled task fires, in seconds.
                            Default 86400 (daily). Must be >= 1.
+
+    There is no decay sweep: owned-memory attention is derived from typed
+    lifecycle events and exact deadlines, so nothing periodically rewrites
+    lifecycle state and no sweep can hide or delete a memory.
     """
-    decay_enabled: bool = False
     synthesis_enabled: bool = False
     interval_sec: int = 86400
 

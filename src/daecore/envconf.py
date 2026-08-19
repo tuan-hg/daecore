@@ -369,10 +369,6 @@ _REGISTRY: dict[str, EnvVar] = {
         '(2048). >0 pins the reserve explicitly.',
         OwnerCategory.SEARCH,
     ),
-    'DAECORE_RESULT_CACHE': EnvVar(
-        'DAECORE_RESULT_CACHE', bool, True,
-        'Enable in-memory recall result cache', OwnerCategory.SEARCH,
-    ),
     'DAECORE_WARMUP_SKIP_REBUILD': EnvVar(
         'DAECORE_WARMUP_SKIP_REBUILD', bool, False,
         'Skip rebuild during warmup (debug)', OwnerCategory.SEARCH,

@@ -29,7 +29,9 @@ from daecore.time_utils import format_time, utc_now
 
 # Increment when canonical memory records project to materially different
 # retrieval rows under otherwise identical record and model artifacts.
-PROJECTION_CONTRACT_VERSION = 1
+# v2: lifecycle fields left the projection — tier and attention are derived
+# store truth, and the index carries no relevance-adjacent lifecycle state.
+PROJECTION_CONTRACT_VERSION = 2
 MEMORY_GEOMETRY_VERSION = "memory-record.v1"
 
 def index_content_types(record: MemoryRecord) -> list[str]:
@@ -74,7 +76,6 @@ def record_to_chunk(
         'title': None,
         'type': 'memory',
         'metadata': {
-            'tier': record.tier.value,
             'tags': list(record.tags or []),
         },
         'content_type': primary,
@@ -88,7 +89,6 @@ def record_to_chunk(
         'origin_subtype': record.origin_subtype,
         'corpus_state': None,
         'corpus_state_reason': None,
-        'attention': record.attention.value,
         'zone': record.zone if record.zone and record.zone != 'unanchored' else None,
         'valid_at': format_time(record.valid_at) if record.valid_at else None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
@@ -188,15 +188,13 @@ def hybrid_memory_hits(
     query_embedding,
     *,
     limit: int,
-    include_candidates: bool = True,
-    include_dormant: bool = True,
 ):
     """Retrieve memory records through the hybrid index.
 
     Returns a list of MemorySearchHit (record + score + reasons), or None
     when the index carries no written/imported rows — the caller then falls
     back to the lexical scorer (fresh install / isolated store). Lifecycle
-    gating against the LIVE record and activation stay
+    gating against the LIVE record stays
     with the caller: the index row may lag the record by one outbox hop, so
     every governance decision reads the store copy.
 
@@ -204,20 +202,12 @@ def hybrid_memory_hits(
     changes candidates, scores, or order on this path — no workspace boost
     or foreign floor is threaded, so the returned order is workspace-
     invariant by construction. The carried order is the retrieval stack's
-    own query/content relevance; tier, attention, and other lifecycle
-    metadata ride along as labels only.
-
-    Candidate and dormant posture is applied to the index rowid set before
-    hybrid top-k selection. Dormant current records are eligible by default;
-    an explicit exclusion cannot let excluded rows occupy the retrieval
-    window and starve eligible records below it.
+    own query/content relevance; lifecycle metadata rides along as labels
+    only, and reactive membership is lossless across attention states.
     """
     from daecore.memory.search import MemorySearchHit
 
-    rowids = searcher._rowids_for_memory(
-        include_candidates=include_candidates,
-        include_dormant=include_dormant,
-    )
+    rowids = searcher._rowids_for_memory()
     if not rowids:
         return None
     raw = searcher.hybrid_search(
@@ -257,12 +247,7 @@ def hybrid_memory_hits(
         # net-new. Fires only during index lag — transient and operator-visible via
         # `daecore doctor` / the next refresh — never on a genuinely empty match.
         from daecore.memory.search import search_memory
-        for h in search_memory(
-            store,
-            query,
-            limit=None if not include_candidates else max(limit * 4, limit),
-            include_dormant=include_dormant,
-        ):
+        for h in search_memory(store, query, limit=max(limit * 4, limit)):
             if h.record.id not in seen:
                 hits.append(h)
                 seen.add(h.record.id)

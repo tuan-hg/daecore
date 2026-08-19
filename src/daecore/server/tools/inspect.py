@@ -1,6 +1,6 @@
-"""Evidence-inspection MCP tool: the read-only detail surface behind recall.
+"""Exact evidence-inspection MCP tool: the read-only detail surface.
 
-One core (`daecore.memory.evidence_inspection.inspect_evidence`) serves this
+One core (`daecore.memory.evidence_inspection.inspect_memory`) serves this
 tool and the operator CLI mirror (`daecore reports inspect`).
 """
 from __future__ import annotations
@@ -15,56 +15,68 @@ from daecore.server.tool_runtime import mcp_tool_guard
 
 
 @mcp.tool()
-@mcp_tool_guard('inspect_evidence', breach_check=True)
-def inspect_evidence(
-    reference: str,
+@mcp_tool_guard('inspect_memory', breach_check=True)
+def inspect_memory(
+    memory_id: str,
     include_bodies: bool = False,
-    events_limit: int = 50,
-    events_offset: int = 0,
+    cursor: str | None = None,
     ctx: Context | None = None,
 ) -> str:
     """Inspect the retained evidence behind one exact recall reference.
 
-    **Use when:** a recall result needs deeper provenance than its compact
-    labels — exact revision lineage, full classifier posteriors, tier and
-    attention derivation, retained per-revision events, or the current source
-    context around a corpus chunk.
+    **Intent it answers:** a recall result needs deeper provenance than its
+    compact labels — exact revision lineage, full classifier posteriors, why
+    this memory is in the tier and attention state it is in, the typed events
+    it earned, the queries it was actually delivered to, or the current
+    source context around a projected chunk.
 
-    **Reference forms:** any `memory_id` or `chunk_id` a recall response
-    carried. Owned memory returns exact revision lineage (predecessors,
-    successor, merges, annotations, authors), full posteriors with producing
-    model/threshold identities, tier pin/derivation, attention/strength state,
-    and the query/delivery/use events naming that revision — `events.own_total`
-    counts those whose subject IS the revision, apart from coactivation events
-    a peer record owns.
-    Corpus and mirrored references return only the exact current occurrence
-    and its current surrounding source context — Daecore keeps no corpus
-    revision chain.
+    **Not a search.** It performs exact identity lookup and expansion only.
+    Accepts any `memory_id` a recall response carried, for either kind.
+
+    **Owned memory** returns exact revision lineage (predecessors, successor,
+    merges, annotations, authors), full posteriors with producing
+    model/threshold identities, the derived lifecycle block with its basis
+    event and exact deadlines in plain language, typed lifecycle events, and
+    the newest retained delivered-query occurrences with final visible rank,
+    exact total count, and explicit truncation disclosure.
+
+    **Source projections** return only the exact current chunk, its source
+    path and section, source/projection/content identities, content hash, and
+    current surrounding source context. Daecore keeps no source revision
+    chain, so none is returned or implied.
 
     **Stale references fail explicitly.** A reference the current serving
     state no longer carries returns a stale-reference result asking for a
-    fresh recall; similar content is never silently substituted.
+    fresh recall; similar content is never substituted.
 
-    Read-only and bounded: inspection records no delivery, use, attention
-    credit, or query occurrence, and event history paginates via
-    ``events_limit``/``events_offset``. Pass ``include_bodies=True`` to expand
-    exact predecessor/successor bodies for an owned-memory chain.
+    Read-only and bounded: inspection records no delivery, use, tier,
+    attention, or query credit, invokes no model, and generates no summary.
+
+    Args:
+        memory_id: the exact identifier a recall response carried.
+        include_bodies: expand exact predecessor/successor bodies for an
+            owned-memory chain. Bodies are exact, never truncated.
+        cursor: opaque continuation token from a previous response's
+            `events.continuation`. Omit for the first page.
     """
     import daecore.server as _s
     from daecore.memory.evidence_inspection import (
+        InvalidContinuation,
         StaleEvidenceReference,
-        inspect_evidence as _inspect,
+    )
+    from daecore.memory.evidence_inspection import (
+        inspect_memory as _inspect,
     )
     from daecore.observability.event_log import append_mcp_event
 
-    _s._check_mcp_rate_limit('inspect_evidence', ctx)
+    _s._check_mcp_rate_limit('inspect_memory', ctx)
     t0 = time.perf_counter()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
 
     store = None
     try:
         store = _s._get_memory_store()
-    except Exception:  # noqa: BLE001 — the corpus lane still answers
+    except Exception:  # noqa: BLE001 — the source lane still answers
         store = None
     index_conn = None
     try:
@@ -72,24 +84,36 @@ def inspect_evidence(
     except Exception:  # noqa: BLE001 — the memory lane still answers
         index_conn = None
 
+    stale = False
     try:
         payload = _inspect(
-            reference,
+            memory_id,
             store=store,
             index_conn=index_conn,
             include_bodies=bool(include_bodies),
-            events_limit=events_limit,
-            events_offset=events_offset,
+            cursor=cursor,
         )
-        stale = False
         body = json.dumps(payload, indent=2, sort_keys=True)
         hits = 1
+    except InvalidContinuation as exc:
+        body = json.dumps(
+            {
+                'kind': 'evidence_inspection',
+                'reference': str(memory_id),
+                'invalid_continuation': True,
+                'error': str(exc),
+                'action': 'call inspect_memory again without a cursor',
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        hits = 0
     except StaleEvidenceReference as exc:
         stale = True
         body = json.dumps(
             {
                 'kind': 'evidence_inspection',
-                'reference': str(reference),
+                'reference': str(memory_id),
                 'stale_reference': True,
                 'error': str(exc),
                 'action': 'run recall again for a current reference',
@@ -103,7 +127,7 @@ def inspect_evidence(
         append_mcp_event(
             'read_audit',
             'info',
-            tool='inspect_evidence',
+            tool='inspect_memory',
             records_read=hits,
             scores=[],
             scope={'stale_reference': stale},
@@ -113,7 +137,7 @@ def inspect_evidence(
     except Exception:  # noqa: BLE001 — audit must never break inspection
         pass
     return _s._wrap_with_banner(
-        'inspect_evidence',
+        'inspect_memory',
         body,
         hits,
         elapsed_ms,

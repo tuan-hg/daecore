@@ -1,7 +1,7 @@
 """Durable per-task scheduler for the daecore daemon.
 
-Background tasks (release-notice refresh, decay sweep, future cognitive-layer
-meta-learner) need to fire on a logical interval even when the daemon
+Background tasks (release-notice refresh, coactivation synthesis, future
+cognitive-layer meta-learner) fire on a logical interval even when the daemon
 idle-shuts overnight and respawns the next morning.  Without durable
 state the in-memory "last run" timestamp resets on every spawn, and the
 release check silently starves on workstations whose daemons are

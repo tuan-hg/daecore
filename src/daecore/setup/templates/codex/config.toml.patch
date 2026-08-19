@@ -37,20 +37,24 @@ DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 # a direct edit inside this owned block is discarded the next time
 # `daecore setup` or `daecore update` re-renders it. Set
 # `[setup.codex] approval_mode = "auto"` in ~/.daecore/daecore.toml (default
-# "approve") to flip every tool below in one place — recall_* tools are
-# read-only over the local corpus and remember is local-only with
-# lifecycle gating, so both are safe candidates for "auto".
+# "approve") to flip every tool below in one place — the recall and
+# inspect tools are read-only over the local corpus and remember is
+# local-only with lifecycle gating, so both are safe candidates for "auto".
 
-# _daecore_owned: codex.mcp_servers.daecore.tools.recall_risks@1
-[mcp_servers.daecore.tools.recall_risks]
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall@1
+[mcp_servers.daecore.tools.recall]
 approval_mode = "{{codex_approval_mode}}"
 
-# _daecore_owned: codex.mcp_servers.daecore.tools.recall_decisions@1
-[mcp_servers.daecore.tools.recall_decisions]
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall_timeline@1
+[mcp_servers.daecore.tools.recall_timeline]
 approval_mode = "{{codex_approval_mode}}"
 
-# _daecore_owned: codex.mcp_servers.daecore.tools.brief@1
-[mcp_servers.daecore.tools.brief]
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall_history@1
+[mcp_servers.daecore.tools.recall_history]
+approval_mode = "{{codex_approval_mode}}"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.inspect_memory@1
+[mcp_servers.daecore.tools.inspect_memory]
 approval_mode = "{{codex_approval_mode}}"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.remember@1

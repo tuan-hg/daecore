@@ -12,6 +12,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.agent_use.policy import POLICY_VERSION  # noqa: E402
 from daecore.setup import render as render_mod  # noqa: E402
 from daecore.setup.render import build_render_params, render  # noqa: E402
 
@@ -145,15 +146,17 @@ def test_instruction_templates_render_the_truthful_host_capability_policy():
     params = build_render_params(daecore_version='0.0.0-test')
     for parts in receipt_capable_templates:
         text = render(_load_setup_template(*parts), params)
-        assert 'agent-use.v3' in text, parts
+        assert POLICY_VERSION in text, parts
         assert 'conversation receipt' in text, parts
         assert 'AUP-4' in text, parts
         assert 'remember' in text, parts
-        assert 'brief' in text, parts
+        # The one relevance operation, named as agents call it. There is no
+        # per-source or per-facet recall left to check for.
+        assert 'recall(query)' in text, parts
         assert 'No new durable information' in text, parts
     for parts in fallback_templates:
         text = render(_load_setup_template(*parts), params)
-        assert 'agent-use.v3' in text, parts
+        assert POLICY_VERSION in text, parts
         assert 'session receipt delivery is not proven' in text, parts
         assert 'Do not assume broad orientation was established' in text, parts
         assert 'AUP-4' in text, parts
@@ -166,7 +169,7 @@ def test_shared_session_hook_renders_context_bind_adapter():
         build_render_params(daecore_version='0.0.0-test'),
     )
 
-    assert "policy_id: 'agent-use.v3'" in text
+    assert f"policy_id: '{POLICY_VERSION}'" in text
     assert "['_context-bind']" in text
     assert "hookEventName: 'SessionStart'" in text
     assert 'additionalContext: context' in text

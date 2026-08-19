@@ -24,11 +24,11 @@ from daecore.cli import data, machine  # noqa: F401
 # domain modules call it back through the package at call time.
 from daecore.cli.common import _load_config  # noqa: F401
 from daecore.cli.memory_commands.common import (  # noqa: F401
+    _lifecycle_label,
     _memory_store,
     _record_json,
     _render_store_busy,
     _render_store_io_failure,
-    _render_store_preview_io_failure,
     _render_write_refused,
 )
 from daecore.cli.memory_commands.inventory import (  # noqa: F401
@@ -56,12 +56,12 @@ from daecore.cli.memory_commands.reclassify import (  # noqa: F401
     cmd_reclassify,
 )
 from daecore.cli.memory_commands.verbs import (  # noqa: F401
-    cmd_brief,
     cmd_correction_revert,
     cmd_maintain,
-    cmd_memory_activate,
-    cmd_memory_decay,
+    cmd_memory_assess,
+    cmd_memory_revive,
     cmd_memory_search,
     cmd_memory_sync_native,
+    cmd_memory_tier,
     cmd_remember,
 )

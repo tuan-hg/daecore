@@ -28,7 +28,7 @@ def _to_utc_iso(dt) -> str:
     return aware.astimezone(UTC).isoformat()
 
 
-def _memory_history_item(rec) -> dict | None:
+def _memory_history_item(rec, *, now) -> dict | None:
     """Shape one currently eligible memory record for history/orientation."""
 
     from daecore.memory.coordinates import Origin, governance, standing
@@ -42,6 +42,9 @@ def _memory_history_item(rec) -> dict | None:
     return {
         'title': f'memory:{rec.id}',
         'text': rec.content,
+        # Without this the query log's `_chunk_summary` stamps '?', and
+        # `read_entries(source=...)` can never select a history memory row.
+        'source': 'generated_memory',
         'source_path': 'generated_memory',
         'lane': 'generated_memory',
         'memory_id': rec.id,
@@ -49,7 +52,9 @@ def _memory_history_item(rec) -> dict | None:
         'origin_subtype': rec.origin_subtype,
         'standing': standing(rec.origin, rec.origin_subtype).value,
         'governance': governance(rec.origin).value,
-        'attention': rec.attention.value,
+        'attention': (
+            attention.value if (attention := rec.attention_state(now)) else None
+        ),
         'last_modified': revision,
         'evidence_ref': f'memory:{rec.id}',
         'revision': revision,
@@ -59,7 +64,6 @@ def _memory_history_item(rec) -> dict | None:
 def _recent_memory_items(
     max_results: int,
     *,
-    include_candidates: bool = True,
     include_dormant: bool = True,
     request_cwd: str | None = None,
     strict: bool = False,
@@ -68,28 +72,30 @@ def _recent_memory_items(
 
     Ordered by updated_at (true wall-clock write time). Derived (shelf-class)
     records are excluded. Reads the store directly and does NOT activate the
-    records (no recall_count bump — this is a non-mutating recency browse).
+    records; this is a non-mutating recency browse that records no
+    delivery, query, or lifecycle credit.
     """
     import daecore.server as _s
     from daecore.memory.coordinates import Attention
+    from daecore.time_utils import utc_now
     try:
-        records = _s._get_memory_store().list_records(
-            include_inactive=include_dormant,
-        )
+        records = _s._get_memory_store().list_records()
     except Exception:  # noqa: BLE001 — public history is best-effort
         if strict:
             raise
         return []
 
+    at = utc_now()
     rows = []
     for rec in records:
         if not rec.is_current:
             continue
-        if rec.attention is Attention.CANDIDATE and not include_candidates:
+        if (
+            not include_dormant
+            and rec.attention_state(at) is Attention.DORMANT
+        ):
             continue
-        if rec.attention is Attention.DORMANT and not include_dormant:
-            continue
-        item = _memory_history_item(rec)
+        item = _memory_history_item(rec, now=at)
         if item is None:
             continue
         rows.append((rec.updated_at, item))
@@ -214,7 +220,9 @@ def _orientation_items_for_refs(
 
     import daecore.server as _s
     import daecore.server.search as _pkg
+    from daecore.time_utils import utc_now
 
+    at = utc_now()
     requested = {evidence_ref for evidence_ref, _revision in refs}
     if len(requested) != len(refs):
         raise ValueError('orientation receipt contains duplicate evidence refs')
@@ -239,7 +247,7 @@ def _orientation_items_for_refs(
             evidence_ref = memory_refs.get(str(rec.id))
             if evidence_ref is None:
                 continue
-            item = _memory_history_item(rec)
+            item = _memory_history_item(rec, now=at)
             if item is not None:
                 by_ref[evidence_ref] = item
 
@@ -290,7 +298,6 @@ def _orientation_items_for_refs(
 def _search_history_merged(
     max_results: int,
     *,
-    include_candidates: bool = True,
     include_dormant: bool = True,
     request_cwd: str | None = None,
     telemetry_status: dict[str, object] | None = None,
@@ -308,7 +315,6 @@ def _search_history_merged(
     try:
         memory_items = _pkg._recent_memory_items(
             max_results,
-            include_candidates=include_candidates,
             include_dormant=include_dormant,
             request_cwd=request_cwd,
             strict=True,

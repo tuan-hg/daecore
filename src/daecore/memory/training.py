@@ -3,12 +3,22 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter, defaultdict
+from datetime import datetime
 from typing import Any
 
-from daecore.memory.coordinates import Attention
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.lifecycle import Attention
+from daecore.memory.schema import MemoryEventType, MemoryRecord
+from daecore.time_utils import utc_now
 
-MEMORY_TRAINING_SCHEMA_VERSION = 3
+MEMORY_TRAINING_SCHEMA_VERSION = 4
+
+# Attributed assessment evidence — the only signal that labels a record a
+# training positive. Receipt-backed delivery is exposure, not usefulness, so
+# it deliberately does not appear here.
+_ASSESSMENT_EVENT_TYPES = (
+    MemoryEventType.VALIDATED.value,
+    MemoryEventType.USED.value,
+)
 def _split_for(memory_id: str, *, seed: int, validation_fraction: float, holdout_fraction: float) -> str:
     digest = hashlib.sha256(f'{seed}:{memory_id}'.encode()).hexdigest()
     bucket = int(digest[:12], 16) / float(0xFFFFFFFFFFFF)
@@ -23,19 +33,26 @@ def _metadata_flags(record: MemoryRecord) -> list[str]:
     return sorted(str(key) for key, value in record.metadata.items() if value)
 
 
-def _is_validated_positive(record: MemoryRecord) -> bool:
-    if not record.is_current or record.attention is Attention.DORMANT:
+def _assessment_count(source_event_counts: Counter[str]) -> int:
+    """Attributed operator assessments recorded against one revision."""
+    return sum(source_event_counts.get(kind, 0) for kind in _ASSESSMENT_EVENT_TYPES)
+
+
+def _is_validated_positive(
+    record: MemoryRecord,
+    source_event_counts: Counter[str],
+    *,
+    now: datetime | None = None,
+) -> bool:
+    if not record.is_current or record.attention_state(now) is Attention.DORMANT:
         return False
-    return bool(record.validated_use_count or record.successful_use_count)
+    return _assessment_count(source_event_counts) > 0
 
 
-def _is_unvalidated_candidate(record: MemoryRecord) -> bool:
-    return (
-        record.attention is Attention.CANDIDATE
-        and record.is_current
-        and not record.validated_use_count
-        and not record.successful_use_count
-    )
+def _is_unassessed(
+    record: MemoryRecord, source_event_counts: Counter[str],
+) -> bool:
+    return record.is_current and _assessment_count(source_event_counts) == 0
 
 
 def _edge_index(store) -> dict[str, list[dict[str, Any]]]:
@@ -72,6 +89,7 @@ def _base_example(
     holdout_fraction: float,
     source_event_counts: Counter[str],
     edges: list[dict[str, Any]],
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     return {
         'schema_version': MEMORY_TRAINING_SCHEMA_VERSION,
@@ -92,18 +110,17 @@ def _base_example(
         'ranking_truth': False,
         'query_origin': 'self_content',
         'memory_id': record.id,
-        'tier': record.tier.value,
-        'attention': record.attention.value,
+        'tier_mode': record.tier_mode.value if record.tier_mode else None,
+        'tier': (tier.value if (tier := record.effective_tier(now)) else None),
+        'attention': (
+            attention.value if (attention := record.attention_state(now)) else None
+        ),
         'current': record.is_current,
         'content_type': record.content_type,
         'content_types': list(record.content_types),
         'workspace_id': record.workspace_id,
         'facet_confidence': record.facet_confidence,
-        'strength': record.strength,
-        'recall_count': record.recall_count,
-        'successful_use_count': record.successful_use_count,
-        'validated_use_count': record.validated_use_count,
-        'conflict_count': record.conflict_count,
+        'assessment_count': _assessment_count(source_event_counts),
         'metadata_flags': _metadata_flags(record),
         'source_event_counts': dict(sorted(source_event_counts.items())),
         'edge_ids': [edge['edge_id'] for edge in edges],
@@ -147,10 +164,19 @@ def build_training_dataset(
     split_seed: int = 0,
     validation_fraction: float = 0.20,
     holdout_fraction: float = 0.20,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build a manifest-backed dataset from validated memory lifecycle signals."""
+    """Build a manifest-backed dataset from validated memory lifecycle signals.
+
+    ``now`` is the clock attention is derived against. It decides whether an
+    assessed current record is a positive or falls through to
+    ``insufficient_signal``, so exporting the same store on a later day
+    otherwise yields a different dataset from identical inputs.
+    """
     if validation_fraction < 0 or holdout_fraction < 0 or validation_fraction + holdout_fraction >= 1:
         raise ValueError('validation_fraction and holdout_fraction must be non-negative and sum to less than 1')
+
+    now = now or utc_now()
 
     by_id = {record.id: record for record in store.list_records(include_inactive=True)}
     event_counts = _event_counts(store)
@@ -159,13 +185,11 @@ def build_training_dataset(
     examples: list[dict[str, Any]] = []
 
     for record in by_id.values():
-        if _is_unvalidated_candidate(record):
-            excluded_counts['unvalidated_candidate'] += 1
+        record_events = event_counts[record.id]
+        if _is_unassessed(record, record_events):
+            excluded_counts['unassessed'] += 1
             continue
-        if record.metadata.get('overload') and not (record.validated_use_count or record.successful_use_count):
-            excluded_counts['unvalidated_overload'] += 1
-            continue
-        if _is_validated_positive(record):
+        if _is_validated_positive(record, record_events, now=now):
             examples.append(_base_example(
                 record,
                 label='positive',
@@ -175,6 +199,7 @@ def build_training_dataset(
                 holdout_fraction=holdout_fraction,
                 source_event_counts=event_counts[record.id],
                 edges=edges_by_record[record.id],
+                now=now,
             ))
             continue
         if not record.is_current:
@@ -188,6 +213,7 @@ def build_training_dataset(
                 holdout_fraction=holdout_fraction,
                 source_event_counts=event_counts[record.id],
                 edges=edges_by_record[record.id],
+                now=now,
             )
             example['query'] = query
             example['positive_memory_id'] = record.superseded_by
@@ -210,6 +236,8 @@ def build_training_dataset(
     }
 
 
-def build_training_examples(store) -> list[dict[str, Any]]:
+def build_training_examples(
+    store, *, now: datetime | None = None,
+) -> list[dict[str, Any]]:
     """Return JSONL-compatible training examples for CLI serialization."""
-    return build_training_dataset(store)['examples']
+    return build_training_dataset(store, now=now)['examples']

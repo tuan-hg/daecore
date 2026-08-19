@@ -46,7 +46,6 @@ def test_chunk_count_excludes_computed_only_candidates() -> None:
             _result('legacy-delivered'),
         ],
         duration_ms=1,
-        cache_hit=False,
         max_results=5,
         channel_status={
             'corpus': {
@@ -79,7 +78,6 @@ def test_incomplete_writer_does_not_claim_query_schema_v2() -> None:
         query='only one channel is known',
         results=[_result('delivered')],
         duration_ms=1,
-        cache_hit=False,
     )
 
     assert 'result_schema_version' not in entry
@@ -98,7 +96,6 @@ def test_eval_candidate_signals_use_delivered_rows_only() -> None:
         'chunk_count': 1,
         'max_results': 5,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [
             _result('delivered', shown='delivered'),
             _result('dropped', shown='computed_only'),
@@ -129,7 +126,6 @@ def test_read_entries_includes_rotated_history(tmp_path, monkeypatch) -> None:
         'query': 'old',
         'chunk_count': 0,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [],
     }
     newer = {**older, 'id': 'q-new', 'ts': '2026-07-28T00:00:00.000Z', 'query': 'new'}
@@ -156,7 +152,6 @@ def test_ring_readers_never_accept_plaintext_lines(tmp_path, monkeypatch) -> Non
         'query': 'sealed',
         'chunk_count': 0,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [],
     }
     plaintext_entry = {**sealed_entry, 'id': 'q-plaintext', 'query': 'plaintext'}
@@ -188,7 +183,6 @@ def test_query_and_candidate_readers_skip_non_object_json(
         'query': 'valid',
         'chunk_count': 0,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [],
     }
     undated_query = {
@@ -228,7 +222,6 @@ def test_source_filter_uses_delivered_rows_only(tmp_path, monkeypatch) -> None:
         'query': 'deployment failure',
         'chunk_count': 1,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [
             {'chunk_id': 'shown', 'source': 'docs', 'shown': 'delivered'},
             {
@@ -292,7 +285,6 @@ def test_archive_holds_graduated_history_and_truncate_clears_it(
         'query': 'old',
         'chunk_count': 0,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [],
     }
     recent = {
@@ -331,7 +323,6 @@ def test_read_entries_treats_legacy_naive_timestamps_as_utc(
         'query': 'legacy naive timestamp',
         'chunk_count': 0,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [],
     }
     path.write_text(_sealed(recent_naive), encoding='utf-8')
@@ -431,7 +422,6 @@ def test_maintenance_summary_excludes_computed_only_rows(
         'query': 'deployment failure',
         'chunk_count': 1,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [
             {
                 'chunk_id': 'shown',

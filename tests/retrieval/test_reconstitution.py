@@ -257,6 +257,8 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         self.assertEqual(cand.standing, 'provisional')
         self.assertEqual(cand.corpus_state, 'sealed')
         self.assertFalse(salience_floor(
-            in_index=True, attention=cand.attention,
+            in_index=True,
+            from_corpus=cand.source != 'generated_memory',
+            attention=cand.attention,
             corpus_state=cand.corpus_state,
         ))

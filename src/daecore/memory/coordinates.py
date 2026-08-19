@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from daecore.memory.lifecycle import Attention, MemoryTier, TierMode
+
 
 class ContentType(str, Enum):
     """Content category for a memory item (corpus chunk or memory record).
@@ -33,14 +35,6 @@ class Origin(str, Enum):
     AUTHORED = "authored"
     IMPORTED = "imported"
     DERIVED = "derived"
-
-
-class Attention(str, Enum):
-    """Working-set state for store-owned records."""
-
-    CANDIDATE = "candidate"
-    ESTABLISHED = "established"
-    DORMANT = "dormant"
 
 
 class Standing(str, Enum):
@@ -75,7 +69,8 @@ def _closed_coordinate_vocabularies() -> dict[str, frozenset[str]]:
         "origin": frozenset(member.value for member in Origin),
         "content_type": frozenset(member.value for member in ContentType),
         "attention": frozenset(member.value for member in Attention),
-        "tier": frozenset({"short", "long"}),
+        "tier": frozenset(member.value for member in MemoryTier),
+        "tier_mode": frozenset(member.value for member in TierMode),
         "hold": frozenset(member.value for member in HoldType),
         "corpus_state": frozenset(member.value for member in CorpusState),
         "standing": frozenset(member.value for member in Standing),
@@ -84,7 +79,7 @@ def _closed_coordinate_vocabularies() -> dict[str, frozenset[str]]:
 
 
 # Enum-derived constant, computed once: normalize_origin_subtype runs per row
-# on the recall hot path (via standing()) and must not rebuild the eight
+# on the recall hot path (via standing()) and must not rebuild the nine
 # vocabularies on every call.
 _CLOSED_TOKENS: frozenset[str] = frozenset().union(
     *_closed_coordinate_vocabularies().values()
@@ -169,59 +164,60 @@ def governance(origin: Origin | str) -> Governance:
     return Governance.MIRRORED
 
 
-def recallable(
-    *,
-    in_index: bool,
-    attention: Attention | str | None,
-    held: bool = False,
-    include_dormant: bool = True,
-) -> bool:
-    """Evaluate the in-memory coordinate rule for recall eligibility.
+def recallable(*, in_index: bool, held: bool = False) -> bool:
+    """Evaluate the structural rule for reactive-recall eligibility.
 
-    Dormant current records are reactively searchable by default: dormancy
-    means outside the active working set, never erased or unsearchable.
-    ``include_dormant=False`` is an explicit caller exclusion; proactive
-    consumers (the Salience floor, conversation orientation) pin it False
-    because dormancy does gate unsolicited delivery. Indexed candidate
-    selection mirrors this rule in SQL; hydrated store records are rechecked
-    separately because an index projection may lag canonical state.
+    Reactive search is lossless across attention states: a dormant current
+    owned revision is always eligible, so attention never enters this
+    predicate. Only structural facts gate membership — the row must be served
+    and must not sit under an integrity hold. Proactive delivery applies its
+    own stricter floor (:func:`salience_floor`).
     """
 
-    if not in_index or held:
-        return False
-    if attention is None:
-        return True
-    resolved = Attention(attention)
-    return resolved in {Attention.CANDIDATE, Attention.ESTABLISHED} or (
-        include_dormant and resolved is Attention.DORMANT
-    )
+    return in_index and not held
 
 
 def salience_floor(
     *,
     in_index: bool,
+    from_corpus: bool,
     attention: Attention | str | None,
     held: bool = False,
     corpus_state: CorpusState | str | None = None,
-    evidence_promoted: bool = False,
     operator_override: bool = False,
 ) -> bool:
-    """Evaluate the locked structural proactive-eligibility floor.
+    """Evaluate the structural proactive-eligibility floor.
 
-    ``operator_override`` loosens only the attention (pedigree) axis for
-    store-owned records. Corpus rows (``attention is None``) fire only while
-    LIVE: a sealed or archived chunk is retired serving state, not unverified
-    content, so no override resurrects it. Dormant records remain outside the
-    proactive floor even though reactive recall can surface them.
+    Corpus rows fire only while LIVE: a sealed chunk is retired serving state,
+    not unverified content, so no override resurrects it. Memory-store records
+    are proactive-ineligible pending the separate Salience redesign:
+    ``active`` is a dormancy fact, not the retired ``established``
+    authorization, so it cannot open the floor by itself — only a registered
+    attention-policy event (whose launch set is empty) or an explicit operator
+    override does, and never for a dormant revision. Dormancy gates
+    unsolicited delivery while reactive recall stays lossless.
+
+    ``from_corpus`` is required and names the lane outright. It used to be
+    inferred from ``attention is None``, which silently misfiled every
+    MIRRORED memory record: those carry no attention either, so they took the
+    corpus branch and became unconditionally eligible while owned records
+    stayed ineligible — the exact inverse of this policy.
     """
 
-    if not recallable(
-        in_index=in_index, attention=attention, held=held, include_dormant=False,
-    ):
+    if not recallable(in_index=in_index, held=held):
         return False
-    if attention is None:
+    if from_corpus:
         return CorpusState(corpus_state or CorpusState.LIVE) is CorpusState.LIVE
-    return Attention(attention) is Attention.ESTABLISHED or evidence_promoted or operator_override
+    # A memory-store record with no attention is mirrored: Daecore owns no
+    # lifecycle for it, so nothing here can promote it.
+    if attention is None or Attention(attention) is Attention.DORMANT:
+        return False
+    # An explicit operator override is the ONLY opener. The attention-policy
+    # branch that used to sit beside it (`evidence_promoted`) had no producer
+    # — its launch set was empty, its one caller hard-coded False, and the
+    # event type and table it read were removed — so it encoded an
+    # unreachable disjunct across three surfaces.
+    return operator_override
 
 
 # The classifier's asserted facets — the only content types with
@@ -306,10 +302,12 @@ __all__ = [
     "CorpusState",
     "Governance",
     "HoldType",
+    "MemoryTier",
     "Origin",
     "PRIMARY_TYPE_PRECEDENCE",
     "ROUTING_FACETS",
     "Standing",
+    "TierMode",
     "governance",
     "normalize_origin_subtype",
     "primary_content_type",

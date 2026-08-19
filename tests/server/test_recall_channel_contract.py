@@ -1,9 +1,11 @@
-"""Shared-budget, dormancy, and sealed-row brief channel contracts."""
+"""Shared-budget, dormancy, and sealed-row recall channel contracts."""
 from __future__ import annotations
 
 from daecore.server import search as server_search
-from tests.server.test_brief_channel_fusion import (
+from tests.server.test_recall_channel_fusion import (
     _source,
+)
+from tests.server.test_recall_channel_fusion import (
     channel_boundary as _channel_boundary_fixture,
 )
 
@@ -13,7 +15,7 @@ channel_boundary = _channel_boundary_fixture
 def test_delivery_budget_creates_no_per_channel_reservation(channel_boundary):
     stub = channel_boundary(sources=[_source('docs')])
 
-    server_search._search_brief_channels(
+    server_search._search_recall_channels(
         'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
@@ -23,23 +25,27 @@ def test_delivery_budget_creates_no_per_channel_reservation(channel_boundary):
     assert stub.fused_kwargs['budget'] == 10
 
 
-def test_dormant_posture_reaches_the_memory_membership_gate(channel_boundary):
+def test_the_index_membership_gate_is_structural_only(channel_boundary):
+    """Dormancy never narrows index membership.
+
+    The gate admits every current projected row; attention is applied after
+    hydration, against the STORE copy. Threading a posture into the index
+    prefilter would decide eligibility from a projection that can lag the
+    record by one outbox hop — and would make a dormant record unsearchable
+    rather than merely outside the active working set.
+    """
     stub = channel_boundary(sources=[_source('docs')])
 
-    server_search._search_brief_channels(
+    server_search._search_recall_channels(
         'anything', [0.1], budget=10, dense_threshold=0.20,
     )
-    assert stub.memory_kwargs == {
-        'include_candidates': True, 'include_dormant': True,
-    }
+    assert stub.memory_kwargs == {}
 
-    server_search._search_brief_channels(
+    server_search._search_recall_channels(
         'anything', [0.1], budget=10, dense_threshold=0.20,
         include_dormant=False,
     )
-    assert stub.memory_kwargs == {
-        'include_candidates': True, 'include_dormant': False,
-    }
+    assert stub.memory_kwargs == {}
 
 
 def test_scoped_sealed_chunks_are_counted_as_candidate_exclusions(
@@ -57,7 +63,7 @@ def test_scoped_sealed_chunks_are_counted_as_candidate_exclusions(
         lambda *_args: {1, 8},
     )
 
-    corpus, _memory_hits, _metadata = server_search._search_brief_channels(
+    corpus, _memory_hits, _metadata = server_search._search_recall_channels(
         'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 

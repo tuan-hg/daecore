@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from daecore import term
-from daecore.cli import exit_codes, machine
+from daecore.cli import data, exit_codes, machine
 
 
 def cmd_version(args):
@@ -18,8 +18,7 @@ def cmd_version(args):
     import daecore.cli.daemon_commands as _pkg
 
     version = _pkg._daecore_version()
-    sys.stdout.write(f'daecore {version}\n')
-    sys.stdout.flush()
+    data.emit(f'daecore {version}', flush=True)
     return exit_codes.OK
 
 

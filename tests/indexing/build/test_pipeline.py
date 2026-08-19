@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 
 from daecore import storage
+from daecore.memory import TierMode
 from daecore.memory import store as memory_store
-from daecore.memory.coordinates import Attention
 from daecore.memory.index_projection import record_to_chunk
-from daecore.memory.schema import MemoryRecord, MemoryTier, memory_id
+from daecore.memory.schema import MemoryRecord, memory_id
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build import pipeline
 
@@ -42,8 +42,7 @@ def _memory_record(content: str) -> MemoryRecord:
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        tier=MemoryTier.SHORT,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_SHORT,
         content_types=["observation"],
     )
 

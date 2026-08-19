@@ -355,8 +355,7 @@ def test_apply_event_dispatches_hybrid_discovery_without_normal_delta(tmp_path):
              return_value=(result, updated),
          ) as discovered, \
          patch("daecore.retrieval.indexer.delta_update_for_file") as ordinary, \
-         patch.object(watcher, "_append_reindex_event"), \
-         patch("daecore.server._cache_clear"):
+         patch.object(watcher, "_append_reindex_event"):
         watcher._apply_delta_event(document)
 
     discovered.assert_called_once_with(config, document)

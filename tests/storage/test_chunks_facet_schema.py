@@ -22,12 +22,17 @@ FACET_COLUMNS = {
     'classifier_version', 'tau_version',
 }
 COORDINATE_COLUMNS = {
-    'origin', 'origin_subtype', 'corpus_state', 'attention',
+    'origin', 'origin_subtype', 'corpus_state',
     'memory_id', 'zone', 'valid_at', 'invalid_at',
 }
 DISSOLVED_COLUMNS = {
     'lifecycle_state', 'authority', 'action_vector', 'memory_class',
     'epistemic_class', 'validation_status',
+    # `attention` is derived from the owning record's dormancy deadline
+    # against the clock, so a value stamped into a projected chunk is stale
+    # the moment the deadline passes. The index carries `memory_id`; the
+    # state is read from the record.
+    'attention',
 }
 _DIM = 4
 _TEST_KEY = b'k' * 32
@@ -141,13 +146,13 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         self._insert(content='unstamped')
         row = self.conn.execute(
             'SELECT facet_confidence, facet_posteriors, classifier_version, '
-            'tau_version, memory_id, attention FROM chunks'
+            'tau_version, memory_id FROM chunks'
         ).fetchone()
         self.assertEqual(
             (row['facet_confidence'], row['facet_posteriors'],
              row['classifier_version'], row['tau_version'],
-             row['memory_id'], row['attention']),
-            (None, None, None, None, None, None),
+             row['memory_id']),
+            (None, None, None, None, None),
         )
 
     def test_insert_chunk_round_trips_content_types_and_posteriors(self):

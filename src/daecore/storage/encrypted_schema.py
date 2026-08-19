@@ -13,7 +13,7 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
-ENCRYPTED_SCHEMA_VERSION = 5
+ENCRYPTED_SCHEMA_VERSION = 6
 
 
 def _table_name(value: str) -> str:
@@ -25,20 +25,10 @@ def _table_name(value: str) -> str:
 RECORD_COLUMNS = (
     "id",
     "content",
-    "tier",
-    "attention",
     "origin",
     "origin_subtype",
-    "strength",
-    "base_half_life_hours",
     "created_at",
     "updated_at",
-    "last_activated_at",
-    "recall_count",
-    "successful_use_count",
-    "validated_use_count",
-    "conflict_count",
-    "activation_count",
     "superseded_by",
     "correction_revision_identity",
     "content_type",
@@ -49,6 +39,9 @@ RECORD_COLUMNS = (
     "invalid_at",
     "observed_at",
     "superseded_at",
+    "tier_mode",
+    "dormant_at",
+    "auto_long_until",
     "schema_version",
     "payload",
 )
@@ -63,28 +56,12 @@ def records_ddl(table: str = "records", *, if_not_exists: bool = True) -> str:
 CREATE TABLE {existence}{table} (
     id                           TEXT PRIMARY KEY,
     content                      TEXT NOT NULL,
-    tier                         TEXT NOT NULL CHECK (tier IN ('short', 'long')),
-    attention                    TEXT NOT NULL CHECK (
-        attention IN ('candidate', 'established', 'dormant')
-    ),
     origin                       TEXT NOT NULL CHECK (
         origin IN ('declared', 'discovered', 'authored', 'imported', 'derived')
     ),
     origin_subtype               TEXT,
-    strength                     REAL NOT NULL CHECK (strength BETWEEN 0.0 AND 1.0),
-    base_half_life_hours         REAL NOT NULL CHECK (base_half_life_hours >= 1.0),
     created_at                   TEXT NOT NULL,
     updated_at                   TEXT NOT NULL,
-    last_activated_at            TEXT,
-    recall_count                 INTEGER NOT NULL DEFAULT 0 CHECK (recall_count >= 0),
-    successful_use_count         INTEGER NOT NULL DEFAULT 0 CHECK (
-        successful_use_count >= 0
-    ),
-    validated_use_count          INTEGER NOT NULL DEFAULT 0 CHECK (
-        validated_use_count >= 0
-    ),
-    conflict_count               INTEGER NOT NULL DEFAULT 0 CHECK (conflict_count >= 0),
-    activation_count             INTEGER NOT NULL DEFAULT 0 CHECK (activation_count >= 0),
     superseded_by                TEXT,
     correction_revision_identity TEXT NOT NULL CHECK (
         length(correction_revision_identity) = 64
@@ -104,6 +81,12 @@ CREATE TABLE {existence}{table} (
     invalid_at                   TEXT,
     observed_at                  TEXT NOT NULL,
     superseded_at                TEXT,
+    tier_mode                    TEXT CHECK (
+        tier_mode IS NULL
+        OR tier_mode IN ('auto', 'pinned_short', 'pinned_long')
+    ),
+    dormant_at                   TEXT,
+    auto_long_until              TEXT,
     schema_version               INTEGER NOT NULL CHECK (
         schema_version = {MEMORY_SCHEMA_VERSION}
     ),
@@ -120,6 +103,19 @@ CREATE TABLE {existence}{table} (
             AND substr(origin_subtype, 1, 1) GLOB '[a-z]'
         )
     ),
+    CHECK (
+        (
+            origin IN ('authored', 'derived')
+            AND tier_mode IS NOT NULL
+            AND dormant_at IS NOT NULL
+        )
+        OR (
+            origin NOT IN ('authored', 'derived')
+            AND tier_mode IS NULL
+            AND dormant_at IS NULL
+            AND auto_long_until IS NULL
+        )
+    ),
     CHECK (invalid_at IS NULL OR invalid_at >= valid_at),
     CHECK (
         (superseded_by IS NULL AND superseded_at IS NULL)
@@ -134,12 +130,11 @@ RECORDS_DDL = records_ddl()
 EVENTS_DDL = """
 CREATE TABLE IF NOT EXISTS events (
     rowid                INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id             TEXT NOT NULL UNIQUE,
     record_id            TEXT NOT NULL,
     event_type           TEXT NOT NULL,
     created_at           TEXT NOT NULL,
     reason               TEXT,
-    delta_strength       REAL,
-    half_life_multiplier REAL,
     schema_version       INTEGER NOT NULL,
     payload              TEXT NOT NULL
 )
@@ -259,45 +254,49 @@ CREATE TABLE IF NOT EXISTS relations (
 )
 """
 
-ATTENTION_QUERY_REPRESENTATIVES_DDL = """
-CREATE TABLE IF NOT EXISTS attention_query_representatives (
-    record_id               TEXT NOT NULL,
-    policy_id               TEXT NOT NULL,
-    cluster_id              TEXT NOT NULL,
-    embedding               BLOB NOT NULL,
-    created_at              TEXT NOT NULL,
-    PRIMARY KEY (record_id, policy_id, cluster_id)
+# Trusted-delivery settlement ledger: one row per committed receipt. The
+# uniqueness constraint is what makes duplicate acknowledgement a successful
+# no-op, and the row survives later query-occurrence erasure so a replayed
+# acknowledgement can never recreate deleted evidence.
+DELIVERY_RECEIPTS_DDL = """
+CREATE TABLE IF NOT EXISTS delivery_receipts (
+    receipt_id   TEXT PRIMARY KEY,
+    committed_at TEXT NOT NULL
 )
 """
 
-ATTENTION_EVENTS_DDL = """
-CREATE TABLE IF NOT EXISTS attention_events (
-    event_id                     TEXT PRIMARY KEY,
-    record_id                    TEXT NOT NULL,
-    event_type                   TEXT NOT NULL CHECK (
-        event_type IN (
-            'delivered_recall', 'delivered_brief', 'dormancy',
-            'operator_revival', 'operator_used', 'operator_validated',
-            'evidence_promoted',
-            'hold_created', 'hold_released'
-        )
+# Encrypted delivered-query evidence: one occurrence per acknowledged
+# delivery, written only at the trusted post-flush acknowledgement boundary.
+QUERY_OCCURRENCES_DDL = """
+CREATE TABLE IF NOT EXISTS query_occurrences (
+    occurrence_id       TEXT PRIMARY KEY,
+    query               TEXT NOT NULL,
+    focus               TEXT,
+    created_at          TEXT NOT NULL,
+    requester           TEXT,
+    retrieval_identity  TEXT,
+    receipt_id          TEXT NOT NULL UNIQUE,
+    schema_version      INTEGER NOT NULL,
+    payload             TEXT NOT NULL
+)
+"""
+
+# One row per actually delivered result of an occurrence: exact public
+# memory identity, kind, final visible rank, and score identity.
+# ``lifecycle_credit`` marks the rows that earned a qualifying DELIVERED
+# lifecycle event (exact owned current revisions at ranks 1-5).
+QUERY_RESULT_LINKS_DDL = """
+CREATE TABLE IF NOT EXISTS query_result_links (
+    link_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    occurrence_id      TEXT NOT NULL,
+    memory_id          TEXT NOT NULL,
+    revision_identity  TEXT,
+    kind               TEXT NOT NULL CHECK (
+        kind IN ('owned_memory', 'source_projection')
     ),
-    created_at                   TEXT NOT NULL,
-    receipt_id                   TEXT UNIQUE,
-    promotion_eligible           INTEGER NOT NULL CHECK (promotion_eligible IN (0, 1)),
-    no_credit_reason             TEXT,
-    session_fingerprint          TEXT,
-    fingerprint_policy_id        TEXT,
-    query_policy_id              TEXT,
-    query_cluster_id             TEXT,
-    original_query_fingerprint   TEXT,
-    representative_checksum      TEXT,
-    comparison_scores            TEXT,
-    payload                      TEXT NOT NULL,
-    CHECK (
-        event_type NOT IN ('delivered_recall', 'delivered_brief')
-        OR promotion_eligible = 0
-    )
+    final_rank         INTEGER NOT NULL CHECK (final_rank >= 1),
+    score_kind         TEXT,
+    lifecycle_credit   INTEGER NOT NULL CHECK (lifecycle_credit IN (0, 1))
 )
 """
 
@@ -333,14 +332,14 @@ CURRENT_DDL = (
     COACTIVATION_EDGES_DDL,
     RELATION_ENDPOINTS_DDL,
     RELATIONS_DDL,
-    ATTENTION_QUERY_REPRESENTATIVES_DDL,
-    ATTENTION_EVENTS_DDL,
+    DELIVERY_RECEIPTS_DDL,
+    QUERY_OCCURRENCES_DDL,
+    QUERY_RESULT_LINKS_DDL,
     MIRROR_RECONCILE_STATE_DDL,
     RUNTIME_STATE_DDL,
 )
 
 INDEX_DDL = (
-    "CREATE INDEX IF NOT EXISTS idx_records_attention ON records(attention)",
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by)",
     "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id)",
@@ -355,6 +354,10 @@ INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",
     "CREATE INDEX IF NOT EXISTS idx_stamp_ledger_record_id ON stamp_ledger(record_id)",
+    "CREATE INDEX IF NOT EXISTS idx_query_result_links_occurrence "
+    "ON query_result_links(occurrence_id)",
+    "CREATE INDEX IF NOT EXISTS idx_query_result_links_memory "
+    "ON query_result_links(memory_id)",
 )
 
 EXPECTED_ENCRYPTED_TABLES = frozenset(
@@ -370,8 +373,9 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "coactivation_edges",
         "relation_endpoints",
         "relations",
-        "attention_query_representatives",
-        "attention_events",
+        "delivery_receipts",
+        "query_occurrences",
+        "query_result_links",
         "mirror_reconcile_state",
         "runtime_state",
     }
@@ -405,11 +409,9 @@ def validate_encrypted_schema(conn: Any) -> None:
     """Validate the exact current store without changing durable state."""
 
     tables, indexes = _schema_inventory(conn)
-    missing_tables = sorted(EXPECTED_ENCRYPTED_TABLES - tables)
-    if missing_tables:
-        raise EncryptedSchemaMismatchError(
-            "encrypted store is missing required tables: " + ", ".join(missing_tables)
-        )
+    # Version first. A predecessor store also fails the table and column
+    # checks, but those describe symptoms; the version names the actual
+    # condition. Store open never mutates or carries legacy migration logic.
     row = conn.execute(
         "SELECT value FROM daecore_meta WHERE key = 'encrypted_schema_version'"
     ).fetchone()
@@ -419,6 +421,11 @@ def validate_encrypted_schema(conn: Any) -> None:
             "encrypted store schema version mismatch: "
             f"runtime={ENCRYPTED_SCHEMA_VERSION}, store={actual_version or 'missing'}"
             "; this runtime only opens the current store schema"
+        )
+    missing_tables = sorted(EXPECTED_ENCRYPTED_TABLES - tables)
+    if missing_tables:
+        raise EncryptedSchemaMismatchError(
+            "encrypted store is missing required tables: " + ", ".join(missing_tables)
         )
     columns = {
         str(row[1]) for row in conn.execute("PRAGMA table_info(records)").fetchall()
@@ -461,10 +468,7 @@ def init_encrypted_schema(conn: Any) -> None:
         ("memory_schema_version", str(MEMORY_SCHEMA_VERSION)),
     )
     for key, value in (
-        ("receipt_producer", "disabled"),
-        ("semantic_query_policy", "disabled"),
-        ("evidence_promoted_producer", "disabled"),
-        ("relation_query_projection", "disabled"),
+        ("delivery_receipt_epoch", "1"),
     ):
         cur.execute("INSERT INTO runtime_state(key, value) VALUES (?, ?)", (key, value))
     conn.commit()
@@ -472,12 +476,11 @@ def init_encrypted_schema(conn: Any) -> None:
 
 
 __all__ = [
-    "ATTENTION_EVENTS_DDL",
-    "ATTENTION_QUERY_REPRESENTATIVES_DDL",
     "BINDINGS_DDL",
     "CONVERSATIONS_DDL",
     "COACTIVATION_EDGES_DDL",
     "CURRENT_DDL",
+    "DELIVERY_RECEIPTS_DDL",
     "ENCRYPTED_SCHEMA_VERSION",
     "EVENTS_DDL",
     "EXPECTED_ENCRYPTED_INDEXES",
@@ -487,6 +490,8 @@ __all__ = [
     "META_DDL",
     "MIRROR_RECONCILE_STATE_DDL",
     "PROJECTION_OUTBOX_DDL",
+    "QUERY_OCCURRENCES_DDL",
+    "QUERY_RESULT_LINKS_DDL",
     "RECORD_COLUMNS",
     "RECORD_HOLDS_DDL",
     "RECORDS_DDL",

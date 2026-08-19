@@ -2,17 +2,18 @@
 
 The lexical scorer serves recall only when the hybrid index carries no memory
 rows (fresh install, isolated store) or a served row cannot hydrate. Its score
-is query/content term overlap alone: lifecycle state (strength, tier, use
-counters, conflicts) and classifier confidence are labels on the record, never
-score terms, so even the degraded lane ranks by relevance.
+is query/content term overlap alone: lifecycle state and classifier
+confidence are labels on the record, never score terms, so even the degraded
+lane ranks by relevance.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 
-from daecore.memory.coordinates import Attention
-from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.lifecycle import Attention
+from daecore.memory.schema import MemoryRecord
+from daecore.time_utils import utc_now
 
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
 
@@ -81,29 +82,30 @@ def search_memory(
     query: str,
     *,
     limit: int | None = 10,
-    tier: MemoryTier | str | None = None,
     include_retired: bool = False,
     include_dormant: bool = True,
+    now=None,
 ) -> list[MemorySearchHit]:
     """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
     caller then applies its own filter+cap) — needed when a post-fetch filter
     must not be starved by a window pre-capped before the filter runs.
 
-    Dormant current records are searchable by default and surface with their
-    attention label; ``include_dormant=False`` is the explicit exclusion.
-    Ties order by record id so equal-relevance output stays deterministic
-    without a lifecycle or recency tiebreak.
+    Reactive search is lossless across attention states, so dormant current
+    records are eligible by default and surface with their derived label;
+    ``include_dormant=False`` exists only for proactive consumers that
+    explicitly exclude unsolicited dormant delivery. Ties order by record id
+    so equal-relevance output stays deterministic without a lifecycle or
+    recency tiebreak.
     """
-    tier_filter = MemoryTier(tier) if tier else None
+    at = now or utc_now()
     hits: list[MemorySearchHit] = []
-    for record in store.list_records(
-        include_inactive=include_retired or include_dormant,
-    ):
+    for record in store.list_records(include_inactive=include_retired):
         if not include_retired and not record.is_current:
             continue
-        if not include_dormant and record.attention is Attention.DORMANT:
-            continue
-        if tier_filter and record.tier != tier_filter:
+        if (
+            not include_dormant
+            and record.attention_state(at) is Attention.DORMANT
+        ):
             continue
         hit = score_memory(record, query, include_retired=include_retired)
         if hit:

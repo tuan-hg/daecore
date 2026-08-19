@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import types
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from tests._server_test_helpers import _stub_deps
@@ -211,9 +211,15 @@ class SearchHistoryMergedTests(unittest.TestCase):
 
 class RecentMemoryItemsTests(unittest.TestCase):
     def _make_record(self, record_id, updated_at, *, origin=None,
-                     origin_subtype='agent', metadata=None, attention=None):
-        """Build a real current-schema record for the history shaper."""
-        from daecore.memory.coordinates import Attention, Origin
+                     origin_subtype='agent', metadata=None, dormant_at=None):
+        """Build a real current-schema record for the history shaper.
+
+        Attention is DERIVED from a stored deadline against the wall clock,
+        so a test that wants a specific state stamps that deadline rather
+        than inheriting one that would silently expire as the suite ages.
+        """
+        from daecore.memory.coordinates import Origin
+        from daecore.memory.schema import utc_now
         from tests._helpers.records import make_record
 
         return make_record(
@@ -223,7 +229,10 @@ class RecentMemoryItemsTests(unittest.TestCase):
             origin=origin if origin is not None else Origin.AUTHORED,
             origin_subtype=origin_subtype,
             metadata=dict(metadata or {}),
-            attention=attention if attention is not None else Attention.ESTABLISHED,
+            dormant_at=(
+                dormant_at if dormant_at is not None
+                else utc_now() + timedelta(days=30)
+            ),
         )
 
     def test_derived_record_excluded(self):
@@ -336,40 +345,34 @@ class RecentMemoryItemsTests(unittest.TestCase):
         self.assertEqual(item['lane'], 'generated_memory')
         self.assertEqual(item['origin'], 'authored')
         self.assertEqual(item['origin_subtype'], 'agent')
-        self.assertEqual(item['attention'], 'established')
+        self.assertEqual(item['attention'], 'active')
         self.assertEqual(item['standing'], 'provisional')
 
-    def test_candidates_are_included_by_default_and_can_be_filtered(self):
-        """The optional flag is a true candidate hard filter."""
-        from daecore.memory.coordinates import Attention
+    def test_dormant_records_browse_unless_explicitly_excluded(self):
+        """History is a continuity read, so dormancy narrows it only on request."""
+        from daecore.memory.schema import utc_now
         from daecore.server.search import _recent_memory_items
 
         now = datetime(2026, 6, 22, 0, 0, 0, tzinfo=UTC)
-        established = self._make_record('established', now)
-        candidate = self._make_record(
-            'candidate',
-            now,
-            attention=Attention.CANDIDATE,
+        active = self._make_record('active', now)
+        dormant = self._make_record(
+            'dormant', now, dormant_at=utc_now() - timedelta(days=1),
         )
         fake_store = types.SimpleNamespace(
-            list_records=lambda include_inactive=False: [established, candidate],
+            list_records=lambda include_inactive=False: [active, dormant],
         )
 
         import daecore.server as _sv
         with patch.object(_sv, '_get_memory_store', return_value=fake_store):
             default_items = _recent_memory_items(25)
-            filtered_items = _recent_memory_items(
-                25,
-                include_candidates=False,
-            )
+            filtered_items = _recent_memory_items(25, include_dormant=False)
 
         self.assertEqual(
             {item['memory_id'] for item in default_items},
-            {'established', 'candidate'},
+            {'active', 'dormant'},
         )
         self.assertEqual(
-            [item['memory_id'] for item in filtered_items],
-            ['established'],
+            [item['memory_id'] for item in filtered_items], ['active'],
         )
 
 

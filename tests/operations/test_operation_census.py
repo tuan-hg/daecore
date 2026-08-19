@@ -93,7 +93,7 @@ def test_live_mcp_tool_census_matches_registry() -> None:
 
 
 def test_public_mcp_idempotency_matches_enforced_replay_contract() -> None:
-    read_only = {"daecore_session_token_budget", "health", "inspect_evidence"}
+    read_only = {"daecore_session_token_budget", "health", "inspect_memory"}
     for name, operation_type in MCP_ENTRYPOINT_OPERATION_TYPES.items():
         descriptor = OPERATION_REGISTRY[operation_type]
         expected = (
@@ -104,14 +104,49 @@ def test_public_mcp_idempotency_matches_enforced_replay_contract() -> None:
         assert descriptor.idempotency is expected, name
 
 
+# Background operations that deliberately bypass `background_mutation_unit`.
+# That helper is what re-checks the durable kill switch and enrols a unit in
+# quiescence accounting, so an exemption is a real reduction in guarantees and
+# has to be named here rather than acquired by writing a new admission helper.
+_QUIESCENCE_EXEMPT_BACKGROUND_OPERATIONS = frozenset({
+    # Runs from inside the maintenance quiesce handler, after admission closes
+    # and before quiescence is requested. The ordinary gate would refuse it on
+    # the fence it is running under and leave the receipt epoch un-advanced.
+    "delivery-receipt-drain",
+})
+
+
 def test_background_mutation_census_matches_registry() -> None:
     registered_producers = (
         _static_string_calls("background_mutation_unit")
         | _static_string_calls("_admitted_task")
+        | _static_string_calls("_settlement_scope")
     )
     assert registered_producers == set(
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     )
+
+
+def test_only_named_background_operations_bypass_the_quiescence_gate() -> None:
+    gated = (
+        _static_string_calls("background_mutation_unit")
+        | _static_string_calls("_admitted_task")
+    )
+    exempt = set(BACKGROUND_ENTRYPOINT_OPERATION_TYPES) - gated
+    assert exempt == set(_QUIESCENCE_EXEMPT_BACKGROUND_OPERATIONS)
+
+
+def test_every_quiescence_exempt_operation_is_declared_maintenance_safe() -> None:
+    # The exemption and the descriptor flag have to agree: an operation that
+    # skips the gate but is still refused on the maintenance fence gets the
+    # worst of both — no quiescence accounting and no ability to run.
+    for name in _QUIESCENCE_EXEMPT_BACKGROUND_OPERATIONS:
+        descriptor = OPERATION_REGISTRY[BACKGROUND_ENTRYPOINT_OPERATION_TYPES[name]]
+        assert descriptor.safe_during_maintenance, name
+    for name, operation_type in BACKGROUND_ENTRYPOINT_OPERATION_TYPES.items():
+        if name in _QUIESCENCE_EXEMPT_BACKGROUND_OPERATIONS:
+            continue
+        assert not OPERATION_REGISTRY[operation_type].safe_during_maintenance, name
 
 
 def test_http_lifecycle_route_census_matches_registry() -> None:

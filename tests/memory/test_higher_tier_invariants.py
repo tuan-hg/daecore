@@ -59,30 +59,25 @@ def _config(root: Path) -> SimpleNamespace:
 
 def _minimal_record_dict(
     *,
-    tier: str = 'short',
-    attention: str = 'candidate',
+    tier_mode: str = 'auto',
     record_id: str = 'mem_aabbccddeeff00112233',
 ) -> dict:
-    """Build the minimum valid current record dict for round-trip tests."""
+    """Build the minimum valid current record dict for round-trip tests.
+
+    Carries the lifecycle INPUTS only. Tier and attention are derived at read
+    time from the mode and the deadlines, so neither appears here — a stored
+    copy of a derived value is exactly the drift this schema removed.
+    """
     from daecore.memory.schema import MEMORY_SCHEMA_VERSION
     return {
         'schema_version': MEMORY_SCHEMA_VERSION,
         'id': record_id,
         'content': 'test content for round-trip',
-        'tier': tier,
-        'attention': attention,
+        'tier_mode': tier_mode,
         'origin': 'authored',
         'origin_subtype': 'agent',
         'content_types': ['observation'],
-        'strength': 0.55,
-        'base_half_life_hours': 336.0,
-        'recall_count': 0,
-        'successful_use_count': 0,
-        'validated_use_count': 0,
-        'conflict_count': 0,
-        'activation_count': 0,
         'linked_memory_ids': [],
-        'distinct_recall_queries': [],
         'tags': [],
         'evidence': {},
         'superseded_by': None,
@@ -105,21 +100,36 @@ def _minimal_record_dict(
 class MemoryTierContractTests(unittest.TestCase):
     """Every MemoryTier value is handled by all consumer dicts in schema.py."""
 
-    def test_every_tier_has_default_strength(self) -> None:
-        from daecore.memory.schema import TIER_DEFAULT_STRENGTH, MemoryTier
+    def test_every_tier_has_a_dormancy_deadline(self) -> None:
+        from daecore.memory.lifecycle import dormancy_deadline
+        from daecore.memory.schema import MemoryTier
         for tier in MemoryTier:
-            self.assertIn(
-                tier, TIER_DEFAULT_STRENGTH,
-                f'MemoryTier.{tier.name} is missing from TIER_DEFAULT_STRENGTH',
+            self.assertGreater(
+                dormancy_deadline(tier).total_seconds(), 0.0,
+                f'MemoryTier.{tier.name} has no positive dormancy deadline',
             )
 
-    def test_every_tier_has_default_half_life(self) -> None:
-        from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS, MemoryTier
-        for tier in MemoryTier:
-            self.assertIn(
-                tier, TIER_DEFAULT_HALF_LIFE_HOURS,
-                f'MemoryTier.{tier.name} is missing from TIER_DEFAULT_HALF_LIFE_HOURS',
-            )
+    def test_a_long_tier_outlives_a_short_one(self) -> None:
+        # The two tiers exist to express different retention horizons; if the
+        # deadlines ever coincided the axis would be decorative.
+        from daecore.memory.lifecycle import dormancy_deadline
+        from daecore.memory.schema import MemoryTier
+        self.assertGreater(
+            dormancy_deadline(MemoryTier.LONG),
+            dormancy_deadline(MemoryTier.SHORT),
+        )
+
+    def test_no_strength_or_half_life_survives_the_schema(self) -> None:
+        # Strength and half-life were the decayed-score model. Their absence is
+        # the contract: a reintroduced default would give metadata a way to
+        # re-enter ranking and retention through the back door.
+        from daecore.memory import schema
+        for retired in (
+            'TIER_DEFAULT_STRENGTH',
+            'TIER_DEFAULT_HALF_LIFE_HOURS',
+            'TIER_DERIVATION_CONSERVATIVE_SHORT',
+        ):
+            self.assertFalse(hasattr(schema, retired), retired)
 
     def test_content_byte_limit_is_global_not_tier_dependent(self) -> None:
         from daecore.memory import schema
@@ -144,47 +154,50 @@ class MemoryTierContractTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             validate_memory_content({'content': 'not a string'})
 
-    def test_tier_default_strengths_are_in_unit_interval(self) -> None:
-        from daecore.memory.schema import TIER_DEFAULT_STRENGTH
-        for tier, strength in TIER_DEFAULT_STRENGTH.items():
-            self.assertGreaterEqual(strength, 0.0, f'{tier}: strength below 0')
-            self.assertLessEqual(strength, 1.0, f'{tier}: strength above 1')
-
-    def test_tier_default_half_lives_are_positive(self) -> None:
-        from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
-        for tier, hours in TIER_DEFAULT_HALF_LIFE_HOURS.items():
-            self.assertGreater(hours, 0.0, f'{tier}: half-life not positive')
-
-    def test_tier_round_trips_through_record_to_dict_from_dict(self) -> None:
-        """Every MemoryTier value survives to_dict -> from_dict unchanged."""
-        from daecore.memory.schema import MemoryRecord, MemoryTier
-        for tier in MemoryTier:
-            d = _minimal_record_dict(tier=tier.value)
+    def test_tier_mode_round_trips_through_record_to_dict_from_dict(self) -> None:
+        """The stored lifecycle input is the MODE; tier is derived from it."""
+        from daecore.memory.schema import MemoryRecord, TierMode
+        for mode in TierMode:
+            d = _minimal_record_dict(tier_mode=mode.value)
             rec = MemoryRecord.from_dict(d)
-            self.assertEqual(rec.tier, tier)
+            self.assertEqual(rec.tier_mode, mode)
             restored = MemoryRecord.from_dict(rec.to_dict())
-            self.assertEqual(restored.tier, tier)
+            self.assertEqual(restored.tier_mode, mode)
+            self.assertIsNotNone(restored.effective_tier())
 
 
 @pytest.mark.contract
 class AttentionContractTests(unittest.TestCase):
-    """Every Attention value survives the to_dict/from_dict round-trip."""
+    """Attention is derived from the dormancy deadline, never stored."""
 
-    def test_every_attention_round_trips(self) -> None:
+    def test_attention_is_derived_from_the_deadline_not_a_stored_field(self) -> None:
+        from datetime import timedelta
+
         from daecore.memory.coordinates import Attention
         from daecore.memory.schema import MemoryRecord
-        for attention in Attention:
-            d = _minimal_record_dict(attention=attention.value)
-            rec = MemoryRecord.from_dict(d)
-            self.assertEqual(
-                rec.attention, attention,
-                f'attention {attention.name!r} did not survive from_dict',
-            )
-            restored = MemoryRecord.from_dict(rec.to_dict())
-            self.assertEqual(
-                restored.attention, attention,
-                f'attention {attention.name!r} did not survive to_dict->from_dict',
-            )
+        from daecore.time_utils import utc_now
+
+        now = utc_now()
+        d = _minimal_record_dict()
+        rec = MemoryRecord.from_dict(d)
+        self.assertFalse(hasattr(rec, 'attention'))
+
+        rec.dormant_at = now + timedelta(days=1)
+        self.assertIs(rec.attention_state(now), Attention.ACTIVE)
+        rec.dormant_at = now - timedelta(seconds=1)
+        self.assertIs(rec.attention_state(now), Attention.DORMANT)
+        # The boundary itself is dormant: `active` is strictly before it.
+        rec.dormant_at = now
+        self.assertIs(rec.attention_state(now), Attention.DORMANT)
+
+    def test_the_attention_axis_is_exactly_two_states(self) -> None:
+        # `candidate` and `established` were an authorization axis retrieval no
+        # longer consults; re-adding one would give metadata a way back into
+        # eligibility.
+        from daecore.memory.coordinates import Attention
+        self.assertEqual(
+            {member.value for member in Attention}, {'active', 'dormant'},
+        )
 
     def test_attention_values_are_strings(self) -> None:
         """Attention is a str-Enum so .value must be a plain string."""
@@ -200,6 +213,116 @@ class AttentionContractTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.contract
+class LifecycleDerivationRobustnessTests(unittest.TestCase):
+    """Derivation reads stored event metadata, which this build did not
+    necessarily write. It must neither be fooled by a forged value nor made
+    fatal by an unknown one."""
+
+    def _events(self, **delivery_metadata):
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        created = MemoryEvent(
+            record_id='m', event_type=MemoryEventType.CREATED,
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        if not delivery_metadata:
+            return [created]
+        return [created, MemoryEvent(
+            record_id='m', event_type=MemoryEventType.DELIVERED,
+            created_at=datetime(2026, 1, 2, tzinfo=UTC),
+            metadata=delivery_metadata,
+        )]
+
+    def test_a_boolean_rank_cannot_mint_delivery_credit(self) -> None:
+        """`bool` subclasses `int`, so an `isinstance` rank check accepts
+        `rank: true` and `True <= 5` passes — the forged event would earn a
+        dormancy reset through the very re-check meant to prevent it. JSON
+        `true` decodes to `True`, so this survives a ledger round trip."""
+        from daecore.memory.lifecycle import (
+            DELIVERY_RANK_METADATA_KEY,
+            derive_lifecycle,
+        )
+        created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        now = datetime(2026, 1, 3, tzinfo=UTC)
+
+        baseline = derive_lifecycle(
+            created_at=created_at, events=self._events(), now=now,
+        )
+        forged = derive_lifecycle(
+            created_at=created_at,
+            events=self._events(**{
+                DELIVERY_RANK_METADATA_KEY: True, 'receipt_id': 'r',
+            }),
+            now=now,
+        )
+        genuine = derive_lifecycle(
+            created_at=created_at,
+            events=self._events(**{
+                DELIVERY_RANK_METADATA_KEY: 1, 'receipt_id': 'r',
+            }),
+            now=now,
+        )
+        self.assertEqual(forged.dormant_at, baseline.dormant_at)
+        self.assertNotEqual(genuine.dormant_at, baseline.dormant_at)
+
+    def test_a_boolean_receipt_identity_cannot_mint_delivery_credit(self) -> None:
+        from daecore.memory.lifecycle import (
+            DELIVERY_RANK_METADATA_KEY,
+            derive_lifecycle,
+        )
+        created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        now = datetime(2026, 1, 3, tzinfo=UTC)
+
+        baseline = derive_lifecycle(
+            created_at=created_at, events=self._events(), now=now,
+        )
+        forged = derive_lifecycle(
+            created_at=created_at,
+            events=self._events(**{
+                DELIVERY_RANK_METADATA_KEY: 1, 'receipt_id': True,
+            }),
+            now=now,
+        )
+
+        self.assertEqual(forged.dormant_at, baseline.dormant_at)
+
+    def test_an_unrecognized_tier_mode_does_not_break_derivation(self) -> None:
+        """A store written by a build that knows a pin mode this one does not
+        must stay usable. Raising here would make EVERY later lifecycle write
+        on that record fail — settlement, pinning, annotation, revival."""
+        from daecore.memory.lifecycle import TierMode, derive_lifecycle
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        now = datetime(2026, 1, 3, tzinfo=UTC)
+
+        born_unknown = [MemoryEvent(
+            record_id='m', event_type=MemoryEventType.CREATED,
+            created_at=created_at, metadata={'tier_mode': 'pinned_forever'},
+        )]
+        changed_unknown = [*self._events(), MemoryEvent(
+            record_id='m', event_type=MemoryEventType.TIER_MODE_CHANGED,
+            created_at=datetime(2026, 1, 2, tzinfo=UTC),
+            metadata={'tier_mode': 'garbage'},
+        )]
+        for label, events in (
+            ('created', born_unknown), ('changed', changed_unknown),
+        ):
+            state = derive_lifecycle(
+                created_at=created_at, events=events, now=now,
+            )
+            self.assertIsInstance(state.tier_mode, TierMode, label)
+            self.assertIsNotNone(state.dormant_at, label)
+
+        # A mode this build DOES know is still honored.
+        known = [MemoryEvent(
+            record_id='m', event_type=MemoryEventType.CREATED,
+            created_at=created_at, metadata={'tier_mode': 'pinned_long'},
+        )]
+        self.assertIs(
+            derive_lifecycle(created_at=created_at, events=known, now=now).tier_mode,
+            TierMode.PINNED_LONG,
+        )
+
+
 class ForgetSelectorContractTests(unittest.TestCase):
     """_selector_to_dict enforces exactly-one invariant and rejects bad 'by'."""
 
@@ -364,11 +487,15 @@ class SchemaVersionStampingTests(unittest.TestCase):
     """MEMORY_SCHEMA_VERSION is stamped onto Record, Edge, and Event dicts."""
 
     def test_record_to_dict_stamps_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryRecord, MemoryTier
+        from daecore.memory.schema import (
+            MEMORY_SCHEMA_VERSION,
+            MemoryRecord,
+            TierMode,
+        )
         rec = MemoryRecord(
             id='mem_aabbccddeeff00112233',
             content='test',
-            tier=MemoryTier.SHORT,
+            tier_mode=TierMode.PINNED_SHORT,
         )
         d = rec.to_dict()
         self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
@@ -394,7 +521,10 @@ class SchemaVersionStampingTests(unittest.TestCase):
         self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
 
     def test_record_from_dict_round_trips_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryRecord
+        from daecore.memory.schema import (
+            MEMORY_SCHEMA_VERSION,
+            MemoryRecord,
+        )
         d = _minimal_record_dict()
         rec = MemoryRecord.from_dict(d)
         self.assertEqual(rec.schema_version, MEMORY_SCHEMA_VERSION)
@@ -414,9 +544,15 @@ class SchemaVersionStampingTests(unittest.TestCase):
         self.assertEqual(edge.schema_version, MEMORY_SCHEMA_VERSION)
 
     def test_event_from_dict_round_trips_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEvent, MemoryEventType
+        from daecore.memory.schema import (
+            MEMORY_SCHEMA_VERSION,
+            MemoryEvent,
+            MemoryEventType,
+            memory_event_id,
+        )
         d = {
             'schema_version': MEMORY_SCHEMA_VERSION,
+            'event_id': memory_event_id(),
             'record_id': 'mem_aabbccddeeff00112233',
             'event_type': MemoryEventType.CREATED.value,
         }
@@ -424,7 +560,10 @@ class SchemaVersionStampingTests(unittest.TestCase):
         self.assertEqual(event.schema_version, MEMORY_SCHEMA_VERSION)
 
     def test_record_from_dict_rejects_future_schema_version(self) -> None:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryRecord
+        from daecore.memory.schema import (
+            MEMORY_SCHEMA_VERSION,
+            MemoryRecord,
+        )
         d = _minimal_record_dict()
         d['schema_version'] = MEMORY_SCHEMA_VERSION + 1
         with self.assertRaises(ValueError):
@@ -510,14 +649,14 @@ class SchemaVersionStampingTests(unittest.TestCase):
             MemoryEvent,
             MemoryEventType,
             MemoryRecord,
-            MemoryTier,
+            TierMode,
         )
 
         constructors = (
             lambda token: MemoryRecord(
                 id='mem_aabbccddeeff00112233',
                 content='test',
-                tier=MemoryTier.SHORT,
+                tier_mode=TierMode.PINNED_SHORT,
                 schema_version=token,
             ),
             lambda token: MemoryEdge(
@@ -562,7 +701,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
             MemoryRecord.from_dict(old_key_only)
 
     def test_record_writer_requires_current_content_types_list(self) -> None:
-        from daecore.memory.schema import MemoryRecord, MemoryTier
+        from daecore.memory.schema import MemoryRecord, TierMode
 
         invalid_values = (None, [], 'observation', [True], ['design'], ['trap', 'trap'])
         for value in invalid_values:
@@ -571,7 +710,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
                     MemoryRecord(
                         id='mem_aabbccddeeff00112233',
                         content='test',
-                        tier=MemoryTier.SHORT,
+                        tier_mode=TierMode.PINNED_SHORT,
                         content_types=value,
                     )
 

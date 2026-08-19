@@ -182,7 +182,6 @@ def refresh_archive(ctx: Context | None = None) -> str:
     from daecore import storage
     from daecore.retrieval.searcher import SemanticSearcher
     from daecore.server import _state
-    from daecore.server import cache as server_cache
     from daecore.storage.index_generations import index_exists
     from daecore.workspace.registry import load_registry
 
@@ -232,18 +231,19 @@ def refresh_archive(ctx: Context | None = None) -> str:
         finally:
             conn.close()
 
-    with _s._singleton_lock:
-        _s._cache_clear()
-        if swapped:
-            server_cache.mark_index_refreshed(build_config.index_path)
-            body = (
-                f"Refreshed {count} chunks. Index at {build_config.index_path}"
-            )
-        else:
-            body = (
-                f"Refresh did not swap a rebuilt index; existing index remains "
-                f"at {build_config.index_path} ({count} chunks)."
-            )
+    # No singleton lock: the cache clear and index-identity rebind that used to
+    # run here were the only shared-state mutations. What is left builds a
+    # message from locals, and holding the searcher lock to do that would
+    # serialize refresh reporting against live recall for no benefit.
+    if swapped:
+        body = (
+            f"Refreshed {count} chunks. Index at {build_config.index_path}"
+        )
+    else:
+        body = (
+            f"Refresh did not swap a rebuilt index; existing index remains "
+            f"at {build_config.index_path} ({count} chunks)."
+        )
     elapsed_ms = (time.perf_counter() - t0) * 1000
     return _s._wrap_with_banner(
         'refresh_archive',

@@ -79,9 +79,9 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str |
             {'memory_cmd': 'search', 'query': 'needle', 'limit': 3},
         ),
         (
-            ['daecore', 'memory', 'decay', '--apply'],
-            'cmd_memory_decay',
-            {'memory_cmd': 'decay', 'apply': True},
+            ['daecore', 'memory', 'tier', 'mem_1', 'long'],
+            'cmd_memory_tier',
+            {'memory_cmd': 'tier', 'id': 'mem_1', 'mode': 'long'},
         ),
         (
             ['daecore', 'memory', 'sync-native', '--confirm-detected', '--format', 'json'],
@@ -262,7 +262,8 @@ def test_cli_commands_dispatch_to_expected_handler(
 def test_memory_map_wires_handler_and_parses_flags() -> None:
     ns = build_parser().parse_args([
         'memory', 'map', '--type', 'trap', '--tier', 'long',
-        '--attention', 'established', '--workspace', 'daecore',
+        '--tier-mode', 'pinned_long', '--attention', 'active',
+        '--workspace', 'daecore',
         '--limit', '5', '--all', '--json',
     ])
 
@@ -270,8 +271,11 @@ def test_memory_map_wires_handler_and_parses_flags() -> None:
     assert ns.memory_func.name == 'cmd_memory_map'
     assert ns.memory_cmd == 'map'
     assert ns.type == 'trap'
+    # `--tier` filters the tier a record is currently IN; `--tier-mode` filters
+    # how it got there. They are separate questions and separate flags.
     assert ns.tier == 'long'
-    assert ns.attention == 'established'
+    assert ns.tier_mode == 'pinned_long'
+    assert ns.attention == 'active'
     assert ns.workspace == 'daecore'
     assert ns.limit == 5
     assert ns.all is True
@@ -284,7 +288,7 @@ def test_memory_map_defaults_have_no_filters_and_json_off() -> None:
     assert ns.memory_func.module == 'memory_commands.inventory'
     assert ns.memory_func.name == 'cmd_memory_map'
     assert ns.memory_cmd == 'map'
-    for attr in ('type', 'tier', 'attention', 'workspace'):
+    for attr in ('type', 'tier', 'tier_mode', 'attention', 'workspace'):
         assert getattr(ns, attr) is None
     assert ns.limit == 50
     assert ns.all is False
@@ -295,7 +299,13 @@ def test_memory_map_tier_and_attention_reject_unknown_values() -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(['memory', 'map', '--tier', 'bogus'])
     with pytest.raises(SystemExit):
+        build_parser().parse_args(['memory', 'map', '--tier-mode', 'bogus'])
+    with pytest.raises(SystemExit):
         build_parser().parse_args(['memory', 'map', '--attention', 'bogus'])
+    # The two-state attention axis: the retired third state must not be
+    # quietly accepted as an unrecognised-but-harmless filter.
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(['memory', 'map', '--attention', 'established'])
 
 
 def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
@@ -305,7 +315,8 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
 
     from daecore.cli.common import _load_config
     from daecore.cli.memory_commands import cmd_memory_map
-    from daecore.memory import MemoryTier
+    from daecore.cli.memory_commands.inventory import MEMORY_MAP_SCHEMA_VERSION
+    from daecore.memory import TierMode
     from daecore.memory.schema import MemoryRecord
     from daecore.memory.store import MemoryStore
 
@@ -314,13 +325,13 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     store.save_record(MemoryRecord(
         id='cli_map_test_1',
         content='Mirror Daecore changes to the sibling OSS repo.',
-        tier=MemoryTier.SHORT,
+        tier_mode=TierMode.PINNED_SHORT,
         content_types=['trap'],
     ))
 
     def _args(**overrides):
         base = dict(
-            type=None, tier=None, attention=None, workspace=None,
+            type=None, tier=None, tier_mode=None, attention=None, workspace=None,
             limit=50, all=False, json=False,
         )
         base.update(overrides)
@@ -332,7 +343,7 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     assert cmd_memory_map(_args(json=True)) == 0
     dashboard = json.loads(capsys.readouterr().out)
     assert dashboard['ok'] is True
-    assert dashboard['schema_version'] == 1
+    assert dashboard['schema_version'] == MEMORY_MAP_SCHEMA_VERSION
     assert dashboard['totals']['total_records'] == 1
 
     assert cmd_memory_map(_args(type='trap', json=True)) == 0

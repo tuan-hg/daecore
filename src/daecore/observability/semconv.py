@@ -147,6 +147,16 @@ _MCP_EVENTS = {
         'retry_after_ms': INT,
         'current_count': INT,
     }),
+    # Why a delivery that COULD have earned lifecycle credit did or did not
+    # get a receipt. Without this an issuance refusal (no attested episode,
+    # outstanding cap reached, no key) is indistinguishable from a delivery
+    # nobody acknowledged, and both read downstream as "earned nothing".
+    'delivery_receipt': _schema(optional={
+        'tool': STR,
+        'disposition': STR,
+        'delivered_rows': INT,
+        'requester': STR,
+    }),
     'mcp_connection_opened': _schema({
         'connection_id': STR,
         'url': STR,
@@ -593,7 +603,6 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'query': STR,
             'chunk_count': INT,
             'duration_ms': INT,
-            'cache_hit': BOOL,
             'chunks': LIST,
         },
         base_optional={
@@ -603,11 +612,17 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'agent_session': STR,
             'expansion': DICT,
             'channel_status': DICT,
-            # Resolved query facet for facet-aware recalls (recall_decisions /
-            # _constraints / _mechanism / _procedure / _risks); absent on
-            # composer / non-facet calls. Feeds the routing report's facet-fire
-            # rate (the declared-intent label, no labeling pass).
-            'query_facet': STR,
+            # The focus the packet resolved to, and whether the CALLER
+            # stated it. They are separate fields on purpose: a defaulted
+            # focus is not declared intent, and collapsing them would
+            # report the default as adoption. Focus is presentation only —
+            # it never changes which evidence was returned.
+            'recall_focus': STR,
+            'focus_explicit': BOOL,
+            # What the delivered packet surfaced: strict-role cue counts and
+            # the distinct inspection-hint reasons.
+            'strict_role_inventory': DICT,
+            'inspection_hint_reasons': LIST,
         },
         events={'query_recorded': _schema()},
         event_field=None,

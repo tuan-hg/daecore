@@ -49,11 +49,15 @@ class RetrievalBackend(Protocol):
         ...
 
 
-def _query_context(situation: SituationVector) -> QueryContext:
+def _query_context(
+    situation: SituationVector,
+    *,
+    now,
+) -> QueryContext:
     return QueryContext(
         zone=situation.zone,
         code_anchors=tuple(situation.code_anchors),
-        now=utc_now(),
+        now=now,
         causal_anchor_ids=tuple(situation.recent_recall_ids),
     )
 
@@ -80,6 +84,7 @@ def infer_candidates(
     if not query:
         return []
 
+    now = utc_now()
     candidates: list[SalienceCandidate] = []
 
     # Generated-memory surface (lifecycle-gated). Items omit code_anchors/valid_at,
@@ -101,7 +106,10 @@ def infer_candidates(
             continue
         base = item.get('score') or 0.0
         candidates.append(SalienceCandidate.from_record(
-            record, score=float(base), score_kind=item.get('score_kind'),
+            record,
+            score=float(base),
+            score_kind=item.get('score_kind'),
+            now=now,
         ))
 
     # Canonical-corpus surface (reflex-faithful).
@@ -116,7 +124,7 @@ def infer_candidates(
     # ranking artifact (a lone/equal-score hit would otherwise normalize to 1.0).
     ranked = apply_coordinate_bias(
         [(candidate, candidate.score) for candidate in candidates],
-        _query_context(situation),
+        _query_context(situation, now=now),
         coeffs,
     )
     return [candidate for candidate, _rank_score in ranked]
@@ -173,14 +181,13 @@ class DaemonRetrievalBackend:
             except Exception:  # noqa: BLE001 — degrade explicitly, never break firing
                 searcher, embedding = None, None
         # Salience inference is consideration, not acknowledged delivery, so
-        # retrieval cannot mutate attention or the evidence ledger. Candidate
-        # and dormant records are reactive-recall surfaces only: opt out
-        # explicitly here so they never enter proactive ranking or monitoring
-        # (reactive searchability never implies proactive eligibility).
+        # retrieval writes no event and earns no lifecycle credit. Dormant
+        # records stay reactive-recall surfaces only: opt out explicitly here
+        # so they never enter proactive ranking or monitoring (reactive
+        # searchability never implies proactive eligibility).
         result = retrieve_memory_context(
             self._get_store(), query, limit=limit,
             searcher=searcher, query_embedding=embedding,
-            include_candidates=False,
             include_dormant=False,
         )
         self._memory_degraded = bool(result.get('degraded', True))

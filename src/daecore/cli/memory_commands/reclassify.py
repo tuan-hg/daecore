@@ -557,8 +557,9 @@ def _cmd_reclassify_locked(
     embedder update can be rolled onto memory the same way an embedder swap
     rolls onto the indexed corpus. The classifier is the sole source of
     routing facets; a record's declared types are preserved as
-    ``declared_types`` provenance, and tier/decay are recomputed from the new
-    posteriors. ``refresh`` re-projects memory AND corpus but never
+    ``declared_types`` provenance. Lifecycle state is untouched: tier mode,
+    deadlines, and attention are orthogonal to semantic facets, which is what
+    makes an explicit tier pin restamp-safe. ``refresh`` re-projects memory AND corpus but never
     re-classifies either, so this is the dedicated path for both populations
     -- and, unlike ``refresh``, it never re-embeds (facet columns only).
 

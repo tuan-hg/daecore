@@ -1,18 +1,19 @@
 """Adoption / routing report over the query log.
 
-Summarizes HOW agents reach for memory: how often they call a general composer
-(`brief` / `prepare_agent_context`) versus a facet-specific recall, broken down
-by `agent_runtime`. Read-only over the existing `queries.jsonl`; no capture
-change.
+Summarizes HOW agents reach for evidence, broken down by `agent_runtime`.
+Read-only over the existing `queries.jsonl`; no capture change.
 
-Two shares are reported because they answer different questions:
-  - composer_share   = brief + prepare_agent_context / total. "Reached for the
-                       broad composer instead of a targeted source."
-  - facet_fire_share = the five facet recalls / total. "Declared a specific
-                       facet intent" (the operation name carries intent; it
-                       never rescores results).
-Everything else (recall_memory, recall_handoffs, recall_research, …) is a
-deliberate but facet-neutral choice.
+There is one relevance recall (`recall`) plus two browse surfaces
+(`recall_timeline`, `recall_history`), so routing is no longer a choice
+between tools. What an agent still chooses is the `focus` it states:
+
+  - focus_share      = recall calls with `focus_explicit` / recall calls.
+                       "Declared what kind of evidence was wanted."
+  - browse_share     = timeline + history / total. "Asked for chronology or
+                       continuity instead of relevance."
+
+Focus is presentation only — it never changes which evidence is returned —
+so this measures declared intent, never retrieval quality.
 """
 from __future__ import annotations
 
@@ -20,14 +21,10 @@ from collections import Counter, defaultdict
 from datetime import UTC
 from typing import Any
 
-# Broad composers: the agent asked for a whole orientation packet, not a source.
-COMPOSER_TOOLS = frozenset({'brief', 'prepare_agent_context'})
-# The facet-intent recalls (see recall._register_facet_recall_tools): each
-# declares one query facet in the logged `query_facet` field.
-FACET_TOOLS = frozenset({
-    'recall_decisions', 'recall_constraints', 'recall_mechanism',
-    'recall_procedure', 'recall_risks',
-})
+# The single relevance recall. Everything focus-related is scoped to it.
+RECALL_TOOLS = frozenset({'recall'})
+# Browse surfaces: chronology and recent continuity, neither focus-bearing.
+BROWSE_TOOLS = frozenset({'recall_timeline', 'recall_history'})
 
 
 def _share(n: int, d: int) -> float:
@@ -37,46 +34,61 @@ def _share(n: int, d: int) -> float:
 def build_routing_report(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate routing counts from query-log entries. One pass, no IO."""
     total = 0
-    composer = 0
-    facet = 0
+    recall_calls = 0
+    explicit_focus = 0
+    browse = 0
     per_tool: Counter = Counter()
+    per_focus: Counter = Counter()
     per_agent: dict[str, dict] = defaultdict(
-        lambda: {'total': 0, 'composer': 0, 'facet': 0, 'tools': Counter()})
-    per_day: dict[str, dict] = defaultdict(lambda: {'total': 0, 'composer': 0})
-
+        lambda: {
+            'total': 0, 'recall': 0, 'explicit_focus': 0, 'browse': 0,
+            'tools': Counter(),
+        }
+    )
+    per_day: dict[str, dict] = defaultdict(lambda: {'total': 0, 'recall': 0})
     for e in entries:
         tool = e.get('tool')
         if not tool:
             continue
-        is_composer = tool in COMPOSER_TOOLS
-        is_facet = tool in FACET_TOOLS
+        is_recall = tool in RECALL_TOOLS
+        is_browse = tool in BROWSE_TOOLS
+        # A defaulted focus is not declared intent, so only the explicit
+        # flag counts toward adoption; the resolved focus is still tallied
+        # to show what the delivered packets actually looked like.
+        stated = is_recall and bool(e.get('focus_explicit'))
         total += 1
-        composer += int(is_composer)
-        facet += int(is_facet)
+        recall_calls += int(is_recall)
+        explicit_focus += int(stated)
+        browse += int(is_browse)
         per_tool[tool] += 1
+        if is_recall:
+            per_focus[str(e.get('recall_focus') or 'general')] += 1
         agent = e.get('agent_runtime') or 'unknown'
         a = per_agent[agent]
         a['total'] += 1
-        a['composer'] += int(is_composer)
-        a['facet'] += int(is_facet)
+        a['recall'] += int(is_recall)
+        a['explicit_focus'] += int(stated)
+        a['browse'] += int(is_browse)
         a['tools'][tool] += 1
         day = (e.get('ts') or '')[:10]
         if day:
             per_day[day]['total'] += 1
-            per_day[day]['composer'] += int(is_composer)
+            per_day[day]['recall'] += int(is_recall)
 
     return {
         'total': total,
-        'composer': composer,
-        'facet': facet,
-        'composer_share': _share(composer, total),
-        'facet_fire_share': _share(facet, total),
+        'recall_calls': recall_calls,
+        'explicit_focus': explicit_focus,
+        'browse': browse,
+        'focus_share': _share(explicit_focus, recall_calls),
+        'browse_share': _share(browse, total),
         'per_tool': dict(per_tool.most_common()),
+        'per_focus': dict(per_focus.most_common()),
         'per_agent': {
             name: {
                 'total': v['total'],
-                'composer_share': _share(v['composer'], v['total']),
-                'facet_fire_share': _share(v['facet'], v['total']),
+                'focus_share': _share(v['explicit_focus'], v['recall']),
+                'browse_share': _share(v['browse'], v['total']),
                 'top_tools': dict(v['tools'].most_common(5)),
             }
             for name, v in sorted(per_agent.items(), key=lambda kv: -kv[1]['total'])
@@ -87,35 +99,49 @@ def build_routing_report(entries: list[dict[str, Any]]) -> dict[str, Any]:
 
 def render_routing_report(stats: dict[str, Any], *, window_label: str = '') -> str:
     total = stats['total']
+
+    def pct(x: float, denominator: int | None = None) -> str:
+        # An empty denominator has no share to report. Printing 0% for it
+        # reads as a measured result — "agents never stated a focus" — when
+        # the truth is that no call of that kind was logged at all.
+        if denominator == 0:
+            return 'n/a'
+        return f'{x:.0%}'
+
     if total == 0:
         return 'Routing report — no logged recalls in window.'
 
-    def pct(x: float) -> str:
-        return f'{x:.0%}'
-
     head = f'Routing / adoption — {window_label}'.rstrip(' —')
+    recall_calls = stats['recall_calls']
     lines = [
         head,
         '',
-        f'  {total} recall calls'
+        f'  {total} logged calls'
         + (f' over {len(stats["per_day"])} day(s)' if stats['per_day'] else ''),
-        f'  composer share     {pct(stats["composer_share"])} '
-        f'({stats["composer"]}/{total})  — brief / prepare_agent_context (no facet)',
-        f'  facet-fire share   {pct(stats["facet_fire_share"])} '
-        f'({stats["facet"]}/{total})  — calls that exercise the facet axis',
+        f'  stated focus       {pct(stats["focus_share"], recall_calls)} '
+        f'({stats["explicit_focus"]}/{recall_calls})  — of relevance recalls',
+        f'  browse share       {pct(stats["browse_share"], total)} '
+        f'({stats["browse"]}/{total})  — timeline / history',
         '',
         '  by tool:',
     ]
     for tool, n in stats['per_tool'].items():
-        tag = '  (composer)' if tool in COMPOSER_TOOLS else (
-            '  (facet)' if tool in FACET_TOOLS else '')
+        tag = '  (recall)' if tool in RECALL_TOOLS else (
+            '  (browse)' if tool in BROWSE_TOOLS else '')
         lines.append(f'    {tool:<26} {n:>5}  {pct(_share(n, total)):>4}{tag}')
+
+    if stats['per_focus']:
+        lines += ['', '  by resolved focus:']
+        for focus, n in stats['per_focus'].items():
+            lines.append(
+                f'    {focus:<26} {n:>5}  {pct(_share(n, recall_calls)):>4}'
+            )
 
     lines += ['', '  by agent runtime:']
     for name, a in stats['per_agent'].items():
         lines.append(
-            f'    {name:<20} {a["total"]:>5} calls   composer {pct(a["composer_share"]):>4}   '
-            f'facet-fire {pct(a["facet_fire_share"]):>4}')
+            f'    {name:<20} {a["total"]:>5} calls   focus {pct(a["focus_share"]):>4}   '
+            f'browse {pct(a["browse_share"]):>4}')
     return '\n'.join(lines)
 
 

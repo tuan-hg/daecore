@@ -26,7 +26,6 @@ def _entry(entry_id: str, query: str = 'deployment failure') -> dict:
         'query': query,
         'chunk_count': 0,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [],
     }
 

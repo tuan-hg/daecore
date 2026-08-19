@@ -1,19 +1,18 @@
 """The remember acknowledgement reports classification only when it is actionable."""
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from daecore.server.tools.memory import _format_remember_success_body
+from tests._helpers.records import make_record
 
 
 def _stored(*, complete: bool):
-    return SimpleNamespace(
-        attention=SimpleNamespace(value='candidate'),
+    return make_record(
+        'a durable decision',
+        id='mem_abc',
         content_types=['decision'],
         facet_posteriors={'decision': 0.91} if complete else None,
         classifier_version='classifier-current' if complete else None,
         tau_version='tau-current' if complete else None,
-        metadata={},
     )
 
 
@@ -39,3 +38,12 @@ def test_a_complete_stamp_adds_no_classification_line() -> None:
     body = _body(complete=True)
 
     assert 'classification' not in body
+
+
+def test_the_acknowledgement_states_the_derived_lifecycle_and_its_deadline() -> None:
+    # A write's tier and attention are DERIVED, so the acknowledgement names
+    # the deadline that produced them — otherwise the caller has to guess
+    # when the record leaves the active working set.
+    body = _body(complete=True)
+
+    assert 'lifecycle: tier: short (auto) | attention: active | dormant after: ' in body

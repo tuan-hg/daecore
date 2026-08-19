@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory import Attention, MemoryEventType, MemoryTier
+from daecore.memory import MemoryEventType, MemoryTier
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     SAC_PENDING_WINNER_MARKER,
@@ -38,8 +38,9 @@ def store(tmp_path):
 
 
 def _remember(store: MemoryStore, content: str, **kwargs):
+    # Attention is derived from the dormancy deadline, so it is not something
+    # a writer sets — a freshly written record is active by construction.
     kwargs.setdefault("tier", MemoryTier.LONG)
-    kwargs.setdefault("attention", Attention.ESTABLISHED)
     kwargs.setdefault("now", NOW)
     return store.remember(content, **kwargs)
 
@@ -228,8 +229,8 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
         supersede_record(store, imported.id, reason="Cannot own this.", now=NOW)
 
 
-def test_annotation_does_not_change_validity_or_attention(store) -> None:
-    target = _remember(store, "Keep this fact.", attention=Attention.CANDIDATE)
+def test_annotation_does_not_change_validity_or_currency(store) -> None:
+    target = _remember(store, "Keep this fact.")
     before = store.get(target.id)
 
     annotate_record(
@@ -243,10 +244,36 @@ def test_annotation_does_not_change_validity_or_attention(store) -> None:
     after = store.get(target.id)
 
     assert after.is_current == before.is_current
-    assert after.attention is Attention.CANDIDATE
     assert after.invalid_at is None
+    assert after.content == before.content
     assert annotation_summary(after)[-1]["class"] == "confirmed"
     assert any(event.event_type is MemoryEventType.ANNOTATED for event in store.list_events())
+
+
+def test_a_qualifying_annotation_re_anchors_dormancy_and_others_do_not(store) -> None:
+    """`confirmed` and `grounded` are explicit operator assessments that the
+    lifecycle derivation treats as fresh evidence of usefulness, so they move
+    the dormancy deadline. `conflicts_with` records a dispute — that is not an
+    assertion the record is still good, so it must NOT extend its life.
+    """
+    qualifying = _remember(store, "A fact worth confirming.")
+    disputed = _remember(store, "A fact under dispute.")
+    baseline = store.get(qualifying.id).dormant_at
+    assert store.get(disputed.id).dormant_at == baseline
+
+    later = NOW + timedelta(days=3)
+    annotate_record(
+        store, qualifying.id, annotation_class="confirmed",
+        content="Still true.", runtime="codex", now=later,
+    )
+    annotate_record(
+        store, disputed.id, annotation_class="conflicts_with",
+        content="Canon says otherwise.", runtime="codex", now=later,
+    )
+
+    assert store.get(qualifying.id).dormant_at > baseline
+    assert store.get(qualifying.id).dormancy_basis_event_type == "annotated"
+    assert store.get(disputed.id).dormant_at == baseline
 
 
 def test_annotations_are_fifo_capped(store) -> None:

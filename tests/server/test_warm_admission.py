@@ -125,7 +125,7 @@ class WarmAdmissionGateTests(unittest.TestCase):
     def _recall_tool(self):
         from daecore.server.tool_runtime import mcp_tool_guard
 
-        @mcp_tool_guard('recall_memory', breach_check=True)
+        @mcp_tool_guard('recall', breach_check=True)
         def _inner(query: str) -> str:
             return f'hit:{query}'
 
@@ -244,7 +244,7 @@ class StagingAdmissionTests(unittest.TestCase):
     def _recall_tool(self):
         from daecore.server.tool_runtime import mcp_tool_guard
 
-        @mcp_tool_guard('recall_memory', breach_check=True)
+        @mcp_tool_guard('recall', breach_check=True)
         def _inner(query: str) -> str:
             return f'hit:{query}'
 

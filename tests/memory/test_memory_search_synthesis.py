@@ -9,11 +9,10 @@ from daecore.memory import (
     Attention,
     MemoryEventType,
     MemoryTier,
-    memory_budget_report,
-    memory_compaction_plan,
     search_memory,
     synthesize_coactivations,
 )
+from daecore.memory.lifecycle import TierMode
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
@@ -29,7 +28,7 @@ def store(tmp_path):
 
 
 def _used(store: MemoryStore, record_id: str, *, now: datetime, peers: list[str]) -> None:
-    store.activate(
+    store.record_assessment(
         record_id,
         MemoryEventType.USED,
         now=now,
@@ -46,7 +45,7 @@ def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryS
         now=now,
     )
     for _ in range(3):
-        store.activate(
+        store.record_assessment(
             validated.id,
             MemoryEventType.VALIDATED,
             now=now,
@@ -58,7 +57,7 @@ def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryS
     assert validated.id in {hit.record.id for hit in hits}
 
 
-def test_repeated_coactivation_creates_derived_candidate(store: MemoryStore) -> None:
+def test_repeated_coactivation_creates_a_derived_record(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     records = [
         store.remember("Mirror implementation changes to the public repository.", now=now),
@@ -73,9 +72,9 @@ def test_repeated_coactivation_creates_derived_candidate(store: MemoryStore) -> 
     synthesized = synthesize_coactivations(store, now=now, threshold=2, apply=True)
 
     assert len(synthesized) == 1
-    assert synthesized[0].tier is MemoryTier.SHORT
-    assert synthesized[0].tier_pinned is False
-    assert synthesized[0].attention is Attention.CANDIDATE
+    assert synthesized[0].tier_mode is TierMode.AUTO
+    assert synthesized[0].effective_tier(now) is MemoryTier.SHORT
+    assert synthesized[0].attention_state(now) is Attention.ACTIVE
     assert set(synthesized[0].linked_memory_ids) == set(ids)
     assert synthesized[0].origin.value == "derived"
     assert synthesized[0].origin_subtype == "coactivation"
@@ -154,33 +153,26 @@ def test_coactivation_edges_persist_in_their_own_topology(tmp_path) -> None:
         reopened.close()
 
 
-def test_budget_and_compaction_report_dormancy_candidates(store: MemoryStore) -> None:
+def test_no_population_cap_makes_a_record_a_dormancy_candidate(
+    store: MemoryStore,
+) -> None:
+    """There is no working cap, so store size never forces anything dormant.
+
+    The retired model reported per-tier "over working cap" counts and picked
+    dormancy candidates from them. Dormancy is now a per-record deadline: ten
+    short records written at the same instant are all active for the same 30
+    days, and nothing about their number changes that.
+    """
     now = datetime(2026, 5, 7, tzinfo=UTC)
-    a = store.remember("Long-term parity mechanism.", tier=MemoryTier.LONG, now=now)
-    b = store.remember("Long-term verification constraint.", tier=MemoryTier.LONG, now=now)
-    for index in range(3):
-        store.remember(f"Temporary working memory {index}.", tier=MemoryTier.SHORT, now=now)
-    for _ in range(2):
-        _used(store, a.id, now=now, peers=[b.id])
+    records = [
+        store.remember(f"Temporary working memory {index}.", now=now)
+        for index in range(10)
+    ]
 
-    report = memory_budget_report(
-        store.list_records(include_inactive=True),
-        store.list_edges(),
-        working_caps={MemoryTier.SHORT: 2, MemoryTier.LONG: 10},
-        now=now,
+    assert all(
+        record.attention_state(now) is Attention.ACTIVE for record in records
     )
-    plan = memory_compaction_plan(
-        store,
-        working_caps={MemoryTier.SHORT: 2, MemoryTier.LONG: 10},
-        now=now,
-    )
-
-    assert report["tiers"]["short"]["over_working_cap"] == 1
-    assert report["total_bytes"] > 0
-    assert len(report["dormancy_candidates"]) == 1
-    assert plan["applied"] is False
-    assert len(plan["synthesis_candidates"]) >= 1
-    assert len(plan["dormancy_candidates"]) == 1
+    assert len({record.dormant_at for record in records}) == 1
 
 
 def test_tokenizer_strips_edge_punctuation_but_keeps_internal_separators() -> None:

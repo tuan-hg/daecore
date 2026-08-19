@@ -11,7 +11,6 @@ Locking order (always acquire in this sequence to avoid deadlock):
 """
 from __future__ import annotations
 
-import sqlite3
 import sys
 import threading
 import time
@@ -115,21 +114,6 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _is_readonly_refresh_error(exc: BaseException) -> bool:
-    """Return true for stale-index refresh failures caused by read-only storage."""
-    if isinstance(exc, OSError):
-        return True
-    if isinstance(exc, sqlite3.OperationalError):
-        msg = str(exc).lower()
-        return (
-            "readonly" in msg
-            or "read-only" in msg
-            or "attempt to write" in msg
-            or "permission denied" in msg
-            or "access is denied" in msg
-        )
-    return False
-
 
 def _get_config() -> Config:
     with _state._singleton_lock:
@@ -229,9 +213,10 @@ def _make_near_dup_probe():
             if searcher is None or model is None or searcher.chunk_count == 0:
                 return None
             # Dormancy removes a record from the active working set, not from
-            # identity. Include dormant current rows so relearning the same
-            # insight cannot create a twin beside the sleeping original.
-            rowids = searcher._rowids_for_memory(include_dormant=True)
+            # identity, and the membership gate is structural only — every
+            # current projected row is here, so relearning the same insight
+            # cannot create a twin beside the sleeping original.
+            rowids = searcher._rowids_for_memory()
             if not rowids:
                 return None
             embedding = list(model.embed([storage.EMBED_QUERY_PREFIX + content]))[0]

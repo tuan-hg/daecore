@@ -21,8 +21,9 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.memory.coordinates import Attention, governance, standing
+from daecore.memory.coordinates import governance, standing
 from daecore.memory.schema import MemoryRecord
+from daecore.time_utils import utc_now
 
 log = logging.getLogger(__name__)
 
@@ -101,14 +102,27 @@ def _end_of(v: MemoryRecord) -> datetime | None:
 _MIN_AWARE = datetime.min.replace(tzinfo=UTC)
 
 
-def _record_labels(record: MemoryRecord) -> dict[str, object]:
+def _record_labels(
+    record: MemoryRecord,
+    *,
+    now: datetime,
+) -> dict[str, object]:
     """Project one record through the current coordinate vocabulary."""
 
     from daecore.memory.index_projection import index_content_types
 
     return {
-        "tier": record.tier.value,
-        "attention": record.attention.value,
+        # Settlement identity travels with the substitution. Without it a
+        # resurrected owned revision renders as `source_projection` — a false
+        # governance claim about the record — and a delivery receipt could not
+        # tell an owned revision from a mirrored one.
+        "kind": "owned_memory" if record.is_owned else "source_projection",
+        "revision_identity": record.correction_revision_identity,
+        "tier_mode": record.tier_mode.value if record.tier_mode else None,
+        "tier": (tier.value if (tier := record.effective_tier(now)) else None),
+        "attention": (
+            attention.value if (attention := record.attention_state(now)) else None
+        ),
         "origin": record.origin.value,
         "origin_subtype": record.origin_subtype,
         "standing": standing(record.origin, record.origin_subtype).value,
@@ -153,7 +167,12 @@ def version_at(chain: list[MemoryRecord], at: datetime) -> MemoryRecord | None:
     return vs[0] if vs else None
 
 
-def _substitute(item: dict, record: MemoryRecord) -> dict:
+def _substitute(
+    item: dict,
+    record: MemoryRecord,
+    *,
+    now: datetime,
+) -> dict:
     """Overlay a resurrected predecessor onto a head's result slot.
 
     Inherits the head's score and position, then swaps the revision identity,
@@ -164,7 +183,7 @@ def _substitute(item: dict, record: MemoryRecord) -> dict:
     out['text'] = record.content
     out['content'] = record.content
     out['chunk_id'] = None  # the predecessor is reaped — no live index chunk
-    out.update(_record_labels(record))
+    out.update(_record_labels(record, now=now))
     return out
 
 
@@ -196,7 +215,7 @@ def apply_as_of(
     at: datetime,
     store: Any,
     *,
-    include_candidates: bool = True,
+    now: datetime | None = None,
 ) -> tuple[list[dict], int, int, int]:
     """Rewrite a recall result list to the versions current at ``at``.
 
@@ -214,6 +233,7 @@ def apply_as_of(
 
     Store-owned memory is installation-global, including historical versions.
     """
+    now = now or utc_now()
     out: list[dict] = []
     seen_heads: set[str] = set()
     substituted = dropped = expanded = 0
@@ -235,18 +255,12 @@ def apply_as_of(
             dropped += 1  # this thread already resolved (e.g. a timeline dup)
             continue
         seen_heads.add(head.id)
-        versions = versions_at(walk_chain(store, head), at)
         # Dormancy deliberately does NOT filter here: it is a present-time
-        # working-set posture, while as_of reconstructs validity at ``at``. A
-        # revision that was current at ``at`` but has since decayed to dormant
-        # is still the honest answer to "what was believed then". Candidate
-        # filtering is different: an explicit include_candidates=False is a
-        # caller-selected output contract and must still hold after historical
-        # substitution.
-        versions = [
-            v for v in versions
-            if include_candidates or v.attention is not Attention.CANDIDATE
-        ]
+        # posture, while as_of reconstructs validity at ``at``. A revision
+        # that was current at ``at`` but has since gone dormant is still the
+        # honest answer to "what was believed then", and reactive recall is
+        # lossless across attention states in the first place.
+        versions = versions_at(walk_chain(store, head), at)
         if not versions:
             dropped += 1
             continue
@@ -255,10 +269,10 @@ def apply_as_of(
             if v.id == mid:
                 out.append(slot)             # head still current at T
             elif k == 0:
-                out.append(_substitute(slot, v))
+                out.append(_substitute(slot, v, now=now))
                 substituted += 1
             else:
-                out.append(_substitute(slot, v))
+                out.append(_substitute(slot, v, now=now))
                 expanded += 1
     return out, substituted, dropped, expanded
 
@@ -266,7 +280,7 @@ def apply_as_of(
 def resolve_history(
     items: list[dict], query: str, at: datetime, store: Any, *,
     limit: int = 20,
-    include_candidates: bool = True,
+    now: datetime | None = None,
 ) -> tuple[list[dict], int, int, int]:
     """``apply_as_of`` with the candidate set a time-travel read actually needs.
 
@@ -295,19 +309,18 @@ def resolve_history(
     """
     from daecore.memory.search import search_memory
 
+    now = now or utc_now()
     merged = list(items)
     seen = {it.get('memory_id') for it in merged if it.get('memory_id')}
     admitted = 0
-    # include_dormant=True: the scan hunts retired predecessors, and a
-    # predecessor's CURRENT attention must not censor the historical read —
-    # only non-current records are admitted below, so this never widens the
-    # live surface.
+    # The scan hunts retired predecessors; only non-current records are
+    # admitted below, so it never widens the live surface.
     for h in search_memory(
         store,
         query,
         limit=None,
         include_retired=True,
-        include_dormant=True,
+        now=now,
     ):
         rec = h.record
         if rec.is_current or rec.id in seen:
@@ -325,14 +338,9 @@ def resolve_history(
             'linked_memory_ids': list(rec.linked_memory_ids),
             'score': h.score,
             'score_kind': 'lexical_overlap',
-            **_record_labels(rec),
+            **_record_labels(rec, now=now),
         })
         if admitted >= limit:
             break
-    resolved, sub, drop, exp = apply_as_of(
-        merged,
-        at,
-        store,
-        include_candidates=include_candidates,
-    )
+    resolved, sub, drop, exp = apply_as_of(merged, at, store, now=now)
     return resolved[:limit], sub, drop, exp

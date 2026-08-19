@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from daecore.memory.coordinates import Attention, Origin
-from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.coordinates import Origin
+from daecore.memory.lifecycle import TierMode
+from daecore.memory.schema import MemoryRecord
 from daecore.salience.candidate import SalienceCandidate
 
 
@@ -13,8 +14,7 @@ def test_generated_record_projects_current_coordinates() -> None:
     record = MemoryRecord(
         id="m1",
         content="a durable constraint",
-        tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="codex",
         content_types=["constraint"],
@@ -33,7 +33,7 @@ def test_generated_record_projects_current_coordinates() -> None:
     assert candidate.origin_subtype == "codex"
     assert candidate.standing == "provisional"
     assert candidate.governance == "owned"
-    assert candidate.attention == "established"
+    assert candidate.attention == "active"
     assert candidate.corpus_state is None
     assert candidate.content_type == "constraint"
     assert candidate.code_anchors == (

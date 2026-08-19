@@ -40,7 +40,8 @@ _CLI_PATHS = (
     "store prune", "store export", "store import archive", "store import list",
     "store import detach", "store backup", "store restore",
     "store forget", "store recover",
-    "store relocate", "reports stats", "reports audit", "reports monitoring",
+    "store relocate",
+    "reports stats", "reports audit", "reports monitoring",
     "reports ingestion", "reports telemetry",
     "reports inspect", "reports explain",
     "reports near-dup-shadow",
@@ -52,8 +53,8 @@ _CLI_PATHS = (
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "_config-migrate",
     "maintenance status", "maintenance recover", "_context-bind",
-    "search", "remember", "brief", "memory search", "memory activate",
-    "memory decay",
+    "search", "remember", "memory search", "memory assess",
+    "memory tier", "memory revive", "memory erase-query",
     "memory map", "memory sync-native",
     "memory reclassify", "memory revert-correction", "memory maintain",
 )
@@ -61,7 +62,6 @@ _CLI_PATHS = (
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
-    "memory decay": ("preview", "apply"),
     "memory maintain": ("preview", "apply"),
     "doctor": ("standard", "deep", "fix"),
     "maintenance recover": ("preview", "apply"),
@@ -92,12 +92,12 @@ CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
 MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
-        "annotate_memory", "brief", "daecore_session_token_budget", "health",
-        "inspect_evidence",
-        "merge_memories", "recall_constraints", "recall_decisions", "recall_history",
-        "recall_mechanism", "recall_memory", "recall_procedure", "recall_risks",
-        "recall_timeline", "refresh_archive", "remember", "revert_correction",
-        "set_active_workspace", "supersede_memory",
+        "annotate_memory", "daecore_session_token_budget", "health",
+        "inspect_memory", "merge_memories",
+        "recall", "recall_history", "recall_timeline",
+        "refresh_archive", "remember", "revert_correction",
+        "revive_memory", "set_active_workspace", "set_memory_tier",
+        "supersede_memory",
     )
 }
 
@@ -108,8 +108,13 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "automatic-index-build", "due-forget-sweep",
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
-        "release-notice", "memory-decay", "artifact-prune",
+        "release-notice", "artifact-prune",
         "coactivation-synthesis", "memory-store-initialize",
+        # Delivery settlement arrives over the daemon's own transport, not
+        # as a tool: the relay acknowledges a receipt the host never saw.
+        # It writes the canonical store, so it is an admitted operation in
+        # its own right rather than borrowing a tool's scope.
+        "delivery-receipt-ack", "delivery-receipt-drain",
     )
 }
 
@@ -292,12 +297,6 @@ _UPDATE_REPLACE: _CliSpec = {
     "recovery": RecoveryKind.RETRY_FROM_START,
     "resource": "heavy-io",
 }
-_INDEX_WRITE_HEAVY: _CliSpec = {
-    "claims": _INDEX_WRITE_CLAIMS,
-    "resource": "heavy-io",
-}
-
-
 def _offline_spec(
     owner: str,
     claims: tuple[AuthorityClaim, ...] = _OFFLINE_REPLACE_CLAIMS,
@@ -456,8 +455,11 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "memory map": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
-    "brief": _STORE_WRITE,
-    "memory activate": _STORE_WRITE,
+    # Lifecycle verbs append typed events and rematerialize the derived
+    # lifecycle on one record; they write the canonical store, nothing else.
+    "memory assess": _STORE_WRITE,
+    "memory tier": _STORE_WRITE,
+    "memory revive": _STORE_WRITE,
     "memory sync-native": _STORE_WRITE,
     "store import detach": {
         "claims": _claims(
@@ -467,7 +469,16 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
     },
     "memory revert-correction": _STORE_WRITE,
-    "memory decay": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
+    # Operator privacy erasure of one delivered-query record. It destroys
+    # retained evidence, so it declares the same recovery-artifact effect
+    # the other deliberate-destruction verbs do.
+    "memory erase-query": {
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.OBSERVE),
+            (Authority.CANONICAL_STORE, Effect.MUTATE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+        ),
+    },
     "memory maintain": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
     # superseded generations, pre-forget snapshots, and crash orphans:
@@ -708,7 +719,16 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         safe = name == "health"
         if safe:
             claims = _claims((Authority.CONTROL_PLANE, Effect.OBSERVE))
-        elif name in {"daecore_session_token_budget", "inspect_evidence"}:
+        elif name in {
+            "daecore_session_token_budget",
+            "inspect_memory",
+            # The relevance and continuity reads observe the store and index;
+            # they mutate nothing. Delivery evidence is committed only at the
+            # separate private acknowledgement boundary, never by the read.
+            "recall",
+            "recall_history",
+            "recall_timeline",
+        }:
             claims = _READ_CLAIMS
         elif name == "refresh_archive":
             claims = _INDEX_WRITE_CLAIMS
@@ -726,11 +746,14 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             safe=safe,
             idempotency=(
                 Idempotency.READ_ONLY
-                if name in {"health", "daecore_session_token_budget", "inspect_evidence"}
+                if name in {"health", "daecore_session_token_budget", "inspect_memory"}
                 # Public MCP calls do not accept a caller-stable invocation
                 # key or persist an atomic result ledger. The relay therefore
                 # never replays an ambiguous tools/call, even when the
-                # underlying mutation has content-derived identity.
+                # underlying mutation has content-derived identity. The
+                # relevance reads stay here despite observing nothing: each
+                # issues a bounded delivery-receipt capability, so a blind
+                # replay would allocate a second one.
                 else Idempotency.NON_REPLAYABLE
             ),
         )
@@ -740,9 +763,10 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         "due-forget-sweep",
         "native-memory-sync",
         "package-convergence",
-        "memory-decay",
         "coactivation-synthesis",
         "memory-store-initialize",
+        "delivery-receipt-ack",
+        "delivery-receipt-drain",
     }
     for name, operation_type in BACKGROUND_ENTRYPOINT_OPERATION_TYPES.items():
         initiator = (
@@ -808,6 +832,14 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             operation_type,
             initiator=initiator,
             claims=claims,
+            # The receipt drain is a step *of* maintenance, not work maintenance
+            # displaces: the quiesce handler calls it after admission closes so
+            # that no token minted under the pre-maintenance store can be
+            # credited against the post-maintenance one. Refusing it on the
+            # fence would leave the epoch un-advanced, which is the state it
+            # exists to prevent. `/admin/maintenance/quiesce` is safe for the
+            # same reason.
+            safe=name == "delivery-receipt-drain",
         )
 
     for path, operation_type in HTTP_ENTRYPOINT_OPERATION_TYPES.items():
@@ -978,8 +1010,6 @@ def operation_type_for_cli(args: Any) -> str:
         return f"{base}.{mode}"
     if path == "reports telemetry":
         return f"{base}.reset" if bool(getattr(args, "reset", False)) else f"{base}.view"
-    if path == "memory decay":
-        return f"{base}.apply" if bool(getattr(args, "apply", False)) else f"{base}.preview"
     if path == "memory reclassify":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if path == "memory maintain":

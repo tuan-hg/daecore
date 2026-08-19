@@ -6,14 +6,14 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.memory.coordinates import Origin
-from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.schema import MemoryRecord, TierMode
 from daecore.memory.validation import RecordValidationError, validate_record
 from tests._helpers.records import make_record
 
 
 def _base() -> MemoryRecord:
     return make_record(
-        'c', tier=MemoryTier.LONG, content_types=['trap'], id='mem_test', zone='api',
+        'c', tier_mode=TierMode.PINNED_LONG, content_types=['trap'], id='mem_test', zone='api',
     )
 
 
@@ -28,11 +28,28 @@ def test_unknown_content_type_raises() -> None:
         validate_record(rec)
 
 
-def test_unknown_attention_raises() -> None:
+def test_unknown_tier_mode_raises() -> None:
+    # Attention is no longer a stored field to validate; the stored lifecycle
+    # input is the tier MODE, and an unrecognized one must fail loud rather
+    # than derive a tier from a token nothing owns.
     rec = _base()
-    rec.attention = 'limbo'
-    with pytest.raises(RecordValidationError, match='Attention'):
+    rec.tier_mode = 'limbo'
+    with pytest.raises(RecordValidationError, match='TierMode'):
         validate_record(rec)
+
+
+def test_owned_memory_requires_its_materialized_lifecycle() -> None:
+    for field_name in (
+        'dormant_at',
+        'dormancy_basis_event_type',
+        'dormancy_basis_event_at',
+        'lifecycle_policy_id',
+    ):
+        rec = _base()
+        assert rec.is_owned
+        setattr(rec, field_name, None)
+        with pytest.raises(RecordValidationError, match='owned memory requires'):
+            validate_record(rec)
 
 
 def test_unknown_origin_raises() -> None:

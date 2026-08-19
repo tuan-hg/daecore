@@ -230,7 +230,6 @@ def test_watcher_map_fails_closed_while_served_config_revision_is_pending(
 def test_successful_boot_config_reconcile_restarts_the_corpus_watcher(
     tmp_path, monkeypatch,
 ):
-    import daecore.server as server
     import daecore.server.watcher as watcher
     from daecore.retrieval import indexer
 
@@ -248,8 +247,6 @@ def test_successful_boot_config_reconcile_restarts_the_corpus_watcher(
     monkeypatch.setattr(watcher._state, '_watcher_started', False)
     monkeypatch.setattr(watcher._state, '_watcher_workspace_configs', {})
     monkeypatch.setattr(watcher._state, '_searcher', None)
-    monkeypatch.setattr(server, '_cache_clear', lambda: None)
-    monkeypatch.setattr(watcher.server_cache, 'mark_index_refreshed', lambda _p: None)
     starts = []
     monkeypatch.setattr(watcher, '_start_file_watcher', lambda: starts.append(True))
     monkeypatch.setattr(watcher, '_append_reindex_event', lambda _event: None)
@@ -261,7 +258,6 @@ def test_successful_boot_config_reconcile_restarts_the_corpus_watcher(
 def test_successful_returned_workspace_rebuild_restarts_the_corpus_watcher(
     tmp_path, monkeypatch,
 ):
-    import daecore.server as server
     import daecore.server.watcher as watcher
     from daecore.retrieval import indexer
 
@@ -290,8 +286,6 @@ def test_successful_returned_workspace_rebuild_restarts_the_corpus_watcher(
     monkeypatch.setattr(watcher._state, '_watcher_started', False)
     monkeypatch.setattr(watcher._state, '_watcher_workspace_configs', {})
     monkeypatch.setattr(watcher._state, '_searcher', None)
-    monkeypatch.setattr(server, '_cache_clear', lambda: None)
-    monkeypatch.setattr(watcher.server_cache, 'mark_index_refreshed', lambda _p: None)
     monkeypatch.setattr(watcher, '_append_reindex_event', lambda _event: None)
     starts = []
     monkeypatch.setattr(watcher, '_start_file_watcher', lambda: starts.append(True))

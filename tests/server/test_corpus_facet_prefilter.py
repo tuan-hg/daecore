@@ -1,18 +1,19 @@
-"""Current corpus facet routing and timeline contracts."""
+"""Corpus facet prefilter and timeline contracts."""
 from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 import daecore.server as server
-from daecore.config import FusionConfig
-from daecore.memory import Attention, MemoryTier, Origin
+from daecore.memory.lifecycle import TierMode
+from daecore.memory.schema import utc_now
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import search as server_search
+from tests._helpers.records import make_record
 
 
 @pytest.fixture
@@ -78,98 +79,6 @@ def test_facet_cache_is_invalidated_after_index_change(facet_searcher) -> None:
     assert facet_searcher._rowids_for_facets(["decision"]) == {2, 7}
 
 
-class _SearchSpy:
-    def __init__(self, rowids):
-        self.rowids = set(rowids)
-        self.requested_types = None
-        self.requested_corpus_state = None
-        self.hybrid_kwargs = None
-
-    def _rowids_for_facets(self, content_types, *, corpus_state=None):
-        self.requested_types = content_types
-        self.requested_corpus_state = corpus_state
-        return set(self.rowids)
-
-    def hybrid_search(self, *_args, **kwargs):
-        self.hybrid_kwargs = kwargs
-        return [{"id": "chunk-1", "text": "matching corpus"}]
-
-
-@pytest.fixture
-def search_boundary(monkeypatch):
-    config = SimpleNamespace(fusion=FusionConfig())
-    monkeypatch.setattr(server, "_get_config", lambda: config)
-    monkeypatch.setattr(server_search, "_query_variant_pairs", lambda *_args: [])
-    monkeypatch.setattr(
-        server_search,
-        "attach_evidence",
-        lambda rows, _config, pipeline: [dict(row, pipeline=pipeline) for row in rows],
-    )
-
-
-def test_operation_default_uses_full_corpus_pool_and_soft_facet(
-    search_boundary, monkeypatch,
-) -> None:
-    spy = _SearchSpy({10, 20})
-    monkeypatch.setattr(server, "_get_searcher", lambda: spy)
-
-    results = server_search._search_corpus_by_facets(
-        "deployment failure",
-        [0.1],
-        content_types=None,
-        top_k=5,
-        top_n=20,
-        dense_threshold=0.2,
-    )
-
-    assert spy.requested_types is None
-    assert spy.requested_corpus_state == "live"
-    assert spy.hybrid_kwargs["facet_rowids"] == {10, 20}
-    # Facets gate membership only; no coordinate posture reaches the ranker.
-    assert "oci_context" not in spy.hybrid_kwargs
-    assert results[0]["pipeline"] == "facet_rerank"
-
-
-def test_explicit_diagnostic_filter_is_forwarded_as_membership_gate(
-    search_boundary, monkeypatch,
-) -> None:
-    spy = _SearchSpy({20})
-    monkeypatch.setattr(server, "_get_searcher", lambda: spy)
-
-    server_search._search_corpus_by_facets(
-        "decision evidence",
-        [0.1],
-        content_types=["decision"],
-        top_k=5,
-        top_n=20,
-        dense_threshold=0.2,
-    )
-
-    assert spy.requested_types == ["decision"]
-    assert spy.requested_corpus_state == "live"
-    assert spy.hybrid_kwargs["facet_rowids"] == {20}
-    assert "oci_context" not in spy.hybrid_kwargs
-
-
-def test_empty_facet_membership_short_circuits_before_hybrid_search(
-    search_boundary, monkeypatch,
-) -> None:
-    spy = _SearchSpy(set())
-    monkeypatch.setattr(server, "_get_searcher", lambda: spy)
-
-    results = server_search._search_corpus_by_facets(
-        "missing facet",
-        [0.1],
-        content_types=["procedure"],
-        top_k=5,
-        top_n=20,
-        dense_threshold=0.2,
-    )
-
-    assert results == []
-    assert spy.hybrid_kwargs is None
-
-
 def test_timeline_ordering_filters_window_and_undated_rows() -> None:
     rows = [
         {"id": "old", "corpus_date": "2026-01-01"},
@@ -206,28 +115,30 @@ def test_memory_timeline_date_uses_bitemporal_precedence(
     assert server_search._memory_timeline_date(record) == expected
 
 
-def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(monkeypatch) -> None:
-    record = SimpleNamespace(
+def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(
+    monkeypatch,
+) -> None:
+    record = make_record(
+        "Deployment failure root cause.",
         id="mem_current",
-        content="Deployment failure root cause.",
         tags=["deployment"],
-        metadata={},
+        tier_mode=TierMode.PINNED_LONG,
         valid_at=datetime(2026, 2, 1, tzinfo=UTC),
         observed_at=datetime(2026, 2, 2, tzinfo=UTC),
         created_at=datetime(2026, 2, 3, tzinfo=UTC),
-        origin=Origin.AUTHORED,
         origin_subtype="codex",
-        attention=Attention.ESTABLISHED,
-        tier=MemoryTier.LONG,
+        dormant_at=utc_now() + timedelta(days=30),
     )
 
     class _Store:
         def list_records(self, *, include_inactive):
-            assert include_inactive is True
+            assert include_inactive is True, (
+                "a timeline is historical: retired revisions belong in it"
+            )
             return [record]
 
-        def activate(self, *_args, **_kwargs):
-            raise AssertionError("timeline retrieval must not activate memory")
+        def record_assessment(self, *_args, **_kwargs):
+            raise AssertionError("timeline retrieval must not credit memory")
 
     monkeypatch.setattr(server, "_get_memory_store", lambda: _Store())
 
@@ -240,48 +151,48 @@ def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(monkeyp
 
     assert len(items) == 1
     assert items[0]["memory_id"] == "mem_current"
+    assert items[0]["kind"] == "owned_memory"
     assert items[0]["origin"] == "authored"
     assert items[0]["standing"] == "provisional"
-    assert items[0]["attention"] == "established"
+    assert items[0]["attention"] == "active"
+    assert items[0]["tier"] == "long"
 
 
-def test_memory_timeline_defaults_to_candidates_and_supports_explicit_filter(
+def test_memory_timeline_keeps_dormant_records_unless_explicitly_excluded(
     monkeypatch,
 ) -> None:
-    candidate = SimpleNamespace(
-        id="mem_candidate",
-        content="Deployment candidate timeline fact.",
+    """A timeline is a chronology, so dormancy narrows it only on request."""
+    dormant = make_record(
+        "Deployment dormant timeline fact.",
+        id="mem_dormant",
         tags=["deployment"],
-        metadata={},
         valid_at=datetime(2026, 2, 1, tzinfo=UTC),
         observed_at=datetime(2026, 2, 2, tzinfo=UTC),
         created_at=datetime(2026, 2, 3, tzinfo=UTC),
-        origin=Origin.AUTHORED,
-        origin_subtype="codex",
-        attention=Attention.CANDIDATE,
-        tier=MemoryTier.LONG,
+        dormant_at=utc_now() - timedelta(days=1),
     )
     monkeypatch.setattr(
         server,
         "_get_memory_store",
         lambda: SimpleNamespace(
-            list_records=lambda *, include_inactive: [candidate],
+            list_records=lambda *, include_inactive: [dormant],
         ),
     )
 
     default_items = server_search._memory_timeline_items(
-        "deployment candidate",
+        "deployment dormant",
         since=None,
         until=None,
         max_results=5,
     )
     filtered_items = server_search._memory_timeline_items(
-        "deployment candidate",
+        "deployment dormant",
         since=None,
         until=None,
         max_results=5,
-        include_candidates=False,
+        include_dormant=False,
     )
 
-    assert [item["memory_id"] for item in default_items] == ["mem_candidate"]
+    assert [item["memory_id"] for item in default_items] == ["mem_dormant"]
+    assert default_items[0]["attention"] == "dormant"
     assert filtered_items == []

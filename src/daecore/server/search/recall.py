@@ -1,4 +1,4 @@
-"""Brief retrieval: one fused corpus+memory pass over everything.
+"""Recall retrieval: one fused corpus+memory pass over everything.
 
 Collaborators that tests patch through the ``daecore.server.search`` namespace
 (``attach_evidence``, ``_resolve_scoping``, ``_workspace_rowids_for``,
@@ -12,18 +12,32 @@ from daecore.retrieval.reconstitution import (
 )
 from daecore.server.search.corpus import _memory_hits_from_rows
 
-_BRIEF_CORPUS_PIPELINE = 'hybrid_rerank'
+_RECALL_CORPUS_PIPELINE = 'hybrid_rerank'
 
 
-class BriefCorpusResults(list):
-    """Corpus hits plus candidate-pool exclusions owned by this retrieval."""
+class RecallCorpusResults(list):
+    """Corpus hits plus candidate-pool exclusions owned by this retrieval.
 
-    def __init__(self, rows=(), *, sealed_excluded_count: int = 0) -> None:
+    ``expansion_metadata`` is carried from the fused pass, not re-derived: the
+    adaptive top-k decision is made in there and the per-trigger kill rules are
+    adjudicated against what this call actually did. A wrapper that dropped it
+    would make every expansion invisible to the query log while the retrieval
+    still paid for it.
+    """
+
+    def __init__(
+        self,
+        rows=(),
+        *,
+        sealed_excluded_count: int = 0,
+        expansion_metadata: dict | None = None,
+    ) -> None:
         super().__init__(rows)
         self.sealed_excluded_count = max(0, int(sealed_excluded_count))
+        self.expansion_metadata = expansion_metadata
 
 
-def _search_brief_channels(
+def _search_recall_channels(
     query_text: str,
     query_embedding,
     *,
@@ -51,11 +65,11 @@ def _search_brief_channels(
     posture; memory threads no workspace priors, so its candidates, scores,
     and order stay workspace-invariant by construction. Store-side lifecycle
     gating stays downstream in `retrieve_memory_context` — only retrieval
-    moves here. A composed bundle exposes no `include_candidates` control, so
-    the membership gate here and the lifecycle gate downstream both take the
-    candidate-visible default.
+    moves here. Reactive recall is lossless across attention states, so
+    neither the membership gate here nor the lifecycle gate downstream
+    narrows by dormancy.
 
-    Brief is a plain retrieval over everything: one pooled live-corpus channel
+    Recall is a plain retrieval over everything: one pooled live-corpus channel
     plus the memory channel, no per-source sections or caps.
     """
     import daecore.server as _s
@@ -101,10 +115,10 @@ def _search_brief_channels(
         foreign_floor=foreign_floor,
     )]
 
-    memory_rowids = searcher._rowids_for_memory(
-        include_candidates=True,
-        include_dormant=include_dormant,
-    )
+    # Reactive membership is lossless across attention states; dormancy never
+    # narrows the index prefilter. Any proactive exclusion happens downstream
+    # in the store-side lifecycle gate, on the live record.
+    memory_rowids = searcher._rowids_for_memory()
     # The index row can lag the live store by one outbox hop. Preserve the
     # historical 4x candidate headroom so lifecycle-invalid rows do not occupy
     # the whole memory pool. It does not reserve reranker capacity.
@@ -139,13 +153,14 @@ def _search_brief_channels(
         corpus_results = _reconstitute_errors_entries(corpus_results)
     # The full channel headroom is handed to the Composer; the single shared
     # budget cut happens there, on the combined relevance order.
-    corpus_results = BriefCorpusResults(
+    corpus_results = RecallCorpusResults(
         _pkg.attach_evidence(
             corpus_results,
             config,
-            pipeline=_BRIEF_CORPUS_PIPELINE,
+            pipeline=_RECALL_CORPUS_PIPELINE,
         ),
         sealed_excluded_count=sealed_excluded_count,
+        expansion_metadata=getattr(ranked, 'expansion_metadata', None),
     )
 
     if not memory_rowids:
@@ -158,7 +173,6 @@ def _search_brief_channels(
         ranked.get('memory', []),
         query=query_text,
         limit=budget,
-        include_candidates=True,
         include_dormant=include_dormant,
     )
     return corpus_results, memory_hits, memory_rank_metadata

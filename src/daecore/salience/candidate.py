@@ -50,6 +50,7 @@ class SalienceCandidate:
         score: float,
         source: str = 'generated_memory',
         score_kind: str | None = None,
+        now: datetime | None = None,
     ) -> SalienceCandidate:
         return cls(
             id=record.id,
@@ -61,7 +62,11 @@ class SalienceCandidate:
             origin_subtype=record.origin_subtype,
             standing=standing(record.origin, record.origin_subtype).value,
             governance=governance(record.origin).value,
-            attention=record.attention.value,
+            attention=(
+                attention.value
+                if (attention := record.attention_state(now))
+                else None
+            ),
             corpus_state=None,
             content_type=record.content_type,
             zone=record.zone or 'unanchored',

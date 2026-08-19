@@ -4,7 +4,7 @@ Scope boundary: retrieval ranking no longer applies any coordinate bias — that
 half was retired, and reactive recall now ranks on query/content relevance
 alone. This module survives as the scorer for the proactive Salience surface
 (``salience.engine`` → ``salience.infer``), its only consumer. Nothing here is
-reachable from ``recall_*``, ``brief``, or the fusion path.
+reachable from ``recall`` or the fusion path.
 
 A pure, deterministic re-scorer that biases candidate memory records by their
 typed coordinates (spatial zone + code anchors, temporal validity, causal

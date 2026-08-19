@@ -7,11 +7,12 @@ import sys
 from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.memory_commands.common import (
+    _lifecycle_label,
     _record_json,
     _registered_workspace_for,
     _render_store_busy,
     _render_store_io_failure,
-    _render_store_preview_io_failure,
+    _render_store_read_io_failure,
     _render_write_refused,
 )
 
@@ -136,8 +137,8 @@ def cmd_maintain(args):
 def cmd_remember(args):
     """Write or reinforce a generated Daecore memory record.
 
-    ``--tier`` is an explicit revision-scoped importance pin; omitted writes
-    take the conservative short derivation.
+    ``--tier`` is an explicit revision-scoped tier pin; an omitted tier
+    leaves the record in automatic mode, effectively short and active.
     """
     import daecore.cli.memory_commands as _pkg
     from daecore.memory import MemoryTier
@@ -166,9 +167,17 @@ def cmd_remember(args):
     if args.format == 'json':
         data.emit_json(_record_json(record))
     else:
+        from daecore.time_utils import utc_now
+
+        now = utc_now()
         term.header('Saved memory', stream=sys.stdout)
+        tier = record.effective_tier(now)
+        attention = record.attention_state(now)
         term.summary(
-            f"remembered {record.id} [{record.tier.value}] strength={record.strength:.3f}",
+            f"remembered {record.id} "
+            f"[{tier.value if tier else 'mirrored'}/"
+            f"{record.tier_mode.value if record.tier_mode else 'none'}] "
+            f"{attention.value if attention else ''}".strip(),
             stream=sys.stdout,
         )
     return exit_codes.OK
@@ -178,16 +187,44 @@ def cmd_memory_search(args):
     """Search generated Daecore memory records."""
     import daecore.cli.memory_commands as _pkg
     from daecore.memory import MemoryTier, search_memory
+    from daecore.memory.store import MemoryStoreLockTimeout
 
-    store = _pkg._memory_store(args)
     tier = MemoryTier(args.tier) if args.tier else None
-    hits = search_memory(
-        store,
-        args.query,
-        tier=tier,
-        limit=args.limit,
-        include_dormant=not getattr(args, 'exclude_dormant', False),
-    )
+    # Tier is derived from the mode plus the clock, so it is not a search
+    # argument: relevance is decided first and the operator's tier narrowing is
+    # applied to the ranked list afterwards. The unfiltered pass is therefore
+    # uncapped — capping before the filter would let a page of off-tier hits
+    # starve the matches the operator actually asked for.
+    try:
+        from daecore.time_utils import utc_now
+
+        now = utc_now()
+        store = _pkg._memory_store(args)
+        hits = search_memory(
+            store,
+            args.query,
+            limit=None if tier else args.limit,
+            include_dormant=not getattr(args, 'exclude_dormant', False),
+            now=now,
+        )
+    except KeyboardInterrupt:
+        # Read-only: there is no partial write to report, only an unrendered
+        # result.
+        term.aborted(
+            'search interrupted before rendering; nothing was written',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, 'daecore memory search <query>')
+    except OSError as exc:
+        return _render_store_read_io_failure(
+            exc, 'daecore memory search <query>',
+        )
+    if tier:
+        hits = [
+            hit for hit in hits if hit.record.effective_tier(now) is tier
+        ][:args.limit]
     if args.format == 'json':
         data.emit_json([
             {
@@ -206,7 +243,7 @@ def cmd_memory_search(args):
         for hit in hits:
             lines.extend([
                 f"[{hit.score:.3f}] {hit.record.id} "
-                f"({hit.record.tier.value}, {hit.record.attention.value})",
+                f"({_lifecycle_label(hit.record, now=now)})",
                 f"  {hit.record.content}",
                 f"  reasons: {', '.join(hit.reasons)}",
             ])
@@ -214,127 +251,190 @@ def cmd_memory_search(args):
     return exit_codes.OK
 
 
-def cmd_brief(args):
-    """Build a read-only agent-facing memory brief."""
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory import search_memory
-    from daecore.memory.store import MemoryStoreLockTimeout
+def cmd_memory_assess(args):
+    """Record one attributed operator assessment against a memory record.
 
-    try:
-        store = _pkg._memory_store(args)
-        hits = search_memory(
-            store,
-            args.query,
-            limit=args.limit,
-            include_dormant=not getattr(args, 'exclude_dormant', False),
-        )
-    except MemoryStoreLockTimeout as exc:
-        term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)
-        term.fix_hint(f'daecore brief {args.query}', stream=sys.stderr)
-        return exit_codes.FAILED
-    except KeyboardInterrupt:
-        term.aborted('brief interrupted before rendering', stream=sys.stderr)
-        return exit_codes.INTERRUPTED
-    except OSError as exc:
-        # brief is read-only: an I/O failure here never leaves partial writes.
-        term.step(
-            'fail',
-            'memory store I/O failed',
-            detail=f'{exc}; brief is read-only — no state changed',
-            stream=sys.stderr,
-        )
-        term.fix_hint(f'daecore brief {args.query}', stream=sys.stderr)
-        return exit_codes.FAILED
-    if args.format == 'json':
-        data.emit_json([
-            {
-                'id': hit.record.id,
-                'score': hit.score,
-                'reasons': hit.reasons,
-                'record': hit.record.to_dict(),
-            }
-            for hit in hits
-        ])
-    else:
-        lines = [f"# Daecore memory brief: {args.query}", ""]
-        if not hits:
-            lines.append('No generated memory matched.')
-        for hit in hits:
-            lines.extend([
-                f"## {hit.record.id}",
-                f"- tier: `{hit.record.tier.value}`",
-                f"- score: `{hit.score:.3f}`",
-                f"- strength: `{hit.record.strength:.3f}`",
-                f"- reasons: `{', '.join(hit.reasons)}`",
-                "",
-                hit.record.content,
-                "",
-            ])
-        data.emit('\n'.join(lines))
-    return exit_codes.OK
-
-
-def cmd_memory_activate(args):
-    """Reinforce or weaken one generated memory record."""
+    ``validated`` is a qualifying lifecycle event that resets the record's
+    dormancy timer; ``used`` and ``contradicted`` are retained evidence
+    without automatic lifecycle credit. These are explicit operator
+    assertions, never passive measurements — retrieval never emits them.
+    """
     import daecore.cli.memory_commands as _pkg
     from daecore.memory import MemoryEventType
     from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
-        record = _pkg._memory_store(args).activate(
+        record = _pkg._memory_store(args).record_assessment(
             args.id,
             MemoryEventType(args.event),
             reason=args.reason,
             coactivated_ids=args.coactivate or [],
             operator_attributed=True,
         )
-    except KeyError:
-        term.step(
-            'fail', 'memory record not found', detail=args.id, stream=sys.stderr,
-        )
-        term.fix_hint('daecore memory search <query>', stream=sys.stderr)
-        term.step(
-            'info', 'create a record', detail='daecore remember <content>',
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
     except KeyboardInterrupt:
         term.aborted(
-            'completed activation may remain; inspect the record before retry',
+            'a completed assessment may remain; inspect the record before retry',
             stream=sys.stderr,
         )
         return exit_codes.INTERRUPTED
     except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, f'daecore memory activate {args.id}')
+        return _render_store_busy(exc, f'daecore memory assess {args.id}')
+    except ValueError as exc:
+        return _render_write_refused(exc, f'daecore memory assess {args.id}')
     except OSError as exc:
         return _render_store_io_failure(
-            exc, f'daecore memory activate {args.id}',
+            exc, f'daecore memory assess {args.id}',
         )
     data.emit_json(record.to_dict())
     return exit_codes.OK
 
 
-def cmd_memory_decay(args):
-    """Apply or preview adaptive memory decay."""
+def cmd_memory_tier(args):
+    """Set one owned memory revision's tier mode. Audited and reversible.
+
+    ``auto`` removes a pin and recomputes the effective tier from retained
+    qualifying evidence. A tier change never revives a dormant revision —
+    use ``daecore memory revive`` for that.
+    """
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import apply_decay
+    from daecore.memory import TierMode
     from daecore.memory.store import MemoryStoreLockTimeout
 
+    resolved = {
+        'auto': TierMode.AUTO,
+        'short': TierMode.PINNED_SHORT,
+        'long': TierMode.PINNED_LONG,
+    }[args.mode]
     try:
-        report = apply_decay(_pkg._memory_store(args), apply=args.apply)
+        record = _pkg._memory_store(args).set_tier_mode(args.id, resolved)
     except KeyboardInterrupt:
         term.aborted(
-            'completed attention changes may remain; preview decay before retry',
+            'the tier change may have completed; inspect the record before retry',
             stream=sys.stderr,
         )
         return exit_codes.INTERRUPTED
     except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, 'daecore memory decay --apply')
+        return _render_store_busy(exc, f'daecore memory tier {args.id} {args.mode}')
+    except ValueError as exc:
+        return _render_write_refused(
+            exc, f'daecore memory tier {args.id} {args.mode}',
+        )
     except OSError as exc:
-        if args.apply:
-            return _render_store_io_failure(exc, 'daecore memory decay --apply')
-        return _render_store_preview_io_failure(exc, 'daecore memory decay')
-    data.emit_json(report)
+        return _render_store_io_failure(
+            exc, f'daecore memory tier {args.id} {args.mode}',
+        )
+    if args.format == 'json':
+        data.emit_json(_record_json(record))
+    else:
+        term.summary(
+            f'{record.id}: {_lifecycle_label(record)} '
+            '(tier changes never revive a dormant revision)',
+            stream=sys.stdout,
+        )
+    return exit_codes.OK
+
+
+def cmd_memory_revive(args):
+    """Revive one owned memory revision, resetting its attention deadline.
+
+    Revival does not change the tier, and it is not required to FIND a
+    memory: dormant owned memory is always reactively searchable.
+    """
+    import daecore.cli.memory_commands as _pkg
+    from daecore.memory.store import MemoryStoreLockTimeout
+
+    try:
+        record = _pkg._memory_store(args).revive(args.id)
+    except KeyboardInterrupt:
+        term.aborted(
+            'the revival may have completed; inspect the record before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, f'daecore memory revive {args.id}')
+    except ValueError as exc:
+        return _render_write_refused(exc, f'daecore memory revive {args.id}')
+    except OSError as exc:
+        return _render_store_io_failure(exc, f'daecore memory revive {args.id}')
+    if args.format == 'json':
+        data.emit_json(_record_json(record))
+    else:
+        term.summary(
+            f'{record.id}: {_lifecycle_label(record)} (tier unchanged)',
+            stream=sys.stdout,
+        )
+    return exit_codes.OK
+
+
+def cmd_memory_erase_query(args):
+    """Erase one retained delivered-query occurrence and all its links.
+
+    Operator-only and deliberately absent from the agent tool surface: this
+    destroys evidence, and an agent must never be able to remove the record
+    of what it was shown. Lifecycle credit already earned from that delivery
+    stands — the typed event is the lifecycle record, and un-earning a past
+    delivery would make the derivation depend on erased history.
+    """
+    import daecore.cli.memory_commands as _pkg
+    from daecore.memory.store import MemoryStoreLockTimeout
+
+    store = _pkg._memory_store(args)
+    occurrence_id = args.occurrence_id
+    occurrence = store.delivered_query(occurrence_id)
+    if occurrence is None:
+        term.step(
+            'fail',
+            'no retained delivered query with that id',
+            detail=occurrence_id,
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    links = occurrence.get('links') or []
+    if not args.yes:
+        term.step(
+            'warn',
+            'erasing removes the query text and all its result links',
+            detail=(
+                f"{occurrence_id}: {len(links)} link(s); "
+                f"created {occurrence.get('created_at')}"
+            ),
+            stream=sys.stdout,
+        )
+        term.summary(
+            f're-run with --yes to erase: '
+            f'daecore memory erase-query {occurrence_id} --yes',
+            stream=sys.stdout,
+        )
+        return exit_codes.OK
+    try:
+        erased = store.erase_delivered_query(occurrence_id)
+    except KeyboardInterrupt:
+        term.aborted(
+            'the erasure may have completed; re-run to confirm',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(
+            exc, f'daecore memory erase-query {occurrence_id} --yes',
+        )
+    except OSError as exc:
+        return _render_store_io_failure(
+            exc, f'daecore memory erase-query {occurrence_id} --yes',
+        )
+    if args.format == 'json':
+        data.emit_json({
+            'occurrence_id': occurrence_id,
+            'erased': bool(erased),
+            'links_removed': len(links),
+        })
+    else:
+        term.summary(
+            f'erased {occurrence_id} and {len(links)} result link(s); '
+            'lifecycle credit already earned is unchanged',
+            stream=sys.stdout,
+        )
     return exit_codes.OK
 
 

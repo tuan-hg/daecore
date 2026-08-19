@@ -74,7 +74,7 @@ def supersede_memory(
 
     Args:
         target_memory_id: id of the memory to correct (e.g. `mem_abc123…`),
-            as returned by `recall_memory`.
+            as returned by `recall`.
         correction_reason: short (≤256 char) human-readable why — what is wrong
             and, ideally, what the truth is. Required.
         new_content: optional corrected memory body. Present → replace; absent →
@@ -313,7 +313,7 @@ def merge_memories(
 
     Args:
         target_memory_ids: ≥2 distinct memory ids to consolidate (e.g.
-            `[mem_abc…, mem_def…]`), as returned by `recall_memory`. Must share a
+            `[mem_abc…, mem_def…]`), as returned by `recall`. Must share a
             workspace attribution.
         new_content: the consolidated memory body. Required — a merge always
             authors a replacement (there is no retire-only merge).

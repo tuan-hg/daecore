@@ -7,11 +7,7 @@ import pytest
 
 from daecore.memory import MemoryEventType, MemoryTier, search_memory
 from daecore.memory.coordinates import Attention, Origin
-from daecore.memory.schema import (
-    TIER_DEFAULT_HALF_LIFE_HOURS,
-    TIER_DERIVATION_CONSERVATIVE_SHORT,
-    TIER_DERIVATION_PIN,
-)
+from daecore.memory.lifecycle import LONG_DORMANCY, SHORT_DORMANCY, TierMode
 from daecore.memory.store import MemoryStore
 
 
@@ -77,45 +73,33 @@ def test_exact_duplicate_preserves_first_origin_and_audits_later_producer(tmp_pa
     assert duplicate.metadata["producer_history"][-1]["origin"] == "imported"
 
 
-def test_delivery_records_query_but_never_establishes_candidate(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
-    record = store.remember("A candidate fact.")
-    for query in ("FIRST query", "second query"):
-        record = store.activate(
-            record.id,
-            MemoryEventType.RECALLED,
-            query=query,
-        )
-    assert record.attention is Attention.CANDIDATE
-    assert record.distinct_recall_queries == ["first query", "second query"]
-    assert store.get(record.id).distinct_recall_queries == record.distinct_recall_queries
-
-
-def test_operator_validation_is_the_establishment_path(tmp_path) -> None:
+def test_operator_validation_is_a_qualifying_assessment(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     record = store.remember("A verified durable fact.")
     with pytest.raises(ValueError, match="operator attribution"):
-        store.activate(record.id, MemoryEventType.VALIDATED)
-    established = store.activate(
+        store.record_assessment(record.id, MemoryEventType.VALIDATED)
+    validated = store.record_assessment(
         record.id,
         MemoryEventType.VALIDATED,
         operator_attributed=True,
     )
-    assert established.attention is Attention.ESTABLISHED
-    assert established.validated_use_count == 1
+    assert validated.attention_state() is Attention.ACTIVE
+    assert validated.dormancy_basis_event_type == MemoryEventType.VALIDATED.value
 
 
-def test_query_history_is_bounded_fifo(tmp_path) -> None:
+def test_delivered_query_history_is_receipt_backed_not_recall_counted(
+    tmp_path,
+) -> None:
+    """Surfacing a record is not evidence about it.
+
+    The retired model appended every recall to a per-record query list. Query
+    history is now retained only for acknowledged deliveries, so a record with
+    no settled delivery has no delivered-query history at all.
+    """
     store = MemoryStore(tmp_path)
-    record = store.remember("Bounded query history.")
-    for index in range(40):
-        record = store.activate(
-            record.id,
-            MemoryEventType.RECALLED,
-            query=f"query {index}",
-        )
-    assert len(record.distinct_recall_queries) == 32
-    assert record.distinct_recall_queries[0] == "query 8"
+    record = store.remember("A fact that gets surfaced a lot.")
+
+    assert store.delivered_queries_for(record.id) == []
 
 
 @pytest.mark.parametrize(
@@ -126,7 +110,7 @@ def test_query_history_is_bounded_fifo(tmp_path) -> None:
         (["observation", "procedure"],),
     ],
 )
-def test_unpinned_writes_take_conservative_short_regardless_of_facets(
+def test_unpinned_writes_take_auto_mode_regardless_of_facets(
     tmp_path,
     content_types: list[str],
 ) -> None:
@@ -135,11 +119,10 @@ def test_unpinned_writes_take_conservative_short_regardless_of_facets(
         f"conservative derivation for {'-'.join(content_types)}",
         content_types,
     )
-    assert record.tier is MemoryTier.SHORT
-    assert record.tier_pinned is False
-    assert record.tier_derivation == TIER_DERIVATION_CONSERVATIVE_SHORT
-    # Half-life derives from the tier alone; posteriors never scale it.
-    assert record.base_half_life_hours == TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT]
+    assert record.tier_mode is TierMode.AUTO
+    assert record.effective_tier() is MemoryTier.SHORT
+    # The deadline derives from the tier alone; posteriors never scale it.
+    assert record.dormant_at == record.created_at + SHORT_DORMANCY
 
 
 def test_explicit_tier_is_a_revision_scoped_pin(tmp_path) -> None:
@@ -149,10 +132,9 @@ def test_explicit_tier_is_a_revision_scoped_pin(tmp_path) -> None:
         ["procedure"],
         tier=MemoryTier.LONG,
     )
-    assert record.tier is MemoryTier.LONG
-    assert record.tier_pinned is True
-    assert record.tier_derivation == TIER_DERIVATION_PIN
-    assert record.base_half_life_hours == TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG]
+    assert record.tier_mode is TierMode.PINNED_LONG
+    assert record.effective_tier() is MemoryTier.LONG
+    assert record.dormant_at == record.created_at + LONG_DORMANCY
 
 
 def test_store_location_uses_one_installation_global_default(tmp_path) -> None:

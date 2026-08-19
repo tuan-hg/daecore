@@ -75,11 +75,29 @@ class WarmupCallTests:
 
     def setup_method(self, method):
         self._saved_cli = _snapshot_cli_modules()
+        # Read through sys.modules rather than importing: this class installs a
+        # `daecore.server` stub precisely to keep the real server out of the
+        # process, and an import here would defeat that. Absent means unloaded,
+        # which means the gate cannot already be armed.
+        runtime = sys.modules.get('daecore.server.tool_runtime')
+        self._saved_warm_flag = (
+            False if runtime is None else runtime._WARM_GATE_ENABLED
+        )
         # Install the stub before any import of daecore.cli touches server.
         if 'daecore.server' not in sys.modules:
             sys.modules['daecore.server'] = _make_server_stub()
 
     def teardown_method(self, method):
+        # Driving cmd_serve startup arms the process-wide cold-model admission
+        # gate (transport._common_boot -> enable_warm_admission_gate), and
+        # nothing disarms it. Left set, every later breach_check tool call in
+        # this process is refused as "recall-path cold" — an order-dependent
+        # failure in whichever suite happens to run after this one. The
+        # server-side tests that arm the gate deliberately already save and
+        # restore it; this one arms it as a side effect and must do the same.
+        runtime = sys.modules.get('daecore.server.tool_runtime')
+        if runtime is not None:
+            runtime._WARM_GATE_ENABLED = self._saved_warm_flag
         # Remove only the stub — leave real modules untouched if they were
         # already present before setup_method ran.
         stub = sys.modules.get('daecore.server')

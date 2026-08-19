@@ -8,12 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory.coordinates import Attention
 from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryTier,
+    TierMode,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
@@ -24,12 +23,10 @@ def _record(record_id: str = 'mem-1', content: str = 'durable body') -> MemoryRe
     return MemoryRecord(
         id=record_id,
         content=content,
-        tier=MemoryTier.LONG,
-        attention=Attention.CANDIDATE,
+        tier_mode=TierMode.PINNED_LONG,
         content_types=['mechanism'],
         created_at=now,
         updated_at=now,
-        last_activated_at=now,
         observed_at=now,
         content_type='mechanism',
     )
@@ -77,9 +74,8 @@ from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryTier,
+    TierMode,
 )
-from daecore.memory.coordinates import Attention
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -91,12 +87,10 @@ now = datetime(2026, 7, 15, tzinfo=UTC)
 record = MemoryRecord(
     id='abrupt-record',
     content='acknowledged durable body',
-    tier=MemoryTier.LONG,
-    attention=Attention.CANDIDATE,
+    tier_mode=TierMode.PINNED_LONG,
     content_types=['mechanism'],
     created_at=now,
     updated_at=now,
-    last_activated_at=now,
     observed_at=now,
     content_type='mechanism',
 )

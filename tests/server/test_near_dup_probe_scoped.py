@@ -64,7 +64,7 @@ def _index(memory_rowids, total):
     )
     conn.execute(
         "CREATE TABLE chunks("
-        "id TEXT, content TEXT, memory_id TEXT, attention TEXT, "
+        "id TEXT, content TEXT, memory_id TEXT, "
         "invalid_at TEXT, served_to TEXT)"
     )
     members = set(memory_rowids)
@@ -76,15 +76,14 @@ def _index(memory_rowids, total):
         ],
     )
     conn.executemany(
-        "INSERT INTO chunks(rowid, id, content, memory_id, attention, "
-        "invalid_at, served_to) VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+        "INSERT INTO chunks(rowid, id, content, memory_id, "
+        "invalid_at, served_to) VALUES (?, ?, ?, ?, NULL, NULL)",
         [
             (
                 rowid,
                 f"c{rowid}",
                 f"content {rowid}",
                 f"mem_{rowid}" if rowid in members else None,
-                'established' if rowid in members else None,
             )
             for rowid in range(1, total + 1)
         ],

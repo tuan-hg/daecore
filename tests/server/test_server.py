@@ -34,35 +34,34 @@ def test_get_model_warm_path_never_reenters_model_staging(monkeypatch):
 
 class AutoToolRegistrationTests(unittest.TestCase):
     def test_fixed_recall_surface_registered(self):
-        # The recall surface is fully fixed: exactly the facet tools, timeline,
-        # history, and the generic helpers. No per-source recall_<name> tools.
+        # The recall surface is fully fixed: one relevance operation, the two
+        # continuity reads, the exact-record inspection, and the generic
+        # helpers. No per-source and no per-facet recall_<name> tools.
         server, _ = _load_server_with_config(_BASIC_TOML)
         tool_names = set(server.mcp._tools)
-        # Fixed facet tools always present.
-        self.assertIn('recall_risks', tool_names)
-        self.assertIn('recall_decisions', tool_names)
-        self.assertIn('recall_constraints', tool_names)
-        self.assertIn('recall_mechanism', tool_names)
-        self.assertIn('recall_procedure', tool_names)
+        self.assertIn('recall', tool_names)
         self.assertIn('recall_timeline', tool_names)
         self.assertIn('recall_history', tool_names)
+        self.assertIn('inspect_memory', tool_names)
         # Generic helpers.
-        self.assertIn('brief', tool_names)
         self.assertIn('refresh_archive', tool_names)
         self.assertIn('health', tool_names)
-        # Retired tools absent.
-        self.assertNotIn('recall_' + 'lessons', tool_names)
-        self.assertNotIn('recall_' + 'errors', tool_names)
-        self.assertNotIn('recall_' + 'learnings', tool_names)
-        self.assertNotIn('recall_' + 'rules', tool_names)
-        self.assertNotIn('recall_' + 'design', tool_names)
-        self.assertNotIn('prepare_context', tool_names)
-        self.assertNotIn('prepare_agent_context', tool_names)
+        # Retired tools absent — no aliases, so a client that kept a stale
+        # name gets an unknown-tool error rather than a silently different
+        # answer from a compatibility shim.
+        for retired in (
+            'brief', 'recall_memory', 'recall_decisions', 'recall_constraints',
+            'recall_mechanism', 'recall_procedure', 'recall_risks',
+            'inspect_evidence', 'recall_lessons', 'recall_errors',
+            'recall_learnings', 'recall_rules', 'recall_design',
+            'prepare_context', 'prepare_agent_context',
+        ):
+            self.assertNotIn(retired, tool_names)
 
     def test_explicit_toml_sources_do_not_mint_recall_tools(self):
         # Even when a daecore.toml declares custom sources (handoffs,
-        # project_notes), no per-source recall_<name> tools are minted.
-        # The fixed facet tools are the entire public recall surface.
+        # project_notes), no per-source recall_<name> tools are minted: one
+        # relevance operation is the entire public recall surface.
         ws_toml = (
             'schema_version = 2\n'
             '[[workspace."ws-test".sources]]\n'
@@ -79,33 +78,33 @@ class AutoToolRegistrationTests(unittest.TestCase):
         server, _ = _load_server_with_config(ws_toml)
         tool_names = set(server.mcp._tools)
 
-        # Fixed facet tools are present regardless of source config.
-        for facet_tool in ('recall_decisions', 'recall_constraints', 'recall_mechanism',
-                           'recall_procedure', 'recall_risks', 'recall_timeline',
-                           'recall_history'):
-            self.assertIn(facet_tool, tool_names, f'{facet_tool} must always register')
+        for fixed in ('recall', 'recall_timeline', 'recall_history'):
+            self.assertIn(fixed, tool_names, f'{fixed} must always register')
 
         # No per-source tools are minted, even for explicitly declared sources.
         self.assertNotIn('recall_handoffs', tool_names)
         self.assertNotIn('recall_project_notes', tool_names)
+        self.assertNotIn('recall_decisions', tool_names)
 
-    def test_every_memory_bearing_recall_defaults_to_candidate_visibility(self):
-        from daecore.server.tools import memory as memory_tools
+    def test_no_recall_operation_exposes_an_attention_visibility_toggle(self):
+        # Dormancy bounds unsolicited delivery, never searchability. A caller
+        # -facing toggle would let "outside the working set" behave like "not
+        # searchable" and silently lose evidence the caller asked for.
         from daecore.server.tools import recall as recall_tools
 
         functions = [
-            memory_tools.recall_memory,
-            recall_tools._make_facet_recall_tool("recall_risks", ["trap"]),
+            recall_tools.recall,
             recall_tools._make_timeline_recall_tool(),
             recall_tools._make_history_recall_tool(),
         ]
         for function in functions:
-            parameter = inspect.signature(function).parameters["include_candidates"]
-            self.assertIs(
-                parameter.default,
-                True,
-                getattr(function, "__name__", repr(function)),
-            )
+            parameters = inspect.signature(function).parameters
+            for retired in ('include_candidates', 'include_dormant', 'attention'):
+                self.assertNotIn(
+                    retired,
+                    parameters,
+                    getattr(function, "__name__", repr(function)),
+                )
 
     def test_agentic_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

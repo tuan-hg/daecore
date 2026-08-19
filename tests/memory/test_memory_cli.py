@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli.memory_commands.reclassify import cmd_reclassify
-from daecore.memory import MemoryTier
+from daecore.memory import TierMode
 from daecore.memory.store import MemoryStore
 
 FACETS = ("trap", "decision", "constraint", "mechanism", "procedure")
@@ -149,7 +149,7 @@ def _seed_unstamped(
         store.save_record(MemoryRecord(
             id=record_id,
             content=f"Record {record_id} chose Postgres for the ledger.",
-            tier=MemoryTier.LONG,
+            tier_mode=TierMode.PINNED_LONG,
             content_types=[declared_type],
             declared_types=[declared_type],
             workspace_id=workspace_id,

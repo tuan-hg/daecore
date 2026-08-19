@@ -1,4 +1,4 @@
-"""Three-layer adaptive memory lifecycle for Daecore.
+"""Event- and deadline-based owned-memory lifecycle for Daecore.
 
 Store classes deliberately live at ``daecore.memory.store``. Keeping them
 out of this package facade lets lightweight modules such as
@@ -12,10 +12,9 @@ tooling.
 """
 from __future__ import annotations
 
-from daecore.memory.budget import memory_budget_report, memory_compaction_plan
-from daecore.memory.coordinates import Attention, Origin
-from daecore.memory.decay import apply_decay, current_strength
+from daecore.memory.coordinates import Attention, Origin, TierMode
 from daecore.memory.graph import memory_graph_report
+from daecore.memory.lifecycle import LifecycleState, derive_lifecycle
 from daecore.memory.schema import (
     MemoryEdge,
     MemoryEdgeType,
@@ -30,6 +29,7 @@ from daecore.memory.training import build_training_dataset, build_training_examp
 
 __all__ = [
     'Attention',
+    'LifecycleState',
     'MemoryEvent',
     'MemoryEdge',
     'MemoryEdgeType',
@@ -38,12 +38,10 @@ __all__ = [
     'MemorySearchHit',
     'MemoryTier',
     'Origin',
-    'apply_decay',
+    'TierMode',
     'build_training_dataset',
     'build_training_examples',
-    'current_strength',
-    'memory_budget_report',
-    'memory_compaction_plan',
+    'derive_lifecycle',
     'memory_graph_report',
     'search_memory',
     'synthesize_coactivations',

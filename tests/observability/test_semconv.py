@@ -181,7 +181,6 @@ def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> Non
         query='event schema drift',
         results=[],
         duration_ms=3,
-        cache_hit=False,
         max_results=5,
         agent_runtime='codex-cli',
         agent_session='sess-1',
@@ -205,7 +204,6 @@ def test_query_schema_v2_requires_consistent_channel_dispositions() -> None:
         'query': 'deployment failure',
         'chunk_count': 2,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [
             {
                 'chunk_id': 'c1',
@@ -274,7 +272,6 @@ def test_query_schema_v2_rejects_missing_channel_status_and_ambiguous_rows() -> 
         'query': 'deployment failure',
         'chunk_count': 1,
         'duration_ms': 1,
-        'cache_hit': False,
         'chunks': [{
             'chunk_id': 'm1',
             'memory_id': 'm1',
@@ -308,7 +305,6 @@ def test_verify_event_logs_reports_unknown_and_invalid_rows(tmp_path) -> None:
             'query': 'missing chunks',
             'chunk_count': 0,
             'duration_ms': 1,
-            'cache_hit': False,
         }),
         encoding='utf-8',
     )

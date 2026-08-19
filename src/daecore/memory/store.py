@@ -15,17 +15,14 @@ from daecore.memory.backend_errors import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
-from daecore.memory.coordinates import Attention
 from daecore.memory.engine import (
-    _DISTINCT_QUERIES_CAP,
     _PRODUCER_HISTORY_CAP,
-    _QUERY_BEARING_EVENT_TYPES,
     _WORKSPACE_UNSET,
-    ACTIVATION_PROFILES,
     DEFAULT_OVERLOAD_THRESHOLD,
     DEFAULT_OVERLOAD_WINDOW_HOURS,
     Engine,
 )
+from daecore.memory.lifecycle import TierMode
 from daecore.memory.location import (
     GLOBAL_MEMORY_STORE_ID,
     resolve_memory_store_location,
@@ -69,10 +66,7 @@ __all__ = [
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
-    '_DISTINCT_QUERIES_CAP',
     '_PRODUCER_HISTORY_CAP',
-    '_QUERY_BEARING_EVENT_TYPES',
-    'ACTIVATION_PROFILES',
     'DEFAULT_OVERLOAD_THRESHOLD',
     'DEFAULT_OVERLOAD_WINDOW_HOURS',
     'GLOBAL_MEMORY_STORE_ID',
@@ -449,8 +443,17 @@ class MemoryStore:
     def list_edges(self) -> list[MemoryEdge]:
         return self._backend.list_edges()
 
+    def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
+        """Index-served read of the events this record is the SUBJECT of."""
+        return self._backend.subject_events_for_record(record_id)
+
     def events_for_record(self, record_id: str) -> list[MemoryEvent]:
-        """Indexed read of one record's events — never a whole-log decode."""
+        """One record's events INCLUDING coactivation mentions.
+
+        Scans: the coactivation half lives in the payload and no index serves
+        it. Use :meth:`subject_events_for_record` when the caller filters
+        coactivation matches out anyway.
+        """
         return self._backend.events_for_record(record_id)
 
     def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
@@ -545,7 +548,6 @@ class MemoryStore:
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
-        attention: Attention | str = Attention.CANDIDATE,
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
@@ -571,7 +573,7 @@ class MemoryStore:
             tier=tier, producer_kind=producer_kind,
             producer_id=producer_id, content_types=content_types,
             tags=tags, evidence=evidence,
-            now=now, attention=attention,
+            now=now,
             linked_memory_ids=linked_memory_ids,
             metadata=metadata, content_byte_limit=content_byte_limit,
             overload_threshold=overload_threshold,
@@ -590,7 +592,30 @@ class MemoryStore:
         )
 
     @_canonical_store_mutation
-    def activate(
+    def set_tier_mode(
+        self,
+        record_id: str,
+        mode: TierMode | str,
+        *,
+        now=None,
+        reason: str | None = None,
+    ) -> MemoryRecord:
+        return self._engine.set_tier_mode(
+            record_id, mode, now=now, reason=reason,
+        )
+
+    @_canonical_store_mutation
+    def revive(
+        self,
+        record_id: str,
+        *,
+        now=None,
+        reason: str | None = None,
+    ) -> MemoryRecord:
+        return self._engine.revive(record_id, now=now, reason=reason)
+
+    @_canonical_store_mutation
+    def record_assessment(
         self,
         record_id: str,
         event_type: MemoryEventType | str,
@@ -599,29 +624,61 @@ class MemoryStore:
         reason: str | None = None,
         coactivated_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
-        query: str | None = None,
         operator_attributed: bool = False,
     ) -> MemoryRecord:
-        return self._engine.activate(
+        return self._engine.record_assessment(
             record_id, event_type,
             now=now, reason=reason, coactivated_ids=coactivated_ids,
-            metadata=metadata, query=query,
+            metadata=metadata,
             operator_attributed=operator_attributed,
         )
 
-    @_canonical_store_mutation
-    def activate_many(
+    def delivered_queries_for(
         self,
-        record_ids: list[str],
-        event_type: MemoryEventType | str,
+        record_id: str,
         *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Retained delivered-query occurrences naming ``record_id``."""
+        return self.backend.query_occurrences_for_record(record_id, limit=limit)
+
+    def delivered_query_count_for(self, record_id: str) -> int:
+        """Exact retained delivered-query count naming ``record_id``."""
+        return self.backend.query_occurrence_count_for_record(record_id)
+
+    def delivered_query(self, occurrence_id: str) -> dict[str, Any] | None:
+        """One retained delivered-query occurrence with its result links."""
+        return self.backend.query_occurrence(occurrence_id)
+
+    @_canonical_store_mutation
+    def erase_delivered_query(self, occurrence_id: str) -> bool:
+        """Erase one delivered-query occurrence and every link naming it.
+
+        The operator's privacy escape hatch, and the counterpart of forget's
+        per-record cleanup: forget removes the links a FORGOTTEN record
+        appears in, while this removes one whole query — including its links
+        to records that still exist. Lifecycle credit already granted from
+        that delivery is not withdrawn: the event is the lifecycle record,
+        and rewriting history to un-earn a past delivery would make the
+        derivation depend on what has since been erased.
+        """
+        return self.backend.erase_query_occurrence(occurrence_id)
+
+    @_canonical_store_mutation
+    def settle_delivery(
+        self,
+        *,
+        receipt_id: str,
+        occurrence: dict[str, Any],
+        links: list[dict[str, Any]],
         now=None,
-        reason: str | None = None,
-        coactivate_all: bool = False,
-    ) -> list[MemoryRecord]:
-        return self._engine.activate_many(
-            record_ids, event_type,
-            now=now, reason=reason, coactivate_all=coactivate_all,
+    ) -> dict[str, Any]:
+        """Commit one acknowledged delivery (evidence + credit) atomically."""
+        return self._engine.settle_delivery(
+            receipt_id=receipt_id,
+            occurrence=occurrence,
+            links=links,
+            now=now,
         )
 
     @_canonical_store_mutation

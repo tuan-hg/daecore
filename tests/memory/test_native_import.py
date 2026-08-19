@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.coordinates import Attention, Origin
+from daecore.memory.coordinates import Origin
 from daecore.memory.native_import import (
     CONSENT_SCHEMA_VERSION,
     SOURCE_CLAUDE,
@@ -211,7 +211,6 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
 def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch):
     # No staged classifier -> imports land as the observation residual (no
     # posteriors, SHORT tier), with the declared type preserved as provenance.
-    from daecore.memory import MemoryTier
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
@@ -226,17 +225,16 @@ def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch
     assert record.content_types == ['observation']
     assert record.content_type == 'observation'
     assert record.facet_posteriors is None
-    assert record.tier == MemoryTier.SHORT
+    # Imports are mirrored, so they carry no Daecore tier to derive at all.
+    assert record.effective_tier() is None
     assert record.declared_types == ['constraint']  # declared 'feedback'->'constraint' preserved
 
 
-def test_import_tier_follows_classified_facet_not_declared(tmp_path, monkeypatch):
-    # A 'feedback' file declares -> 'constraint' (LONG tier). When the classifier
-    # scores it 'observation' (SHORT), the record's lifecycle tier MUST follow
-    # the classification, not the declared type. Canonical content is independent
-    # of either tier.
-    from daecore.memory import MemoryTier
-
+def test_import_facet_follows_the_classifier_not_the_declared_type(tmp_path, monkeypatch):
+    # A 'feedback' file declares -> 'constraint'. When the classifier scores it
+    # 'observation', the record's routing facet MUST follow the classification;
+    # the declared label survives as provenance and routes nothing. Tier no
+    # longer enters this at all — mirrored imports have no Daecore tier.
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
     claude_memory.mkdir(parents=True)
@@ -248,7 +246,8 @@ def test_import_tier_follows_classified_facet_not_declared(tmp_path, monkeypatch
 
     record = MemoryStore(cfg).list_records(include_inactive=True)[0]
     assert record.content_types == ['observation']
-    assert record.tier == MemoryTier.SHORT  # classified observation -> SHORT, not declared constraint -> LONG
+    assert record.content_type == 'observation'
+    assert record.effective_tier() is None
     assert record.declared_types == ['constraint']
 
 
@@ -635,15 +634,18 @@ def test_consent_write_guard_acquires_the_package_lock_object(tmp_path, monkeypa
     assert recorder.entered == 1, 'guard did not serialize on the package lock'
 
 
-def test_resync_reestablishes_a_dormant_record_with_an_unchanged_source(
+def test_an_imported_mirror_carries_no_daecore_lifecycle_to_be_trapped_in(
     tmp_path, monkeypatch,
 ):
-    """Seeing the chunk again proves the source is present, so the mirror is live.
+    """The dormancy trap this used to guard is now structurally impossible.
 
-    The unchanged fast path used to skip on hash equality alone. That trapped a
-    dormant record permanently: nothing else clears dormancy, and an unchanged
-    file never reaches the rebuild path that re-stamps attention — so the record
-    stayed invisible to every default recall while its source sat on disk.
+    An unchanged source once had to be re-imported anyway, because a mirrored
+    record could be stamped DORMANT and nothing else would clear it: the
+    unchanged fast path skipped it forever and it stayed invisible to recall.
+    Mirrored content now has no Daecore lifecycle at all — the external source
+    owns its liveness — so there is no state to be trapped in, and an unchanged
+    chunk can be skipped on identity alone. This pins BOTH halves: the absent
+    lifecycle, and the fast path that absence licenses.
     """
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -656,20 +658,22 @@ def test_resync_reestablishes_a_dormant_record_with_an_unchanged_source(
 
     store = MemoryStore(cfg)
     record = store.list_records(include_inactive=True)[0]
-    record.attention = Attention.DORMANT
-    store.update_many([record])
-    assert store.get(record.id).attention is Attention.DORMANT
+    assert not record.is_owned
+    assert record.tier_mode is None
+    assert record.dormant_at is None
+    assert record.attention_state() is None
+    assert record.effective_tier() is None
 
     # Same file, byte-identical, rediscovered exactly as a real re-sync would.
     resync = import_native_memory_sources(
         cfg, [discover_native_memory_sources(fake_home)[0]],
     )
 
-    revived = MemoryStore(cfg).get(record.id)
-    assert revived.attention is not Attention.DORMANT
-    assert revived.content == 'Durable note.'
-    assert resync.skipped_unchanged == 0, (
-        'a dormant record must not be absorbed by the unchanged fast path'
+    after = MemoryStore(cfg).get(record.id)
+    assert after.content == 'Durable note.'
+    assert after.is_current
+    assert resync.skipped_unchanged == 1, (
+        'an unchanged mirrored chunk has nothing to re-derive'
     )
 
 

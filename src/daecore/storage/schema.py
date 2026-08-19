@@ -70,7 +70,6 @@ CHUNK_COLUMNS = (
     "origin_subtype",
     "corpus_state",
     "corpus_state_reason",
-    "attention",
     "zone",
     "valid_at",
     "invalid_at",
@@ -303,9 +302,6 @@ CREATE TABLE {existence}{table} (
     origin_subtype               TEXT,
     corpus_state                 TEXT CHECK (corpus_state IN ('live', 'sealed')),
     corpus_state_reason          TEXT,
-    attention                    TEXT CHECK (
-        attention IN ('candidate', 'established', 'dormant')
-    ),
     zone                         TEXT,
     valid_at                     TEXT,
     invalid_at                   TEXT,
@@ -348,10 +344,10 @@ CREATE TABLE {existence}{table} (
         OR corpus_state IS NULL
     ),
     CHECK (
-        (memory_id IS NULL AND corpus_state IS NOT NULL AND attention IS NULL
+        (memory_id IS NULL AND corpus_state IS NOT NULL
          AND correction_revision_identity IS NULL AND coverage_state IS NOT NULL
          AND clock_confidence IS NOT NULL)
-        OR (memory_id IS NOT NULL AND corpus_state IS NULL AND attention IS NOT NULL
+        OR (memory_id IS NOT NULL AND corpus_state IS NULL
             AND correction_revision_identity IS NOT NULL AND coverage_state IS NULL
             AND clock_confidence IS NULL)
     ),

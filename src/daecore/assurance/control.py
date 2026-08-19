@@ -38,7 +38,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "job:cli-activation-drift-capture",
             # The MCP surface of the same read-only evidence-inspection core
             # the `cli:reports inspect` verb mirrors — one capability owns both.
-            "mcp:inspect_evidence",
+            "mcp:inspect_memory",
         ),
         persisted_authority_refs=(
             "authority:meta:chain_anchors",

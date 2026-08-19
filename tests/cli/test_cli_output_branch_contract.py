@@ -280,8 +280,10 @@ def test_memory_sync_native_reports_chunks_refused_for_size(monkeypatch, capsys,
 @pytest.mark.parametrize(
     ("leaf", "fmt", "heading"),
     [
-        ("brief", "markdown", "# Daecore memory brief:"),
-        ("brief", "json", None),
+        # A markdown zero state still owns stdout, but `search` has nothing to
+        # head: it reports the empty result as a status line, not a document.
+        ("search", "markdown", "  · no generated memory matched"),
+        ("search", "json", None),
         ("map", "markdown", "\nMemory map"),
         ("map", "json", None),
     ],
@@ -292,15 +294,15 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
     store = _memory_store(tmp_path)
     monkeypatch.setattr(memory_commands, "_memory_store", lambda _args: store)
     cases = {
-        "brief": (
-            memory_commands.cmd_brief,
-            SimpleNamespace(query="missing", limit=5, format=fmt),
+        "search": (
+            memory_commands.cmd_memory_search,
+            SimpleNamespace(query="missing", tier=None, limit=5, format=fmt),
         ),
         "map": (
             memory_commands.cmd_memory_map,
             SimpleNamespace(
-                json=(fmt == "json"), type=None, tier=None, attention=None,
-                workspace=None, all=False, limit=50,
+                json=(fmt == "json"), type=None, tier=None, tier_mode=None,
+                attention=None, workspace=None, all=False, limit=50,
             ),
         ),
     }

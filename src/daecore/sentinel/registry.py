@@ -19,9 +19,10 @@ _KNOWN_KEYS: Mapping[str, str] = {
     'claude.hooks.lib-daecore-telemetry': '1',
     'codex.mcp_servers.daecore': '1',
     'codex.mcp_servers.daecore.env': '1',
-    'codex.mcp_servers.daecore.tools.recall_risks': '1',
-    'codex.mcp_servers.daecore.tools.recall_decisions': '1',
-    'codex.mcp_servers.daecore.tools.brief': '1',
+    'codex.mcp_servers.daecore.tools.recall': '1',
+    'codex.mcp_servers.daecore.tools.recall_timeline': '1',
+    'codex.mcp_servers.daecore.tools.recall_history': '1',
+    'codex.mcp_servers.daecore.tools.inspect_memory': '1',
     'codex.mcp_servers.daecore.tools.remember': '1',
     'codex.hooks.session-context-bind': '1',
     'cursor.mcp.daecore': '1',
@@ -40,6 +41,15 @@ _KNOWN_KEYS: Mapping[str, str] = {
 _RETIRED_KEYS: Mapping[str, str] = {
     'claude.hooks.user-prompt-intent-hint': '1',  # renamed -> claude.hooks.user-prompt-salience@1
     'claude.hooks.stop-write-nudge': '1',
+    # The per-facet recall tools and the composer collapsed into one `recall`
+    # operation with a presentation `focus`. An installed config still carries
+    # their grants; the TOML engine prunes owned blocks in its own namespace
+    # that the template stopped shipping, so these need no removal op — they
+    # are listed so drift tooling reads a leftover as Daecore's own retired
+    # key rather than a foreign one.
+    'codex.mcp_servers.daecore.tools.recall_risks': '1',
+    'codex.mcp_servers.daecore.tools.recall_decisions': '1',
+    'codex.mcp_servers.daecore.tools.brief': '1',
 }
 
 

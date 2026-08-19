@@ -12,17 +12,14 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from daecore.memory.coordinates import (
-    Attention,
     ContentType,
     Origin,
     primary_content_type,
 )
 from daecore.memory.schema import (
-    TIER_DERIVATION_CONSERVATIVE_SHORT,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryTier,
     validate_memory_content,
 )
 from daecore.memory.store import MemoryStore
@@ -198,10 +195,6 @@ def _import_chunk(
     routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
         chunk.content, classifier,
     )
-    # Facets never set importance; imports take the conservative short
-    # derivation like every other unpinned write. Mirrors never fade, so tier
-    # remains display plus working-cap accounting for them.
-    memory_tier = MemoryTier.SHORT
     source_uid = _native_source_uid(source, item, chunk)
     metadata = {
         'type': item.memory_type,
@@ -230,17 +223,13 @@ def _import_chunk(
     record_id = _native_record_id(source, item, chunk)
     existing = store.get(record_id)
     prior = existing
-    # A DORMANT record is deliberately not "unchanged": seeing its chunk again
-    # is positive proof the source is present, and a mirror's liveness follows
-    # its source. Skipping here on hash equality alone traps such a record
-    # forever — nothing else clears dormancy, and an unchanged file never takes
-    # the rebuild path below that would re-stamp attention. Guard on "not
-    # dormant" rather than "is established": imports legitimately sit in
-    # `candidate`, and demanding ESTABLISHED here would rewrite them every sync.
+    # Mirrored imports carry no Daecore lifecycle at all — the external source
+    # owns their liveness — so an unchanged chunk is genuinely unchanged and
+    # the sync can skip it on identity alone. The former dormancy guard here
+    # existed only to clear an attention state imports no longer have.
     if (
         existing
         and existing.is_current
-        and existing.attention is not Attention.DORMANT
         and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
         and existing.workspace_id == source.workspace_id
@@ -283,22 +272,17 @@ def _import_chunk(
     primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
     now = datetime.now(tz=UTC)
     observed_at = prior.observed_at if prior and prior.observed_at else now
+    # Imported records are mirrored projections: the external source owns
+    # their content and liveness, so they carry no Daecore tier, attention,
+    # or lifecycle deadline. The schema layer enforces that; nothing is
+    # stamped here.
     record = MemoryRecord(
         id=record_id,
         content=stored_content,
-        tier=memory_tier,
-        tier_derivation=TIER_DERIVATION_CONSERVATIVE_SHORT,
-        attention=Attention.ESTABLISHED,
         origin=Origin.IMPORTED,
         origin_subtype=source.kind,
         content_types=routing_types,
         workspace_id=source.workspace_id,
-        recall_count=prior.recall_count if prior else 0,
-        successful_use_count=prior.successful_use_count if prior else 0,
-        validated_use_count=prior.validated_use_count if prior else 0,
-        conflict_count=prior.conflict_count if prior else 0,
-        activation_count=prior.activation_count if prior else 0,
-        distinct_recall_queries=list(prior.distinct_recall_queries) if prior else [],
         tags=['imported', source.kind, item.prefix],
         evidence={
             'source_path': source_path,
@@ -309,7 +293,6 @@ def _import_chunk(
         metadata=metadata,
         created_at=prior.created_at if prior else now,
         updated_at=now,
-        last_activated_at=prior.last_activated_at if prior else None,
         content_type=primary,
         facet_posteriors=facet_posteriors,
         classifier_version=classifier_version,

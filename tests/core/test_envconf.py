@@ -42,7 +42,7 @@ class GetTests(unittest.TestCase):
             self.assertEqual(envconf.get('DAECORE_DAEMON_PORT'), 9999)
 
     def test_bool_coercion_truthy(self):
-        # Pick a bool-typed registry entry. DAECORE_RESULT_CACHE defaults True.
+        # Pick a bool-typed registry entry. DAECORE_PARAPHRASE_ROUTE is one.
         for raw in ('1', 'true', 'yes', 'on', 'TRUE', 'On'):
             with mock.patch.dict(os.environ, {'DAECORE_PARAPHRASE_ROUTE': raw}, clear=False):
                 self.assertTrue(envconf.get('DAECORE_PARAPHRASE_ROUTE'), f'expected truthy for {raw!r}')

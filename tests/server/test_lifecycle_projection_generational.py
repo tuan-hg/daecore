@@ -67,13 +67,13 @@ def _make_generational_index(tmp_path, monkeypatch):
 
 
 def test_project_record_reaches_index_under_generational_layout(tmp_path, monkeypatch):
-    from daecore.memory.coordinates import Attention
-    from daecore.memory.schema import MemoryRecord, MemoryTier
+    from daecore.memory.lifecycle import TierMode
+    from daecore.memory.schema import MemoryRecord
     from daecore.server import _state, lifecycle
 
     base = _make_generational_index(tmp_path, monkeypatch)
-    rec = MemoryRecord(id='m1', content='hello world', tier=MemoryTier.LONG,
-                       attention=Attention.ESTABLISHED)
+    rec = MemoryRecord(id='m1', content='hello world',
+                       tier_mode=TierMode.PINNED_LONG)
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
     monkeypatch.setattr(_state, '_searcher', None)
 
@@ -98,14 +98,13 @@ def test_remove_record_reaches_index_under_generational_layout(tmp_path, monkeyp
 
 
 def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
-    from daecore.memory.coordinates import Attention
-    from daecore.memory.schema import MemoryRecord, MemoryTier
+    from daecore.memory.lifecycle import TierMode
+    from daecore.memory.schema import MemoryRecord
     from daecore.server import _state, lifecycle
 
     base = _make_generational_index(tmp_path, monkeypatch)
     rec = MemoryRecord(
-        id='m1', content='hello world', tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        id='m1', content='hello world', tier_mode=TierMode.PINNED_LONG,
     )
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
     monkeypatch.setattr(_state, '_searcher', None)
@@ -129,15 +128,14 @@ def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
 
 
 def test_projection_without_index_is_deferred_not_acknowledged(tmp_path, monkeypatch):
-    from daecore.memory.coordinates import Attention
-    from daecore.memory.schema import MemoryRecord, MemoryTier
+    from daecore.memory.lifecycle import TierMode
+    from daecore.memory.schema import MemoryRecord
     from daecore.server import _state, lifecycle
     from daecore.store.outbox import ProjectionDeferred
 
     base = tmp_path / 'index.db'
     rec = MemoryRecord(
-        id='m1', content='hello world', tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        id='m1', content='hello world', tier_mode=TierMode.PINNED_LONG,
     )
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
 

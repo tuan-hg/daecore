@@ -46,15 +46,14 @@ def _canonical_mutation():
 def _record(record_id: str, content: str):
     from datetime import UTC, datetime
 
-    from daecore.memory.coordinates import Attention, Origin
-    from daecore.memory.schema import MemoryRecord, MemoryTier
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.schema import MemoryRecord, TierMode
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     return MemoryRecord(
         id=record_id,
         content=content,
-        tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="test",
         content_types=["observation"],

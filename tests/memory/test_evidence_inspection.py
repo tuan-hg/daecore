@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
-    inspect_evidence,
+    inspect_memory,
 )
 from daecore.memory.store import MemoryStore
 
@@ -70,7 +71,7 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     )
     store.reinforce_edges([record.id, linked.id])
 
-    payload = inspect_evidence(record.id, store=store)
+    payload = inspect_memory(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'
     assert payload['record']['memory_id'] == record.id
@@ -78,9 +79,23 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert payload['record']['facet_posteriors']['decision'] == pytest.approx(0.95)
     assert payload['record']['classifier_version'] == 'test-clf'
     assert payload['record']['tau_version'] == 'test-tau'
-    assert payload['record']['tier'] == 'long'
-    assert payload['record']['tier_pinned'] is True
-    assert payload['record']['tier_derivation'] == 'pin'
+    # Lifecycle is its own typed block: a derived state plus the exact event
+    # the deadline runs from, so the derivation is inspectable, not asserted.
+    lifecycle = payload['lifecycle']
+    assert lifecycle['tier_mode'] == 'pinned_long'
+    assert lifecycle['effective_tier'] == 'long'
+    assert lifecycle['attention'] == 'active'
+    assert lifecycle['basis_event_type'] == 'created'
+    assert lifecycle['policy_id'] == 'owned-lifecycle.v1'
+    assert 'stored dormancy boundary' in lifecycle['attention_reason']
+    assert 'pinned long' in lifecycle['tier_reason']
+    assert 'created' in lifecycle['basis_reason']
+    assert payload['delivered_queries'] == {
+        'total': 0,
+        'returned': 0,
+        'truncated': False,
+        'rows': [],
+    }
     assert payload['lineage']['chain_head'] == record.id
     assert payload['events']['total'] >= 1
     assert any(
@@ -88,6 +103,52 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     )
     edge = payload['edges'][0]
     assert {edge['source_id'], edge['target_id']} == {record.id, linked.id}
+
+
+def test_delivered_query_history_discloses_its_bounded_tail():
+    from daecore.memory.evidence_inspection import (
+        _QUERY_OCCURRENCE_LIMIT,
+        _delivered_queries_payload,
+    )
+
+    rows = [
+        {'occurrence_id': f'occ_{index}', 'final_rank': 1}
+        for index in range(_QUERY_OCCURRENCE_LIMIT)
+    ]
+    store = SimpleNamespace(
+        delivered_queries_for=lambda _id, *, limit: rows[:limit],
+        delivered_query_count_for=lambda _id: _QUERY_OCCURRENCE_LIMIT + 7,
+    )
+
+    payload = _delivered_queries_payload(store, 'mem_x')
+
+    assert payload['total'] == _QUERY_OCCURRENCE_LIMIT + 7
+    assert payload['returned'] == _QUERY_OCCURRENCE_LIMIT
+    assert payload['truncated'] is True
+    assert payload['rows'] == rows
+
+
+def test_lifecycle_explanation_does_not_claim_the_anchor_caused_a_latched_boundary(
+    tmp_path,
+):
+    from daecore.memory.evidence_inspection import _lifecycle_payload
+
+    created = datetime(2026, 8, 1, tzinfo=UTC)
+    inspected = created + timedelta(days=2)
+    store = MemoryStore(_config(tmp_path))
+    record = store.remember('legacy dormant evidence', now=created)
+    # A retained legacy DORMANCY event can move this boundary earlier while
+    # the latest qualifying anchor remains CREATED. Inspection must report
+    # those as separate facts instead of claiming the anchor caused the latch.
+    record.dormant_at = created + timedelta(days=1)
+
+    lifecycle = _lifecycle_payload(record, now=inspected)
+
+    assert lifecycle is not None
+    assert lifecycle['attention'] == 'dormant'
+    assert 'on or after the stored dormancy boundary' in lifecycle['attention_reason']
+    assert 'created' in lifecycle['basis_reason']
+    assert 'because the latest qualifying event' not in str(lifecycle)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -106,7 +167,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     )
     assert result['mode'] == 'replace'
 
-    winner_view = inspect_evidence(winner.id, store=store, include_bodies=True)
+    winner_view = inspect_memory(winner.id, store=store, include_bodies=True)
     assert winner_view['lineage']['chain_head'] == winner.id
     predecessor_ids = [
         prior['memory_id'] for prior in winner_view['lineage']['predecessors']
@@ -114,7 +175,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     assert predecessor_ids == [original.id]
     assert winner_view['expanded_bodies'][original.id] == 'stale durable claim'
 
-    original_view = inspect_evidence(original.id, store=store)
+    original_view = inspect_memory(original.id, store=store)
     assert original_view['record']['current'] is False
     assert original_view['lineage']['superseded_by'] == winner.id
     assert original_view['lineage']['chain_head'] == winner.id
@@ -126,29 +187,100 @@ def test_inspection_is_read_only(tmp_path):
     before = store.get(record.id).to_dict()
     events_before = len(store.list_events())
 
-    inspect_evidence(record.id, store=store)
+    inspect_memory(record.id, store=store)
 
     assert store.get(record.id).to_dict() == before
     assert len(store.list_events()) == events_before
 
 
-def test_events_paginate_with_total(tmp_path):
+def test_events_paginate_through_an_opaque_continuation(tmp_path):
+    """Pagination is an issued token, not caller-tunable offsets.
+
+    A caller that could set its own limit/offset could ask for a page the
+    surface never issued; the continuation is the only control, and an
+    unrecognized one is refused rather than silently reset to the start.
+    """
+    from daecore.memory.evidence_inspection import (
+        _EVENTS_PAGE_DEFAULT,
+        InvalidContinuation,
+    )
     from daecore.memory.schema import MemoryEventType
 
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'paginated events', ['decision'])
-    for index in range(5):
+    for index in range(_EVENTS_PAGE_DEFAULT + 5):
         store.append_event_type(
-            record.id, MemoryEventType.RECALLED, reason=f'r{index}',
+            record.id, MemoryEventType.USED, reason=f'r{index}',
         )
 
-    page = inspect_evidence(
-        record.id, store=store, events_limit=2, events_offset=1,
+    first = inspect_memory(record.id, store=store)['events']
+    assert first['total'] == _EVENTS_PAGE_DEFAULT + 6
+    assert first['returned'] == _EVENTS_PAGE_DEFAULT
+    assert first['continuation']
+
+    second = inspect_memory(
+        record.id, store=store, cursor=first['continuation'],
     )['events']
-    assert page['total'] >= 6
-    assert page['limit'] == 2
-    assert page['offset'] == 1
-    assert len(page['rows']) == 2
+    assert second['returned'] == 6
+    assert second['continuation'] is None
+    first_ids = {row['event_id'] for row in first['rows']}
+    assert first_ids.isdisjoint({row['event_id'] for row in second['rows']})
+
+    with pytest.raises(InvalidContinuation):
+        inspect_memory(record.id, store=store, cursor='not-a-token')
+
+
+def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
+    """A token carries an offset into ONE record's event list.
+
+    Replayed against a different record it would not fail — it would return
+    that record's events from an unrelated position, reading as a complete
+    page while silently omitting everything before the offset. The layout
+    version is checked for the same reason: an unchecked version is not one.
+    """
+    import base64
+    import json
+
+    from daecore.memory.evidence_inspection import (
+        _EVENTS_PAGE_DEFAULT,
+        InvalidContinuation,
+    )
+    from daecore.memory.schema import MemoryEventType
+
+    store = MemoryStore(_config(tmp_path))
+    paged = _remember_typed(store, 'record with many events', ['decision'])
+    other = _remember_typed(store, 'an unrelated record', ['decision'])
+    for index in range(_EVENTS_PAGE_DEFAULT + 5):
+        store.append_event_type(
+            paged.id, MemoryEventType.USED, reason=f'r{index}',
+        )
+
+    token = inspect_memory(paged.id, store=store)['events']['continuation']
+    assert token
+
+    with pytest.raises(InvalidContinuation) as excinfo:
+        inspect_memory(other.id, store=store, cursor=token)
+    assert paged.id in str(excinfo.value)
+
+    # The issuing record still accepts it.
+    assert inspect_memory(
+        paged.id, store=store, cursor=token,
+    )['events']['returned'] == 6
+
+    def _encode(payload):
+        raw = json.dumps(payload, sort_keys=True, separators=(',', ':'))
+        return base64.urlsafe_b64encode(
+            raw.encode('utf-8'),
+        ).decode('ascii').rstrip('=')
+
+    with pytest.raises(InvalidContinuation):
+        inspect_memory(paged.id, store=store, cursor=_encode(
+            {'v': 99, 'reference': paged.id, 'events_offset': 10},
+        ))
+    with pytest.raises(InvalidContinuation):
+        inspect_memory(paged.id, store=store, cursor=_encode(
+            {'reference': paged.id, 'events_offset': 10},
+        ))
 
 
 def test_mirrored_record_exposes_no_daecore_lineage(tmp_path):
@@ -158,7 +290,7 @@ def test_mirrored_record_exposes_no_daecore_lineage(tmp_path):
         producer_kind='native_import', producer_id='claude',
     )
 
-    payload = inspect_evidence(record.id, store=store)
+    payload = inspect_memory(record.id, store=store)
 
     assert payload['lane'] == 'mirrored_memory'
     assert payload['lineage'] is None
@@ -183,9 +315,9 @@ def test_corpus_inspection_returns_exact_occurrence_and_context():
         },
     ])
 
-    payload = inspect_evidence('chunk-a', index_conn=conn)
+    payload = inspect_memory('chunk-a', index_conn=conn)
 
-    assert payload['lane'] == 'corpus'
+    assert payload['lane'] == 'source_projection'
     occurrence = payload['occurrence']
     assert occurrence['content'] == 'exact occurrence text'
     assert occurrence['identities']['passage_content_hash'] == 'hash-a'
@@ -194,7 +326,11 @@ def test_corpus_inspection_returns_exact_occurrence_and_context():
     assert payload['lineage'] is None
     sibling_ids = [s['chunk_id'] for s in payload['context']['siblings']]
     assert sibling_ids == ['chunk-b']
-    assert payload['retained_events'] is None
+    # A source projection has no Daecore lifecycle, chain, or delivery
+    # history: absence is stated explicitly rather than fabricated.
+    assert payload['lifecycle'] is None
+    assert payload['delivered_queries'] is None
+    assert 'the source owns any history' in payload['lineage_note']
 
 
 def test_corpus_inspection_hydrates_parent_and_passage_siblings():
@@ -215,7 +351,7 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings():
         ('parent-x', 'the retained canonical parent body'),
     )
 
-    payload = inspect_evidence('child-1', index_conn=conn)
+    payload = inspect_memory('child-1', index_conn=conn)
 
     assert payload['context']['parent_excerpt'].startswith('the retained')
     assert [s['chunk_id'] for s in payload['context']['siblings']] == ['child-2']
@@ -246,7 +382,7 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented):
         ('parent-y', 'the retained canonical parent body'),
     )
 
-    payload = inspect_evidence('p30', index_conn=conn)
+    payload = inspect_memory('p30', index_conn=conn)
     siblings = [s['chunk_id'] for s in payload['context']['siblings']]
 
     assert siblings, 'the occurrence must carry surrounding context'
@@ -270,7 +406,7 @@ def test_stale_reference_fails_explicitly_without_substitution(tmp_path):
     ])
 
     with pytest.raises(StaleEvidenceReference, match='run recall again'):
-        inspect_evidence('chunk-replaced', store=store, index_conn=conn)
+        inspect_memory('chunk-replaced', store=store, index_conn=conn)
 
 
 def test_memory_projection_reference_resolves_to_the_store_record(tmp_path):
@@ -284,7 +420,7 @@ def test_memory_projection_reference_resolves_to_the_store_record(tmp_path):
         },
     ])
 
-    payload = inspect_evidence(f'mem:{record.id}', store=store, index_conn=conn)
+    payload = inspect_memory(f'mem:{record.id}', store=store, index_conn=conn)
 
     assert payload['lane'] == 'owned_memory'
     assert payload['record']['memory_id'] == record.id

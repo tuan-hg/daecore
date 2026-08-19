@@ -216,10 +216,16 @@ class PlanClaudeMdTests:
         for item in host_plan.items:
             item.engine.apply(item.target_path, item.merge_plan)
 
+        from daecore.agent_use.policy import POLICY_VERSION
+
         target = project_with_claude_md / 'api' / 'CLAUDE.md'
-        edited = target.read_text(encoding='utf-8').replace(
-            'Daecore agent-use policy (agent-use.v3)', 'USER EDIT IN PLACE',
+        original = target.read_text(encoding='utf-8')
+        edited = original.replace(
+            f'Daecore agent-use policy ({POLICY_VERSION})', 'USER EDIT IN PLACE',
         )
+        # The edit has to actually land, or the test would assert CUSTOMIZED
+        # against an untouched file and pass for the wrong reason.
+        assert edited != original
         target.write_text(edited, encoding='utf-8')
 
         sig2 = _detect_claude_md(project_with_claude_md)

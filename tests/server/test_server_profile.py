@@ -106,7 +106,8 @@ class ProfileRecallInstrumentationTests(unittest.TestCase):
     multi-minute hangs in the MCP debug log live in the recall path,
     not warmup. `_profile_recall` uses a distinct prefix (`daecore
     recall profile:`) so warmup and recall traces grep apart cleanly.
-    Marker stages (cache_hit / cache_miss) emit without a duration;
+    Marker stages (e.g. search_paraphrase_route) emit without a
+    duration;
     timed stages share warmup's `\\d+\\.\\dms` decimal contract.
 
     File sink is always-on (see `_profile_io`); these tests assert the
@@ -167,11 +168,11 @@ class ProfileRecallInstrumentationTests(unittest.TestCase):
         self.assertEqual(out.strip(), 'daecore recall profile: query_embed 145.3ms')
 
     def test_profile_recall_emits_marker_stage(self):
-        # `dt_ms=None` means a no-duration marker (cache_hit / cache_miss).
+        # `dt_ms=None` means a no-duration marker stage.
         os.environ['DAECORE_PROFILE_RECALL'] = '1'
         server, _ = _load_server_with_config(_BASIC_TOML)
-        out = self._capture(server, server._profile_recall, 'cache_hit')
-        self.assertEqual(out.strip(), 'daecore recall profile: cache_hit')
+        out = self._capture(server, server._profile_recall, 'search_paraphrase_route')
+        self.assertEqual(out.strip(), 'daecore recall profile: search_paraphrase_route')
 
     def test_searcher_module_has_profile_recall_helper(self):
         # `searcher.py` library code carries its own `_profile_recall` so
@@ -344,12 +345,12 @@ class ProfileFileSinkTests(unittest.TestCase):
 
     def test_marker_stage_appends_without_duration(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        server._profile_recall('cache_hit')
+        server._profile_recall('search_paraphrase_route')
         contents = self._log_path.read_text(encoding='utf-8')
-        self.assertIn('daecore recall profile: cache_hit\n', contents)
+        self.assertIn('daecore recall profile: search_paraphrase_route\n', contents)
         # Marker lines must not carry a duration suffix.
         self.assertNotRegex(
-            contents, r'daecore recall profile: cache_hit \d+\.\dms',
+            contents, r'daecore recall profile: search_paraphrase_route \d+\.\dms',
         )
 
     def test_disable_env_skips_file_write(self):

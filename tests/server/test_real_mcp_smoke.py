@@ -119,9 +119,8 @@ class RealMcpImportTests:
     def test_recall_tools_receive_request_context(self):
         probe = (
             "import daecore.server as srv\n"
-            "names = ('recall_risks', 'recall_decisions', "
-            "'recall_constraints', 'recall_mechanism', 'recall_procedure', "
-            "'recall_timeline', 'recall_history')\n"
+            "names = ('recall', 'recall_timeline', 'recall_history', "
+            "'inspect_memory')\n"
             "tools = srv.mcp._tool_manager._tools\n"
             "for name in names:\n"
             "    tool = tools[name]\n"
@@ -232,7 +231,7 @@ async def main():
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
                 assert "health" in names, names
-                assert "brief" in names, names
+                assert "recall" in names, names
                 assert "recall_history" in names, names
                 health = await session.call_tool("health", {{}})
                 assert not getattr(health, "isError", False), health

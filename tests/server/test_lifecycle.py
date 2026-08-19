@@ -447,18 +447,22 @@ def test_prompt_salience_does_not_spawn_daemon_from_prompt_hook():
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_daecore_client_render_chunks_suppresses_zero_hit_banner():
-    """Zero filtered chunks must not render a noisy reflex banner."""
+def test_daecore_client_owns_transport_only_never_presentation():
+    """The hook client must not render retrieved evidence.
+
+    The daemon owns presentation: `recall` returns one canonical,
+    budget-bounded packet and the Salience route returns its own rendered
+    reminder. A second renderer in the hook would show a different view of
+    the same evidence depending on which layer answered.
+    """
     client_hook = HOOK_TEMPLATES / 'lib' / 'daecore-client.js'
     script = (
         "const assert = require('node:assert/strict');"
         f"const client = require({json.dumps(str(client_hook))});"
-        "assert.equal(client.renderChunks('test query', [], 12), '');"
-        "const text = client.renderChunks('test query', "
-        "[{chunk_id:'c1', source:'rules', source_path:'rules.md', "
-        "text:'rule body', score:0.5}], 12);"
-        "assert.match(text, /1 hits/);"
-        "assert.doesNotMatch(text, /0 hits/);"
+        "assert.deepEqual(Object.keys(client).sort(), ["
+        "'DEFAULT_PORT','DEFAULT_TIMEOUT_MS','MAX_QUERY_CHARS',"
+        "'callTool','daemonEndpoint','evaluateSalience','resetSalienceBudget'"
+        "]);"
     )
     proc = subprocess.run(
         [_resolve_node(), '-e', script],

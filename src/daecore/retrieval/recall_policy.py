@@ -1,6 +1,6 @@
 """Shared trap-source policy — one source of truth for the ingest trap-stamp.
 
-A source's content reaches agents through `recall_risks` (the trap facet
+A source's content reaches agents through `recall` (the trap facet
 tool) when it is a canonical trap log (`lessons`/`errors`) or carries a trap
 shape (the `auto` parser's detected `base_shape`). The recall surface is now
 entirely fixed (no per-source `recall_<name>` tools are minted); all sources
@@ -24,7 +24,7 @@ from __future__ import annotations
 FACET_CONTRACT_VERSION = 1
 
 # The two canonical trap-log source names. Their content reaches agents through
-# recall_risks (the trap facet tool). Trap content_type is NOT stamped from
+# recall with a failures focus. Trap content_type is NOT stamped from
 # these names -- it is detected from the parsed base_shape (TRAP_BASE_SHAPES),
 # the general structural signal that recognises any trap log regardless of its
 # source name. This list is a coverage-diagnostic concern only.
@@ -58,8 +58,8 @@ def source_has_facet_recall(source) -> bool:
 
     A diagnostic helper for operator-facing tools (e.g. the doctor): a source
     whose name is in FACET_SOURCE_NAMES or TRAP_SOURCE_NAMES has its content
-    reachable through recall_decisions / recall_constraints / recall_mechanism /
-    recall_procedure / recall_risks. This has no effect on tool registration
+    reachable through `recall`, whose one relevance pass spans every routing
+    facet. This has no effect on tool registration
     (the recall surface is fixed regardless of source config).
     """
     name = getattr(source, "name", "")

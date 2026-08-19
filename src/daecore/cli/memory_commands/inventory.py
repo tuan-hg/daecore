@@ -7,27 +7,33 @@ import textwrap
 from daecore import term
 from daecore.cli import exit_codes, machine
 
+# Version 2 drops the retired reinforcement-counter (`usage`) and working-cap
+# (`budget`) blocks and adds the derived lifecycle view: `lifecycle`
+# .current_by_tier_mode / .auto_promoted_long, `totals.active_records`, and
+# top-level `by_tier_mode`.
+MEMORY_MAP_SCHEMA_VERSION = 2
+
 
 def cmd_memory_map(args):
     """Report a generated-memory inventory, or list records matching filters.
 
     No filters/flags renders the current coordinate dashboard — composition,
-    working-cap budget, coactivation graph, retrieval activity; any of
+    derived lifecycle, coactivation graph, retrieval activity; any of
     --type/--tier/--attention/--workspace/--all switches to a
-    filtered record listing. The one memory-inspection verb: the budget and
-    graph sections absorbed the retired `memory budget` / `memory graph`
-    leaves. Index health stays with `reports stats`.
+    filtered record listing. The one memory-inspection verb: the graph
+    section absorbed the retired `memory graph` leaf. Index health stays with
+    `reports stats`.
     """
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import memory_budget_report, memory_graph_report
+    from daecore.memory import memory_graph_report
     from daecore.memory.inventory import filter_memory_records, memory_inventory_report
     from daecore.observability.query_log import summarize_retrieval_activity
 
     config = _pkg._load_config(args)
     store = _pkg._memory_store(args)
     filters_requested = bool(
-        args.type or args.tier or args.attention or args.workspace
-        or args.all
+        args.type or args.tier or args.tier_mode or args.attention
+        or args.workspace or args.all
     )
 
     if not filters_requested:
@@ -40,19 +46,18 @@ def cmd_memory_map(args):
                 store_path=getattr(getattr(store, 'backend', None), 'store_path', None),
             )
             report['retrieval_activity'] = summarize_retrieval_activity()
-            report['budget'] = memory_budget_report(records, edges)
             report['graph'] = memory_graph_report(records, edges)
             return report
 
         ok, report = machine.guard_json_call(
             _build_dashboard_report,
             enabled=args.json,
-            schema_version=1,
+            schema_version=MEMORY_MAP_SCHEMA_VERSION,
         )
         if not ok:
             return exit_codes.FAILED
         if args.json:
-            machine.emit_success(report, schema_version=1)
+            machine.emit_success(report, schema_version=MEMORY_MAP_SCHEMA_VERSION)
         else:
             _render_memory_inventory(report, stream=sys.stdout)
         return exit_codes.OK
@@ -64,6 +69,7 @@ def cmd_memory_map(args):
             records,
             content_type=args.type,
             tier=args.tier,
+            tier_mode=args.tier_mode,
             attention=args.attention,
             workspace=args.workspace,
             limit=limit,
@@ -72,6 +78,7 @@ def cmd_memory_map(args):
             'filters': {
                 'type': args.type,
                 'tier': args.tier,
+                'tier_mode': args.tier_mode,
                 'attention': args.attention,
                 'workspace': args.workspace,
                 'limit': limit,
@@ -335,13 +342,15 @@ def _render_memory_inventory(report, *, stream) -> None:
     section_separator = ' · ' if uni else ' / '
     width = max(24, min(term.term_width(stream), 80))
     current_count = int(totals.get('current_records') or 0)
-    working_count = int(totals.get('working_records') or 0)
+    active_count = int(totals.get('active_records') or 0)
     total_count = int(totals.get('total_records') or 0)
     retired_count = max(0, total_count - current_count)
 
     summary = [f'{current_count:,} current']
-    if working_count != current_count:
-        summary.append(f'{working_count:,} working')
+    # Dormant memory stays stored and searchable, so "active" is a working
+    # view of the same population, never a cap or an eviction target.
+    if active_count != current_count:
+        summary.append(f'{active_count:,} active')
     summary.append(f'{retired_count:,} retired')
     summary_text = separator.join(summary)
     title_text = 'Memory map'
@@ -395,7 +404,7 @@ def _render_memory_inventory(report, *, stream) -> None:
         '  ' + term.style('Attention', 'dim', stream=stream),
     ])
     attention = current.get('by_attention') or {}
-    attention_order = ['candidate', 'established', 'dormant']
+    attention_order = ['active', 'dormant']
     attention_items = [
         (name, int(attention[name]))
         for name in attention_order
@@ -416,8 +425,7 @@ def _render_memory_inventory(report, *, stream) -> None:
         fixed_width = 4 + name_width + 2 + 2 + count_width + 2 + 4
         bar_width = max(4, min(12, width - fixed_width))
         bar_styles = {
-            'candidate': ('cyan',),
-            'established': ('green',),
+            'active': ('green',),
             'dormant': ('dim',),
         }
         attention_top = max(count for _name, count in attention_items)
@@ -489,40 +497,38 @@ def _render_memory_inventory(report, *, stream) -> None:
             separator=separator,
         )
 
-    # Working-cap budget + coactivation graph (absorbed from the retired
-    # `memory budget` / `memory graph` verbs).
-    budget = report['budget']
+    # Derived owned-memory lifecycle + coactivation graph (absorbed from the
+    # retired `memory graph` verb).
+    lifecycle = report['lifecycle']
     graph = report['graph']
     out.extend([
         '',
         '  ' + term.style(
-            f'BUDGET{section_separator}GRAPH', 'bold', stream=stream,
+            f'LIFECYCLE{section_separator}GRAPH', 'bold', stream=stream,
         ),
     ])
-    tiers = budget['tiers']
-    budget_rows: list[tuple[str, str]] = [(
-        'Working caps',
-        separator.join(
-            f"{tier} {detail['working_count']:,}/{detail['working_cap']:,}"
-            for tier, detail in sorted(tiers.items())
-        ),
+    by_mode = lifecycle.get('current_by_tier_mode') or {}
+    mode_labels = {
+        'auto': 'auto',
+        'pinned_short': 'pinned short',
+        'pinned_long': 'pinned long',
+    }
+    mode_parts = [
+        f'{mode_labels[mode]} {int(by_mode[mode]):,}'
+        for mode in ('auto', 'pinned_short', 'pinned_long')
+        if by_mode.get(mode)
+    ]
+    lifecycle_rows: list[tuple[str, str]] = [(
+        'Tier mode',
+        separator.join(mode_parts) if mode_parts else 'no owned records',
     )]
-    over = sum(int(detail['over_working_cap']) for detail in tiers.values())
-    if over:
-        evictable = sum(
-            int(detail['evictable_over_working_cap'])
-            for detail in tiers.values()
-        )
-        protected = sum(
-            int(detail['protected_over_working_cap'])
-            for detail in tiers.values()
-        )
-        budget_rows.append((
-            'Cap pressure',
+    auto_long = int(lifecycle.get('auto_promoted_long') or 0)
+    if auto_long:
+        lifecycle_rows.append((
+            'Auto-promoted',
             separator.join([
-                f'{over:,} over cap',
-                f'{evictable:,} evictable',
-                f'{protected:,} protected',
+                f'{auto_long:,} held long by delivery',
+                'renews on each delivery',
             ]),
         ))
     clusters = graph['clusters']
@@ -531,22 +537,22 @@ def _render_memory_inventory(report, *, stream) -> None:
         f'(largest {max(cluster["size"] for cluster in clusters):,})'
         if clusters else 'no clusters'
     )
-    budget_rows.append((
+    lifecycle_rows.append((
         'Coactivation',
         separator.join([
             f"{int(graph['edge_count']):,} durable edges",
             cluster_note,
         ]),
     ))
-    budget_label_width = max(len(label) for label, _value in budget_rows)
-    for label, value in budget_rows:
+    lifecycle_label_width = max(len(label) for label, _value in lifecycle_rows)
+    for label, value in lifecycle_rows:
         _append_inventory_row(
             out,
             label,
             value,
             stream=stream,
             width=width,
-            label_width=budget_label_width,
+            label_width=lifecycle_label_width,
             separator=separator,
         )
 
@@ -682,46 +688,19 @@ def _render_memory_inventory(report, *, stream) -> None:
             stream=stream,
         ),
     ])
-    usage = report['usage']
-    lifecycle = report['lifecycle']
-    current_usage = usage['current']
-    retained_usage = usage['retained']
     newest = (temporal.get('newest_created_at') or '')[:10] or '(none)'
     correction_results = int(lifecycle['current_correction_results'])
     linked_revisions = int(lifecycle['retired_with_successor'])
-    retained_records = int(retained_usage['records'])
+    annotations = report['annotations']
     activity_rows: list[tuple[str, str]] = [
         (
-            'Scope',
-            'legacy generated-memory reinforcement counters; not recall calls',
-        ),
-        (
-            'Recall counters',
+            'Assessments',
             separator.join([
-                f"{int(current_usage.get('recall_count_total') or 0):,} on current records",
-                f"{int(retained_usage.get('recall_count_total') or 0):,} across retained history",
+                f"{int(annotations.get('annotated_records') or 0):,} annotated",
+                f"{int(annotations.get('unannotated_current') or 0):,} "
+                'current unassessed',
             ]),
         ),
-        (
-            'Counter reach',
-            separator.join([
-                f"{int(current_usage.get('recalled_records') or 0):,} / "
-                f"{current_count:,} current",
-                f"{int(retained_usage.get('recalled_records') or 0):,} / "
-                f"{retained_records:,} retained",
-            ]),
-        ),
-        (
-            'Feedback',
-            separator.join([
-                f"{int(retained_usage.get('successful_use_count_total') or 0):,} used",
-                f"{int(retained_usage.get('validated_use_count_total') or 0):,} validated",
-                f"{int(retained_usage.get('conflict_count_total') or 0):,} conflicts",
-                'retained counters',
-            ]),
-        ),
-    ]
-    activity_rows.extend([
         (
             'Revisions',
             separator.join([
@@ -742,7 +721,7 @@ def _render_memory_inventory(report, *, stream) -> None:
             ]),
         ),
         ('Storage', _human_bytes(storage.get('bytes'))),
-    ])
+    ]
     activity_label_width = max(len(label) for label, _value in activity_rows)
     for label, value in activity_rows:
         _append_inventory_row(

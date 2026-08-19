@@ -1,6 +1,6 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-INDEX_SCHEMA_VERSION = 18
-MEMORY_SCHEMA_VERSION = 5
+INDEX_SCHEMA_VERSION = 19
+MEMORY_SCHEMA_VERSION = 6
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

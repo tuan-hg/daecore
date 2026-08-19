@@ -5,14 +5,14 @@ import json
 from datetime import UTC, datetime
 from unittest.mock import patch
 
-from daecore.memory.coordinates import Attention, Origin
+from daecore.memory.coordinates import Origin
 from daecore.memory.record_holds import (
     PayloadFailure,
     create_hold,
     payload_sha256,
     release_hold,
 )
-from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.schema import MemoryRecord, TierMode
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -23,8 +23,7 @@ def _record(record_id: str = "mem_hold_test") -> MemoryRecord:
     return MemoryRecord(
         id=record_id,
         content="Use a transaction when updating the ledger.",
-        tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="pytest",
         content_types=["constraint"],
@@ -150,8 +149,11 @@ def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) ->
                 current_runtime_identity="runtime-a",
             )
 
+        # Hold auditing writes through the store's single event writer; the
+        # separate attention_events ledger is gone, and with it the drift
+        # between two writers on one logical stream.
         rows = conn.execute(
-            "SELECT event_id, event_type FROM attention_events "
+            "SELECT event_id, event_type FROM events "
             "WHERE record_id=? ORDER BY rowid",
             (record_id,),
         ).fetchall()

@@ -1,9 +1,11 @@
 """Generated-memory inventory: facet/tier/attention/origin/workspace breakdown
 and a filtered record listing.
 
-Aggregates a caller-owned record snapshot in one counting pass. Complements
-its neighbors:
-  * ``memory_budget_report`` (budget.py) — size and active-cap pressure.
+Aggregates a caller-owned record snapshot in one counting pass. Tier and
+attention are DERIVED from each record's materialized lifecycle deadlines at
+the report clock, never stored verdicts. There are no population caps: a
+breakdown here is a description of the store, never a pressure signal or an
+eviction input. Complements its neighbors:
   * ``memory_graph_report`` (graph.py)   — coactivation edges/clusters.
   * ``reports stats``                    — corpus/index health, not
                                             memory-record content.
@@ -22,7 +24,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.coordinates import Attention, governance
+from daecore.memory.coordinates import Attention, TierMode, governance
 from daecore.memory.correction import (
     SAC_CORRECTION_PROVENANCE_KEY,
     annotations_for,
@@ -164,38 +166,11 @@ def memory_inventory_report(
     annotation_classes: Counter[str] = Counter()
     annotated_records = 0
     annotated_current_records = 0
-    recalled_records = 0
-    used_records = 0
-    validated_records = 0
-    conflicted_records = 0
-    inert_records = 0        # current, never recalled, never used
-    current_recall_count_total = 0
-    current_successful_use_count_total = 0
-    current_validated_use_count_total = 0
-    current_conflict_count_total = 0
-    retained_recalled_records = 0
-    retained_used_records = 0
-    retained_validated_records = 0
-    retained_conflicted_records = 0
-    retained_recall_count_total = 0
-    retained_successful_use_count_total = 0
-    retained_validated_use_count_total = 0
-    retained_conflict_count_total = 0
+    by_tier_mode: Counter[str] = Counter()
+    current_by_tier_mode: Counter[str] = Counter()
+    auto_long_records = 0
 
     for record in records:
-        retained_recall_count_total += record.recall_count
-        retained_successful_use_count_total += record.successful_use_count
-        retained_validated_use_count_total += record.validated_use_count
-        retained_conflict_count_total += record.conflict_count
-        if record.recall_count:
-            retained_recalled_records += 1
-        if record.successful_use_count:
-            retained_used_records += 1
-        if record.validated_use_count:
-            retained_validated_records += 1
-        if record.conflict_count:
-            retained_conflicted_records += 1
-
         stamp_pending = not has_complete_facet_stamp(
             record.content_types,
             record.facet_posteriors,
@@ -217,23 +192,25 @@ def memory_inventory_report(
             # by a field on the record.
             if record.metadata.get(SAC_CORRECTION_PROVENANCE_KEY):
                 superseding += 1
-            current_recall_count_total += record.recall_count
-            current_successful_use_count_total += record.successful_use_count
-            current_validated_use_count_total += record.validated_use_count
-            current_conflict_count_total += record.conflict_count
-            if record.recall_count:
-                recalled_records += 1
-            if record.successful_use_count:
-                used_records += 1
-            if record.validated_use_count:
-                validated_records += 1
-            if record.conflict_count:
-                conflicted_records += 1
-            if not record.recall_count and not record.successful_use_count:
-                inert_records += 1
             current_by_type.update(record.content_types)
-            current_by_tier[record.tier.value] += 1
-            current_by_attention[record.attention.value] += 1
+            if (current_tier := record.effective_tier(now)) is not None:
+                current_by_tier[current_tier.value] += 1
+            if (current_mode := record.tier_mode) is not None:
+                current_by_tier_mode[current_mode.value] += 1
+            if (current_attention := record.attention_state(now)) is not None:
+                current_by_attention[current_attention.value] += 1
+            # Delivery-earned promotion only, which is why the pins are
+            # excluded rather than merely redundant: a pinned-short record
+            # can still carry a live `auto_long_until`, and `tier_for_mode`
+            # keeps it SHORT, so counting it would report a record as held
+            # long that in fact goes dormant at the short deadline. A
+            # pinned-long record is held by the pin, not by delivery.
+            if (
+                record.tier_mode is TierMode.AUTO
+                and record.auto_long_until is not None
+                and now < record.auto_long_until
+            ):
+                auto_long_records += 1
             current_by_origin[record.origin.value] += 1
             current_by_governance[governance(record.origin).value] += 1
             current_by_workspace[
@@ -259,8 +236,12 @@ def memory_inventory_report(
                 annotation_classes[
                     str(annotation.get('class') or 'unclassified')
                 ] += 1
-        by_tier[record.tier.value] += 1
-        by_attention[record.attention.value] += 1
+        if (record_tier := record.effective_tier(now)) is not None:
+            by_tier[record_tier.value] += 1
+        if (record_mode := record.tier_mode) is not None:
+            by_tier_mode[record_mode.value] += 1
+        if (record_attention := record.attention_state(now)) is not None:
+            by_attention[record_attention.value] += 1
         by_origin[record.origin.value] += 1
         by_governance[governance(record.origin).value] += 1
         by_workspace[_workspace_bucket(record.workspace_id, display)] += 1
@@ -283,16 +264,23 @@ def memory_inventory_report(
         'totals': {
             'total_records': len(records),
             'current_records': current_records,
-            'working_records': sum(
-                record.is_current and record.attention is not Attention.DORMANT
+            # Active current owned revisions. Dormant memory is neither
+            # deleted nor unsearchable, so this is a working-set view, never
+            # a cap or an eviction target.
+            'active_records': sum(
+                record.is_current
+                and record.attention_state(now) is Attention.ACTIVE
                 for record in records
             ),
         },
-        # Lifecycle: how much of the store is a revision of something else.
+        # Lifecycle: how much of the store is a revision of something else,
+        # plus the derived owned-memory tier state.
         'lifecycle': {
             'retired_revisions': retired_records,
             'retired_with_successor': superseded_out,
             'current_correction_results': superseding,
+            'current_by_tier_mode': dict(current_by_tier_mode),
+            'auto_promoted_long': auto_long_records,
         },
         # What has been validated versus contested. Annotations are evidence
         # ABOUT a record, so an unannotated record is untested, not wrong.
@@ -303,33 +291,6 @@ def memory_inventory_report(
                 current_records - annotated_current_records,
             ),
             'by_class': dict(annotation_classes),
-        },
-        # Stored record counters, not complete retrieval traffic. Recall tools
-        # are read-only, and corpus chunks live outside this generated-memory
-        # store. Explicit scopes separate reach from counter volume.
-        'usage': {
-            'current': {
-                'recalled_records': recalled_records,
-                'recall_count_total': current_recall_count_total,
-                'successfully_used_records': used_records,
-                'successful_use_count_total': current_successful_use_count_total,
-                'validated_records': validated_records,
-                'validated_use_count_total': current_validated_use_count_total,
-                'conflicted_records': conflicted_records,
-                'conflict_count_total': current_conflict_count_total,
-                'inert_records': inert_records,
-            },
-            'retained': {
-                'records': len(records),
-                'recalled_records': retained_recalled_records,
-                'recall_count_total': retained_recall_count_total,
-                'successfully_used_records': retained_used_records,
-                'successful_use_count_total': retained_successful_use_count_total,
-                'validated_records': retained_validated_records,
-                'validated_use_count_total': retained_validated_use_count_total,
-                'conflicted_records': retained_conflicted_records,
-                'conflict_count_total': retained_conflict_count_total,
-            },
         },
         # Store versus served index. The index is a projection: every current
         # record belongs in it. A mismatch here is the signal that a
@@ -369,6 +330,7 @@ def memory_inventory_report(
         },
         'by_type': dict(by_type),
         'by_tier': dict(by_tier),
+        'by_tier_mode': dict(by_tier_mode),
         'by_attention': dict(by_attention),
         'by_origin': dict(by_origin),
         'by_governance': dict(by_governance),
@@ -400,10 +362,12 @@ def filter_memory_records(
     *,
     content_type: str | None = None,
     tier: str | None = None,
+    tier_mode: str | None = None,
     attention: str | None = None,
     current: bool | None = None,
     workspace: str | None = None,
     limit: int | None = DEFAULT_LISTING_LIMIT,
+    now=None,
 ) -> list[dict[str, Any]]:
     """Filter ``records`` and shape matches into ``memory map`` listing rows.
 
@@ -415,12 +379,29 @@ def filter_memory_records(
     listing always shows the most recent records rather than an arbitrary
     store-order prefix.
     """
+    now = now or utc_now()
     display = _workspace_display_map()
     matched = [
         record for record in records
         if (content_type is None or content_type in record.content_types)
-        and (tier is None or record.tier.value == tier)
-        and (attention is None or record.attention.value == attention)
+        and (
+            tier is None
+            or ((t := record.effective_tier(now)) is not None and t.value == tier)
+        )
+        and (
+            # Mode is what the operator SET; tier is what it derives to now.
+            # Both are offered because they answer different questions: which
+            # records are pinned, versus which are being retained long.
+            tier_mode is None
+            or (record.tier_mode is not None and record.tier_mode.value == tier_mode)
+        )
+        and (
+            attention is None
+            or (
+                (a := record.attention_state(now)) is not None
+                and a.value == attention
+            )
+        )
         and (current is None or record.is_current is current)
         and (
             workspace is None
@@ -431,16 +412,24 @@ def filter_memory_records(
     matched.sort(key=lambda record: record.created_at, reverse=True)
     if limit is not None:
         matched = matched[:limit]
-    return [_row(record, display) for record in matched]
+    return [_row(record, display, now=now) for record in matched]
 
 
-def _row(record: MemoryRecord, display: dict[str, str]) -> dict[str, Any]:
+def _row(
+    record: MemoryRecord,
+    display: dict[str, str],
+    *,
+    now=None,
+) -> dict[str, Any]:
     return {
         'id': record.id,
         'content_type': record.content_type,
         'content_types': list(record.content_types),
-        'tier': record.tier.value,
-        'attention': record.attention.value,
+        'tier_mode': record.tier_mode.value if record.tier_mode else None,
+        'tier': (tier.value if (tier := record.effective_tier(now)) else None),
+        'attention': (
+            attention.value if (attention := record.attention_state(now)) else None
+        ),
         'current': record.is_current,
         'workspace': _workspace_bucket(record.workspace_id, display),
         'created_at': format_time(record.created_at),

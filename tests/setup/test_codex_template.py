@@ -30,6 +30,37 @@ def _count_approval_mode_assignments(rendered: str, value: str) -> int:
     return sum(1 for line in rendered.splitlines() if line.strip() == target)
 
 
+def _wired_tool_names(rendered: str) -> tuple[str, ...]:
+    """The Daecore tool names the template declares an approval block for."""
+    return tuple(
+        re.findall(r'^\[mcp_servers\.daecore\.tools\.([a-z_]+)\]$',
+                   rendered, flags=re.MULTILINE)
+    )
+
+
+# How many Daecore tool blocks the template declares. Derived rather than
+# written down: the assertions below are "EVERY block flipped", and a literal
+# count silently becomes "all but the new one" the next time a tool is wired.
+_TOOL_BLOCKS = len(_wired_tool_names(_load_codex_template()))
+
+
+def test_codex_template_wires_only_current_public_tools():
+    """Every approval block must name a tool the server actually exposes.
+
+    A block for a retired tool is not inert: it persists into the operator's
+    `~/.codex/config.toml` as a Daecore-owned region, so a name that no longer
+    resolves would sit there as permanent unreachable configuration.
+    """
+    from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+
+    wired = _wired_tool_names(_load_codex_template())
+    assert wired, 'template declares no Daecore tool blocks'
+    assert len(set(wired)) == len(wired), f'duplicate tool blocks: {wired}'
+    assert set(wired) <= set(PUBLIC_MCP_TOOL_NAMES), (
+        f'unknown tools wired: {sorted(set(wired) - set(PUBLIC_MCP_TOOL_NAMES))}'
+    )
+
+
 def test_codex_render_params_prefers_non_venv_relay(monkeypatch, tmp_path):
     """Codex config, like the MCP host configs, must render the non-venv relay
     command (base interpreter + the STABLE relay script path) when both
@@ -100,7 +131,7 @@ def test_codex_render_params_falls_back_to_python_module(monkeypatch, tmp_path):
 
 def test_codex_template_default_approval_mode_renders_approve():
     """No operator override in daecore.toml -> every Daecore tool block keeps
-    Codex's own interactive-approval default. Counts all four blocks so a
+    Codex's own interactive-approval default. Counts every block so a
     substitution miss on any single line doesn't slip through as a partial
     pass, and checks for the raw placeholder so a missed `as_mapping()` key
     would fail loudly instead of shipping `{{codex_approval_mode}}` verbatim
@@ -111,12 +142,12 @@ def test_codex_template_default_approval_mode_renders_approve():
     rendered = render(_load_codex_template(), params)
 
     assert '{{codex_approval_mode}}' not in rendered
-    assert _count_approval_mode_assignments(rendered, 'approve') == 4
+    assert _count_approval_mode_assignments(rendered, 'approve') == _TOOL_BLOCKS
     assert _count_approval_mode_assignments(rendered, 'auto') == 0
 
 
 def test_codex_template_config_auto_renders_all_tool_blocks():
-    """`[setup.codex] approval_mode = "auto"` must flip ALL FOUR tool blocks --
+    """`[setup.codex] approval_mode = "auto"` must flip EVERY tool block --
     the template renders one Daecore-config value uniformly; there is no
     per-tool override."""
     from daecore.setup.render import build_render_params, render
@@ -124,7 +155,7 @@ def test_codex_template_config_auto_renders_all_tool_blocks():
     params = build_render_params(daecore_version='0.0.0-test', codex_approval_mode='auto')
     rendered = render(_load_codex_template(), params)
 
-    assert _count_approval_mode_assignments(rendered, 'auto') == 4
+    assert _count_approval_mode_assignments(rendered, 'auto') == _TOOL_BLOCKS
     assert _count_approval_mode_assignments(rendered, 'approve') == 0
 
 
@@ -159,7 +190,7 @@ def test_codex_template_force_converge_preserves_persisted_auto_setting(
             codex_approval_mode=setup_config.codex_approval_mode,
         )
         rendered = render(_load_codex_template(), params)
-        assert _count_approval_mode_assignments(rendered, 'auto') == 4
+        assert _count_approval_mode_assignments(rendered, 'auto') == _TOOL_BLOCKS
         assert _count_approval_mode_assignments(rendered, 'approve') == 0
 
 
@@ -216,7 +247,7 @@ def test_load_setup_config_global_only_survives_unrelated_cwd(
     )
 
     assert setup_config.codex_approval_mode == 'auto'
-    assert _count_approval_mode_assignments(rendered, 'auto') == 4
+    assert _count_approval_mode_assignments(rendered, 'auto') == _TOOL_BLOCKS
     assert _count_approval_mode_assignments(rendered, 'approve') == 0
 
 

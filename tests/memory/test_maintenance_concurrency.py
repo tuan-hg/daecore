@@ -1,86 +1,108 @@
-"""Clobber-safety for current dormancy and decay maintenance writes."""
+"""Clobber-safety for concurrent lifecycle writes.
+
+The retired model had two background writers (a decay sweep and a budget
+compaction) that could overwrite an operator's validation mid-flight. The
+successor has no sweep at all — dormancy is a derived deadline — so the
+clobber surface is now the lifecycle writers themselves: every one of them
+re-materializes the whole record from its events under the store lock, and a
+lost event or a stale projection would be invisible until something read it.
+"""
 from __future__ import annotations
 
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from daecore.memory import Attention, MemoryEventType, MemoryTier
-from daecore.memory.budget import memory_compaction_plan
-from daecore.memory.decay import apply_decay
+from daecore.memory.lifecycle import (
+    LONG_DORMANCY,
+    SHORT_DORMANCY,
+    TierMode,
+    derive_lifecycle,
+)
 from daecore.memory.store import MemoryStore
 
+NOW = datetime(2026, 6, 24, tzinfo=UTC)
 
-def test_compaction_rechecks_validation_eligibility_under_lock(tmp_path) -> None:
-    now = datetime(2026, 6, 24, tzinfo=UTC)
+
+def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
+    """Whether the stored projection equals what the record's events derive."""
+    record = store.get(record_id)
+    state = derive_lifecycle(
+        created_at=record.created_at,
+        events=store.events_for_record(record_id),
+        now=now,
+    )
+    return (
+        record.tier_mode == state.tier_mode
+        and record.dormant_at == state.dormant_at
+        and record.auto_long_until == state.auto_long_until
+        and record.dormancy_basis_event_id == state.dormancy_basis_event_id
+        and record.dormancy_basis_event_at == state.dormancy_basis_event_at
+    )
+
+
+def test_a_tier_change_never_discards_a_concurrent_validation(tmp_path) -> None:
+    now = NOW
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember("dormancy candidate body", tier=MemoryTier.LONG, now=now)
-        real_patch = store.patch_matching_under_lock
-
-        def injecting_patch(**kwargs):
-            store.activate(
-                record.id,
-                MemoryEventType.VALIDATED,
-                now=now,
-                operator_attributed=True,
-            )
-            return real_patch(**kwargs)
-
-        store.patch_matching_under_lock = injecting_patch
-        result = memory_compaction_plan(
-            store,
-            apply=True,
+        record = store.remember("a durable claim", now=now - timedelta(days=1))
+        store.record_assessment(
+            record.id,
+            MemoryEventType.VALIDATED,
             now=now,
-            working_caps={MemoryTier.SHORT: 0, MemoryTier.LONG: 0},
+            operator_attributed=True,
         )
-        after = store.get(record.id)
-        assert record.id not in result["dormant_ids"]
-        assert after.attention is Attention.ESTABLISHED
-        assert after.validated_use_count == 1
+        pinned = store.set_tier_mode(record.id, TierMode.PINNED_LONG, now=now)
+
+        # The pin recomputes from the validation anchor, not from creation.
+        assert pinned.tier_mode is TierMode.PINNED_LONG
+        assert pinned.effective_tier(now) is MemoryTier.LONG
+        assert pinned.dormant_at == now + LONG_DORMANCY
+        assert _derived_matches_stored(store, record.id, now=now)
     finally:
         store.close()
 
 
-def test_compaction_patches_fresh_record_without_losing_concurrent_metadata(tmp_path) -> None:
-    now = datetime(2026, 6, 24, tzinfo=UTC)
+def test_a_tier_change_does_not_revive_a_dormant_revision(tmp_path) -> None:
+    """Changing tier is a decision about durability, not about attention."""
+    born = NOW - timedelta(days=200)
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember("fresh dormancy candidate", tier=MemoryTier.LONG, now=now)
-        real_patch = store.patch_matching_under_lock
+        record = store.remember("an untouched claim", now=born)
+        assert store.get(record.id).attention_state(NOW) is Attention.DORMANT
 
-        def injecting_patch(**kwargs):
-            fresh = store.get(record.id)
-            fresh.metadata["concurrent_marker"] = "preserved"
-            store.update_many([fresh])
-            return real_patch(**kwargs)
+        pinned = store.set_tier_mode(record.id, TierMode.PINNED_LONG, now=NOW)
 
-        store.patch_matching_under_lock = injecting_patch
-        result = memory_compaction_plan(
-            store,
-            apply=True,
-            now=now,
-            working_caps={MemoryTier.SHORT: 0, MemoryTier.LONG: 0},
-        )
-        after = store.get(record.id)
-        events = [
-            event
-            for event in store.list_events()
-            if event.record_id == record.id
-            and event.event_type is MemoryEventType.DORMANCY
-        ]
-        assert result["dormant_ids"] == [record.id]
-        assert after.attention is Attention.DORMANT
-        assert after.metadata["concurrent_marker"] == "preserved"
-        assert len(events) == 1
+        assert pinned.attention_state(NOW) is Attention.DORMANT
+        assert pinned.dormant_at == born + SHORT_DORMANCY
+        assert _derived_matches_stored(store, record.id, now=NOW)
     finally:
         store.close()
 
 
-def test_decay_does_not_clobber_concurrent_operator_validations(tmp_path) -> None:
+def test_an_explicit_revival_is_what_brings_a_dormant_revision_back(tmp_path) -> None:
+    born = NOW - timedelta(days=200)
+    store = MemoryStore(tmp_path)
+    try:
+        record = store.remember("an untouched claim", now=born)
+
+        revived = store.revive(record.id, now=NOW)
+
+        assert revived.attention_state(NOW) is Attention.ACTIVE
+        assert revived.dormant_at == NOW + SHORT_DORMANCY
+        assert revived.dormancy_basis_event_type == MemoryEventType.REVIVED.value
+        assert _derived_matches_stored(store, record.id, now=NOW)
+    finally:
+        store.close()
+
+
+def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
+    tmp_path,
+) -> None:
     iterations = 30
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember("hot record kept alive by validations", tier=MemoryTier.LONG)
+        record = store.remember("hot record kept alive by validations")
         start = threading.Barrier(2)
         errors: list[Exception] = []
 
@@ -88,7 +110,7 @@ def test_decay_does_not_clobber_concurrent_operator_validations(tmp_path) -> Non
             try:
                 start.wait()
                 for _ in range(iterations):
-                    store.activate(
+                    store.record_assessment(
                         record.id,
                         MemoryEventType.VALIDATED,
                         operator_attributed=True,
@@ -96,21 +118,34 @@ def test_decay_does_not_clobber_concurrent_operator_validations(tmp_path) -> Non
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
-        def decayer() -> None:
+        def pinner() -> None:
             try:
                 start.wait()
-                for _ in range(iterations):
-                    apply_decay(store, apply=True)
+                for index in range(iterations):
+                    store.set_tier_mode(
+                        record.id,
+                        TierMode.PINNED_LONG if index % 2 else TierMode.AUTO,
+                    )
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
-        threads = [threading.Thread(target=validator), threading.Thread(target=decayer)]
+        threads = [threading.Thread(target=validator), threading.Thread(target=pinner)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
 
         assert errors == []
-        assert store.get(record.id).validated_use_count == iterations
+        events = store.events_for_record(record.id)
+        validations = [
+            event for event in events
+            if event.event_type is MemoryEventType.VALIDATED
+        ]
+        assert len(validations) == iterations
+        # Whichever order the two writers interleaved in, the record must end
+        # up storing exactly what its own ledger derives.
+        assert _derived_matches_stored(
+            store, record.id, now=store.get(record.id).updated_at,
+        )
     finally:
         store.close()

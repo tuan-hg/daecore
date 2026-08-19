@@ -205,6 +205,31 @@ class RetiredConfigTablesTests(ConfigLoaderTestBase):
                 + 'quiet_window_ms = 500\n'
             )
 
+    def test_maintenance_decay_enabled_is_rejected_rather_than_ignored(self) -> None:
+        # Real installations carry this key: it was documented and shipped.
+        # Silently accepting it would be worse than the generic unsupported-key
+        # error, because the operator would keep believing a sweep they armed
+        # is still running when no such sweep exists any more.
+        with self.assertRaisesRegex(
+            ConfigError, r'delete maintenance\.decay_enabled',
+        ):
+            self._load(
+                self._BASE
+                + '[maintenance]\n'
+                + 'decay_enabled = true\n'
+                + 'interval_sec = 3600\n'
+            )
+
+    def test_the_surviving_maintenance_keys_still_load(self) -> None:
+        config = self._load(
+            self._BASE
+            + '[maintenance]\n'
+            + 'synthesis_enabled = true\n'
+            + 'interval_sec = 900\n'
+        )
+        self.assertTrue(config.maintenance.synthesis_enabled)
+        self.assertEqual(config.maintenance.interval_sec, 900)
+
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()

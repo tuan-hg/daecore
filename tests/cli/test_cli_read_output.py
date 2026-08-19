@@ -507,7 +507,9 @@ def test_report_stats_renders_stale_schema_as_an_untruncated_action(
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
-    assert '14 (expected 18)' in captured.out
+    # Read the expectation from the constant: the point of the test is that the
+    # row survives untruncated, not which version happens to be current.
+    assert f'14 (expected {storage.SCHEMA_VERSION})' in captured.out
     assert 'index migration required' in captured.out
     assert 'daecore refresh --all' in captured.out
     assert 'refresh …' not in captured.out

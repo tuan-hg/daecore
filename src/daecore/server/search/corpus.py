@@ -1,4 +1,8 @@
-"""Core corpus recall: single-channel search and the fused corpus+memory pass.
+"""Corpus-only search plus memory-row hydration for the fused recall pass.
+
+The one relevance recall path lives in ``search/recall.py``; this module owns
+the whole-corpus single-channel search the timeline and Salience surfaces
+use, and the store-backed hydration of ranked memory rows.
 
 Functions here call `_get_config`, `_get_searcher`, `_get_model`, and sibling
 singletons via a lazy `daecore.server` import so that test-side assignments
@@ -10,12 +14,9 @@ package at call time for the same reason.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from daecore.retrieval.reconstitution import (
     reconstitute_errors_entries as _reconstitute_errors_entries,
 )
-from daecore.server.search.clamps import _MCP_MAX_RESULTS
 
 
 def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, object]] | None:
@@ -31,246 +32,6 @@ def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, ob
     import daecore.server as _s
     from daecore.retrieval import query_variant_pairs
     return query_variant_pairs(_s._get_model(), query_text, query_embedding)
-
-
-@dataclass(frozen=True)
-class _CorpusRecallPolicy:
-    """Shared corpus membership and structural policy for recall operations."""
-
-    rowids: set[int]
-    top_k: int
-    top_n: int
-    local_workspace_ids: tuple[str, ...] | None
-    foreign_floor: float | None
-
-
-_CORPUS_RECALL_PIPELINE = 'facet_rerank'
-
-
-def _corpus_recall_policy(
-    searcher,
-    config,
-    *,
-    content_types=None,
-    reconstitute: bool,
-    top_k: int,
-    top_n: int,
-    workspace_ids=None,
-    local_workspace_ids=None,
-    foreign_floor=None,
-) -> _CorpusRecallPolicy:
-    """Resolve the corpus policy shared by single- and fused-channel recall."""
-    import daecore.server.search as _pkg
-
-    rowids = searcher._rowids_for_facets(
-        content_types,
-        corpus_state='live',
-    )
-    workspace_rowids = _pkg._workspace_rowids_for(workspace_ids, config)
-    if workspace_rowids is not None:
-        rowids = rowids & workspace_rowids
-    inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
-    return _CorpusRecallPolicy(
-        rowids=rowids,
-        top_k=inner_top_k,
-        top_n=max(top_n, inner_top_k),
-        local_workspace_ids=local_workspace_ids,
-        foreign_floor=foreign_floor,
-    )
-
-
-def _search_corpus_by_facets(
-    query_text: str,
-    query_embedding,
-    *,
-    content_types=None,
-    reconstitute=False,
-    top_k: int,
-    top_n: int,
-    dense_threshold: float,
-    workspace_ids=None,
-    local_workspace_ids=None,
-    foreign_floor=None,
-) -> list[dict]:
-    """Rank a corpus-only candidate pool on query/content relevance.
-
-    - **Operation default** (`content_types` is None): rank the FULL corpus
-      pool — the same live corpus-class membership `_search_corpus` uses. The
-      operation name carries caller intent through the query; stored facet
-      stamps remain labels on each result, never a membership gate or score.
-    - **Internal diagnostic filter** (`content_types` given): narrows corpus
-      membership via set-membership over the stored multi-label column.
-
-    reconstitute (resolved-error entries): merge a multi-chunk error entry
-    back into ONE result — an entry split across chunks otherwise returns as
-    competing fragments that eat top_k slots and starve other entries.
-    Over-fetch first (merging shrinks the count), then trim.
-    """
-    import daecore.server as _s
-    import daecore.server.search as _pkg
-
-    searcher = _s._get_searcher()
-    config = _s._get_config()
-    policy = _corpus_recall_policy(
-        searcher,
-        config,
-        content_types=content_types,
-        reconstitute=reconstitute,
-        top_k=top_k,
-        top_n=top_n,
-        workspace_ids=workspace_ids,
-        local_workspace_ids=local_workspace_ids,
-        foreign_floor=foreign_floor,
-    )
-    if not policy.rowids:
-        return []
-    raw = searcher.hybrid_search(
-        query_text,
-        query_embedding,
-        top_k=policy.top_k,
-        top_n=policy.top_n,
-        dense_threshold=dense_threshold,
-        fusion=config.fusion.mode,
-        alpha=config.fusion.alpha,
-        query_variants=_pkg._query_variant_pairs(query_text, query_embedding),
-        facet_rowids=policy.rowids,
-        local_workspace_ids=policy.local_workspace_ids,
-        foreign_floor=policy.foreign_floor,
-    )
-    if reconstitute:
-        from daecore.retrieval.reconstitution import reconstitute_errors_entries
-        raw = reconstitute_errors_entries(raw)
-    return _pkg.attach_evidence(
-        list(raw[:top_k]),
-        config,
-        pipeline=_CORPUS_RECALL_PIPELINE,
-    )
-
-
-def _search_recall_channels(
-    query_text: str,
-    query_embedding,
-    *,
-    reconstitute: bool = False,
-    budget: int,
-    dense_threshold: float,
-    workspace_ids=None,
-    local_workspace_ids=None,
-    foreign_floor=None,
-    include_candidates: bool = True,
-    include_dormant: bool = True,
-):
-    """Rank corpus and store memory for one recall through ONE rerank pass.
-
-    Returns ``(corpus_results, memory_hits, memory_rank_metadata)``, where
-    ``memory_hits`` is None when the index carries no projected memory rows at
-    all — absence of the channel, which the composer answers by falling back to
-    the lexical scorer over the store, as distinct from an empty list meaning
-    the channel ran and found nothing. Replaces the
-    pair of independent `hybrid_search` invocations — `_search_corpus_by_facets`
-    plus the memory channel's own call inside `retrieve_memory_context` — that
-    ran the lexical/dense lanes and the cross-encoder once per channel and left
-    the two channels' scores on incomparable scales.
-
-    Both channels rank on query/content relevance alone. Corpus carries the
-    workspace posture; memory threads no workspace priors, so its candidates,
-    scores, and order stay workspace-invariant by construction. Store-side
-    lifecycle gating stays downstream in `retrieve_memory_context` — only
-    retrieval moves here.
-    """
-    import daecore.server as _s
-    import daecore.server.search as _pkg
-    from daecore.retrieval.channel_fusion import RerankChannel
-
-    config = _s._get_config()
-    searcher = _s._get_searcher()
-    corpus_policy = _corpus_recall_policy(
-        searcher,
-        config,
-        reconstitute=reconstitute,
-        top_k=budget,
-        top_n=min(max(budget * 5, 50), _MCP_MAX_RESULTS),
-        workspace_ids=workspace_ids,
-        local_workspace_ids=local_workspace_ids,
-        foreign_floor=foreign_floor,
-    )
-    memory_rowids = searcher._rowids_for_memory(
-        include_candidates=include_candidates,
-        include_dormant=include_dormant,
-    )
-
-    # The index row can lag the live store by one outbox hop. Preserve the
-    # historical 4x candidate headroom so lifecycle-invalid rows do not occupy
-    # the whole memory pool. This is downstream headroom only; it reserves no
-    # space in the combined top-50 cross-encoder window.
-    memory_top_k = max(budget * 4, budget)
-    channels = [
-        RerankChannel(
-            name='corpus',
-            rowids=corpus_policy.rowids,
-            top_k=corpus_policy.top_k,
-            dense_threshold=dense_threshold,
-            local_workspace_ids=corpus_policy.local_workspace_ids,
-            foreign_floor=corpus_policy.foreign_floor,
-        ),
-        RerankChannel(
-            name='memory',
-            rowids=memory_rowids,
-            top_k=memory_top_k,
-            # The memory channel carries pure query relevance and no workspace
-            # prior, so its order is workspace-invariant.
-            dense_threshold=None,
-        ),
-    ]
-    ranked = searcher.fused_channel_search(
-        query_text,
-        query_embedding,
-        channels=channels,
-        budget=budget,
-        # Candidate admission must be at least as deep as every channel's
-        # downstream pool. The public result cap does not cap internal
-        # reconstitution/lifecycle headroom.
-        top_n=max(
-            corpus_policy.top_n,
-            memory_top_k,
-        ),
-        fusion=config.fusion.mode,
-        alpha=config.fusion.alpha,
-        query_variants=_pkg._query_variant_pairs(query_text, query_embedding),
-    )
-
-    expansion_metadata = getattr(ranked, 'expansion_metadata', None)
-    corpus_results = ranked.get('corpus', [])
-    if reconstitute:
-        from daecore.retrieval.reconstitution import reconstitute_errors_entries
-        corpus_results = reconstitute_errors_entries(corpus_results)
-    corpus_results = _pkg.attach_evidence(
-        list(corpus_results),
-        config,
-        pipeline=_CORPUS_RECALL_PIPELINE,
-    )
-    # Match ``hybrid_search``'s list contract while carrying the fused pass's
-    # adaptive decision through reconstitution and evidence attachment.
-    from daecore.retrieval.searcher import SearchResults
-    corpus_results = SearchResults(
-        corpus_results,
-        expansion_metadata=expansion_metadata,
-    )
-
-    if not memory_rowids:
-        # Nothing was projected for the memory channel to rank, so the fused
-        # pass says nothing about it. Reporting `[]` here would claim the
-        # channel ran and found nothing relevant, which is what made a fresh
-        # or isolated store look healthy while its records stayed invisible.
-        return corpus_results, None, {}
-    memory_hits, memory_rank_metadata = _memory_hits_from_rows(
-        ranked.get('memory', []),
-        query=query_text,
-        limit=budget,
-        include_candidates=include_candidates,
-        include_dormant=include_dormant,
-    )
-    return corpus_results, memory_hits, memory_rank_metadata
 
 
 class _MemoryStoreUnavailable:
@@ -298,8 +59,7 @@ def _memory_hits_from_rows(
     *,
     query: str,
     limit: int,
-    include_candidates: bool,
-    include_dormant: bool,
+    include_dormant: bool = True,
 ):
     """Convert fused memory result rows into store-backed search hits.
 
@@ -354,15 +114,7 @@ def _memory_hits_from_rows(
         hits.append(MemorySearchHit(
             record=record,
             score=round(score, 6),
-            reasons=[
-                f'hybrid={score:.4f}',
-                f'tier={record.tier.value}',
-                (
-                    f'facet_confidence={record.facet_confidence:.2f}'
-                    if record.facet_confidence is not None
-                    else 'facet_confidence=null'
-                ),
-            ],
+            reasons=[f'hybrid={score:.4f}'],
         ))
         seen.add(record.id)
     if missed:
@@ -372,11 +124,7 @@ def _memory_hits_from_rows(
             recovered = search_memory(
                 store,
                 query,
-                limit=(
-                    None
-                    if not include_candidates
-                    else max(limit * 4, limit)
-                ),
+                limit=max(limit * 4, limit),
                 include_dormant=include_dormant,
             )
             for hit in recovered:

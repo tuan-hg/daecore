@@ -18,14 +18,13 @@ if str(SRC) not in sys.path:
 
 
 def _make_record(idx: int):
-    from daecore.memory.coordinates import Attention, Origin
-    from daecore.memory.schema import MemoryRecord, MemoryTier
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.schema import MemoryRecord, TierMode
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
         id=f'mem_test_{idx:04d}',
         content=f'sqlcipher backend round-trip content {idx}',
-        tier=MemoryTier.LONG,
-        attention=Attention.ESTABLISHED,
+        tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype='test',
         content_types=['procedure', 'trap'],
@@ -47,8 +46,6 @@ def _make_event(record_id: str, idx: int):
         event_type=MemoryEventType.RECALLED,
         created_at=datetime(2026, 5, 26, 13, 0, 0, tzinfo=UTC) + timedelta(seconds=idx),
         reason=f'roundtrip-{idx}',
-        delta_strength=0.1 * idx,
-        half_life_multiplier=1.0,
         coactivated_ids=[],
         metadata={'idx': idx},
     )
@@ -126,7 +123,11 @@ class SqlcipherBackendTests(unittest.TestCase):
             for rid, orig in recs.items():
                 got = loaded[rid]
                 self.assertEqual(got.content, orig.content)
-                self.assertEqual(got.tier, orig.tier)
+                # Tier and attention derive from the stored mode and
+                # deadlines; those are what a round trip must preserve.
+                self.assertEqual(got.tier_mode, orig.tier_mode)
+                self.assertEqual(got.dormant_at, orig.dormant_at)
+                self.assertEqual(got.auto_long_until, orig.auto_long_until)
                 self.assertEqual(got.content_types, orig.content_types)
                 self.assertEqual(got.zone, orig.zone)
                 self.assertAlmostEqual(
@@ -137,7 +138,9 @@ class SqlcipherBackendTests(unittest.TestCase):
                 # multi-axis fields preserved
                 self.assertEqual(got.content_type, orig.content_type)
                 self.assertEqual(got.origin, orig.origin)
-                self.assertEqual(got.attention, orig.attention)
+                self.assertEqual(
+                    got.attention_state(), orig.attention_state(),
+                )
                 # origin-workspace attribution survives the round trip
                 self.assertEqual(got.workspace_id, orig.workspace_id)
         finally:
@@ -602,21 +605,29 @@ class SqlcipherBackendTests(unittest.TestCase):
             events = [_make_event('mem_test_0000', i) for i in range(5)]
             backend.write_events(events)
 
-            # Measure the actual on-disk payload size for one row.
+            # Measure the ACTUAL newest-first payload sizes rather than
+            # assuming every row is the same width: the walk is newest-first,
+            # and a fixture whose rows differ by even one byte would make a
+            # single-row estimate select a different count than the budget
+            # actually admits.
             conn = backend._connection()
-            single_len = conn.execute(
-                'SELECT LENGTH(payload) AS pl FROM events ORDER BY rowid ASC LIMIT 1'
-            ).fetchone()['pl']
+            sizes = [
+                int(row['pl'])
+                for row in conn.execute(
+                    'SELECT LENGTH(payload) AS pl FROM events ORDER BY rowid DESC'
+                )
+            ]
 
-            # Budget = 2 full payloads + 1 byte, including row 2 before stop.
-            max_bytes = single_len * 2 + 1
+            # Budget stops on the row that first crosses it, so a budget one
+            # byte under the first two rows' total admits exactly those two.
+            max_bytes = sizes[0] + sizes[1] - 1
 
             result = backend._recent_events(max_bytes=max_bytes)
             self.assertEqual(
                 len(result),
                 2,
                 f'expected 2 events within {max_bytes}-byte budget '
-                f'(single payload={single_len} bytes); got {len(result)}',
+                f'(newest-first payload sizes={sizes}); got {len(result)}',
             )
         finally:
             backend.close()

@@ -191,7 +191,6 @@ def _build_eval_candidate(entry: dict[str, Any]) -> dict[str, Any] | None:
         'chunk_count': len(chunks),
         'max_results': entry.get('max_results'),
         'duration_ms': entry.get('duration_ms'),
-        'cache_hit': bool(entry.get('cache_hit')),
         'signals': signals,
         'confidence': _candidate_confidence(reasons),
         'fingerprint': fingerprint,

@@ -2,8 +2,8 @@
 
 Loaded by the `daecore-mcp` console-script entry. Resolves the installation's
 configuration authority (`~/.daecore/daecore.toml`) and registers the recall
-tool surface over the shared global index. Generic tools (`brief`,
-`refresh_archive`, `health`) are always present.
+tool surface over the shared global index. Generic tools (`refresh_archive`,
+`health`) are always present.
 
 Pipeline: BM25 + dense -> RRF/TM2C2 fusion, with optional cross-encoder rerank.
 """
@@ -45,10 +45,9 @@ from daecore.retrieval.reconstitution import (
 # State lives in _state to avoid circular imports between __init__ and lifecycle.
 # ---------------------------------------------------------------------------
 from daecore.server import _state
-from daecore.server import cache as server_cache
 from daecore.server._utils import (
     _collect_terms,
-    _count_attr,
+    _count_lifecycle,
     _format_counts,
     _memory_health_block,
     _resolve_context_path,
@@ -118,9 +117,7 @@ from daecore.server.search import (
     _recent_memory_items,
     _resolve_scoping,
     _resolve_workspace_ids,
-    _search_brief_channels,
     _search_corpus,
-    _search_corpus_by_facets,
     _search_corpus_timeline,
     _search_history_merged,
     _search_recall_channels,
@@ -141,64 +138,6 @@ from daecore.server.search import (
 # directly.
 _singleton_lock = _state._singleton_lock
 _rebuild_lock = _state._rebuild_lock
-
-
-_RESULT_CACHE = server_cache._RESULT_CACHE
-_CACHE_MAX = server_cache.CACHE_MAX
-
-
-# ---------------------------------------------------------------------------
-# In-process LRU result cache. Long-running MCP sessions pay the same query
-# multiple times (agent re-asks with rephrased context, user iterates on the
-# same line of investigation). Caching the (body, hit_count) tuple cuts the
-# repeat cost from a full BM25 + dense + rerank pipeline (~50–200ms) to a
-# dict lookup (~µs). The latency line in the banner exposes the speedup so
-# users see when a result was served from cache vs. recomputed.
-#
-# Invalidation:
-#   * Explicit: `refresh_archive` clears.
-#   * Implicit: the canonical generation token or resolved database
-#     fingerprint changes → clear (defends against out-of-band pointer flips
-#     and in-generation delta updates, including file-stat collisions).
-#
-# Bound: 64 entries; oldest evicted on overflow. With ~5 KB bodies that's
-# ~320 KB worst case — negligible for an MCP server lifetime.
-#
-# Opt-out: `DAECORE_RESULT_CACHE=0`.
-# ---------------------------------------------------------------------------
-
-def _cache_enabled() -> bool:
-    return server_cache.enabled()
-
-
-def _cache_lookup(
-    key: tuple,
-) -> tuple[server_cache.CacheValue | None, server_cache.IndexCacheIdentity | None]:
-    return server_cache.lookup(key, _get_config().index_path)
-
-
-def _cache_put(
-    key: tuple,
-    body: str,
-    hits: int | None,
-    results: list[dict] | None = None,
-    *,
-    expected_identity: server_cache.IndexCacheIdentity | None,
-) -> bool:
-    # Cache raw search results so cache hits retain the per-chunk query-log
-    # evidence used by local diagnostics and evaluation.
-    return server_cache.put(
-        key,
-        body,
-        hits,
-        results,
-        expected_identity=expected_identity,
-        index_path=_get_config().index_path,
-    )
-
-
-def _cache_clear() -> None:
-    server_cache.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +231,34 @@ _CACHE_HINTS = {
     'resources/list': CacheHint(ttl_ms=300_000, scope='private'),
 }
 
-mcp = MCPServer('daecore', instructions=_INSTRUCTIONS, cache_hints=_CACHE_HINTS)
+def _delivery_receipt_extensions():
+    """The delivery-receipt acknowledgement method, when it can be built.
+
+    Registered as an extension method rather than a tool so it never enters
+    `tools/list`: the host is precisely the party a receipt token is kept
+    from. A build failure degrades to no acknowledgement path — recall still
+    serves, deliveries simply earn no lifecycle credit — because a receipt
+    mechanism must never be able to prevent the server from starting.
+    """
+    try:
+        from daecore.server.delivery import receipt_extension
+
+        return [receipt_extension()]
+    except Exception as exc:  # noqa: BLE001 — never block server construction
+        print(
+            f'daecore: delivery-receipt acknowledgement unavailable ({exc}); '
+            'recall serves normally and deliveries earn no lifecycle credit',
+            file=sys.stderr,
+        )
+        return []
+
+
+mcp = MCPServer(
+    'daecore',
+    instructions=_INSTRUCTIONS,
+    cache_hints=_CACHE_HINTS,
+    extensions=_delivery_receipt_extensions(),
+)
 
 
 def _suppress_undelivered_capabilities(server) -> str:
@@ -432,11 +398,14 @@ def resource_memory_stats() -> str:
 
     assert_unlocked()
     payload = {
-        'schema_version': 1,
+        # Version 2: `working_records` became `active_records`, and the
+        # attention/tier tallies are derived per record rather than read
+        # from a stored field.
+        'schema_version': 2,
         'path': None,
         'records': 0,
         'current_records': 0,
-        'working_records': 0,
+        'active_records': 0,
         'events': 0,
         'edges': 0,
         'attention': {},
@@ -444,16 +413,24 @@ def resource_memory_stats() -> str:
         'error': None,
     }
     try:
+        from daecore.time_utils import utc_now
+
+        at = utc_now()
         store = _get_memory_store()
         records = store.list_records(include_inactive=True)
-        attention = _count_attr(records, 'attention')
-        tiers = _count_attr(records, 'tier')
+        attention = _count_lifecycle(
+            records, lambda record: record.attention_state(at)
+        )
+        tiers = _count_lifecycle(
+            records, lambda record: record.effective_tier(at)
+        )
         payload.update({
             'path': str(store.memory_dir),
             'records': len(records),
             'current_records': sum(record.is_current for record in records),
-            'working_records': sum(
-                record.is_current and record.attention is not Attention.DORMANT
+            'active_records': sum(
+                record.is_current
+                and record.attention_state(at) is Attention.ACTIVE
                 for record in records
             ),
             'events': len(store.list_events()),
@@ -560,10 +537,16 @@ from daecore.server.tools.correction import (  # noqa: F401
     revert_correction,
     supersede_memory,
 )
+from daecore.server.tools.inspect import (  # noqa: F401
+    inspect_memory,
+)
 from daecore.server.tools.memory import (  # noqa: F401
-    brief,
-    recall_memory,
     remember,
+    revive_memory,
+    set_memory_tier,
+)
+from daecore.server.tools.recall import (  # noqa: F401
+    recall,
 )
 
 # ---------------------------------------------------------------------------

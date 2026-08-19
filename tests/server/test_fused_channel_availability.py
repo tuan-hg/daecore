@@ -37,15 +37,28 @@ class _StubSearcher:
 
 @pytest.fixture
 def fused_boundary(monkeypatch):
-    config = SimpleNamespace(fusion=SimpleNamespace(mode='rrf', alpha=0.6))
-    monkeypatch.setattr(server, '_get_config', lambda: config)
     monkeypatch.setattr(server_search, '_workspace_rowids_for', lambda *_a: None)
     monkeypatch.setattr(server_search, '_query_variant_pairs', lambda *_a: None)
     monkeypatch.setattr(
         server_search, 'attach_evidence', lambda rows, *_a, **_kw: rows,
     )
 
-    def _install(*, memory_rowids, ranked):
+    def _install(*, memory_rowids, ranked, reconstitute=False):
+        # Reconstitution headroom is derived from the CONFIGURED sources, not
+        # passed in per call — a caller cannot ask for entry reassembly a
+        # source did not declare.
+        sources = [SimpleNamespace(name='docs', reconstitute=reconstitute)]
+        config = SimpleNamespace(
+            fusion=SimpleNamespace(mode='rrf', alpha=0.6), sources=sources,
+        )
+        monkeypatch.setattr(server, '_get_config', lambda: config)
+        monkeypatch.setattr(
+            server, '_configured_source_entries',
+            lambda *_a, **_kw: tuple(
+                SimpleNamespace(workspace_id='', source=source)
+                for source in sources
+            ),
+        )
         stub = _StubSearcher(
             corpus_rowids={1, 2}, memory_rowids=memory_rowids, ranked=ranked,
         )
@@ -167,11 +180,11 @@ def test_fused_channels_keep_candidate_headroom_outside_the_shared_budget(
     stub = fused_boundary(
         memory_rowids={7},
         ranked={'corpus': [], 'memory': []},
+        reconstitute=True,
     )
 
     server_search._search_recall_channels(
         'anything', [0.1],
-        reconstitute=True,
         budget=50,
         dense_threshold=None,
     )
@@ -183,33 +196,32 @@ def test_fused_channels_keep_candidate_headroom_outside_the_shared_budget(
     assert stub.fused_kwargs['top_n'] >= 200
 
 
-def test_shared_corpus_policy_owns_membership_and_reconstitution_headroom(
-    monkeypatch,
+def test_workspace_scoping_narrows_the_corpus_channel_only(
+    fused_boundary, monkeypatch,
 ):
-    searcher = _StubSearcher(
-        corpus_rowids={1, 2, 3},
-        memory_rowids=set(),
-        ranked={},
+    """The corpus channel carries the workspace posture; memory never does.
+
+    Owned memory is installation-global, so intersecting it with a workspace
+    row set would hide records the caller is entitled to — and would make the
+    delivered order depend on which workspace happened to be active.
+    """
+    stub = fused_boundary(
+        memory_rowids={7, 8},
+        ranked={'corpus': [], 'memory': []},
     )
     monkeypatch.setattr(
-        server_search,
-        '_workspace_rowids_for',
-        lambda *_args: {2, 3, 4},
+        server_search, '_workspace_rowids_for', lambda *_args: {2, 3, 4},
     )
 
-    policy = server_search._corpus_recall_policy(
-        searcher,
-        SimpleNamespace(),
-        content_types=None,
-        reconstitute=True,
-        top_k=5,
-        top_n=8,
-        workspace_ids=('ws-local',),
+    server_search._search_recall_channels(
+        'anything', [0.1], budget=5, dense_threshold=None,
     )
 
-    assert policy.rowids == {2, 3}
-    assert policy.top_k == 15
-    assert policy.top_n == 15
+    channels = {channel.name: channel for channel in stub.fused_kwargs['channels']}
+    assert channels['corpus'].rowids == {2}
+    assert channels['memory'].rowids == {7, 8}
+    assert channels['memory'].local_workspace_ids is None
+    assert channels['memory'].foreign_floor is None
 
 
 def test_hydration_miss_recovers_live_store_only_records(

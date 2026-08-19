@@ -418,35 +418,19 @@ def _wire_daemon_verbs(sub):
 
 
 def _wire_memory_root_verbs(sub):
-    """Memory root verbs: remember, brief."""
+    """Memory root verbs: remember."""
     remember_p = sub.add_parser(
         'remember',
-        help='Write or reinforce generated short/long memory',
+        help='Write or reinforce generated memory',
     )
     remember_p.add_argument('content')
     remember_p.add_argument(
         '--tier', choices=['short', 'long'], default=None,
-        help='explicit revision-scoped importance-tier pin; omitted writes '
-             'take the conservative short derivation',
+        help='explicit revision-scoped tier pin; an omitted tier leaves the '
+             'record in automatic mode, effectively short and active',
     )
     remember_p.add_argument('--source', default='agent')
     remember_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-
-    brief_p = sub.add_parser(
-        'brief',
-        help='Build a read-only agent memory brief',
-    )
-    brief_p.add_argument('query')
-    brief_p.add_argument('--limit', type=int, default=8)
-    brief_p.add_argument(
-        '--exclude-dormant',
-        action='store_true',
-        help='exclude dormant current memories (searchable by default)',
-    )
-    brief_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help=_unstable_json_help(),
     )

@@ -543,7 +543,12 @@ class CliTests:
         assert (fake_home / '.claude' / 'settings.json').exists()
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
         assert user_claude_md.exists()
-        assert 'Daecore agent-use policy (agent-use.v3)' in user_claude_md.read_text(encoding='utf-8')
+        from daecore.agent_use.policy import POLICY_VERSION
+
+        assert (
+            f'Daecore agent-use policy ({POLICY_VERSION})'
+            in user_claude_md.read_text(encoding='utf-8')
+        )
         assert (fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js').exists()
 
     def test_setup_help_hides_legacy_migrate_escape_hatch(self):

@@ -340,10 +340,6 @@ def _get_active_request_count() -> int:
         return mod._active_request_count
 
 
-def _get_active_request_count_excluding_current() -> int:
-    """Drain predicate for handlers whose own request is counted in-flight."""
-    return max(0, _get_active_request_count() - 1)
-
 
 def maintenance_admission_refusal() -> dict[str, object] | None:
     """Return a structured content-admission refusal for durable maintenance."""
@@ -469,6 +465,25 @@ def _http_operation_refusal(exc):
     return JSONResponse(exc.refusal.as_dict(), status_code=503)
 
 
+def _drain_delivery_receipts(_budget_seconds: float) -> None:
+    """Invalidate pre-maintenance delivery receipts and advance the epoch.
+
+    Fail-soft by construction. Every failure mode here — no store, no key,
+    an unwritable epoch — costs pending deliveries their lifecycle credit
+    and nothing else, which is the safe direction: credit is withheld, never
+    granted against state that has since changed.
+    """
+    try:
+        from daecore.server.delivery import drain_and_advance_epoch
+
+        # Always advance. The volatile outstanding set is intentionally lost
+        # on restart, while a relay may still hold a sealed token from the old
+        # epoch.
+        drain_and_advance_epoch(_server_mod()._get_memory_store())
+    except Exception:  # noqa: BLE001 — never fail a quiesce over receipt credit
+        pass
+
+
 def _quiesce_for_maintenance_unlocked(
     payload: dict,
     *,
@@ -558,6 +573,16 @@ def _quiesce_for_maintenance_unlocked(
                 else 'accepted content calls did not drain'
             ),
         }, 409)
+
+    # Admission is closed, so no further delivery receipt can be issued;
+    # settle or invalidate the outstanding ones before background mutation
+    # quiesces. Advancing the epoch here is what stops a token minted under
+    # the pre-maintenance store from being credited against the post-
+    # maintenance one. Bounded and fail-soft: receipt credit is never worth
+    # failing a maintenance quiesce over.
+    _drain_delivery_receipts(
+        max(0.0, timeout_sec - (time.monotonic() - started_at))
+    )
 
     quiescence.request_quiescence(
         f'{intent.operation} ({intent.correlation_id})'

@@ -2,21 +2,26 @@
 // _daecore_owned: claude.hooks.lib-daecore-client@1
 'use strict';
 /**
- * Daecore MCP HTTP client for UserPromptSubmit hooks.
+ * Daecore MCP + Salience HTTP client for Claude Code hooks.
  *
- * The salience relay calls fetchDaecoreContext() from prompt-salience-relay.js
- * to fetch + render `brief` results synchronously,
- * inline, before the agent sees the prompt. The hook then prints the
- * rendered text to stdout, where the harness injects it as a
- * <system-reminder> block on the next turn.
+ * Two capabilities, both used by the Salience relays:
+ *   callTool()        one MCP streamable-http handshake plus one tool call
+ *   evaluateSalience() the daemon's Observe→Infer→Gate→Compose route, which
+ *                      returns a rendered `system_reminder` the hook prints
+ *
+ * Nothing here renders retrieved evidence. The daemon owns presentation:
+ * `recall` returns one canonical, budget-bounded packet, and the Salience
+ * route returns its own rendered reminder. A second renderer in the hook
+ * would produce a different view of the same evidence depending on which
+ * layer answered.
  *
  * Daemon transport: `http://127.0.0.1:7424/mcp` (streamable-http).
  * The MCP launcher auto-spawns + idle-shuts the daemon; this client
  * just speaks JSON-RPC, doesn't manage lifecycle.
  *
- * On any transport / parse / timeout failure, fetchDaecoreContext()
- * returns { ok: false, reason } — caller falls back to the legacy
- * hint string, which keeps the hook graceful when the daemon is down.
+ * On any transport / parse / timeout failure the callers return
+ * { ok: false, reason }, which keeps the hooks graceful when the daemon
+ * is down.
  */
 
 const http = require('http');
@@ -121,229 +126,6 @@ async function callTool({
 }
 
 /**
- * Extract the inner JSON bundle from brief's tools/call result.
- * The server's _wrap_with_banner prepends a one-line banner to
- * the JSON body, so strip everything before the first '{'.
- */
-function parseContextBundle(toolResult) {
-  if (!toolResult || !Array.isArray(toolResult.content)) return null;
-  const textPart = toolResult.content.find(
-    (p) => p && p.type === 'text' && typeof p.text === 'string',
-  );
-  if (!textPart) return null;
-  const body = textPart.text;
-  const start = body.indexOf('{');
-  if (start === -1) return null;
-  try {
-    return JSON.parse(body.slice(start));
-  } catch {
-    return null;
-  }
-}
-
-function chunkStableId(chunk) {
-  return chunk && (chunk.chunk_id || chunk.memory_id || '');
-}
-
-/**
- * Extract a YYYY-MM-DD date from a chunk's known date locations:
- *   1. explicit `chunk.date` field (rare in current schema)
- *   2. leading date prefix on the source_path basename
- *      (e.g. "2026-05-08-foo.md")
- *   3. inline date in the chunk text (first match)
- *
- * Returns null when no date can be parsed — caller treats null chunks
- * as "no date signal," which the recency filter passes through (so
- * source like `rules/` or `skills/` aren't dropped for missing dates).
- */
-function extractChunkDate(chunk) {
-  if (chunk.date && /^\d{4}-\d{2}-\d{2}/.test(chunk.date)) {
-    return chunk.date.slice(0, 10);
-  }
-  const sp = chunk.source_path || '';
-  const fileBase = sp.split(/[\/\\]/).pop() || '';
-  const m1 = fileBase.match(/^(\d{4}-\d{2}-\d{2})/);
-  if (m1) return m1[1];
-  const text = chunk.text || chunk.content || '';
-  const m2 = text.match(/\((\d{4}-\d{2}-\d{2})\)/);
-  if (m2) return m2[1];
-  return null;
-}
-
-// Sources where recency matters — content rolls / decays / refers to
-// in-flight work. The 3-day window filters out yesterday's debugging
-// noise while keeping last week's still-relevant traps.
-const TIME_SENSITIVE_SOURCES = new Set([
-  'lessons',
-  'errors',
-  'handoffs',
-  'lessons_archive',
-  'errors_archive',
-]);
-
-// Sources where date is metadata, not relevance. ADRs from 6 months ago
-// are still load-bearing rationale; rules are active invariants; skills
-// and research are durable reference material. Recency would actively
-// hurt these.
-const DURABLE_SOURCES = new Set([
-  'decisions',
-  'rules',
-  'skills',
-  'research',
-  'implementations',
-  'docs_general',
-]);
-
-/**
- * Source-aware recency filter. Time-sensitive sources (lessons,
- * errors, handoffs) get a hard cutoff at `recencyDays`. Durable
- * sources (decisions, rules, skills, research, implementations,
- * docs_general) pass through regardless of age — their relevance is
- * semantic, not temporal. Unknown sources also pass through (fail
- * safe; better to inject one stale chunk than drop a new source the
- * filter hasn't been taught about).
- *
- * Chunks within a time-sensitive source but without a parseable date
- * also pass through (the date signal is missing, not stale — same
- * fail-safe principle).
- */
-function applyRecencyFilter(chunks, recencyDays) {
-  if (!recencyDays || recencyDays <= 0) return chunks;
-  const cutoffMs = Date.now() - recencyDays * 864e5;
-  return chunks.filter((c) => {
-    const src = c.source || '';
-    if (DURABLE_SOURCES.has(src) || !TIME_SENSITIVE_SOURCES.has(src)) return true;
-    const d = extractChunkDate(c);
-    if (!d) return true;
-    const t = Date.parse(d + 'T00:00:00Z');
-    if (!Number.isFinite(t)) return true;
-    return t >= cutoffMs;
-  });
-}
-
-/**
- * Remove chunks whose chunk_id appears in the dedup-skip set.
- */
-function applyDedupFilter(chunks, excludeIds) {
-  if (!excludeIds || excludeIds.size === 0) return chunks;
-  return chunks.filter((c) => !excludeIds.has(chunkStableId(c)));
-}
-
-/**
- * Render the filtered chunks back into a markdown block matching
- * daecore's existing brief output style — so the agent sees familiar
- * formatting whether the reflex layer is on or off.
- */
-function renderChunks(query, chunks, ms) {
-  if (chunks.length === 0) {
-    return '';
-  }
-  const lines = [];
-  lines.push(`**\`Daecore\`** · reflex · ${chunks.length} hits · ${ms}ms\n`);
-  lines.push(`# Agent context for: ${query}\n`);
-  lines.push(
-    'Guardrail: canonical corpus has higher default authority, but a ' +
-    'canon-vs-memory conflict is an investigation trigger, not a verdict. ' +
-    'Canon may be stale and generated memory may be correct; verify evidence, ' +
-    'recency, provenance, and current code before acting.\n',
-  );
-  chunks.forEach((c, i) => {
-    const score = typeof c.score === 'number' ? c.score.toFixed(4) : '?';
-    const date = extractChunkDate(c) || 'undated';
-    const source = c.source || '?';
-    const path = c.source_path || '?';
-    const text = (c.text || c.content || '').slice(0, 500);
-    lines.push(
-      `${i + 1}. score=${score} source=${source} date=${date} path=${path}`,
-    );
-    lines.push(`   ${text}${text.length === 500 ? ' …' : ''}`);
-  });
-  return lines.join('\n');
-}
-
-/**
- * Fetch + render `brief` output for a user prompt.
- *
- * Options:
- *   query         (required) user prompt; clamped to MAX_QUERY_CHARS.
- *   recencyDays   post-filter on chunk date; 0 disables. Default 3.
- *   excludeIds    Set<chunk_id> to skip (session dedup). Default empty.
- *   maxCorpus     forwarded to brief. Default 10.
- *   maxMemory     forwarded to brief. Default 5.
- *   timeoutMs     hard cap on the whole MCP round-trip. Default 3000.
- *   host/port/urlPath   override the daemon endpoint.
- *
- * Returns:
- *   { ok: true,  text, chunks, ms }   — text is the rendered markdown;
- *                                       chunks is the filtered array
- *                                       (for dedup-cache update).
- *   { ok: false, reason }             — reason ∈ { daemon_down, timeout,
- *                                                  parse_error, empty }.
- */
-async function fetchDaecoreContext(opts) {
-  const {
-    query,
-    recencyDays = 3,
-    excludeIds = new Set(),
-    maxCorpus = 10,
-    maxMemory = 5,
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    host = DEFAULT_HOST,
-    port = DEFAULT_PORT,
-    urlPath = DEFAULT_PATH,
-  } = opts;
-
-  if (!query || typeof query !== 'string') {
-    return { ok: false, reason: 'empty' };
-  }
-  const clamped = query.slice(0, MAX_QUERY_CHARS);
-
-  const t0 = Date.now();
-  let toolResult;
-  try {
-    // brief takes one shared budget across both channels; the former
-    // max_corpus/max_memory pair no longer exists, so the caller's two
-    // numbers combine into the single declared budget.
-    const args = {
-      task: clamped,
-      max_results: maxCorpus + maxMemory,
-      format: 'json',
-    };
-    toolResult = await callTool({
-      host, port, urlPath, timeoutMs,
-      toolName: 'brief',
-      args,
-    });
-  } catch (e) {
-    const msg = (e && e.message) || String(e);
-    if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH/i.test(msg)) {
-      return { ok: false, reason: 'daemon_down' };
-    }
-    if (/timeout/i.test(msg)) {
-      return { ok: false, reason: 'timeout' };
-    }
-    return { ok: false, reason: 'transport_error', detail: msg };
-  }
-  const ms = Date.now() - t0;
-
-  const bundle = parseContextBundle(toolResult);
-  if (!bundle || !Array.isArray(bundle.items)) {
-    return { ok: false, reason: 'parse_error' };
-  }
-
-  let chunks = bundle.items.filter((c) => c && chunkStableId(c));
-  chunks = applyDedupFilter(chunks, excludeIds);
-  chunks = applyRecencyFilter(chunks, recencyDays);
-
-  if (chunks.length === 0) {
-    return { ok: false, reason: 'empty' };
-  }
-
-  const text = renderChunks(clamped, chunks, ms);
-  return { ok: true, text, chunks, ms };
-}
-
-/**
  * Resolve the daemon endpoint for the Salience routes. DAECORE_DAEMON_URL (a
  * full URL) wins; else DAECORE_DAEMON_PORT overrides the port; else defaults.
  * Mirrors envconf's daemon-endpoint knobs so an operator (or a test) can point
@@ -367,8 +149,7 @@ function daemonEndpoint() {
 }
 
 /**
- * Call POST /salience/evaluate with a situation payload. Unlike
- * fetchDaecoreContext (which renders chunks client-side), the daemon does the
+ * Call POST /salience/evaluate with a situation payload. The daemon runs the
  * whole Observe→Infer→Gate→Compose pipeline and returns a pre-rendered
  * `system_reminder`; the host just prints it.
  *
@@ -427,20 +208,11 @@ async function resetSalienceBudget(sessionId, opts = {}) {
 }
 
 module.exports = {
-  fetchDaecoreContext,
+  callTool,
   evaluateSalience,
   resetSalienceBudget,
   daemonEndpoint,
   // Exported for unit tests:
-  callTool,
-  parseContextBundle,
-  chunkStableId,
-  extractChunkDate,
-  applyRecencyFilter,
-  applyDedupFilter,
-  renderChunks,
-  TIME_SENSITIVE_SOURCES,
-  DURABLE_SOURCES,
   DEFAULT_PORT,
   DEFAULT_TIMEOUT_MS,
   MAX_QUERY_CHARS,

@@ -52,7 +52,7 @@ def test_doctor_fix_clears_the_recall_breach_without_a_daemon(
     finally:
         store.close()
 
-    @mcp_tool_guard("recall_memory", breach_check=True)
+    @mcp_tool_guard("recall", breach_check=True)
     def guarded_recall() -> str:
         return "recall allowed"
 

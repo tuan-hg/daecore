@@ -1,7 +1,8 @@
 """Append-only sealed query log for local retrieval observability.
 
-The MCP server appends one line per ``recall_*`` / ``brief`` call. CLI
-reports, local maintenance, and evaluation consume the same schema.
+The MCP server appends one line per recall call (``recall``,
+``recall_timeline``, ``recall_history``). CLI reports, local maintenance,
+and evaluation consume the same schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
 Override: ``DAECORE_QUERY_LOG_PATH=/some/path.jsonl``.
@@ -37,11 +38,14 @@ Schema (of each sealed record):
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
       "result_schema_version": 2,
-      "tool":           "recall_risks" | "brief" | ...,
+      "tool":           "recall" | "recall_timeline" | "recall_history",
       "query":          "<raw query text>",
+      "recall_focus":   "general" | "rationale" | ... ,   // resolved focus
+      "focus_explicit": <bool>,                           // caller stated it
+      "strict_role_inventory": {"constraint": 2, ...},    // delivered cues
+      "inspection_hint_reasons": ["<reason>", ...],
       "chunk_count":    <int>,
       "duration_ms":    <int>,
-      "cache_hit":      <bool>,
       "max_results":    <int?>,
       "agent_runtime":  "<normalized name?>",
       "agent_session":  "<session-id?>",
@@ -157,11 +161,13 @@ def append_recall(
     query: str,
     results: list[dict[str, Any]],
     duration_ms: float,
-    cache_hit: bool = False,
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
-    query_facet: str | None = None,
+    recall_focus: str | None = None,
+    focus_explicit: bool | None = None,
+    strict_role_inventory: dict[str, Any] | None = None,
+    inspection_hint_reasons: list[str] | None = None,
     expansion: dict[str, Any] | None = None,
     channel_status: dict[str, Any] | None = None,
 ) -> str | None:
@@ -183,6 +189,13 @@ def append_recall(
     once attribution ships across the call surface they should always
     be populated.
 
+    ``recall_focus`` is the focus the packet resolved to and
+    ``focus_explicit`` whether the caller actually stated one — the two
+    must stay separate, because a defaulted focus is not a declared
+    intent. ``strict_role_inventory`` and ``inspection_hint_reasons``
+    record what the delivered packet actually surfaced, so presentation
+    behavior can be adjudicated without replaying the query.
+
     Best-effort: every telemetry failure is contained — query logging must
     never break the recall response. Errors are reported to stderr without
     including query content.
@@ -197,11 +210,13 @@ def append_recall(
             query=query,
             results=results,
             duration_ms=duration_ms,
-            cache_hit=cache_hit,
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
-            query_facet=query_facet,
+            recall_focus=recall_focus,
+            focus_explicit=focus_explicit,
+            strict_role_inventory=strict_role_inventory,
+            inspection_hint_reasons=inspection_hint_reasons,
             channel_status=channel_status,
         )
         if expansion:
@@ -250,11 +265,13 @@ def _build_entry(
     query: str,
     results: list[dict[str, Any]],
     duration_ms: float,
-    cache_hit: bool,
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
-    query_facet: str | None = None,
+    recall_focus: str | None = None,
+    focus_explicit: bool | None = None,
+    strict_role_inventory: dict[str, Any] | None = None,
+    inspection_hint_reasons: list[str] | None = None,
     channel_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = datetime.now(UTC)
@@ -281,7 +298,6 @@ def _build_entry(
         # do not report them as results the caller actually received.
         'chunk_count': delivered_count,
         'duration_ms': int(round(duration_ms)),
-        'cache_hit': bool(cache_hit),
         'chunks': chunks,
     }
     if max_results is not None:
@@ -290,8 +306,19 @@ def _build_entry(
         entry['agent_runtime'] = agent_runtime
     if agent_session is not None:
         entry['agent_session'] = agent_session
-    if query_facet is not None:
-        entry['query_facet'] = query_facet
+    if recall_focus is not None:
+        entry['recall_focus'] = str(recall_focus)
+    if focus_explicit is not None:
+        entry['focus_explicit'] = bool(focus_explicit)
+    if strict_role_inventory:
+        entry['strict_role_inventory'] = {
+            str(role): int(count)
+            for role, count in sorted(strict_role_inventory.items())
+        }
+    if inspection_hint_reasons:
+        entry['inspection_hint_reasons'] = [
+            str(reason) for reason in inspection_hint_reasons
+        ]
     if channel_status is not None:
         # Version 2 is a completeness claim, not merely a writer version:
         # callers that do not describe both channel attempts must remain

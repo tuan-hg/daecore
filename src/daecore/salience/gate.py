@@ -122,16 +122,17 @@ def _estimate_tokens(content: str, chars_per_token: int) -> int:
 def _passes_floor(candidate: SalienceCandidate, *, operator_override: bool) -> bool:
     """Apply the one shared structural Salience eligibility derivation.
 
-    The registered attention-policy branch has no launch producer, so
-    ``evidence_promoted`` is deliberately false here. Raw evidence carried by a
-    record cannot manufacture proactive eligibility.
+    Raw evidence carried by a record cannot manufacture proactive
+    eligibility: an explicit operator override is the only opener.
     """
 
     return salience_floor(
         in_index=True,
+        # The candidate's own lane, not an inference from a null attention:
+        # mirrored memory records carry no attention either.
+        from_corpus=candidate.source != 'generated_memory',
         attention=candidate.attention,
         corpus_state=candidate.corpus_state,
-        evidence_promoted=False,
         operator_override=operator_override,
     )
 

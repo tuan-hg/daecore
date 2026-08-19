@@ -388,20 +388,22 @@ def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
 def _parse_maintenance(d: dict) -> MaintenanceConfig:
     """Parse `[maintenance]` — autonomous daemon maintenance tasks (default OFF).
 
-    Both ``decay_enabled`` and ``synthesis_enabled`` default to False so a
-    clean install changes nothing. A quoted-string TOML value (e.g.
-    ``decay_enabled = "true"``) coerces truthy under ``bool(...)`` and would
-    silently arm a task the operator did not intend — reject any non-boolean
-    rather than guess, mirroring the strict ``[salience]`` bool handling.
-    ``interval_sec`` must be >= 1.
+    ``synthesis_enabled`` defaults to False so a clean install changes
+    nothing. A quoted-string TOML value (e.g. ``synthesis_enabled = "true"``)
+    coerces truthy under ``bool(...)`` and would silently arm a task the
+    operator did not intend — reject any non-boolean rather than guess,
+    mirroring the strict ``[salience]`` bool handling. ``interval_sec`` must
+    be >= 1.
     """
     default = MaintenanceConfig()
     if not d:
         return default
-    decay_enabled = d.get("decay_enabled", default.decay_enabled)
-    if not isinstance(decay_enabled, bool):
-        raise ConfigError(
-            f"maintenance.decay_enabled must be a boolean (got {decay_enabled!r})"
+    if "decay_enabled" in d:
+        raise RetiredConfigKeyError(
+            "delete maintenance.decay_enabled; owned-memory lifecycle is "
+            "derived from delivery, reaffirmation, and explicit assessment "
+            "against a dormancy deadline, so there is no decay sweep to arm "
+            "or disarm"
         )
     synthesis_enabled = d.get("synthesis_enabled", default.synthesis_enabled)
     if not isinstance(synthesis_enabled, bool):
@@ -414,7 +416,6 @@ def _parse_maintenance(d: dict) -> MaintenanceConfig:
             f"maintenance.interval_sec must be >= 1 (got {interval_sec})"
         )
     return MaintenanceConfig(
-        decay_enabled=decay_enabled,
         synthesis_enabled=synthesis_enabled,
         interval_sec=interval_sec,
     )
