@@ -72,7 +72,6 @@ class RepairSource(str, Enum):
     STANDARD = "standard"
     DEEP = "deep"
     DOCTOR = "doctor"
-    APT = "apt"
 
 
 class RepairAdmissionRefused(RuntimeError):
@@ -210,7 +209,6 @@ class RepairEngine:
             RepairSource.MONITOR,
             RepairSource.STANDARD,
             RepairSource.DEEP,
-            RepairSource.APT,
         }
         classification = binding.recipe.classification
         if source in automatic_sources and classification is not RepairClassification.AUTOMATIC_SAFE:
@@ -351,7 +349,6 @@ class RepairEngine:
             RepairSource.MONITOR,
             RepairSource.STANDARD,
             RepairSource.DEEP,
-            RepairSource.APT,
         }:
             raise ValueError("automatic repair admission requires an automatic source")
         admitted: list[RepairWork] = []

@@ -460,7 +460,7 @@ def test_verification_failure_rolls_back_in_reverse_and_never_resolves_finding(t
         store.close()
 
 
-def test_apt_cannot_admit_consent_recipe_and_refusal_is_ledger_backed(tmp_path) -> None:
+def test_automatic_source_cannot_admit_consent_recipe_with_ledger_backed_refusal(tmp_path) -> None:
     from daecore.assurance.repair.contracts import RepairClassification
     from daecore.assurance.repair.engine import (
         RepairAdmissionRefused,
@@ -489,7 +489,7 @@ def test_apt_cannot_admit_consent_recipe_and_refusal_is_ledger_backed(tmp_path) 
                 issue_key="runtime.configuration:global",
                 occurrence_id="occ-repair-1",
                 scope_ref="global",
-                source=RepairSource.APT,
+                source=RepairSource.MONITOR,
                 consent=True,
             )
         assert exc_info.value.reason_code == "source_not_authorized"

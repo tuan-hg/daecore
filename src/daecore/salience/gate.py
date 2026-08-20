@@ -41,9 +41,10 @@ from daecore.time_utils import utc_now
 class GateConfig:
     """Attention-gate thresholds. ``SalienceConfig`` maps onto this.
 
-    ``relevance_threshold`` is APT-tunable; per-surface calibration (corpus
-    cosine vs generated composite score may differ in scale) is deferred to the
-    learning loop.
+    ``relevance_threshold`` comes from operator configuration and remains fixed
+    for a loaded runtime; no adaptive tuner changes it. Per-surface calibration
+    (corpus cosine vs generated composite score may differ in scale) is
+    unresolved and would have to be measured first.
     """
 
     relevance_threshold: float = 0.30

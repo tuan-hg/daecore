@@ -38,7 +38,7 @@ class FooDiscriminatorTests(unittest.TestCase):
             self.assertIn(value, CONSUMER_ROUTING_TABLE)
 ```
 
-### 3. Property tests — `tests/optimization/test_property_invariants.py`
+### 3. Property tests — `tests/sentinel/test_property_invariants.py`
 
 What they catch: invariants that must hold under arbitrary inputs.
 Hypothesis generates random examples; a counter-example surfaces
@@ -156,7 +156,7 @@ python -m pytest tests/assurance tests/cli tests/server tests/doctor tests/e2e \
 # process prevents known collection-order state from contaminating the main
 # capture; --cov-append preserves one combined report.
 python -m pytest tests/architecture tests/backup tests/core tests/inference \
-    tests/observability tests/operations tests/optimization tests/tools \
+    tests/observability tests/operations tests/tools \
     tests/workspace tests/indexing/test_publication_completion.py \
     --cov=daecore.assurance --cov=daecore.sentinel --cov=daecore.store \
     --cov=daecore.agentic --cov=daecore.config --cov=daecore.mcp \

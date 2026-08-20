@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: autogenous performance tuning is retired (2026-08-19).** The
+  `daecore.optimization` package — the bounded tuning analyzer, its
+  hard-invariant family, the per-axis adjustment bounds, and the CFGT potential
+  account — never had a caller and no longer ships. No code path ever wrote
+  tuning state, so there is nothing to read back. The `apt` repair source is
+  removed with it: repair provenance was an admission-time authorization
+  argument that was never persisted in the repair projection or in any ledger
+  payload, so automatic repair admission now names exactly the three sources
+  that have producers — monitor, standard, and deep. There is no successor, no
+  compatibility alias, and no migration.
+
 - **Changed: the owned-memory lifecycle is derived from typed events and exact
   deadlines (2026-08-18).** Strength, half-life, decay, demotion thresholds,
   reinforcement counters, and per-tier population caps are removed with no
