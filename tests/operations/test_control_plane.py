@@ -487,19 +487,18 @@ def test_offline_context_requires_exclusive_admission_before_authority(
         context.close()
 
 
-def test_offline_context_allows_recovery_artifact_preparation_while_fenced(
+def test_offline_context_allows_recovery_artifact_lifecycle(
     isolated_control: Path,
 ) -> None:
-    context = admit_operation(
-        "daecore.cli.store.restore",
-        initiator=Initiator.CLI,
-    )
+    context = admit_operation("daecore.cli.store.restore", initiator=Initiator.CLI)
     lease = acquire_operation_admission_lease(exclusive=True)
     assert lease is not None
     context.bind_admission_lease(lease)
     try:
         context._set_offline_phase("fenced")
         context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
+        context._set_offline_phase("verifying")
+        context.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
         with pytest.raises(OperationAuthorityError, match="cutover or rollback"):
             context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
     finally:

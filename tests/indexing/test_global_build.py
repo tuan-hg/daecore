@@ -789,7 +789,7 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
          mock.patch.object(indexer, "_load_ingest_classifier", return_value=_Classifier()):
         indexer.build_global_index(cfg, load_registry())
 
-    captured = capsys.readouterr().err
+    captured = capsys.readouterr().err.lower()
     assert len(governors) == 1
     assert governors[0].before_calls >= 1
     assert governors[0].pace_calls >= 1

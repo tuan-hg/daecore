@@ -113,12 +113,19 @@ def _publish_stage(
     stage: Path,
     manifest: dict[str, Any],
 ) -> None:
+    from daecore.testing.crashpoints import crashpoint
+
     meta = manifest["canonical"]["meta"]
     live_meta = home / "meta.enc"
     _remove_database(live_meta)
     if meta["included"]:
         live_meta.parent.mkdir(parents=True, exist_ok=True)
         os.replace(stage / "meta.enc", live_meta)
+
+    # Restored metadata beside the predecessor's project stores: the live
+    # home is torn. Dying here must be detected on the next open, never read
+    # back as a completed restore.
+    crashpoint('restore-meta-replaced')
 
     live_projects = home / "projects"
     if live_projects.exists():
@@ -294,6 +301,8 @@ def _restore_checkpoint_owned(
     journal_id: str,
     fence: Any,
 ) -> CheckpointRestoreResult:
+    from daecore.testing.crashpoints import crashpoint
+
     manifest, manifest_digest = load_manifest(checkpoint)
     _verify_checkpoint(checkpoint, master_key=master_key, scratch_root=None)
     _same_home_identity(home, manifest)
@@ -325,6 +334,10 @@ def _restore_checkpoint_owned(
                 )
                 fence.operation_context.require(Authority.KEY_MATERIAL, Effect.MUTATE)
                 _publish_stage(home, stage, manifest)
+                # Every declared file is in place but nothing has verified the
+                # live result. Dying here must not present an unverified home
+                # as a completed restore.
+                crashpoint('restore-published-pre-verify')
                 record_count = _verify_live_state(home, manifest, master_key)
                 index_chunk_count = _rebuild_derived_index(
                     config,

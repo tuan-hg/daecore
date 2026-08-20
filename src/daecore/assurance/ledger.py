@@ -375,6 +375,10 @@ class AssuranceLedger:
         event_id: str | None = None,
         timestamp: str | None = None,
     ) -> AssuranceLedgerEvent:
+        # Function-scoped so the drill-only package stays off this module's
+        # import graph, matching the generation-publication boundaries.
+        from daecore.testing.crashpoints import crashpoint
+
         require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         kind = AssuranceEventType(event_type)
         if kind is AssuranceEventType.OBSERVATION_HEARTBEAT:
@@ -419,7 +423,14 @@ class AssuranceLedger:
                     event_time=event_time,
                     timestamp_was_supplied=timestamp is not None,
                 )
+                # The row, its projection, and both head pointers are written
+                # but uncommitted. Dying here must leave the chain exactly as
+                # it was, never one event ahead of the head that names it.
+                crashpoint('assurance-append-pre-commit')
                 conn.commit()
+                # Past the commit the event is durable. Dying here must leave
+                # a chain whose head, last row, and projection all agree.
+                crashpoint('assurance-append-committed')
                 return event
             except Exception:
                 conn.rollback()

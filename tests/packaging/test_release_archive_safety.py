@@ -7,9 +7,7 @@ refused outright rather than interpreted.
 """
 from __future__ import annotations
 
-import importlib.util
 import io
-import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -21,34 +19,6 @@ SDIST_ROOT = 'daecore-9.9.9'
 
 # Unix mode bits marking a ZIP entry as a symbolic link (S_IFLNK | 0o777).
 ZIP_SYMLINK_ATTR = 0o120777 << 16
-
-
-@pytest.fixture
-def residue():
-    spec = importlib.util.spec_from_file_location(
-        'daecore_archive_safety',
-        ROOT / 'scripts' / 'check_artifact_residue.py',
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture
-def build_release():
-    spec = importlib.util.spec_from_file_location(
-        'daecore_archive_safety_builder',
-        ROOT / 'scripts' / 'build_release.py',
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 def write_zip(path: Path, entries) -> Path:
@@ -277,9 +247,11 @@ def test_corrupt_source_archive_reads_as_a_custody_error(build_release, tmp_path
         build_release.read_sdist(sdist, '9.9.9')
 
 
-def test_unsafe_archive_members_surface_as_release_errors(build_release, tmp_path: Path) -> None:
+def test_unsafe_archive_members_surface_as_release_errors(
+    build_release, residue, tmp_path: Path
+) -> None:
     """The reader's refusal must reach the release boundary as one error class."""
     wheel = write_zip(tmp_path / 'daecore-9.9.9-py3-none-any.whl', [('../escape.py', b'x')])
 
-    with pytest.raises((build_release.ReleaseError, build_release.residue.ArchiveError)):
+    with pytest.raises((build_release.ReleaseError, residue.ArchiveError)):
         build_release.read_wheel(wheel, '9.9.9')

@@ -39,7 +39,7 @@ def _render_live_row(rp) -> str:
     """
     from rich.console import Console
     c = Console(file=io.StringIO(), force_terminal=True, width=rp.console.width,
-                highlight=False, markup=False, emoji=False)
+                highlight=False, markup=False, emoji=False, _environ={})
     with c.capture() as cap:
         c.print(rp.get_renderable())
     return cap.get()

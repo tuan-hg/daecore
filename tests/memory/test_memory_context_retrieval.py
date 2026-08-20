@@ -116,10 +116,10 @@ class RankPreservationTests(unittest.TestCase):
     def test_dropped_items_carry_reason_for_log_reconstruction(self):
         # Disposition substrate: every hit the store-side stage rejects
         # appears in `dropped` with its disposition, so a query-log read
-        # reconstructs why a memory did not surface without re-running
-        # retrieval. The hybrid stack scores without lifecycle knowledge —
-        # the index row may lag the record by one outbox hop — so the
-        # post-hydration filter is where those reasons are recorded.
+        # reconstructs the exclusion without re-running retrieval. The
+        # hybrid stack scores without lifecycle knowledge — the index row
+        # may lag by one outbox hop — so the post-hydration filter records
+        # them. Gate on the seeded clock; wall time dormants every record.
         from unittest.mock import patch
         now = datetime(2026, 7, 21, tzinfo=UTC)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -139,7 +139,7 @@ class RankPreservationTests(unittest.TestCase):
                 context = retrieve_memory_context(
                     store, 'widget fact', limit=2,
                     searcher=object(), query_embedding=[0.0],
-                    include_dormant=False,
+                    include_dormant=False, now=now,
                 )
         self.assertEqual(len(context['items']), 2)
         reasons = {d['memory_id']: d['drop_reason'] for d in context['dropped']}

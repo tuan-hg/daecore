@@ -455,21 +455,20 @@ def adjudicate_maintenance_recovery(
             )
 
     frozen_sha256 = installation_identity_sha256(manifest.frozen_identity)
-    if current_sha256 == frozen_sha256:
-        return _identity_decision(
-            intent=intent,
-            manifest=manifest,
-            selected_label="frozen",
-            selected_sha256=frozen_sha256,
-            disposition=RecoveryDisposition.ROLL_BACK,
-        )
-
     try:
         plan = inspect_operation_recovery(
             config,
             operation_recovery_request(manifest),
         )
     except OperationRecoveryError as exc:
+        if current_sha256 == frozen_sha256:
+            return _identity_decision(
+                intent=intent,
+                manifest=manifest,
+                selected_label="frozen",
+                selected_sha256=frozen_sha256,
+                disposition=RecoveryDisposition.ROLL_BACK,
+            )
         raise MaintenanceRecoveryAdjudicationError(
             "current installation identity matches neither the sealed frozen state "
             "nor a previously verified selected state, and the owning operation "

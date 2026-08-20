@@ -6,6 +6,31 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: installed-release verification and independent CI evidence
+  (2026-08-20).** A state-isolated verifier binds the exact wheel and source
+  archive named by the release-custody manifest, proves the installed package
+  and console entry points, compares runtime members byte-for-byte, exercises
+  public lifecycle read-backs, and emits a content-free receipt that records
+  every unrun obligation. CI now separates lint, source, packaging, and wheel
+  checks; the wheel check covers the supported operating-system and Python
+  matrix, while publishing authority exists only in the release-only job.
+
+- **Fixed: interrupted restore recovery no longer accepts a torn home
+  (2026-08-20).** When a restore journal names work in flight, recovery now
+  evaluates that journal before treating an unchanged coarse installation
+  identity as proof that rollback is unnecessary. A restore killed between
+  metadata and project replacement converges to its verified predecessor, and
+  spent recovery artifacts may be removed after verification without granting
+  any further canonical-store mutation.
+
+- **Added: named kill boundaries for governed assurance state (2026-08-20).**
+  The assurance ledger append, repair admission, repair commit, checkpoint
+  creation and publication, and canonical restore now carry crashpoints, so
+  their durability claims can be tested by stopping the process between two
+  syscalls rather than by raising an exception the interpreter unwinds. The
+  boundaries are inert in every normal process and are exercised only by the
+  drill suite.
+
 - **Removed: autogenous performance tuning is retired (2026-08-19).** The
   `daecore.optimization` package — the bounded tuning analyzer, its
   hard-invariant family, the per-axis adjustment bounds, and the CFGT potential

@@ -1,0 +1,217 @@
+"""Source, wheel, source-archive, and installed payload must be one payload.
+
+``scripts/build_release.py`` already proves the wheel and the source archive
+carry identical normalized runtime members and binds both to a custody
+manifest. It cannot prove the third and fourth links in the chain: that those
+bytes came from the checkout under test, and that installing them puts the same
+bytes on disk. A wheel built from a stale tree, or an installer that rewrites,
+drops, or shadows a module, both pass the builder and fail here.
+
+The comparison is exact rather than "the same filenames mostly exist". Every
+runtime member is compared by path and SHA-256 of its content, in the wheel's
+coordinates, because the source archive keeps the repository's ``src/`` layout
+while the wheel lays the payload out at its root.
+
+Two categories are excluded, both deliberately:
+
+* ``__pycache__`` and ``*.pyc`` — created by running the interpreter, not
+  shipped by the wheel, and their absence from the wheel is already enforced by
+  the builder;
+* ``*.dist-info/`` — installation metadata that the installer writes, which is
+  not runtime payload and legitimately differs from the archive member.
+
+Anything else that differs is a finding, not a tolerance.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+RUNTIME_PACKAGE = 'daecore'
+RUNTIME_ENTRY = '_daecore_entry.py'
+_EXCLUDED_PARTS = ('__pycache__',)
+_EXCLUDED_SUFFIXES = ('.pyc', '.pyo')
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """One payload-set difference, in the wheel's coordinates."""
+
+    left: str
+    right: str
+    missing_from_right: tuple[str, ...]
+    unexpected_in_right: tuple[str, ...]
+    digest_mismatches: tuple[str, ...]
+
+    @property
+    def identical(self) -> bool:
+        return not (
+            self.missing_from_right
+            or self.unexpected_in_right
+            or self.digest_mismatches
+        )
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            'left': self.left,
+            'right': self.right,
+            'identical': self.identical,
+            'missing_from_right': list(self.missing_from_right),
+            'unexpected_in_right': list(self.unexpected_in_right),
+            'digest_mismatches': list(self.digest_mismatches),
+        }
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _eligible(path: Path) -> bool:
+    if any(part in _EXCLUDED_PARTS for part in path.parts):
+        return False
+    if path.suffix in _EXCLUDED_SUFFIXES:
+        return False
+    return '.dist-info' not in str(path)
+
+
+def source_payload(repo_root: Path) -> dict[str, str]:
+    """Digest the checkout's runtime payload in the wheel's coordinates."""
+    members: dict[str, str] = {}
+    package = repo_root / 'src' / RUNTIME_PACKAGE
+    for path in sorted(package.rglob('*')):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(repo_root / 'src')
+        if not _eligible(relative):
+            continue
+        members[relative.as_posix()] = _sha256(path)
+    entry = repo_root / 'src' / RUNTIME_ENTRY
+    if entry.is_file():
+        members[RUNTIME_ENTRY] = _sha256(entry)
+    return members
+
+
+def installed_payload(site_packages: Path) -> dict[str, str]:
+    """Digest what the installer actually laid down."""
+    members: dict[str, str] = {}
+    package = site_packages / RUNTIME_PACKAGE
+    for path in sorted(package.rglob('*')):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(site_packages)
+        if not _eligible(relative):
+            continue
+        members[relative.as_posix()] = _sha256(path)
+    entry = site_packages / RUNTIME_ENTRY
+    if entry.is_file():
+        members[RUNTIME_ENTRY] = _sha256(entry)
+    return members
+
+
+# The source archive keeps the repository's `src/` layout while the wheel lays
+# the payload out at its root, so both are normalized into wheel coordinates
+# before comparison -- the same normalization the builder applies to prove the
+# two archives carry one payload.
+_SDIST_PACKAGE_PREFIX = 'src/daecore/'
+_SDIST_ENTRY = 'src/_daecore_entry.py'
+
+
+def _normalize_member(path: str) -> str | None:
+    """Map one archive member to wheel coordinates, or drop it.
+
+    Returns ``None`` for anything that is not runtime payload: distribution
+    metadata, and the documentation, licence and build files the source archive
+    carries. Those are packaging surface, and the builder already enumerates
+    exactly which of them may differ between the two archives.
+    """
+    if '.dist-info/' in path:
+        return None
+    if path.startswith(_SDIST_PACKAGE_PREFIX):
+        return RUNTIME_PACKAGE + '/' + path[len(_SDIST_PACKAGE_PREFIX):]
+    if path == _SDIST_ENTRY:
+        return RUNTIME_ENTRY
+    if path.startswith(RUNTIME_PACKAGE + '/') or path == RUNTIME_ENTRY:
+        return path
+    return None
+
+
+def manifest_payload(manifest_path: Path, artifact: str) -> dict[str, str]:
+    """Read one artifact's runtime inventory from the manifest.
+
+    The manifest is the custody record the builder emitted; reading the
+    inventory from it rather than re-opening the archive is deliberate, so this
+    comparison is against the bytes custody actually attested to.
+    """
+    payload = json.loads(Path(manifest_path).read_text(encoding='utf-8'))
+    # One shape, read strictly: `scripts/build_release.py` is the only producer
+    # of this file, and tolerating a second layout here would silently
+    # reinterpret a foreign or malformed manifest instead of refusing it — in
+    # the one comparison whose whole purpose is custody.
+    artifacts = payload['artifacts']
+    entry = artifacts.get(artifact)
+    if entry is None:
+        raise KeyError(
+            f'custody manifest has no {artifact!r} artifact; found '
+            f'{sorted(artifacts)}'
+        )
+    normalized: dict[str, str] = {}
+    for member in entry['members']:
+        raw_path, digest = member['path'], member['sha256']
+        key = _normalize_member(str(raw_path))
+        if key is not None:
+            normalized[key] = str(digest)
+    return normalized
+
+
+def compare(
+    left_name: str,
+    left: dict[str, str],
+    right_name: str,
+    right: dict[str, str],
+) -> Comparison:
+    """Compare two payload inventories exactly."""
+    left_keys, right_keys = set(left), set(right)
+    mismatches = sorted(
+        f'{path} ({left[path][:12]} != {right[path][:12]})'
+        for path in sorted(left_keys & right_keys)
+        if left[path] != right[path]
+    )
+    return Comparison(
+        left=left_name,
+        right=right_name,
+        missing_from_right=tuple(sorted(left_keys - right_keys)),
+        unexpected_in_right=tuple(sorted(right_keys - left_keys)),
+        digest_mismatches=tuple(mismatches),
+    )
+
+
+def site_packages_of(venv_python: Path) -> Path:
+    """Locate the installed distribution root for a venv interpreter."""
+    if venv_python.parent.name.lower() in {'scripts', 'bin'}:
+        venv = venv_python.parent.parent
+    else:
+        venv = venv_python.parent
+    candidates = [venv / 'Lib' / 'site-packages']
+    candidates += sorted(venv.glob('lib/python*/site-packages'))
+    for candidate in candidates:
+        if (candidate / RUNTIME_PACKAGE).is_dir():
+            return candidate
+    raise FileNotFoundError(
+        f'no site-packages containing {RUNTIME_PACKAGE} under {venv}'
+    )
+
+
+__all__ = [
+    'Comparison',
+    'compare',
+    'installed_payload',
+    'manifest_payload',
+    'site_packages_of',
+    'source_payload',
+]

@@ -11,7 +11,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-# scripts/ must be on the path so ``from scripts._ft_onnx import ...`` works.
+# Load the helper directly; an installed ``scripts`` package may shadow it.
 SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
@@ -19,14 +19,14 @@ if str(SCRIPTS) not in sys.path:
 
 class QuantizeToInt8Tests(unittest.TestCase):
     def test_callable(self):
-        from scripts._ft_onnx import quantize_to_int8
+        from _ft_onnx import quantize_to_int8
         self.assertTrue(callable(quantize_to_int8))
 
     def test_delegates_to_quantize_dynamic_with_qint8(self):
         # quantize_dynamic and QuantType are imported lazily inside the function
         # body (no module-level import), so mock at the source module rather than
-        # at the scripts._ft_onnx attribute namespace.
-        from scripts._ft_onnx import quantize_to_int8
+        # at the helper module's attribute namespace.
+        from _ft_onnx import quantize_to_int8
 
         fp32 = Path("/fake/model.onnx")
         int8 = Path("/fake/model_int8.onnx")
@@ -44,7 +44,7 @@ class QuantizeToInt8Tests(unittest.TestCase):
 
     def test_paths_are_stringified(self):
         """quantize_dynamic must receive str paths, not Path objects."""
-        from scripts._ft_onnx import quantize_to_int8
+        from _ft_onnx import quantize_to_int8
 
         captured = {}
 

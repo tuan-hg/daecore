@@ -7,12 +7,10 @@ these tests independent of a real build.
 """
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import re
 import subprocess
-import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -51,18 +49,6 @@ SDIST_METADATA: dict[str, bytes] = {
 }
 
 
-@pytest.fixture
-def build_release():
-    spec = importlib.util.spec_from_file_location(
-        'daecore_release_custody',
-        ROOT / 'scripts' / 'build_release.py',
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 def _core_metadata(version: str, name: str = 'daecore') -> bytes:
@@ -757,7 +743,10 @@ def test_ordinary_directories_are_not_reported_as_indirections(
 
 def _publish_steps() -> list[dict]:
     workflow = yaml.safe_load(PUBLISH_WORKFLOW.read_text(encoding='utf-8'))
-    return workflow['jobs']['build-and-publish']['steps']
+    return [
+        step for job in ('build', 'publish')
+        for step in workflow['jobs'][job]['steps']
+    ]
 
 
 def test_publish_workflow_builds_through_the_canonical_builder() -> None:
@@ -823,9 +812,8 @@ def test_publish_workflow_gives_the_publisher_only_the_package_directory() -> No
 
 def test_publish_workflow_checks_out_tags_for_the_source_binding() -> None:
     """The tag-to-HEAD proof needs the tag object, not just its commit."""
-    workflow = yaml.safe_load(PUBLISH_WORKFLOW.read_text(encoding='utf-8'))
     checkout = next(
-        step for step in workflow['jobs']['build-and-publish']['steps']
+        step for step in _publish_steps()
         if str(step.get('uses', '')).startswith('actions/checkout')
     )
 

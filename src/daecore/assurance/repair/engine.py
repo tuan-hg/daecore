@@ -238,6 +238,8 @@ class RepairEngine:
                 raise LedgerIntegrityError("repair work identity collision")
             return existing
 
+        from daecore.testing.crashpoints import crashpoint
+
         invocation = RepairInvocation(
             work_id,
             recipe_id,
@@ -266,6 +268,10 @@ class RepairEngine:
                 attempt=0,
                 evidence_digest=precondition,
             )
+            # Admission and queue publication are separate ledger commits.
+            # Dying between them must leave a durable admission that recovery
+            # queues exactly once, never a lost or twice-queued repair.
+            crashpoint('repair-admitted-pre-queue')
             self._append(
                 binding,
                 work_id=work_id,
@@ -490,6 +496,8 @@ class RepairEngine:
         work: RepairWork,
         invocation: RepairInvocation,
     ) -> RepairWork:
+        from daecore.testing.crashpoints import crashpoint
+
         step_index = self._step_index(binding, work.last_step)
         step = binding.recipe.steps[step_index]
         adapter = binding.steps[step.step_id]
@@ -519,6 +527,10 @@ class RepairEngine:
                 return self._transition(
                     binding, work, "blocked", reason_code="step_state_ambiguous"
                 )
+        # The step's action has been applied and independently re-probed, but
+        # the ledger does not say so yet. Dying here must converge through the
+        # probe on the next run, without applying the action a second time.
+        crashpoint('repair-step-applied-pre-commit')
         return self._transition(
             binding, work, "step-applied", step=step.step_id
         )

@@ -119,11 +119,17 @@ class OperationContext:
             and effect is Effect.MUTATE
             and self._offline_phase == "fenced"
         )
+        recovery_finalization = (
+            authority is Authority.RECOVERY_ARTIFACT
+            and effect is Effect.DESTROY
+            and self._offline_phase == "verifying"
+        )
         if (
             self.descriptor.minimum_posture is Posture.OFFLINE
             and effect is not Effect.OBSERVE
             and self._offline_phase not in {"cutover", "rollback"}
             and not recovery_preparation
+            and not recovery_finalization
         ):
             raise OperationAuthorityError(
                 "offline mutation requires a durable cutover or rollback phase"

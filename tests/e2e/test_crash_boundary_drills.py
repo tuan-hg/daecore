@@ -60,7 +60,7 @@ from daecore.storage.index_generations import (
     read_pointer,
     resolve_index_path,
 )
-from daecore.testing.crashpoints import CRASH_EXIT_CODE
+from tests.e2e._drill_harness import assert_crashed, describe
 
 pytestmark = pytest.mark.e2e
 
@@ -248,25 +248,9 @@ def _run_build(
     )
 
 
-def _describe(done: subprocess.CompletedProcess) -> str:
-    return (
-        f'exit={done.returncode}\n'
-        f'--- stdout ---\n{done.stdout[-2000:]}\n'
-        f'--- stderr ---\n{done.stderr[-2000:]}'
-    )
-
-
-def _assert_crashed(done: subprocess.CompletedProcess, boundary: str) -> None:
-    assert done.returncode == CRASH_EXIT_CODE, (
-        f'child did not die at {boundary!r} — a build that failed on the way '
-        f'to the boundary would make every invariant below vacuous.\n'
-        f'{_describe(done)}'
-    )
-
-
 def _assert_published(done: subprocess.CompletedProcess) -> None:
-    assert done.returncode == 0, _describe(done)
-    assert 'PUBLISHED' in done.stdout, _describe(done)
+    assert done.returncode == 0, describe(done)
+    assert 'PUBLISHED' in done.stdout, describe(done)
 
 
 # --- on-disk observation ----------------------------------------------------
@@ -360,7 +344,7 @@ def drill_session(tmp_path_factory: pytest.TempPathFactory) -> DrillSession:
     _assert_published(published)
     base = session.seed_home / 'index.db'
     assert _pointer_generation(base) == 1, (
-        f'the seed home must serve exactly generation 1: {_describe(published)}'
+        f'the seed home must serve exactly generation 1: {describe(published)}'
     )
     return session
 
@@ -429,7 +413,7 @@ def test_kernel_crash_keeps_the_old_generation_and_next_build_recovers(
     original = source.read_text(encoding='utf-8')
     source.write_text(original + '\nA durability-drill revision.\n', encoding='utf-8')
     crashed = _run_build(served_home, local_session, crash_at=boundary)
-    _assert_crashed(crashed, boundary)
+    assert_crashed(crashed, boundary)
     _assert_serving_survived(served_home / 'index.db', expected_generation=1)
 
     recovered = _run_build(served_home, local_session)
@@ -448,7 +432,7 @@ def test_post_flip_crash_keeps_the_new_generation_and_completion_is_resumable(
 ) -> None:
     """Once the pointer moves, recovery completes forward without rollback."""
     crashed = _run_build(served_home, drill_session, crash_at=boundary)
-    _assert_crashed(crashed, boundary)
+    assert_crashed(crashed, boundary)
     assert (_pointer_generation(served_home / 'index.db') or 0) > 1
     assert _query_served_index(served_home / 'index.db') > 0
 
@@ -462,7 +446,7 @@ def stranded_home(unbuilt_home: Path, drill_session: DrillSession) -> Path:
     crashed = _run_build(
         unbuilt_home, drill_session, crash_at='activation-marker-published',
     )
-    _assert_crashed(crashed, 'activation-marker-published')
+    assert_crashed(crashed, 'activation-marker-published')
     return unbuilt_home
 
 
@@ -574,7 +558,7 @@ def test_crash_at_the_marker_on_an_established_install_keeps_serving(
     crashed = _run_build(
         served_home, drill_session, crash_at='activation-marker-published',
     )
-    _assert_crashed(crashed, 'activation-marker-published')
+    assert_crashed(crashed, 'activation-marker-published')
 
     _assert_serving_survived(base, expected_generation=1)
     assert 2 in _generations_on_disk(base), (
@@ -618,7 +602,7 @@ def test_crash_while_the_pointer_write_is_open_leaves_the_old_pointer_whole(
     crashed = _run_build(
         served_home, drill_session, crash_at='pointer-stage-open',
     )
-    _assert_crashed(crashed, 'pointer-stage-open')
+    assert_crashed(crashed, 'pointer-stage-open')
 
     _assert_serving_survived(base, expected_generation=1)
     assert 2 in _generations_on_disk(base), (
@@ -658,7 +642,7 @@ def test_crash_after_the_pointer_is_durable_but_before_the_flip(
     crashed = _run_build(
         served_home, drill_session, crash_at='pointer-tmp-fsynced',
     )
-    _assert_crashed(crashed, 'pointer-tmp-fsynced')
+    assert_crashed(crashed, 'pointer-tmp-fsynced')
 
     staged = list(served_home.glob('index.db' + _POINTER_SUFFIX + '.tmp.*'))
     assert staged, 'the staged pointer should have survived the crash'
@@ -699,7 +683,7 @@ def test_crash_between_the_flip_and_its_readback_serves_the_new_generation(
     crashed = _run_build(
         served_home, drill_session, crash_at='pointer-replace-mid',
     )
-    _assert_crashed(crashed, 'pointer-replace-mid')
+    assert_crashed(crashed, 'pointer-replace-mid')
 
     _assert_serving_survived(base, expected_generation=2)
     assert 1 in _generations_on_disk(base), (
@@ -739,7 +723,7 @@ def test_crash_before_the_prune_leaves_only_reclaimable_debris(
     crashed = _run_build(
         served_home, drill_session, crash_at='generation-prune-pre',
     )
-    _assert_crashed(crashed, 'generation-prune-pre')
+    assert_crashed(crashed, 'generation-prune-pre')
 
     _assert_serving_survived(base, expected_generation=2)
     assert 1 in _generations_on_disk(base), (
@@ -785,7 +769,7 @@ def test_repeated_crashes_at_the_flip_never_tear_the_pointer(
         crashed = _run_build(
             served_home, drill_session, crash_at='pointer-replace-mid',
         )
-        _assert_crashed(crashed, f'pointer-replace-mid (iteration {iteration})')
+        assert_crashed(crashed, f'pointer-replace-mid (iteration {iteration})')
 
         served = _pointer_generation(base)
         assert served == iteration + 1, (

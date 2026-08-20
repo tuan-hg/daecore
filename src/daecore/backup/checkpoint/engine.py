@@ -762,6 +762,8 @@ class CanonicalCheckpointEngine:
 
     @staticmethod
     def _publish(stage: Path, target: Path, *, force: bool) -> None:
+        from daecore.testing.crashpoints import crashpoint
+
         if target.exists():
             if not force:
                 raise CheckpointError("checkpoint target already exists")
@@ -770,6 +772,10 @@ class CanonicalCheckpointEngine:
             load_manifest(target)
             rollback = target.parent / f".{target.name}.replace-{uuid.uuid4().hex}"
             os.replace(target, rollback)
+            # The target name is momentarily unoccupied and the only copy of the
+            # predecessor is its parked sibling. Dying here must leave a ring
+            # that recovery restores to that predecessor.
+            crashpoint('checkpoint-predecessor-parked')
             try:
                 os.replace(stage, target)
             except BaseException:
@@ -794,6 +800,8 @@ class CanonicalCheckpointEngine:
         checkpoint_id: str | None = None,
         created_at: datetime | None = None,
     ) -> CheckpointResult:
+        from daecore.testing.crashpoints import crashpoint
+
         target_parent = target.parent
         target_parent.mkdir(parents=True, exist_ok=True)
         self._recover_interrupted_replacement(target)
@@ -831,7 +839,14 @@ class CanonicalCheckpointEngine:
                 master_key=self.master_key,
                 scratch_root=None,
             )
+            # A fully built, independently verified checkpoint that has not been
+            # published. Dying here must leave the previous ring intact and the
+            # stage reclaimable, never a half-visible checkpoint.
+            crashpoint('checkpoint-verified-pre-publish')
             self._publish(stage, target, force=force)
+            # The checkpoint directory is live but no ledger event names it.
+            # Dying here must not let a later read treat it as verified.
+            crashpoint('checkpoint-published-pre-event')
             self._append_checkpoint_event(
                 AssuranceEventType.CHECKPOINT_CREATED,
                 checkpoint_id=resolved_id,
