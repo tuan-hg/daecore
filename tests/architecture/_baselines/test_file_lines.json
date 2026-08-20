@@ -506,7 +506,7 @@
   "tests/operations/test_resource_posture.py": 492,
   "tests/optimization/test_property_invariants.py": 657,
   "tests/optimization/test_tuning.py": 160,
-  "tests/packaging/test_build_release.py": 60,
+  "tests/packaging/test_build_release.py": 58,
   "tests/packaging/test_pyproject_dependencies.py": 149,
   "tests/retrieval/test_adaptive_topk.py": 57,
   "tests/retrieval/test_channel_fusion.py": 887,

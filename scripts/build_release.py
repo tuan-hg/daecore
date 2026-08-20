@@ -1,97 +1,1207 @@
 #!/usr/bin/env python3
-"""Build and verify the Daecore release wheel and source distribution.
+"""Build and verify the immutable Daecore release pair, then record its custody.
 
-This script enforces the release boundary:
-    1. clean the Python distribution directory;
-    2. build the wheel and source distribution;
-    3. verify required wheel payloads and scan for artifact residue.
+This script is the only release builder. It produces exactly one wheel and one
+source archive in a freshly emptied package directory, proves that both carry
+the same runtime payload, and writes a deterministic custody manifest binding
+the source revision, the package version, and the artifact digests.
 
-Usage:  python scripts/build_release.py
+Custody contract:
+
+1. derive the package version once from ``src/daecore/_version.py``;
+2. on a production run, prove the supplied tag names this version, that the
+   candidate tree is clean, and that the tag exists and peels to the candidate
+   revision;
+3. require the declared wheel package data to still cover every required
+   runtime asset, so removing a declaration fails the build instead of
+   silently shipping less;
+4. build into the repository's own freshly emptied release directory and
+   accept exactly one ``.whl`` and one ``.tar.gz`` — zero, several, or
+   unexpected files fail;
+5. read both archives through one member validator that refuses duplicate,
+   traversing, absolute, or non-regular entries before anything is classified;
+6. verify the derived version against both filenames, the wheel ``METADATA``,
+   the source-archive root, and ``PKG-INFO``, including the declared name;
+7. require the runtime payload in both archives and reject forbidden
+   development or private residue in both;
+8. validate package metadata with ``python -m twine check``;
+9. compare the normalized runtime payloads of the two archives member by
+   member and hash by hash, allowing only the named packaging-format members
+   to differ; and
+10. emit a deterministic JSON manifest and immediately re-verify the emitted
+    bundle through the same verification path a later job would use.
+
+Verification validates the complete typed manifest contract before it touches
+any recorded path, then re-derives every custody assertion from the archives.
+The manifest is unsigned: it records what was checked, and never establishes
+its own origin. Independent manifest-digest custody belongs to the later
+release receipt.
+
+A run without ``--release-tag`` is a rehearsal: it may build from a dirty tree,
+and both its output and its manifest state that it is not production-eligible.
+
+Usage:
+    python scripts/build_release.py
+    python scripts/build_release.py --release-tag v0.2.0
+    python scripts/build_release.py --verify-manifest dist/release-custody.json
 """
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tomllib
 import zipfile
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-PYTHON_DIST = ROOT / 'dist'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-REQUIRED_WHEEL_FILES = (
+import check_artifact_residue as residue  # noqa: E402  (sibling script, path set above)
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGE_NAME = 'daecore'
+
+# Bumped whenever the manifest shape or the checks it attests to change, so a
+# consumer cannot verify a new bundle with old expectations or vice versa.
+BUILDER_CONTRACT = 'daecore-release-custody/1'
+MANIFEST_VERSION = 1
+
+DEFAULT_OUTPUT_ROOT = ROOT / 'dist'
+# The publisher is pointed at the package directory alone; the manifest is a
+# sibling of that directory so no upload tool can mistake it for a package.
+PACKAGES_DIRNAME = 'packages'
+MANIFEST_FILENAME = 'release-custody.json'
+
+VERSION_SOURCE = ROOT / 'src' / 'daecore' / '_version.py'
+_VERSION_PATTERN = re.compile(r'^__version__\s*=\s*[\'"]([^\'"]+)[\'"]', re.MULTILINE)
+
+# Manifest field shapes. A custody manifest is untrusted input to every later
+# job, so each field is checked for form before any value is acted on.
+_SHA256_FORM = re.compile(r'^[0-9a-f]{64}$')
+_GIT_REVISION_FORM = re.compile(r'^[0-9a-f]{40}$|^[0-9a-f]{64}$')
+_VERSION_FORM = re.compile(
+    r'^([1-9][0-9]*!)?(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*'
+    r'((a|b|rc)(0|[1-9][0-9]*))?'
+    r'(\.post(0|[1-9][0-9]*))?'
+    r'(\.dev(0|[1-9][0-9]*))?$'
+)
+
+# Runtime payload coordinates. The wheel lays the payload out at its root; the
+# source archive keeps the repository's `src/` layout, so the two are compared
+# in the wheel's coordinates.
+RUNTIME_PACKAGE_PREFIX = 'daecore/'
+RUNTIME_ENTRY = '_daecore_entry.py'
+SDIST_RUNTIME_PACKAGE_PREFIX = 'src/daecore/'
+SDIST_RUNTIME_ENTRY = 'src/_daecore_entry.py'
+
+# The only differences permitted between the two archives. Every member that is
+# neither runtime payload nor one of these named packaging-format members fails
+# the build; the comparison is never relaxed to "the same filenames mostly
+# exist".
+WHEEL_METADATA_MEMBERS = frozenset({
+    'METADATA',
+    'RECORD',
+    'WHEEL',
+    'entry_points.txt',
+    'licenses/LICENSE',
+})
+SDIST_METADATA_FILES = frozenset({
+    'PKG-INFO',
+    'pyproject.toml',
+    'README.md',
+    'LICENSE',
+    'CHANGELOG.md',
+    'LIMITATIONS.md',
+    '.gitignore',
+})
+SDIST_METADATA_PREFIXES = ('docs/',)
+
+# The runtime floor, in wheel coordinates: the console-script entry stub, the
+# package itself, the setup/launcher assets, and the offline admission assets.
+# Losing any of these produces an installable package that cannot set itself up
+# or classify offline, so their absence is a build failure rather than a
+# reviewer's job to notice.
+REQUIRED_RUNTIME_FILES = (
+    '_daecore_entry.py',
+    'daecore/__init__.py',
     'daecore/setup/canonical_source_paths.json',
     'daecore/scripts/mcp_launcher.py',
+    'daecore/data/admission_prototypes.jsonl',
+    'daecore/data/admission_student.json',
+    'daecore/data/admission_student.provenance.json',
 )
-REQUIRED_WHEEL_PREFIXES = (
-    'daecore/setup/templates/',
-)
+REQUIRED_RUNTIME_PREFIXES = ('daecore/setup/templates/',)
 
+
+class ReleaseError(RuntimeError):
+    """A release candidate failed a custody check."""
+
+
+@dataclass(frozen=True)
+class Member:
+    """One archive member and the SHA-256 of its uncompressed bytes."""
+
+    path: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ArchiveContents:
+    """A read distribution artifact, classified into payload and metadata."""
+
+    path: Path
+    filename: str
+    size: int
+    sha256: str
+    members: tuple[Member, ...]
+    runtime: tuple[Member, ...]
+    metadata_members: tuple[str, ...]
+    core_metadata: str | None
+    residue: residue.ScanResult
+
+
+# ---------------------------------------------------------------------------
+# Console output
+# ---------------------------------------------------------------------------
 
 def _section(title: str) -> None:
     print(f'\n=== {title} ===', flush=True)
 
 
-def _run(cmd: list[str], *, cwd: Path) -> None:
-    print(f'  $ {" ".join(cmd)}  (cwd={cwd.relative_to(ROOT)})', flush=True)
-    subprocess.check_call(cmd, cwd=cwd)
+def _run(cmd: Sequence[str], *, cwd: Path) -> None:
+    print(f'  $ {" ".join(cmd)}', flush=True)
+    subprocess.check_call(list(cmd), cwd=cwd)
 
 
-def _wheel_file_names(wheel: Path) -> set[str]:
-    with zipfile.ZipFile(wheel) as zf:
-        return {info.filename for info in zf.infolist() if not info.is_dir()}
+# ---------------------------------------------------------------------------
+# Candidate identity
+# ---------------------------------------------------------------------------
+
+def package_version() -> str:
+    """Read the package version from its single authoritative source."""
+    if not VERSION_SOURCE.is_file():
+        raise ReleaseError(f'version source not found: {VERSION_SOURCE}')
+    match = _VERSION_PATTERN.search(VERSION_SOURCE.read_text(encoding='utf-8'))
+    if match is None:
+        raise ReleaseError(f'no __version__ assignment in {VERSION_SOURCE}')
+    return match.group(1)
 
 
-def _require_wheel_payload(wheel: Path) -> None:
-    names = _wheel_file_names(wheel)
-    missing_files = [name for name in REQUIRED_WHEEL_FILES if name not in names]
-    missing_prefixes = [
-        prefix for prefix in REQUIRED_WHEEL_PREFIXES
-        if not any(name.startswith(prefix) for name in names)
+def git_candidate_state() -> tuple[str, bool]:
+    """Return the candidate revision and whether the working tree is dirty."""
+    try:
+        revision = subprocess.run(
+            ['git', 'rev-parse', 'HEAD'],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ['git', 'status', '--porcelain'],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ReleaseError(
+            f'cannot determine the Git candidate state, so custody cannot be recorded: {exc}'
+        ) from exc
+    return revision, bool(status.strip())
+
+
+# ---------------------------------------------------------------------------
+# Declared package data
+# ---------------------------------------------------------------------------
+
+def _runtime_path(source_path: str) -> str:
+    """Map a repository source path into wheel runtime coordinates."""
+    if source_path.startswith(SDIST_RUNTIME_PACKAGE_PREFIX):
+        return RUNTIME_PACKAGE_PREFIX + source_path[len(SDIST_RUNTIME_PACKAGE_PREFIX):]
+    if source_path == SDIST_RUNTIME_ENTRY:
+        return RUNTIME_ENTRY
+    return source_path
+
+
+def declared_wheel_payload(pyproject: dict) -> tuple[frozenset[str], tuple[str, ...], tuple[str, ...]]:
+    """Census the wheel package-data declarations in wheel coordinates.
+
+    Returns the explicitly declared files, the declared glob prefixes, and the
+    declared package prefixes. Package prefixes are kept separate because
+    Hatchling's ``packages`` key ships Python modules only — a data asset needs
+    its own ``artifacts`` or ``force-include`` declaration.
+    """
+    wheel_target = pyproject['tool']['hatch']['build']['targets']['wheel']
+    files: set[str] = set()
+    prefixes: set[str] = set()
+    packages: set[str] = set()
+
+    for package in wheel_target.get('packages', []):
+        packages.add(_runtime_path(package.rstrip('/') + '/'))
+    for artifact in wheel_target.get('artifacts', []):
+        stripped = artifact.rstrip('*')
+        if stripped != artifact:
+            prefixes.add(_runtime_path(stripped.rstrip('/')) + '/')
+        else:
+            files.add(_runtime_path(artifact))
+    # force-include targets are already expressed at the wheel root.
+    files.update(wheel_target.get('force-include', {}).values())
+
+    return frozenset(files), tuple(sorted(prefixes)), tuple(sorted(packages))
+
+
+def require_declarations_cover_required_payload(pyproject: dict) -> None:
+    """Fail when a required runtime asset is no longer declared for the wheel."""
+    files, prefixes, packages = declared_wheel_payload(pyproject)
+
+    def covered(path: str) -> bool:
+        if path in files or any(path.startswith(prefix) for prefix in prefixes):
+            return True
+        # Hatchling's `packages` declaration ships modules, not data files.
+        return path.endswith('.py') and any(path.startswith(pkg) for pkg in packages)
+
+    uncovered = [path for path in REQUIRED_RUNTIME_FILES if not covered(path)]
+    uncovered += [
+        path for path in REQUIRED_RUNTIME_PREFIXES
+        if not any(path.startswith(prefix) or prefix.startswith(path) for prefix in prefixes)
     ]
-    if missing_files or missing_prefixes:
-        missing = [*missing_files, *missing_prefixes]
-        sys.exit(
-            f'ERROR: wheel {wheel.name} is missing required release payload: '
-            f'{", ".join(missing)}. Check [tool.hatch.build.targets.wheel].artifacts.'
+    if uncovered:
+        raise ReleaseError(
+            'pyproject no longer declares required wheel package data: '
+            f'{", ".join(sorted(uncovered))}. '
+            'Check [tool.hatch.build.targets.wheel] artifacts / force-include.'
         )
 
 
-def _run_artifact_residue_scan(wheel: Path) -> None:
-    _run(
-        [
-            sys.executable,
-            str(ROOT / 'scripts' / 'check_artifact_residue.py'),
-            '--wheel',
-            str(wheel),
-        ],
-        cwd=ROOT,
+# ---------------------------------------------------------------------------
+# Artifact selection and reading
+# ---------------------------------------------------------------------------
+
+def select_artifacts(packages_dir: Path) -> tuple[Path, Path]:
+    """Return the single wheel and single source archive, or fail loudly.
+
+    Exactly one of each is a custody requirement, so this enforces the count
+    rather than picking a winner out of an ordered list.
+    """
+    if not packages_dir.is_dir():
+        raise ReleaseError(f'package directory not found: {packages_dir}')
+    entries = sorted(packages_dir.iterdir(), key=lambda path: path.name)
+    wheels = [path for path in entries if path.is_file() and path.name.endswith('.whl')]
+    sdists = [path for path in entries if path.is_file() and path.name.endswith('.tar.gz')]
+    known = {path.name for path in (*wheels, *sdists)}
+    unexpected = [path.name for path in entries if path.name not in known]
+
+    problems: list[str] = []
+    if len(wheels) != 1:
+        problems.append(
+            f'expected exactly one wheel, found {len(wheels)}: '
+            f'{[path.name for path in wheels] or "none"}'
+        )
+    if len(sdists) != 1:
+        problems.append(
+            f'expected exactly one source archive, found {len(sdists)}: '
+            f'{[path.name for path in sdists] or "none"}'
+        )
+    if unexpected:
+        problems.append(f'unexpected entries in {packages_dir.name}/: {unexpected}')
+    if problems:
+        raise ReleaseError('; '.join(problems))
+    return wheels[0], sdists[0]
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _artifact_identity(path: Path) -> tuple[int, str]:
+    data = path.read_bytes()
+    return len(data), _digest(data)
+
+
+def _require_unique_paths(label: str, members: Sequence[Member]) -> None:
+    """Prove uniqueness before a member sequence ever becomes a mapping."""
+    duplicates = sorted(
+        path for path, count in Counter(member.path for member in members).items() if count > 1
+    )
+    if duplicates:
+        raise ReleaseError(f'{label} carries duplicate member paths: {duplicates[:5]}')
+
+
+def read_wheel(wheel: Path, version: str) -> ArchiveContents:
+    """Read a wheel, classifying every member as runtime payload or metadata."""
+    dist_info = f'{PACKAGE_NAME}-{version}.dist-info/'
+    members: list[Member] = []
+    runtime: list[Member] = []
+    metadata_members: list[str] = []
+    scanned: list[tuple[str, bytes]] = []
+    core_metadata: str | None = None
+
+    try:
+        entries = list(residue.wheel_members(wheel))
+    except zipfile.BadZipFile as exc:
+        raise ReleaseError(f'{wheel.name} is not a readable wheel archive: {exc}') from exc
+
+    for name, data in entries:
+        scanned.append((name, data))
+        member = Member(name, _digest(data))
+        members.append(member)
+        if name.startswith(dist_info):
+            tail = name[len(dist_info):]
+            if tail not in WHEEL_METADATA_MEMBERS:
+                raise ReleaseError(f'unexpected wheel distribution-metadata member: {name}')
+            metadata_members.append(name)
+            if tail == 'METADATA':
+                core_metadata = data.decode('utf-8', errors='replace')
+            continue
+        if '.dist-info/' in name:
+            raise ReleaseError(
+                f'wheel carries distribution metadata for another version: {name} '
+                f'(expected {dist_info})'
+            )
+        if name != RUNTIME_ENTRY and not name.startswith(RUNTIME_PACKAGE_PREFIX):
+            raise ReleaseError(f'unexpected wheel member outside the runtime payload: {name}')
+        runtime.append(member)
+
+    _require_unique_paths('wheel', members)
+    _require_unique_paths('wheel runtime payload', runtime)
+    size, sha256 = _artifact_identity(wheel)
+    return ArchiveContents(
+        path=wheel,
+        filename=wheel.name,
+        size=size,
+        sha256=sha256,
+        members=tuple(sorted(members, key=lambda item: item.path)),
+        runtime=tuple(sorted(runtime, key=lambda item: item.path)),
+        metadata_members=tuple(sorted(metadata_members)),
+        core_metadata=core_metadata,
+        residue=residue.scan_members(wheel.name, scanned),
     )
 
 
-def main() -> int:
-    _section('Clean dist/')
-    if PYTHON_DIST.is_dir():
-        shutil.rmtree(PYTHON_DIST)
+def read_sdist(sdist: Path, version: str) -> ArchiveContents:
+    """Read a source archive with its generated root normalized away."""
+    expected_root = f'{PACKAGE_NAME}-{version}'
+    try:
+        actual_root = residue.sdist_archive_root(sdist)
+        entries = list(residue.sdist_members(sdist))
+    except tarfile.TarError as exc:
+        raise ReleaseError(f'{sdist.name} is not a readable source archive: {exc}') from exc
+    if actual_root != expected_root:
+        raise ReleaseError(
+            f'source archive root is {actual_root!r}, expected {expected_root!r}'
+        )
 
-    _section('Build wheel and sdist')
-    _run([sys.executable, '-m', 'build'], cwd=ROOT)
+    members: list[Member] = []
+    runtime: list[Member] = []
+    metadata_members: list[str] = []
+    scanned: list[tuple[str, bytes]] = []
+    core_metadata: str | None = None
 
-    _section('Verification')
-    wheels = sorted(PYTHON_DIST.glob('*.whl'))
-    if not wheels:
-        sys.exit(f'ERROR: no wheel produced in {PYTHON_DIST}')
-    wheel = wheels[-1]
-    print(f'  Wheel: {wheel.name}')
-    _require_wheel_payload(wheel)
-    print('  Wheel includes the required setup and launcher payloads.')
+    for name, data in entries:
+        scanned.append((name, data))
+        member = Member(name, _digest(data))
+        members.append(member)
+        if name.startswith(SDIST_RUNTIME_PACKAGE_PREFIX):
+            runtime.append(Member(_runtime_path(name), member.sha256))
+        elif name == SDIST_RUNTIME_ENTRY:
+            runtime.append(Member(RUNTIME_ENTRY, member.sha256))
+        elif name in SDIST_METADATA_FILES or name.startswith(SDIST_METADATA_PREFIXES):
+            metadata_members.append(name)
+            if name == 'PKG-INFO':
+                core_metadata = data.decode('utf-8', errors='replace')
+        else:
+            raise ReleaseError(
+                f'unexpected source-archive member outside the named packaging set: {name}'
+            )
 
-    _section('Artifact residue scan')
-    _run_artifact_residue_scan(wheel)
+    _require_unique_paths('source archive', members)
+    _require_unique_paths('source archive runtime payload', runtime)
+    size, sha256 = _artifact_identity(sdist)
+    return ArchiveContents(
+        path=sdist,
+        filename=sdist.name,
+        size=size,
+        sha256=sha256,
+        members=tuple(sorted(members, key=lambda item: item.path)),
+        runtime=tuple(sorted(runtime, key=lambda item: item.path)),
+        metadata_members=tuple(sorted(metadata_members)),
+        core_metadata=core_metadata,
+        residue=residue.scan_members(sdist.name, scanned),
+    )
 
-    _section('Done')
-    print('  Upload via:  twine upload dist/*')
+
+# ---------------------------------------------------------------------------
+# Custody checks
+# ---------------------------------------------------------------------------
+
+def _core_metadata_field(text: str | None, field: str) -> str | None:
+    """Read one field out of core metadata headers."""
+    if text is None:
+        return None
+    prefix = f'{field.lower()}:'
+    for line in text.splitlines():
+        if not line.strip():
+            break  # headers end at the first blank line
+        if line.lower().startswith(prefix):
+            return line.split(':', 1)[1].strip()
+    return None
+
+
+def require_production_candidate(
+    *,
+    version: str,
+    release_tag: str | None,
+    dirty: bool,
+) -> None:
+    """Gate a production run before anything is built.
+
+    A run without a tag is a rehearsal and may build from a dirty tree; its
+    manifest and output say so. A tagged run must name this exact package
+    version and must come from a clean candidate tree.
+    """
+    if release_tag is None:
+        return
+    if release_tag != f'v{version}':
+        raise ReleaseError(
+            f'release tag {release_tag!r} does not match the package version '
+            f'(expected "v{version}")'
+        )
+    if dirty:
+        raise ReleaseError(
+            'a production release candidate must be built from a clean tree; '
+            'commit or stash the working-tree changes and rerun'
+        )
+
+
+def resolve_tag_commit(release_tag: str) -> str | None:
+    """Return the commit a Git tag peels to, or None when it does not resolve."""
+    try:
+        result = subprocess.run(
+            ['git', 'rev-parse', '--verify', '--quiet', f'refs/tags/{release_tag}^{{commit}}'],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+    except OSError as exc:
+        raise ReleaseError(f'cannot resolve the release tag {release_tag!r}: {exc}') from exc
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def require_tag_matches_head(*, release_tag: str, revision: str) -> None:
+    """Bind the supplied tag to the candidate source it claims to release.
+
+    A tag that is absent, unpeelable, or pointing at another commit means the
+    artifacts would not be the ones the tag names.
+    """
+    commit = resolve_tag_commit(release_tag)
+    if commit is None:
+        raise ReleaseError(
+            f'release tag {release_tag!r} does not exist here or does not peel to a commit; '
+            'fetch tags before building a production candidate'
+        )
+    if commit != revision:
+        raise ReleaseError(
+            f'release tag {release_tag!r} resolves to {commit}, but the candidate revision '
+            f'is {revision}'
+        )
+
+
+def require_version_identity(
+    *,
+    version: str,
+    wheel: ArchiveContents,
+    sdist: ArchiveContents,
+) -> None:
+    """Prove the derived version against every place the build restates it.
+
+    The supplied release tag is bound to this same derived version by
+    ``require_production_candidate``, so proving the artifacts against the
+    derived version proves them against the tag.
+    """
+    wheel_stem = wheel.filename[: -len('.whl')]
+    wheel_parts = wheel_stem.split('-')
+    if len(wheel_parts) < 3 or wheel_parts[0] != PACKAGE_NAME or wheel_parts[1] != version:
+        raise ReleaseError(
+            f'wheel filename {wheel.filename!r} does not name {PACKAGE_NAME} version {version}'
+        )
+
+    expected_sdist = f'{PACKAGE_NAME}-{version}.tar.gz'
+    if sdist.filename != expected_sdist:
+        raise ReleaseError(
+            f'source archive filename {sdist.filename!r}, expected {expected_sdist!r}'
+        )
+
+    for label, contents in (('wheel METADATA', wheel), ('source archive PKG-INFO', sdist)):
+        declared_name = _core_metadata_field(contents.core_metadata, 'Name')
+        if declared_name is None:
+            raise ReleaseError(f'{label} is missing or declares no Name field')
+        if declared_name != PACKAGE_NAME:
+            raise ReleaseError(
+                f'{label} declares name {declared_name!r}, expected {PACKAGE_NAME!r}'
+            )
+        declared = _core_metadata_field(contents.core_metadata, 'Version')
+        if declared is None:
+            raise ReleaseError(f'{label} is missing or declares no Version field')
+        if declared != version:
+            raise ReleaseError(f'{label} declares version {declared!r}, expected {version!r}')
+
+
+def require_runtime_payload(label: str, runtime: Sequence[Member]) -> None:
+    """Require the runtime floor, and require it to have been measured at all."""
+    names = {member.path for member in runtime}
+    if not names:
+        raise ReleaseError(f'{label} carries no runtime payload')
+    missing = [path for path in REQUIRED_RUNTIME_FILES if path not in names]
+    missing += [
+        prefix for prefix in REQUIRED_RUNTIME_PREFIXES
+        if not any(name.startswith(prefix) for name in names)
+    ]
+    if missing:
+        raise ReleaseError(
+            f'{label} is missing required release payload: {", ".join(missing)}. '
+            'Check [tool.hatch.build.targets.wheel] artifacts.'
+        )
+
+
+def require_clean_residue(result: residue.ScanResult) -> None:
+    """Reject forbidden residue, and reject a verdict backed by no reading."""
+    if result.members == 0:
+        raise ReleaseError(f'{result.target} contained no members to scan')
+    if result.text_members == 0:
+        raise ReleaseError(
+            f'{result.target} yielded no readable text '
+            f'({result.members} member(s)) — a clean residue result cannot be claimed'
+        )
+    if result.hits:
+        detail = '; '.join(
+            f'{name}:{line}: {desc}' for name, line, desc, _ in result.hits[:10]
+        )
+        raise ReleaseError(
+            f'{result.target} carries {len(result.hits)} forbidden residue hit(s): {detail}'
+        )
+
+
+def require_twine() -> None:
+    """Probe for Twine separately so a missing tool is never a silent pass."""
+    try:
+        probe = subprocess.run(
+            [sys.executable, '-m', 'twine', '--version'],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+    except OSError as exc:  # pragma: no cover - interpreter launch failure
+        raise ReleaseError(f'cannot run Twine: {exc}') from exc
+    if probe.returncode != 0:
+        raise ReleaseError(
+            'Twine is not available to this interpreter, so package metadata was not '
+            'validated. Install it (python -m pip install twine) and rerun; the check '
+            'is never skipped.\n'
+            f'{(probe.stderr or probe.stdout).strip()}'
+        )
+
+
+def run_twine_check(paths: Sequence[Path]) -> None:
+    """Validate package metadata; a probe already proved Twine is present."""
+    require_twine()
+    result = subprocess.run(
+        [sys.executable, '-m', 'twine', 'check', *(str(path) for path in paths)],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    output = (result.stdout or '') + (result.stderr or '')
+    for line in output.splitlines():
+        print(f'  {line}')
+    if result.returncode != 0:
+        raise ReleaseError('twine check rejected the release artifacts')
+
+
+def compare_runtime_payloads(wheel: ArchiveContents, sdist: ArchiveContents) -> None:
+    """Require byte-for-byte equal runtime payloads after normalization."""
+    wheel_payload = {member.path: member.sha256 for member in wheel.runtime}
+    sdist_payload = {member.path: member.sha256 for member in sdist.runtime}
+    if not wheel_payload or not sdist_payload:
+        raise ReleaseError('a runtime payload comparison over an empty payload proves nothing')
+
+    only_wheel = sorted(set(wheel_payload) - set(sdist_payload))
+    only_sdist = sorted(set(sdist_payload) - set(wheel_payload))
+    drifted = sorted(
+        path for path in set(wheel_payload) & set(sdist_payload)
+        if wheel_payload[path] != sdist_payload[path]
+    )
+    if only_wheel or only_sdist or drifted:
+        raise ReleaseError(
+            'wheel and source archive do not carry the same runtime payload — '
+            f'wheel-only: {only_wheel[:10]}; source-only: {only_sdist[:10]}; '
+            f'content drift: {drifted[:10]}'
+        )
+
+
+def runtime_identity(runtime: Sequence[Member]) -> str:
+    """SHA-256 over the sorted normalized runtime member/hash inventory."""
+    canonical = '\n'.join(f'{member.path}\x00{member.sha256}' for member in runtime)
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Manifest
+# ---------------------------------------------------------------------------
+
+def _member_records(members: Iterable[Member]) -> list[dict[str, str]]:
+    return [
+        {'path': member.path, 'sha256': member.sha256}
+        for member in sorted(members, key=lambda item: item.path)
+    ]
+
+
+def build_manifest(
+    *,
+    version: str,
+    revision: str,
+    dirty: bool,
+    release_tag: str | None,
+    wheel: ArchiveContents,
+    sdist: ArchiveContents,
+) -> dict:
+    """Build the custody manifest.
+
+    The manifest carries no timestamp, no absolute path, and no unordered
+    collection, so two builds of the same source revision produce the same
+    bytes and any difference is a real difference.
+    """
+    production_eligible = release_tag is not None and not dirty
+    reasons: list[str] = []
+    if release_tag is None:
+        reasons.append('no release tag was supplied; this bundle is a local rehearsal')
+    if dirty:
+        reasons.append('the candidate working tree was dirty')
+
+    return {
+        'builder_contract': BUILDER_CONTRACT,
+        'manifest_version': MANIFEST_VERSION,
+        'package': {'name': PACKAGE_NAME, 'version': version},
+        'source': {'revision': revision, 'dirty': dirty},
+        'release': {
+            'production_eligible': production_eligible,
+            'release_tag': release_tag,
+            'ineligible_reason': None if production_eligible else '; '.join(reasons),
+        },
+        'artifacts': {
+            'wheel': {
+                'filename': wheel.filename,
+                'size': wheel.size,
+                'sha256': wheel.sha256,
+                'members': _member_records(wheel.members),
+            },
+            'sdist': {
+                'filename': sdist.filename,
+                'size': sdist.size,
+                'sha256': sdist.sha256,
+                'members': _member_records(sdist.members),
+            },
+        },
+        'runtime_payload': {
+            'member_count': len(wheel.runtime),
+            'identity': runtime_identity(wheel.runtime),
+        },
+    }
+
+
+def serialize_manifest(manifest: dict) -> str:
+    return json.dumps(manifest, indent=2, sort_keys=True) + '\n'
+
+
+# ---------------------------------------------------------------------------
+# Manifest contract validation
+# ---------------------------------------------------------------------------
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and bool(_SHA256_FORM.match(value))
+
+
+def _is_byte_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_plain_basename(value: object) -> bool:
+    """A filename the verifier may join to a directory without interpreting it."""
+    if not isinstance(value, str) or not value or value in {'.', '..'}:
+        return False
+    if '/' in value or '\\' in value or '\x00' in value:
+        return False
+    return not residue.DRIVE_PREFIX.match(value)
+
+
+def _member_record_problems(members: object) -> list[str]:
+    """Validate a recorded inventory before it is ever turned into a mapping."""
+    if not isinstance(members, list):
+        return ['member inventory is not a list']
+    if not members:
+        return ['member inventory is empty']
+    problems: list[str] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(members):
+        if not isinstance(entry, dict):
+            problems.append(f'member {index} is not an object')
+            continue
+        path = entry.get('path')
+        if not isinstance(path, str) or not path:
+            problems.append(f'member {index} path {path!r} is not a path')
+            continue
+        try:
+            residue.validate_member_name(path)
+        except residue.ArchiveError as exc:
+            problems.append(f'member path {path!r} is unsafe: {exc}')
+        if path in seen:
+            problems.append(f'duplicate member path {path!r}')
+        seen.add(path)
+        if not _is_sha256(entry.get('sha256')):
+            problems.append(f'member {path!r} SHA-256 {entry.get("sha256")!r} is not a digest')
+    return problems
+
+
+def validate_manifest(manifest: object) -> list[str]:
+    """Validate the complete typed manifest contract.
+
+    This runs before any recorded path is joined, opened, or compared, so a
+    manifest that is merely well-formed JSON cannot steer the verifier. A valid
+    manifest is not evidence of its own origin: it is unsigned, and independent
+    manifest-digest custody belongs to the later release receipt.
+    """
+    if not isinstance(manifest, dict):
+        return ['manifest is not a JSON object']
+    if manifest.get('builder_contract') != BUILDER_CONTRACT:
+        return [
+            f'manifest builder contract {manifest.get("builder_contract")!r} '
+            f'is not {BUILDER_CONTRACT!r}'
+        ]
+    if manifest.get('manifest_version') != MANIFEST_VERSION:
+        return [
+            f'manifest version {manifest.get("manifest_version")!r} '
+            f'is not {MANIFEST_VERSION!r}'
+        ]
+
+    problems: list[str] = []
+
+    package = manifest.get('package')
+    version: str | None = None
+    if not isinstance(package, dict):
+        problems.append('manifest package block is not an object')
+    else:
+        if package.get('name') != PACKAGE_NAME:
+            problems.append(
+                f'manifest package name {package.get("name")!r} is not {PACKAGE_NAME!r}'
+            )
+        candidate = package.get('version')
+        if isinstance(candidate, str) and _VERSION_FORM.match(candidate):
+            version = candidate
+        else:
+            problems.append(f'manifest package version {candidate!r} is not a valid version')
+
+    source = manifest.get('source')
+    dirty: bool | None = None
+    if not isinstance(source, dict):
+        problems.append('manifest source block is not an object')
+    else:
+        revision = source.get('revision')
+        if not isinstance(revision, str) or not _GIT_REVISION_FORM.match(revision):
+            problems.append(f'manifest source revision {revision!r} is not a Git commit id')
+        if isinstance(source.get('dirty'), bool):
+            dirty = source['dirty']
+        else:
+            problems.append(f'manifest source dirty flag {source.get("dirty")!r} is not a boolean')
+
+    release = manifest.get('release')
+    if not isinstance(release, dict):
+        problems.append('manifest release block is not an object')
+    else:
+        eligible = release.get('production_eligible')
+        tag = release.get('release_tag')
+        reason = release.get('ineligible_reason')
+        if not isinstance(eligible, bool):
+            problems.append(
+                f'manifest production_eligible {eligible!r} is not a boolean'
+            )
+        elif eligible:
+            if dirty is not False:
+                problems.append(
+                    'manifest declares production eligibility from a dirty candidate tree'
+                )
+            if version is not None and tag != f'v{version}':
+                problems.append(
+                    f'manifest production release tag {tag!r} does not match version {version!r}'
+                )
+            if reason is not None:
+                problems.append(
+                    f'manifest declares production eligibility with an ineligible reason: '
+                    f'{reason!r}'
+                )
+        else:
+            if tag is not None:
+                problems.append(f'manifest rehearsal carries a release tag {tag!r}')
+            if not isinstance(reason, str) or not reason.strip():
+                problems.append('manifest rehearsal states no ineligible reason')
+
+    artifacts = manifest.get('artifacts')
+    if not isinstance(artifacts, dict):
+        problems.append('manifest artifacts block is not an object')
+    else:
+        filenames: dict[str, str] = {}
+        for kind, suffix in (('wheel', '.whl'), ('sdist', '.tar.gz')):
+            entry = artifacts.get(kind)
+            if not isinstance(entry, dict):
+                problems.append(f'manifest {kind} entry is not an object')
+                continue
+            filename = entry.get('filename')
+            if not _is_plain_basename(filename):
+                problems.append(f'manifest {kind} filename {filename!r} is not a plain basename')
+            else:
+                filenames[kind] = filename
+                if not filename.endswith(suffix):
+                    problems.append(
+                        f'manifest {kind} filename {filename!r} does not end in {suffix!r}'
+                    )
+            if not _is_byte_count(entry.get('size')):
+                problems.append(f'manifest {kind} size {entry.get("size")!r} is not a byte count')
+            if not _is_sha256(entry.get('sha256')):
+                problems.append(
+                    f'manifest {kind} SHA-256 {entry.get("sha256")!r} is not a SHA-256 digest'
+                )
+            problems.extend(
+                f'manifest {kind} {problem}'
+                for problem in _member_record_problems(entry.get('members'))
+            )
+        if len(filenames) == 2 and filenames['wheel'] == filenames['sdist']:
+            problems.append(
+                f'manifest names the same file as both artifacts: {filenames["wheel"]!r}'
+            )
+
+    payload = manifest.get('runtime_payload')
+    if not isinstance(payload, dict):
+        problems.append('manifest runtime_payload block is not an object')
+    else:
+        count = payload.get('member_count')
+        if not _is_byte_count(count) or count == 0:
+            problems.append(
+                f'manifest runtime payload member count {count!r} is not a positive count'
+            )
+        if not _is_sha256(payload.get('identity')):
+            problems.append(
+                f'manifest runtime payload identity {payload.get("identity")!r} '
+                'is not a SHA-256 digest'
+            )
+
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Bundle verification
+# ---------------------------------------------------------------------------
+
+def verify_bundle(manifest: dict, packages_dir: Path) -> list[str]:
+    """Re-derive every recorded fact from the artifacts on disk.
+
+    Returns the list of problems; an empty list means the bytes in
+    ``packages_dir`` are exactly the bytes the manifest attests to.
+    """
+    problems = validate_manifest(manifest)
+    if problems:
+        return problems
+    if not packages_dir.is_dir():
+        return [f'package directory not found: {packages_dir}']
+
+    version = manifest['package']['version']
+    recorded = manifest['artifacts']
+    payload = manifest['runtime_payload']
+    expected_names = {recorded['wheel']['filename'], recorded['sdist']['filename']}
+    present = {path.name for path in packages_dir.iterdir()}
+    for extra in sorted(present - expected_names):
+        problems.append(f'unexpected file in the package directory: {extra}')
+
+    readers = {'wheel': read_wheel, 'sdist': read_sdist}
+    reread: dict[str, ArchiveContents] = {}
+    for kind in ('wheel', 'sdist'):
+        entry = recorded[kind]
+        path = packages_dir / entry['filename']
+        if not path.is_file():
+            problems.append(f'{kind} named by the manifest is missing: {entry["filename"]}')
+            continue
+        size, sha256 = _artifact_identity(path)
+        if size != entry['size']:
+            problems.append(
+                f'{kind} {entry["filename"]} is {size} bytes, manifest records {entry["size"]}'
+            )
+        if sha256 != entry['sha256']:
+            problems.append(
+                f'{kind} {entry["filename"]} SHA-256 {sha256} does not match the manifest'
+            )
+        try:
+            reread[kind] = readers[kind](path, version)
+        except (ReleaseError, residue.ArchiveError, OSError) as exc:
+            problems.append(f'{kind} {entry["filename"]} could not be re-read: {exc}')
+            continue
+        problems.extend(
+            f'{kind} member drift: {problem}'
+            for problem in _member_problems(entry['members'], reread[kind].members)
+        )
+
+    if 'wheel' in reread:
+        runtime = reread['wheel'].runtime
+        if not runtime:
+            problems.append('runtime payload is empty, so its identity proves nothing')
+        if len(runtime) != payload['member_count']:
+            problems.append(
+                f'runtime payload has {len(runtime)} member(s), '
+                f'manifest records {payload["member_count"]}'
+            )
+        if runtime_identity(runtime) != payload['identity']:
+            problems.append('runtime payload identity does not match the manifest')
+
+    # The manifest is a record of what was checked, not a substitute for
+    # checking. Every custody assertion is re-derived from the archives.
+    if len(reread) == 2:
+        wheel, sdist = reread['wheel'], reread['sdist']
+        for check in (
+            lambda: require_version_identity(version=version, wheel=wheel, sdist=sdist),
+            lambda: require_runtime_payload('wheel', wheel.runtime),
+            lambda: require_runtime_payload('source archive', sdist.runtime),
+            lambda: require_clean_residue(wheel.residue),
+            lambda: require_clean_residue(sdist.residue),
+            lambda: compare_runtime_payloads(wheel, sdist),
+        ):
+            try:
+                check()
+            except ReleaseError as exc:
+                problems.append(str(exc))
+
+    return problems
+
+
+def _member_problems(
+    recorded: Sequence[dict[str, str]],
+    actual: Sequence[Member],
+) -> list[str]:
+    expected = {entry['path']: entry['sha256'] for entry in recorded}
+    found = {member.path: member.sha256 for member in actual}
+    problems = [f'member removed: {path}' for path in sorted(set(expected) - set(found))]
+    problems += [f'member added: {path}' for path in sorted(set(found) - set(expected))]
+    problems += [
+        f'member content changed: {path}'
+        for path in sorted(set(expected) & set(found))
+        if expected[path] != found[path]
+    ]
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+def _is_path_indirection(path: Path) -> bool:
+    """True when the path is a symlink or another reparse-point redirection."""
+    try:
+        if path.is_symlink():
+            return True
+        return getattr(path.lstat(), 'st_reparse_tag', 0) != 0
+    except OSError:
+        return False
+
+
+def reset_output_root(output_root: Path = DEFAULT_OUTPUT_ROOT) -> Path:
+    """Empty the release output directory and return a fresh package directory.
+
+    The location is deliberately not selectable from the command line. It is
+    verified to be the single expected repository build-output directory, and
+    refused when it redirects elsewhere, before anything is removed.
+    """
+    expected = (ROOT / 'dist').resolve()
+    resolved = output_root.resolve()
+    if resolved != expected:
+        raise ReleaseError(
+            f'release output directory must be {expected}, not {resolved}'
+        )
+    if _is_path_indirection(output_root):
+        raise ReleaseError(
+            f'refusing to clear {output_root}: it is a symlink or reparse point'
+        )
+    if output_root.exists():
+        if not output_root.is_dir():
+            raise ReleaseError(f'release output directory is not a directory: {output_root}')
+        shutil.rmtree(output_root)
+    packages_dir = output_root / PACKAGES_DIRNAME
+    packages_dir.mkdir(parents=True)
+    return packages_dir
+
+
+def _build_command(args: argparse.Namespace) -> int:
+    version = package_version()
+    revision, dirty = git_candidate_state()
+    release_tag: str | None = args.release_tag
+
+    _section('Candidate')
+    print(f'  Version:   {version}')
+    print(f'  Revision:  {revision}{" (dirty)" if dirty else ""}')
+    print(f'  Tag:       {release_tag or "none (rehearsal)"}')
+    require_production_candidate(version=version, release_tag=release_tag, dirty=dirty)
+    if release_tag is not None:
+        require_tag_matches_head(release_tag=release_tag, revision=revision)
+        print(f'  Tag {release_tag} resolves to the candidate revision.')
+
+    _section('Declared package data')
+    pyproject = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    require_declarations_cover_required_payload(pyproject)
+    print('  pyproject still declares every required runtime asset.')
+
+    _section('Build')
+    packages_dir = reset_output_root()
+    _run([sys.executable, '-m', 'build', '--outdir', str(packages_dir)], cwd=ROOT)
+
+    _section('Artifact pair')
+    wheel_path, sdist_path = select_artifacts(packages_dir)
+    print(f'  Wheel:  {wheel_path.name}')
+    print(f'  Sdist:  {sdist_path.name}')
+    wheel = read_wheel(wheel_path, version)
+    sdist = read_sdist(sdist_path, version)
+
+    _section('Version identity')
+    require_version_identity(version=version, wheel=wheel, sdist=sdist)
+    print(f'  Filenames, wheel METADATA, source root, and PKG-INFO all name {version}.')
+
+    _section('Required payload')
+    require_runtime_payload('wheel', wheel.runtime)
+    require_runtime_payload('source archive', sdist.runtime)
+    print(f'  Wheel runtime members:          {len(wheel.runtime)}')
+    print(f'  Source-archive runtime members: {len(sdist.runtime)}')
+
+    _section('Residue')
+    require_clean_residue(wheel.residue)
+    require_clean_residue(sdist.residue)
+    for scan in (wheel.residue, sdist.residue):
+        print(f'  {scan.target}: clean ({scan.text_members}/{scan.members} member(s) read as text)')
+
+    _section('Package metadata')
+    run_twine_check([wheel_path, sdist_path])
+
+    _section('Runtime payload equivalence')
+    compare_runtime_payloads(wheel, sdist)
+    print(f'  {len(wheel.runtime)} runtime member(s) identical after normalization.')
+    print(f'  Packaging-format members permitted to differ — wheel: {list(wheel.metadata_members)}')
+    print(f'  Packaging-format members permitted to differ — sdist: {list(sdist.metadata_members)}')
+
+    _section('Custody manifest')
+    manifest = build_manifest(
+        version=version,
+        revision=revision,
+        dirty=dirty,
+        release_tag=release_tag,
+        wheel=wheel,
+        sdist=sdist,
+    )
+    manifest_path = DEFAULT_OUTPUT_ROOT / MANIFEST_FILENAME
+    manifest_path.write_text(serialize_manifest(manifest), encoding='utf-8', newline='\n')
+    print(f'  Manifest: {manifest_path.relative_to(ROOT)}')
+    print(f'  Wheel SHA-256: {wheel.sha256}')
+    print(f'  Sdist SHA-256: {sdist.sha256}')
+    print(f'  Runtime payload identity: {manifest["runtime_payload"]["identity"]}')
+
+    _section('Bundle self-verification')
+    problems = verify_bundle(manifest, packages_dir)
+    if problems:
+        raise ReleaseError(
+            'the emitted bundle failed its own verification: ' + '; '.join(problems)
+        )
+    print('  The emitted manifest verifies against the emitted bytes.')
+
+    _section('Result')
+    if manifest['release']['production_eligible']:
+        print(f'  PRODUCTION-ELIGIBLE release candidate {release_tag} at {revision}.')
+        print(f'  Publish only the contents of {packages_dir}.')
+    else:
+        print('  REHEARSAL BUILD — NOT PRODUCTION-ELIGIBLE.')
+        print(f'  Reason: {manifest["release"]["ineligible_reason"]}')
+        print('  Do not publish these artifacts.')
     return 0
+
+
+def _verify_command(args: argparse.Namespace) -> int:
+    manifest_path = args.verify_manifest.resolve()
+    if not manifest_path.is_file():
+        raise ReleaseError(f'custody manifest not found: {manifest_path}')
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except json.JSONDecodeError as exc:
+        raise ReleaseError(f'custody manifest is not valid JSON: {exc}') from exc
+
+    packages_dir = (args.packages_dir or manifest_path.parent / PACKAGES_DIRNAME).resolve()
+    _section('Verify custody bundle')
+    print(f'  Manifest: {manifest_path}')
+    print(f'  Packages: {packages_dir}')
+
+    problems = verify_bundle(manifest, packages_dir)
+    if problems:
+        print(f'\nFAIL: {len(problems)} custody problem(s):', file=sys.stderr)
+        for problem in problems:
+            print(f'  {problem}', file=sys.stderr)
+        return 1
+
+    release = manifest.get('release', {})
+    print(f'  Version:  {manifest["package"]["version"]}')
+    print(f'  Revision: {manifest["source"]["revision"]}')
+    print(f'  Runtime payload: {manifest["runtime_payload"]["member_count"]} member(s), '
+          f'identity {manifest["runtime_payload"]["identity"]}')
+    if release.get('production_eligible'):
+        print('  OK: these bytes match a structurally valid manifest that declares '
+              f'production eligibility for {release.get("release_tag")}.')
+    else:
+        print('  OK: these bytes match a structurally valid manifest that declares this '
+              f'bundle NOT production-eligible ({release.get("ineligible_reason")}).')
+    print('  The manifest is unsigned and does not establish its own origin; independent '
+          'manifest-digest custody belongs to the release receipt.')
+    return 0
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description='Build and verify the immutable Daecore release pair.',
+    )
+    parser.add_argument(
+        '--release-tag',
+        default=None,
+        help='Production release tag (vX.Y.Z). Requires an exact package-version '
+             'match and a clean candidate tree. Omit for a local rehearsal.',
+    )
+    parser.add_argument(
+        '--verify-manifest',
+        type=Path,
+        default=None,
+        help='Verify an existing custody bundle against its manifest instead of building.',
+    )
+    parser.add_argument(
+        '--packages-dir',
+        type=Path,
+        default=None,
+        help=f'Package directory to verify (default: {PACKAGES_DIRNAME}/ beside the manifest).',
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        if args.verify_manifest is not None:
+            return _verify_command(args)
+        return _build_command(args)
+    except (ReleaseError, residue.ArchiveError) as exc:
+        print(f'\nERROR: {exc}', file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as exc:
+        print(f'\nERROR: {" ".join(exc.cmd)} failed with exit code {exc.returncode}', file=sys.stderr)
+        return 1
+    except (zipfile.BadZipFile, tarfile.TarError, OSError) as exc:
+        # A malformed archive or unreadable path is a custody failure, not a
+        # crash: the release boundary reports it and stops.
+        print(f'\nERROR: unreadable release input: {exc}', file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':

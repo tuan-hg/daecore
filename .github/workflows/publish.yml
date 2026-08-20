@@ -8,6 +8,13 @@ name: publish
 # A daemon-side Sigstore verification step is intentionally NOT shipped —
 # the install primitive trusts PyPI as the upstream of record;
 # extra verification would add ops surface without raising the trust floor.
+#
+# Artifacts are built only by ``scripts/build_release.py``, never by a plain
+# ``python -m build``: the builder enforces exactly one wheel and one source
+# archive, proves version/tag identity, required payload, residue, metadata,
+# and wheel/source runtime equivalence, and emits the custody manifest that
+# binds those bytes. ``workflow_dispatch`` builds the same bundle without a
+# tag, which produces a rehearsal manifest and does not publish.
 
 on:
   release:
@@ -33,21 +40,60 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history so the release tag object itself is present: the
+          # builder proves the tag peels to the candidate revision, which a
+          # shallow commit-only checkout cannot answer.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install build tooling
+        # Twine is required, not optional: the builder fails loudly rather
+        # than skipping metadata validation when it is absent.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install build
+          python -m pip install build twine
 
-      - name: Build sdist + wheel
-        run: python -m build
+      - name: Build and verify the release pair
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # A release event that carries no tag must fail here. Falling through
+          # to the untagged branch would build a rehearsal bundle whose own
+          # manifest says it is not publishable, and the publish step below
+          # would then upload it anyway.
+          if [ "$EVENT_NAME" = "release" ] && [ -z "$RELEASE_TAG" ]; then
+            echo "::error::release event carried no tag; refusing to build a publishable candidate"
+            exit 1
+          fi
+          if [ -n "$RELEASE_TAG" ]; then
+            python scripts/build_release.py --release-tag "$RELEASE_TAG"
+          else
+            python scripts/build_release.py
+          fi
+
+      - name: Upload release custody bundle
+        # Downstream jobs verify these exact bytes against the manifest
+        # instead of trusting the process that produced them.
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-custody
+          path: |
+            dist/packages/
+            dist/release-custody.json
+          if-no-files-found: error
 
       - name: Publish to PyPI
         # Pin to the OIDC-aware official action.  No `password:` field —
         # the action handles the token exchange via the GitHub OIDC
-        # provider that Trusted Publishers expects.
+        # provider that Trusted Publishers expects.  The publisher sees the
+        # package directory only; the custody manifest is a sibling of it
+        # and can never be mistaken for a distribution.
+        if: github.event_name == 'release'
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/packages

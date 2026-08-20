@@ -1,24 +1,36 @@
-"""Scan the source tree (or a built wheel) for stale pre-rebrand strings.
+"""Scan the source tree or a built distribution for forbidden residue.
 
-Default mode scans the in-tree source files that ship in the wheel. Use
-`--wheel <path>` to scan the contents of a built `.whl` directly — that
-mode is the release-gate check that catches anything Hatch's build
-manifest accidentally pulls in.
+Two residue classes are checked, and both are checked for every target:
 
-Exits 0 when clean, 1 when residues found. The list of forbidden
-patterns is intentionally small: regression-style checks, not a general
-linter.
+* **stale brand strings** — regression-style pattern matches against the text
+  of every readable member;
+* **forbidden development or private paths** — build exclusions, agent-harness
+  workspaces, and the private design canon, matched against member paths.
+
+Default mode scans the in-tree source files that ship in the wheel. `--wheel`
+and `--sdist` scan a built distribution directly; those are the release-gate
+modes that catch anything the build manifest accidentally pulls in.
+
+A scan that read no text is reported as a failure rather than as a clean
+result: an archive whose members all failed to decode carries no evidence
+either way.
+
+Exits 0 when clean, 1 when residue is found, 2 on unusable input.
 
 Usage:
     python scripts/check_artifact_residue.py
-    python scripts/check_artifact_residue.py --wheel dist/daecore-0.2.0-py3-none-any.whl
+    python scripts/check_artifact_residue.py --wheel dist/packages/daecore-0.2.0-py3-none-any.whl
+    python scripts/check_artifact_residue.py --sdist dist/packages/daecore-0.2.0.tar.gz
 """
 from __future__ import annotations
 
 import argparse
 import re
 import sys
+import tarfile
 import zipfile
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 # Each entry: (pattern, description). Patterns match against single lines.
@@ -32,6 +44,44 @@ FORBIDDEN: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"\b{OLD_BRAND}[-_]mcp\b", re.IGNORECASE), "old MCP executable name"),
 ]
 
+# Forbidden first path segments. Member paths are normalized before matching —
+# a source archive is stripped of its generated root — so these anchor at the
+# distribution root. The runtime package's own `eval` subpackage lives under
+# `daecore/eval/` and is unaffected.
+FORBIDDEN_ROOTS: dict[str, str] = {
+    "tests": "test suite (build exclusion)",
+    "eval": "evaluation surface (build exclusion)",
+    ".github": "CI configuration (build exclusion)",
+    ".venv": "virtual environment (build exclusion)",
+    "attic": "retired source attic (build exclusion)",
+    "tools": "repository tooling",
+    "models": "private model artifacts",
+    ".agent": "agent harness workspace",
+    ".claude": "agent harness workspace",
+    ".daecore": "local index state",
+    ".audit": "private audit artifacts",
+}
+
+# Forbidden path prefixes for surfaces nested under an otherwise shippable root.
+FORBIDDEN_PREFIXES: dict[str, str] = {
+    "docs/master-design/": "private design canon",
+}
+
+# Forbidden anywhere in a member path.
+FORBIDDEN_PARTS: dict[str, str] = {
+    "__pycache__": "bytecode cache (build exclusion)",
+    ".git": "version-control state",
+    ".pytest_cache": "test cache",
+    ".ruff_cache": "lint cache",
+    ".mypy_cache": "type-check cache",
+    ".hypothesis": "property-test database",
+}
+
+FORBIDDEN_SUFFIXES: dict[str, str] = {
+    ".pyc": "compiled bytecode (build exclusion)",
+    ".pyo": "compiled bytecode (build exclusion)",
+}
+
 # Skip non-text formats. Wheels carry no .pyc by default, but package data may
 # still include binary model or template assets.
 BINARY_SUFFIXES = {
@@ -42,14 +92,83 @@ BINARY_SUFFIXES = {
     ".whl", ".gz", ".zip", ".tar",
 }
 
+Hit = tuple[str, int, str, str]
+
+# Windows drive prefix in an archive member path.
+DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
+
+# Unix mode bits marking a ZIP entry as a symbolic link (S_IFLNK).
+_ZIP_MODE_MASK = 0o170000
+_ZIP_SYMLINK_MODE = 0o120000
+
+
+class ArchiveError(RuntimeError):
+    """A distribution archive could not be read as a well-formed release input."""
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    """Outcome of one residue scan, including how much was actually read.
+
+    ``text_members`` is the count that makes a clean verdict meaningful: a scan
+    that decoded nothing proves nothing, so callers treat zero as a failure
+    rather than as an absence of residue.
+    """
+
+    target: str
+    hits: tuple[Hit, ...]
+    members: int
+    text_members: int
+
+    @property
+    def clean(self) -> bool:
+        return not self.hits and self.text_members > 0
+
 
 def is_binary(path: str) -> bool:
     return Path(path).suffix.lower() in BINARY_SUFFIXES
 
 
-def scan_text(name: str, content: str) -> list[tuple[str, int, str, str]]:
+def validate_member_name(name: str) -> None:
+    """Reject an archive member path that is ambiguous or unsafe to interpret.
+
+    One validator serves both archive formats and runs before any member is
+    classified, compared, or used as a dictionary key, so no later stage has to
+    reason about traversal, platform path syntax, or ambiguous separators.
+    """
+    if not isinstance(name, str) or not name:
+        raise ArchiveError(f'archive member has no usable path: {name!r}')
+    if "\x00" in name:
+        raise ArchiveError(f'archive member path contains NUL: {name!r}')
+    if "\\" in name:
+        raise ArchiveError(f'archive member path contains a backslash: {name!r}')
+    if name.startswith("/"):
+        raise ArchiveError(f'archive member path is absolute: {name!r}')
+    if DRIVE_PREFIX.match(name):
+        raise ArchiveError(f'archive member path carries a drive letter: {name!r}')
+    if any(part in ("", ".", "..") for part in name.split("/")):
+        raise ArchiveError(f'archive member path has an empty or relative component: {name!r}')
+
+
+def forbidden_path_reason(name: str) -> str | None:
+    """Return why a member path is forbidden, or None when it is allowed."""
+    parts = name.split("/")
+    root_reason = FORBIDDEN_ROOTS.get(parts[0])
+    if root_reason and len(parts) > 1:
+        return root_reason
+    for part in parts:
+        part_reason = FORBIDDEN_PARTS.get(part)
+        if part_reason:
+            return part_reason
+    for prefix, reason in FORBIDDEN_PREFIXES.items():
+        if name.startswith(prefix):
+            return reason
+    return FORBIDDEN_SUFFIXES.get(Path(name).suffix.lower())
+
+
+def scan_text(name: str, content: str) -> list[Hit]:
     """Return list of (file, line_no, description, line_snippet) hits."""
-    hits: list[tuple[str, int, str, str]] = []
+    hits: list[Hit] = []
     for line_no, line in enumerate(content.splitlines(), 1):
         for pat, desc in FORBIDDEN:
             if pat.search(line):
@@ -58,46 +177,191 @@ def scan_text(name: str, content: str) -> list[tuple[str, int, str, str]]:
     return hits
 
 
-def scan_source_tree(root: Path) -> list[tuple[str, int, str, str]]:
-    hits: list[tuple[str, int, str, str]] = []
-    src_root = root / "src"
-    for path in src_root.rglob("*"):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
-        if is_binary(rel):
+def scan_members(
+    target: str,
+    members: Iterable[tuple[str, bytes]],
+    *,
+    check_paths: bool = True,
+) -> ScanResult:
+    """Scan already-read members so a caller that needs the bytes reads once.
+
+    ``check_paths`` applies the forbidden-path rules. They ask whether a member
+    belongs in a distribution, so they hold for archives and not for a live
+    working tree, where caches and development surfaces are expected.
+    """
+    hits: list[Hit] = []
+    total = 0
+    text_members = 0
+    for name, data in members:
+        total += 1
+        reason = forbidden_path_reason(name) if check_paths else None
+        if reason:
+            hits.append((name, 0, f"forbidden path: {reason}", name))
+        if is_binary(name):
             continue
         try:
-            content = path.read_text(encoding="utf-8")
+            content = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        hits.extend(scan_text(rel, content))
-    return hits
+        text_members += 1
+        hits.extend(scan_text(name, content))
+    return ScanResult(target, tuple(hits), total, text_members)
 
 
-def scan_wheel(wheel: Path) -> list[tuple[str, int, str, str]]:
-    hits: list[tuple[str, int, str, str]] = []
+def sdist_root(names: Sequence[str]) -> str:
+    """Return the single generated root directory of a source archive.
+
+    ``names`` covers directories as well as files, so a directory planted
+    outside the generated root is caught here rather than after extraction.
+    """
+    roots = sorted({name.split("/", 1)[0] for name in names})
+    if len(roots) != 1:
+        raise ArchiveError(
+            f"source archive must have exactly one root directory; found {roots}"
+        )
+    root = roots[0]
+    stray = [name for name in names if name != root and not name.startswith(f"{root}/")]
+    if stray:
+        raise ArchiveError(f"source archive member outside its root directory: {stray[:5]}")
+    return root
+
+
+def _member_names(members: Iterable[tarfile.TarInfo]) -> list[str]:
+    return [member.name.rstrip("/") for member in members]
+
+
+def sdist_archive_root(sdist: Path) -> str:
+    """Return the generated root directory name of a source archive."""
+    with tarfile.open(sdist) as tf:
+        return sdist_root(_member_names(tf.getmembers()))
+
+
+def _tar_entry_kind(member: tarfile.TarInfo) -> str:
+    if member.issym():
+        return "symlink"
+    if member.islnk():
+        return "hard link"
+    if member.ischr():
+        return "character device"
+    if member.isblk():
+        return "block device"
+    if member.isfifo():
+        return "FIFO"
+    return "unsupported entry"
+
+
+def _zip_is_symlink(info: zipfile.ZipInfo) -> bool:
+    return (info.external_attr >> 16) & _ZIP_MODE_MASK == _ZIP_SYMLINK_MODE
+
+
+def wheel_members(wheel: Path) -> Iterator[tuple[str, bytes]]:
+    """Yield (member path, bytes) for every validated file in a wheel."""
+    seen: set[str] = set()
     with zipfile.ZipFile(wheel) as zf:
         for info in zf.infolist():
+            name = info.filename
             if info.is_dir():
+                validate_member_name(name.rstrip("/"))
                 continue
-            if is_binary(info.filename):
+            if _zip_is_symlink(info):
+                raise ArchiveError(f"wheel member is a symlink: {name!r}")
+            validate_member_name(name)
+            if name in seen:
+                raise ArchiveError(f"duplicate wheel member: {name!r}")
+            seen.add(name)
+            yield name, zf.read(info)
+
+
+def sdist_members(sdist: Path) -> Iterator[tuple[str, bytes]]:
+    """Yield (root-relative member path, bytes) for every validated file."""
+    with tarfile.open(sdist) as tf:
+        entries = tf.getmembers()
+        for member in entries:
+            if not (member.isfile() or member.isdir()):
+                raise ArchiveError(
+                    f"source archive member {member.name!r} is a "
+                    f"{_tar_entry_kind(member)}, not a regular file or directory"
+                )
+            validate_member_name(member.name.rstrip("/"))
+        prefix = f"{sdist_root(_member_names(entries))}/"
+        seen: set[str] = set()
+        for member in entries:
+            if not member.isfile():
                 continue
-            try:
-                content = zf.read(info).decode("utf-8")
-            except (UnicodeDecodeError, zipfile.BadZipFile):
+            relative = member.name[len(prefix):]
+            if relative in seen:
+                raise ArchiveError(f"duplicate source archive member: {member.name!r}")
+            seen.add(relative)
+            handle = tf.extractfile(member)
+            if handle is None:  # pragma: no cover - isfile() members always open
+                raise ArchiveError(f"unreadable source archive member: {member.name!r}")
+            yield relative, handle.read()
+
+
+def scan_wheel(wheel: Path) -> ScanResult:
+    return scan_members(wheel.name, wheel_members(wheel))
+
+
+def scan_sdist(sdist: Path) -> ScanResult:
+    return scan_members(sdist.name, sdist_members(sdist))
+
+
+def scan_source_tree(root: Path) -> ScanResult:
+    """Scan the in-tree sources for stale brand strings.
+
+    Path rules are not applied here: a working tree legitimately holds bytecode
+    caches and development surfaces that only a distribution must exclude.
+    """
+    def _members() -> Iterator[tuple[str, bytes]]:
+        for path in (root / "src").rglob("*"):
+            if not path.is_file() or "__pycache__" in path.parts:
                 continue
-            hits.extend(scan_text(info.filename, content))
-    return hits
+            yield path.relative_to(root).as_posix(), path.read_bytes()
+
+    return scan_members(f"source tree under {root}/src/", _members(), check_paths=False)
+
+
+def report(result: ScanResult) -> int:
+    """Print the verdict and return the process exit code."""
+    if result.members == 0:
+        print(f"FAIL: {result.target} contained no files to scan", file=sys.stderr)
+        return 1
+    if result.text_members == 0:
+        print(
+            f"FAIL: {result.target} yielded no readable text "
+            f"({result.members} member(s) scanned) - a clean result cannot be claimed",
+            file=sys.stderr,
+        )
+        return 1
+    if not result.hits:
+        print(
+            f"OK: {result.target} carries no forbidden residue "
+            f"({result.text_members}/{result.members} member(s) read as text)."
+        )
+        return 0
+
+    print(f"FAIL: {len(result.hits)} forbidden residue hit(s) in {result.target}", file=sys.stderr)
+    for name, line_no, desc, snippet in result.hits[:50]:
+        print(f"  {name}:{line_no}: [{desc}] {snippet}", file=sys.stderr)
+    if len(result.hits) > 50:
+        print(f"  ... and {len(result.hits) - 50} more", file=sys.stderr)
+    return 1
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
+    target = ap.add_mutually_exclusive_group()
+    target.add_argument(
         "--wheel",
         type=Path,
         default=None,
         help="Path to a .whl to scan instead of the source tree.",
+    )
+    target.add_argument(
+        "--sdist",
+        type=Path,
+        default=None,
+        help="Path to a source archive (.tar.gz) to scan instead of the source tree.",
     )
     ap.add_argument(
         "--root",
@@ -107,29 +371,26 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    if args.wheel:
-        if not args.wheel.exists():
-            print(f"wheel not found: {args.wheel}", file=sys.stderr)
-            return 2
-        hits = scan_wheel(args.wheel)
-        target = args.wheel.name
-    else:
-        if not args.root.exists():
-            print(f"source root not found: {args.root}", file=sys.stderr)
-            return 2
-        hits = scan_source_tree(args.root)
-        target = f"source tree under {args.root}/src/"
+    archive = args.wheel or args.sdist
+    if archive is not None and not archive.exists():
+        print(f"artifact not found: {archive}", file=sys.stderr)
+        return 2
+    if archive is None and not args.root.exists():
+        print(f"source root not found: {args.root}", file=sys.stderr)
+        return 2
 
-    if not hits:
-        print(f"OK: {target} carries no forbidden brand strings.")
-        return 0
+    try:
+        if args.wheel:
+            result = scan_wheel(args.wheel)
+        elif args.sdist:
+            result = scan_sdist(args.sdist)
+        else:
+            result = scan_source_tree(args.root)
+    except (ArchiveError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        print(f"unreadable artifact {archive}: {exc}", file=sys.stderr)
+        return 2
 
-    print(f"FAIL: {len(hits)} forbidden brand string(s) in {target}", file=sys.stderr)
-    for name, line_no, desc, snippet in hits[:50]:
-        print(f"  {name}:{line_no}: [{desc}] {snippet}", file=sys.stderr)
-    if len(hits) > 50:
-        print(f"  ... and {len(hits) - 50} more", file=sys.stderr)
-    return 1
+    return report(result)
 
 
 if __name__ == "__main__":
