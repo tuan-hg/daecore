@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: clean checkouts can run the release smoke gate (2026-08-20).**
+  Classifier asset-isolation tests now supply a tracked synthetic held set
+  through the validator's explicit `--held` input instead of depending on
+  ignored private campaign evidence. The same path is regression-tested to
+  reject sealed-held overlap, and the release workflows now label their
+  immutable GitHub Action pins with the exact verified release tags.
+
 - **Fixed: installed lifecycle and recovery verification closes false-success
   paths (2026-08-20).** First install now preserves its approved source preview
   while re-freezing only the exact project files that host setup wrote, so its
