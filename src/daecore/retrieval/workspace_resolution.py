@@ -150,7 +150,7 @@ def _classify_discovery_workspace(
     cache identity, snapshots, and policy inputs must stay identical here.
     """
     import daecore.admission.cascade as _admission
-    from daecore.inference.model_registry import admission_embedder_fingerprint
+    from daecore.inference.model.registry import admission_embedder_fingerprint
     from daecore.retrieval import indexer as _ix
 
     effective_model = embedder_model or storage.EMBED_MODEL

@@ -362,7 +362,7 @@ def _get_model():
     # rather than park here — a caller under the MCP tool deadline would
     # otherwise sit out a multi-minute first-run download and time out.
     # No-op for native/cached models.
-    from daecore.inference.model_registry import (
+    from daecore.inference.model.registry import (
         ModelStagingInProgress,
         register_embed_model,
     )
@@ -1102,7 +1102,7 @@ def _background_rebuild_and_swap_leased(config_override=None) -> bool:
 
     config = config_override if config_override is not None else _get_config()
     try:
-        from daecore.inference.model_registry import register_embed_model
+        from daecore.inference.model.registry import register_embed_model
 
         register_embed_model(config.embedder_model)
     except Exception:  # noqa: BLE001 - build initialization reports the failure

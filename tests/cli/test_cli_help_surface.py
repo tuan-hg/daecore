@@ -183,7 +183,7 @@ def test_while_disabled_help_names_the_live_recovery_commands() -> None:
 
     rendered = build_parser().format_help()
 
-    assert 'version/reports/doctor/sync' in rendered
+    assert 'version/reports/doctor/models/sync' in rendered
     assert 'version/report/doctor' not in rendered
 
 

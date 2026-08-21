@@ -146,7 +146,7 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     # download writes to an undrained pipe; progress output there fills the OS
     # buffer and blocks the bind path.
     try:
-        from daecore.inference.model_registry import suppress_staging_progress
+        from daecore.inference.model.assets import suppress_staging_progress
         suppress_staging_progress()
     except Exception as exc:  # noqa: BLE001 — quieting is best-effort
         print(f"daecore: staging progress not suppressed ({exc})", file=sys.stderr)

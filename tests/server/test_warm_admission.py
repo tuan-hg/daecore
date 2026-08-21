@@ -251,7 +251,8 @@ class StagingAdmissionTests(unittest.TestCase):
         return _inner
 
     def test_call_during_staging_returns_the_staging_notice(self) -> None:
-        from daecore.inference import model_registry
+        from daecore.inference.model import assets
+        from daecore.inference.model.registry import embed_bundle
         from daecore.server.tool_runtime import (
             MCP_TOOL_WARMING_ERROR_CODE,
             McpError,
@@ -259,18 +260,24 @@ class StagingAdmissionTests(unittest.TestCase):
         )
         enable_warm_admission_gate()
         tool = self._recall_tool()
-        # Stand in for the warmup thread holding the stage lock across a
-        # download. The call must come back immediately, not queue on it.
-        model_registry._STAGE_LOCK.acquire()
-        self.addCleanup(self._release_stage_lock)
         with patch(
             'daecore.server.lifecycle._content_serving_cold',
             return_value='recall-path',
         ), patch(
             'daecore.server.lifecycle._start_salience_warm',
         ), patch('daecore.paths.home', return_value=self._tmp):
-            with self.assertRaises(McpError) as ctx:
-                tool('q')
+            # Stand in for the preparation thread mid-download: it holds the
+            # per-bundle stage lock (keyed under the patched home) with the
+            # staging sibling it creates on disk. Must return, never queue.
+            bundle = embed_bundle('Alibaba-NLP/gte-modernbert-base')
+            assets.bundle_staging_dir(bundle.dir()).mkdir(parents=True)
+            lock = assets._thread_lock(bundle.dir())
+            self.assertTrue(lock.acquire(blocking=False))
+            try:
+                with self.assertRaises(McpError) as ctx:
+                    tool('q')
+            finally:
+                lock.release()
         error = ctx.exception.error
         self.assertEqual(error.code, MCP_TOOL_WARMING_ERROR_CODE)
         self.assertIn('staging', error.message)
@@ -278,11 +285,6 @@ class StagingAdmissionTests(unittest.TestCase):
         self.assertTrue(error.data.get('retryable'))
         # A retry cadence sized for a download, not for a warm.
         self.assertGreater(error.data.get('retry_after_sec'), 5)
-
-    def _release_stage_lock(self) -> None:
-        from daecore.inference import model_registry
-        if model_registry._STAGE_LOCK.locked():
-            model_registry._STAGE_LOCK.release()
 
     def test_no_staging_keeps_the_plain_warming_notice(self) -> None:
         from daecore.server.tool_runtime import (
@@ -305,7 +307,7 @@ class StagingAdmissionTests(unittest.TestCase):
     def test_staging_reached_past_the_gate_still_refuses_structurally(self) -> None:
         """An ungated tool, or a stage that started after the gate ran, must
         still get the structured retryable answer — never a bare error."""
-        from daecore.inference.model_registry import ModelStagingInProgress
+        from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.server.tool_runtime import (
             MCP_TOOL_WARMING_ERROR_CODE,
             _known_tool_error,
@@ -331,30 +333,35 @@ class ModelGetterStagingTests(unittest.TestCase):
     """
 
     def test_refuses_fast_while_another_thread_stages(self) -> None:
-        from daecore.inference import model_registry
+        from daecore.inference.model import assets
+        from daecore.inference.model import registry as model_registry
         from daecore.server import _state
         from daecore.server.lifecycle import _get_model
 
-        model_registry._STAGE_LOCK.acquire()
-        try:
-            with patch.object(_state, '_model', None), patch(
-                'daecore.server.lifecycle._get_config',
-                return_value=type('C', (), {'embedder_model': 'Alibaba-NLP/gte-modernbert-base'})(),
-            ), patch(
-                'daecore.server.lifecycle.make_embedder',
-            ) as make:
-                with self.assertRaises(model_registry.ModelStagingInProgress):
-                    _get_model()
-            # Never reached construction, which is where the second (blocking)
-            # staging attempt lives.
-            make.assert_not_called()
-            # And the singleton lock is free for ANOTHER thread — the check
-            # that matters, since the gate runs on the request thread while
-            # the warmup thread stages. (`_singleton_lock` is an RLock, so
-            # asking from this thread would always say yes.)
-            self.assertTrue(self._acquirable_from_another_thread())
-        finally:
-            model_registry._STAGE_LOCK.release()
+        # An isolated home makes the bundle definitively not-ready, so the
+        # getter reaches the per-bundle stage lock (keyed by the bundle dir).
+        tmp = Path(tempfile.mkdtemp(prefix='daecore-getter-stage-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with patch('daecore.paths.home', return_value=tmp):
+            bundle = model_registry.embed_bundle('Alibaba-NLP/gte-modernbert-base')
+            lock = assets._thread_lock(bundle.dir())
+            self.assertTrue(lock.acquire(blocking=False))
+            try:
+                cfg = type('C', (), {'embedder_model': 'Alibaba-NLP/gte-modernbert-base'})()
+                with patch.object(_state, '_model', None), patch(
+                    'daecore.server.lifecycle._get_config', return_value=cfg,
+                ), patch('daecore.server.lifecycle.make_embedder') as make:
+                    with self.assertRaises(model_registry.ModelStagingInProgress):
+                        _get_model()
+                # Never reached construction — where the second (blocking)
+                # staging attempt lives — and the singleton lock stays free
+                # for ANOTHER thread (it is an RLock, so asking from this
+                # thread would always say yes) while the gate runs on the
+                # request thread.
+                make.assert_not_called()
+                self.assertTrue(self._acquirable_from_another_thread())
+            finally:
+                lock.release()
 
     @staticmethod
     def _acquirable_from_another_thread() -> bool:
@@ -374,14 +381,11 @@ class ModelGetterStagingTests(unittest.TestCase):
         return bool(result and result[0])
 
     def test_admission_gate_answers_while_the_model_is_being_built(self) -> None:
-        """The regression this closes.
-
-        Embedder construction re-enters staging and waits there, so running it
-        under `_singleton_lock` held that lock for the whole first-run
-        download. `_content_serving_cold` reads the same lock — so the check
-        meant to refuse fast blocked instead, every tool call queued behind it,
-        and the deadline watchdog hard-exited the daemon mid-download.
-        """
+        """The regression this closes: embedder construction re-enters
+        staging, so running it under `_singleton_lock` held that lock for the
+        whole first-run download — and `_content_serving_cold` reads the same
+        lock, so the check meant to refuse fast blocked instead, every tool
+        call queued, and the deadline watchdog hard-exited mid-download."""
         from daecore.server import _state
         from daecore.server.lifecycle import _content_serving_cold, _get_model
 
@@ -393,16 +397,12 @@ class ModelGetterStagingTests(unittest.TestCase):
             release.wait(timeout=10)
             return object()
 
-        with patch.object(_state, '_model', None), patch.object(
-            _state, '_searcher', None,
-        ), patch(
-            'daecore.server.lifecycle._get_config',
-            return_value=type('C', (), {'embedder_model': 'BAAI/bge-base-en-v1.5'})(),
-        ), patch(
-            'daecore.server.lifecycle.make_embedder', side_effect=_slow_build,
-        ), patch(
-            'daecore.server.lifecycle.query_path_providers', return_value=None,
-        ):
+        cfg = type('C', (), {'embedder_model': 'BAAI/bge-base-en-v1.5'})()
+        with patch.object(_state, '_model', None), \
+                patch.object(_state, '_searcher', None), \
+                patch('daecore.server.lifecycle._get_config', return_value=cfg), \
+                patch('daecore.server.lifecycle.make_embedder', side_effect=_slow_build), \
+                patch('daecore.server.lifecycle.query_path_providers', return_value=None):
             builder = threading.Thread(target=_get_model, daemon=True)
             builder.start()
             try:

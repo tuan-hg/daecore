@@ -233,10 +233,11 @@ def _wire_versioning_verbs(sub):
              'CI/headless runs where no daemon should be spawned.',
     )
     update_p.add_argument(
-        '--skip-warm', action='store_true', dest='skip_warm',
-        help='Skip warming the new runtime\'s models. Default warms them so '
-             'the first post-update workload does not ambush a cold model; '
-             'models otherwise warm on first use.',
+        '--skip-models', action='store_true', dest='skip_models',
+        help='Skip preparing the new runtime\'s model bundles. Default '
+             'prepares them so the first post-update workload does not ambush '
+             'a cold download. The embedder and reranker may recover lazily; '
+             'the classifier remains unavailable until `models prepare` runs.',
     )
     sub.add_parser(
         'restart',

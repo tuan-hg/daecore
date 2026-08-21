@@ -15,7 +15,7 @@ from daecore.assurance.contracts import (
     StandardEvidencePolicy,
 )
 from daecore.assurance.declarations import FeatureDeclarations
-from daecore.inference.model_registry import EMBED_MODEL_SPECS
+from daecore.inference.model.registry import EMBED_MODEL_SPECS
 from daecore.storage.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
 
 _MODELS_ID = "models.inference"
@@ -63,7 +63,7 @@ def assurance_declarations() -> FeatureDeclarations:
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_MODEL_PROVIDER,
-        entrypoint_refs=("cli:runtime warm",),
+        entrypoint_refs=("cli:models prepare", "cli:models status"),
         persisted_authority_refs=(),
     )
     acceleration = CapabilityContract(
@@ -84,10 +84,7 @@ def assurance_declarations() -> FeatureDeclarations:
                 models,
                 health_id="models.inference.health",
                 provider_id=_MODEL_PROVIDER,
-                repair_recipe_ids=(
-                    "models.reranker.warm",
-                    "models.classifier.warm",
-                ),
+                repair_recipe_ids=("models.prepare",),
             ),
             _health(
                 acceleration,
@@ -98,8 +95,7 @@ def assurance_declarations() -> FeatureDeclarations:
         ),
         provider_ids=(_MODEL_PROVIDER, _ACCELERATION_PROVIDER),
         recipe_ids=(
-            "models.reranker.warm",
-            "models.classifier.warm",
+            "models.prepare",
             "models.accelerator.promote",
         ),
         surface_ownership=tuple(

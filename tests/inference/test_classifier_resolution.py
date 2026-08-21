@@ -1,12 +1,14 @@
-"""``load_default`` / ``available`` resolution precedence + warm fail-soft.
+"""``load_default`` / ``available`` resolution precedence.
 
 Precedence (no network on the load path):
   1. ``DAECORE_CLASSIFIER_DIR`` env override wins.
-  2. the staged bundle dir when ``_classifier_staged_ok``.
+  2. the managed bundle dir when ``classifier_bundle_ready``.
   3. None — degrade to deterministic/observation stamping, never raise.
 
 The conftest pops ``DAECORE_CLASSIFIER_DIR`` for hermetic runs,
-so the "no env" branch is the default unless a test sets it.
+so the "no env" branch is the default unless a test sets it. The retired
+warm-path fail-soft pins moved with the operation: preparation outcomes are
+pinned in ``test_model_prepare.py``.
 """
 from __future__ import annotations
 
@@ -46,7 +48,7 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         _fake_onnx_bundle(staged_dir)
         with mock.patch.object(C.envconf, 'get', return_value=str(env_dir)), \
                 mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, '_classifier_staged_ok', return_value=True):
+                mock.patch.object(C, 'classifier_bundle_ready', return_value=True):
             resolved = C._resolve_model_dir()
         # Env override wins even when a staged bundle is also present.
         self.assertEqual(resolved, env_dir)
@@ -60,14 +62,14 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         _fake_onnx_bundle(staged_dir)
         with mock.patch.object(C.envconf, 'get', return_value=None), \
                 mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, '_classifier_staged_ok', return_value=True):
+                mock.patch.object(C, 'classifier_bundle_ready', return_value=True):
             self.assertEqual(C._resolve_model_dir(), staged_dir)
 
     def test_none_when_neither_env_nor_staged(self):
         staged_dir = self.tmp / 'staged-bundle'  # never created
         with mock.patch.object(C.envconf, 'get', return_value=None), \
                 mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, '_classifier_staged_ok', return_value=False):
+                mock.patch.object(C, 'classifier_bundle_ready', return_value=False):
             self.assertIsNone(C._resolve_model_dir())
 
     def test_load_default_returns_none_fail_soft_when_nothing_staged(self):
@@ -76,7 +78,7 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         staged_dir = self.tmp / 'staged-bundle'
         with mock.patch.object(C.envconf, 'get', return_value=None), \
                 mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, '_classifier_staged_ok', return_value=False):
+                mock.patch.object(C, 'classifier_bundle_ready', return_value=False):
             self.assertIsNone(C.load_default())
             self.assertFalse(C.available())
 
@@ -85,10 +87,14 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         _fake_onnx_bundle(staged_dir)
         with mock.patch.object(C.envconf, 'get', return_value=None), \
                 mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, '_classifier_staged_ok', return_value=True):
+                mock.patch.object(C, 'classifier_bundle_ready', return_value=True):
             clf = C.load_default()
         self.assertIsInstance(clf, C.FacetClassifier)
         self.assertEqual(clf.model_dir, staged_dir)
+        # The managed bundle serves under its stable stamp tag, never the
+        # revision-addressed directory name (stamps written before the layout
+        # change must keep reading as the same classifier).
+        self.assertEqual(clf._version_tag, C._CLASSIFIER_BUNDLE_TAG)
 
     def test_unresolved_architecture_is_unavailable_and_loads_fail_soft(self):
         incomplete = self.tmp / 'incomplete'
@@ -127,36 +133,6 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         with mock.patch.object(C, '_resolve_model_dir', return_value=direct):
             self.assertFalse(C.available())
             self.assertIsNone(C.load_default())
-
-
-class WarmFailSoftTests(unittest.TestCase):
-    """`warm_classifier` (and thus `warm_models`) must never raise out of a
-    staging failure — the classifier is opt-in/fail-soft."""
-
-    def test_warm_classifier_swallows_staging_error(self):
-        from daecore.inference import warm
-
-        def boom():
-            raise RuntimeError('network down')
-
-        with mock.patch(
-            'daecore.inference.classifier._ensure_classifier_staged',
-            side_effect=boom,
-        ):
-            # Must not raise.
-            warm.warm_classifier(config=object())
-
-    def test_warm_models_calls_classifier_after_embedder_and_reranker(self):
-        from daecore.inference import warm
-
-        calls: list[str] = []
-        cfg = mock.Mock(embedder_model='emb', reranker_model='rer')
-        with mock.patch.object(warm, 'warm_embedder', lambda m: calls.append('embedder')), \
-                mock.patch.object(warm, 'warm_reranker', lambda m: calls.append('reranker')), \
-                mock.patch.object(warm, 'warm_classifier', lambda c: calls.append('classifier')), \
-                mock.patch('daecore.storage._check_model_allowed', lambda *a, **k: None):
-            warm.warm_models(cfg)
-        self.assertEqual(calls, ['embedder', 'reranker', 'classifier'])
 
 
 if __name__ == '__main__':

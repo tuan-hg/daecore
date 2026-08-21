@@ -45,7 +45,8 @@ _CLI_PATHS = (
     "reports ingestion", "reports telemetry",
     "reports inspect", "reports explain",
     "reports near-dup-shadow",
-    "runtime rollback", "runtime versions", "runtime warm", "runtime hosts",
+    "runtime rollback", "runtime versions", "runtime hosts",
+    "models prepare", "models status",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor",
     "sync", "refresh", "absorb",
@@ -144,8 +145,7 @@ _REPAIR_RECIPE_IDS = (
     "daemon.stale-runtime.replace",
     "host.sentinel-orphans.repair",
     "host.templates.refresh",
-    "models.reranker.warm",
-    "models.classifier.warm",
+    "models.prepare",
     "models.accelerator.promote",
     "storage.plaintext-residue.purge",
     "monitoring.breach.acknowledge",
@@ -202,11 +202,7 @@ _REPAIR_AUTHORITY: Mapping[str, tuple[AuthorityClaim, ...]] = {
         (Authority.CONFIGURATION, Effect.MUTATE),
         (Authority.HOST_INTEGRATION, Effect.MUTATE),
     ),
-    "models.reranker.warm": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.RUNTIME, Effect.MUTATE),
-    ),
-    "models.classifier.warm": _claims(
+    "models.prepare": _claims(
         (Authority.CANONICAL_STORE, Effect.MUTATE),
         (Authority.RUNTIME, Effect.MUTATE),
     ),
@@ -236,8 +232,7 @@ _REPAIR_RESOURCE_CLASS: Mapping[str, str] = {
     "daemon.stale-runtime.replace": "heavy-io",
     "host.sentinel-orphans.repair": "heavy-io",
     "host.templates.refresh": "heavy-io",
-    "models.reranker.warm": "model-heavy",
-    "models.classifier.warm": "model-heavy",
+    "models.prepare": "model-heavy",
     "models.accelerator.promote": "model-heavy",
     "storage.plaintext-residue.purge": "heavy-io",
     "monitoring.breach.acknowledge": "light",
@@ -426,7 +421,8 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "runtime versions": _READ,
     # Not read-only despite their reporting/runtime framing: backup seals a
     # recovery artifact and appends its assurance receipt, telemetry reset
-    # truncates the durable local query log, and warming materializes caches.
+    # truncates the durable local query log, and model preparation
+    # materializes bundle bytes.
     "store backup": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -439,12 +435,13 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "view": _READ,
         "reset": {"claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE))},
     },
-    "runtime warm": {
+    "models prepare": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.RUNTIME, Effect.MUTATE),
         ),
     },
+    "models status": _READ,
     "verify events": _READ,
     "verify chain": _READ,
     "verify inclusion": _READ,
@@ -986,6 +983,7 @@ def cli_entrypoint_path(args: Any) -> str:
         "store",
         "reports",
         "runtime",
+        "models",
         "maintenance",
         "verify",
         "memory",

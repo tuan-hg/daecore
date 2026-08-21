@@ -34,7 +34,7 @@ def _load(root: Path, toml: str = _BASE_TOML):
 # --- the effective-budget resolver reads the per-embedder spec, not the const ---
 
 def test_effective_max_seq_reads_spec_for_known_model():
-    from daecore.inference.model_registry import get_embed_spec
+    from daecore.inference.model.registry import get_embed_spec
 
     model = 'Alibaba-NLP/gte-modernbert-base'
     spec = get_embed_spec(model)
@@ -66,7 +66,7 @@ def test_same_clamp_is_stable(tmp_path, monkeypatch):
 
 
 def test_registered_embedder_revision_change_flips_signature(tmp_path, monkeypatch):
-    from daecore.inference import model_registry
+    from daecore.inference.model import registry as model_registry
 
     cfg = _load(tmp_path)
     spec = model_registry.get_embed_spec(cfg.embedder_model)

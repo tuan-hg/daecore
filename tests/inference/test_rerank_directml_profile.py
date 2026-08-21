@@ -221,7 +221,7 @@ def test_registered_constructor_passes_the_directml_provider_chain_policy(
     monkeypatch.setattr(
         reranker,
         "_stage_rerank_bundle",
-        lambda _spec, _destination: tmp_path,
+        lambda _spec: tmp_path,
     )
 
     reranker._construct_registered(

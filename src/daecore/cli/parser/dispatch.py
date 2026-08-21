@@ -72,6 +72,10 @@ def _cmd_runtime(args) -> int:
     return args.runtime_func(args)
 
 
+def _cmd_models(args) -> int:
+    return args.models_func(args)
+
+
 def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     """Map every top-level command without importing command owners."""
     return {
@@ -101,6 +105,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'store': _cmd_store,
         'reports': _cmd_reports,
         'runtime': _cmd_runtime,
+        'models': _cmd_models,
         'maintenance': _cmd_maintenance,
         # Host-internal, never advertised.
         '_context-bind': lazy('context_binding_commands', 'cmd_context_bind'),
@@ -175,6 +180,12 @@ def _disabled_blocked_leaf(args) -> str | None:
         ):
             return 'reports telemetry --reset'
         return None
+    if command == 'models':
+        return (
+            'models prepare'
+            if getattr(args, 'models_cmd', None) == 'prepare'
+            else None
+        )
     if command == 'sync':
         mode = getattr(args, 'sync_mode', 'manual')
         return None if mode in {'status', 'off'} else 'sync'

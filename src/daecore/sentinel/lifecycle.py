@@ -60,7 +60,7 @@ SentinelState = Literal['enabled', 'disabled', 'indeterminate']
 
 _SENTINEL_FILENAME = 'disabled'
 _DISABLED_ALLOWED_COMMAND_ORDER = (
-    'enable', 'disable', 'status', 'version', 'reports', 'doctor', 'sync',
+    'enable', 'disable', 'status', 'version', 'reports', 'doctor', 'models', 'sync',
 )
 _DISABLED_ALLOWED_COMMANDS = frozenset(_DISABLED_ALLOWED_COMMAND_ORDER)
 
@@ -409,7 +409,7 @@ def status(
             'quiet in every workspace, and CLI verbs other than '
             f'{_disabled_allowed_commands_text()} refuse unless run with '
             '--while-disabled (mutating modes like `doctor --fix` and '
-            '`reports telemetry --reset`, plus sync catch-up modes, refuse '
+            '`reports telemetry --reset`, `models prepare`, plus sync catch-up modes, refuse '
             'too). Run `daecore enable` '
             'to restore.'
         )

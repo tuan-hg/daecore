@@ -866,7 +866,7 @@ def _runtime_is_complete(venv_dir: Path) -> bool:
     own install, so its presence is the completion signal — stricter than
     ``runtime.find_repair_target``'s interpreter-only probe. Dependency
     completeness is NOT proven here. On the CLI update path a deps-broken
-    runtime fails loudly at the post-flip warm/host steps; the daemon caller
+    runtime fails loudly at the post-flip model-preparation/host steps; the daemon caller
     runs no such steps, so there the launcher's own target re-validation
     (``mcp_launcher._target_has_daecore``) is the net that catches it before a
     daemon spawns against the runtime.

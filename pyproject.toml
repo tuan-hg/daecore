@@ -50,7 +50,13 @@ dependencies = [
     # The default model staging and ONNX tokenizer paths import these
     # libraries directly.  Fastembed currently brings both transitively,
     # but a future fastembed dependency change must not break those paths.
-    "huggingface-hub>=0.20,<2",
+    # The hub range spans both major lines on purpose. Supported hub releases
+    # from 0.32 onward declare hf-xet on supported platforms, so the Xet-backed
+    # transfer path is available without a redundant direct hf-xet pin here.
+    # The floor stays below 1.0 because the training extra's transformers
+    # 4.57.x pin requires hub<1.0: a >=1.0 floor would make
+    # `daecore[training]` unresolvable.
+    "huggingface-hub>=0.34,<2",
     "tokenizers>=0.20,<1",
     # numpy upper bound deliberately unpinned: fastembed 0.8.0 requires
     # numpy>=2.1 on Python 3.13 while the broader ecosystem has settled

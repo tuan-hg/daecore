@@ -120,7 +120,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                   latest_version='9.9.9', active_version='9.9.8'):
         """Drive the side-by-side update flow with the install seam
         (`update.install_side_by_side`) mocked wholesale — these tests
-        exercise `cmd_update`'s ORCHESTRATION (warm/host-config/reconcile-
+        exercise `cmd_update`'s ORCHESTRATION (model-prepare/host-config/reconcile-
         detection/restart ordering, the update lock, GPU-flavor carry-over,
         marker currency), not the real venv-creation/flip machinery — see
         test_update_side_by_side_integration.py for that.
@@ -461,7 +461,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
 
-    def test_config_migration_runs_through_new_exe_before_warm(self):
+    def test_config_migration_runs_through_new_exe_before_model_prepare(self):
         # The authority migration is part of the install sequence: it runs
         # through the NEW runtime's exe (the only code that understands the
         # target schema), after the daemon stop and before any later
@@ -475,17 +475,17 @@ class CmdUpdateFlowTests(unittest.TestCase):
         migrate_cmd = calls[migrate_idx]
         self.assertIn('--apply', migrate_cmd)
         self.assertIn('daecore-9.9.9', str(migrate_cmd[0]))
-        warm_idx = next(
-            (i for i, c in enumerate(calls) if c[-2:] == ['runtime', 'warm']),
+        prepare_idx = next(
+            (i for i, c in enumerate(calls) if c[-2:] == ['models', 'prepare']),
             None,
         )
-        self.assertIsNotNone(warm_idx, calls)
-        self.assertLess(migrate_idx, warm_idx)
+        self.assertIsNotNone(prepare_idx, calls)
+        self.assertLess(migrate_idx, prepare_idx)
 
     def test_failed_config_migration_aborts_the_update(self):
-        # A refused or failed migration stops the update before warm, host
-        # configs, launcher refresh, and restart — the operator resolves the
-        # reported configuration state and re-runs.
+        # A refused or failed migration stops the update before model
+        # preparation, host configs, launcher refresh, and restart — the
+        # operator resolves the reported configuration state and re-runs.
         from daecore.cli import exit_codes
 
         def _fail_migrate(cmd):
@@ -496,7 +496,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, exit_codes.FAILED)
         self.assertTrue(any('_config-migrate' in c for c in calls), calls)
         self.assertFalse(
-            any(c[-2:] == ['runtime', 'warm'] for c in calls), calls,
+            any(c[-2:] == ['models', 'prepare'] for c in calls), calls,
         )
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
 
@@ -937,7 +937,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
     def test_host_step_renders_setup_not_install_bootstrap(self):
         # The host-config step must pass exact ownership-derived hosts with
         # `--yes` (templates
-        # only) — NOT the 5-verb `install` bootstrap that warms models + runs a
+        # only) — NOT the 5-verb `install` bootstrap that prepares models + runs a
         # full re-embed. The latter was the 7m45s "host templates" regression.
         rc, calls, _, _ = self._run_full()
         self.assertEqual(rc, 0)

@@ -69,6 +69,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'store': VisibilityClass.OPERATOR,
     'reports': VisibilityClass.OPERATOR,
     'runtime': VisibilityClass.OPERATOR,
+    'models': VisibilityClass.OPERATOR,
     # Recovery remains invocable by exact name from Doctor/refusal guidance,
     # but it is installation machinery rather than a command family users
     # should learn from the general or developer help inventory.
@@ -112,10 +113,14 @@ _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 _RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'rollback': VisibilityClass.OPERATOR,
     'versions': VisibilityClass.OPERATOR,
-    'warm': VisibilityClass.OPERATOR,
     # DEV_ONLY escape hatch: `hosts` remains the targeted `--host-config`
     # repair path doctor's remediation names.
     'hosts': VisibilityClass.DEV_ONLY,
+}
+
+_MODELS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'status': VisibilityClass.OPERATOR,
+    'prepare': VisibilityClass.OPERATOR,
 }
 
 _MAINTENANCE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {

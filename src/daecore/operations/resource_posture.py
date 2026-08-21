@@ -131,7 +131,7 @@ def _decide_for_build_class(build_class: BuildClass, config: Any) -> ResidencyDe
     # Registry-filtered: a provider the registered graph excludes must not
     # plan VRAM residency for an embedder that will actually run on CPU.
     from daecore import storage
-    from daecore.inference.model_registry import filter_embed_providers
+    from daecore.inference.model.registry import filter_embed_providers
 
     embed_providers = filter_embed_providers(
         getattr(config, "embedder_model", None) or storage.EMBED_MODEL,

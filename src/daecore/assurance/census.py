@@ -43,7 +43,7 @@ class RuntimeCensus:
 def collect_runtime_census(
     *, provider_ids: tuple[str, ...] | None = None, recipe_ids: tuple[str, ...] | None = None,
 ) -> RuntimeCensus:
-    from daecore.inference.model_registry import EMBED_MODEL_SPECS
+    from daecore.inference.model.registry import EMBED_MODEL_SPECS
     from daecore.operations.registry import (
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
         CLI_ENTRYPOINT_OPERATION_TYPES,

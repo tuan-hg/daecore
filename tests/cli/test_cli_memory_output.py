@@ -1567,7 +1567,7 @@ def test_reclassify_early_interrupt_reports_stage_accurate_state(
     assert "aborted" not in captured.out + captured.err
 
 
-def test_reclassify_missing_classifier_names_runtime_warm_prerequisite(
+def test_reclassify_missing_classifier_names_models_prepare_prerequisite(
     monkeypatch, tmp_path, capsys,
 ):
     config = SimpleNamespace(index_path=tmp_path / "missing-index.db")
@@ -1599,7 +1599,7 @@ def test_reclassify_missing_classifier_names_runtime_warm_prerequisite(
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
     assert "\u2717 Loading classifier" in captured.out
-    assert "fix: daecore runtime warm" in captured.out
+    assert "fix: daecore models prepare" in captured.out
     assert "Traceback" not in captured.out
 
 

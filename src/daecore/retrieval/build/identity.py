@@ -143,12 +143,23 @@ def induction_artifacts_from_configs(
 
 
 def _bundle_artifacts(root: Path) -> tuple[ArtifactDigest, ...]:
+    """Digest the MODEL files under a bundle directory.
+
+    Daecore's own delivery metadata (`.daecore-bundle.json`, the
+    `.daecore-verified.json` stamp) is lifecycle state, not model identity:
+    the verification stamp is written by the first readiness probe AFTER
+    staging publishes the bundle, so including it would flip the embedding
+    semantic identity between a build and the next scoped-rebuild gate over
+    byte-identical model artifacts — collapsing every scoped update into a
+    full rebuild."""
     if not root.is_dir():
         raise ValueError(f"model bundle is not a directory: {root}")
     return tuple(
         ArtifactDigest(path.relative_to(root).as_posix(), _file_sha256(path))
         for path in sorted(root.rglob("*"))
-        if path.is_file() and ".tmp." not in path.name
+        if path.is_file()
+        and ".tmp." not in path.name
+        and not path.name.startswith(".daecore-")
     )
 
 
@@ -182,24 +193,20 @@ def resolve_staged_embedder_bundle(model_id: str) -> Path | None:
 
         configured = installation_lora_dir('embedder')
         return Path(configured) if configured else None
-    from daecore.inference.model_registry import (
-        _staged_dir,
-        _staged_ok,
-        get_embed_spec,
-    )
+    from daecore.inference.model.assets import bundle_ready
+    from daecore.inference.model.registry import embed_bundle
 
-    spec = get_embed_spec(model_id)
-    if spec is None:
+    bundle = embed_bundle(model_id)
+    if bundle is None:
         return None
-    staged = _staged_dir(model_id)
-    return staged if _staged_ok(staged, spec) else None
+    return bundle.dir() if bundle_ready(bundle) else None
 
 
 def stage_embedder_bundle(model_id: str) -> Path | None:
     """Stage registered artifacts without constructing an inference session."""
     if model_id.startswith("daecore/"):
         return resolve_staged_embedder_bundle(model_id)
-    from daecore.inference.model_registry import register_embed_model
+    from daecore.inference.model.registry import register_embed_model
 
     staged = register_embed_model(model_id)
     return Path(staged) if staged is not None else None

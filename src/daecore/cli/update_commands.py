@@ -19,7 +19,7 @@ runtime root (the one-time migration); every later update installs beside the
 active runtime and flips.
 
 Self-replacement discipline still holds: this process's in-memory modules are
-the OLD runtime's, so every post-flip step (warm, setup, drift planning, restart)
+the OLD runtime's, so every post-flip step (models, setup, drift planning, restart)
 executes as a SUBPROCESS of the NEW runtime's executables; nothing after the
 flip trusts in-process imports of daecore code.
 """
@@ -766,7 +766,7 @@ def _note_embed_graph_posture(plan, candidate_python: str) -> None:
     try:
         from daecore import storage
         from daecore.inference.accelerator import probe_graph_native_placement
-        from daecore.inference.model_registry import (
+        from daecore.inference.model.registry import (
             get_embed_spec,
             staged_embed_onnx_path,
         )
@@ -1444,23 +1444,45 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
             return exit_codes.FAILED
 
-        # 3. Warm the new runtime so first use never ambushes a cold model.
-        if not getattr(args, 'skip_warm', False):
-            _stage('apply', 'Warming runtime models', 'new runtime bundles')
-            warm_rc = _run(
-                [new_exe, 'runtime', 'warm'],
+        # 3. Prepare the new runtime's models THROUGH the new runtime, so the
+        # bytes are verified against the manifests that runtime registers.
+        # Exit 4 is its documented supported degradation (no reranker
+        # accelerator / classifier unstageable) — already prepared, not
+        # deferred. A hard failure is not a deferral: the embedder and
+        # reranker retry on first use, but the classifier has no first-use
+        # staging path, so a failure here leaves stamping deterministic until
+        # `models prepare` succeeds — the update proceeds (the runtime
+        # promotion itself is sound) but the verdict must say failed.
+        models_error = False
+        if not getattr(args, 'skip_models', False):
+            _stage('apply', 'Preparing runtime models', 'new runtime bundles')
+            models_rc = _run(
+                [new_exe, 'models', 'prepare'],
                 check=False,
                 quiet=True,
                 isolated_python=True,
             )
             _touch_lock(lock)
-            if warm_rc != 0:
+            if models_rc == exit_codes.PARTIAL:
                 term.step(
                     'warn',
-                    'model warmup deferred',
-                    detail='models will warm on first use',
+                    'models prepared with degradation',
+                    detail='a documented model fallback is in effect',
                     stream=sys.stdout,
                 )
+            elif models_rc != 0:
+                # The child's captured output was already replayed above.
+                models_error = True
+                term.step(
+                    'fail',
+                    'model preparation failed',
+                    detail=(
+                        'update continues; run `daecore models prepare` '
+                        'when the cause is resolved'
+                    ),
+                    stream=sys.stdout,
+                )
+                term.fix_hint('daecore models prepare', stream=sys.stdout)
 
         # 4. Host configs — global; refresh through the NEW exe.
         _stage('apply', 'Refreshing host configurations', 'through the new runtime')
@@ -1596,6 +1618,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
         if (
             host_rc != 0
+            or models_error
             or state_error is not None
             or launcher_error is not None
             or migration_error is not None

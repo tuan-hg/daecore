@@ -366,7 +366,7 @@ def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
     embedder download exhausted MAX_PROJECTION_ATTEMPTS per pending record
     and stranded healthy records outside the index until a full refresh.
     """
-    from daecore.inference.model_registry import ModelStagingInProgress
+    from daecore.inference.model.registry import ModelStagingInProgress
     from daecore.store.outbox import OutboxDrainer
 
     backend = _backend(tmp_path)

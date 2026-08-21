@@ -62,7 +62,7 @@ again immediately before the new generation is published.
 ## Native memory import during `daecore install`
 
 `daecore install` also performs external-memory discovery before
-the normal init/warm/setup/absorb/refresh/doctor step loop. This is separate from
+the normal init/models/setup/absorb/refresh/doctor step loop. This is separate from
 `daecore setup`: setup only wires host adapters, while install can import
 prior native memories.
 

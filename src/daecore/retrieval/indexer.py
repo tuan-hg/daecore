@@ -1045,7 +1045,7 @@ def _embed_providers_for_model(model_id: str, providers=None) -> list[str]:
     resolved = (
         list(providers) if providers is not None else _embedder_providers()
     )
-    from daecore.inference.model_registry import filter_embed_providers
+    from daecore.inference.model.registry import filter_embed_providers
 
     filtered = filter_embed_providers(model_id, resolved)
     if resolved and filtered and filtered[0] != resolved[0]:
@@ -1292,7 +1292,7 @@ def make_embedder(
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
     # Register + stage non-native ONNX encoders (e.g. gte-modernbert-base);
     # returns a local dir to load from when the model needs staging, else None.
-    from daecore.inference.model_registry import register_embed_model
+    from daecore.inference.model.registry import register_embed_model
     specific_path = register_embed_model(effective)
     t = time.perf_counter()
     kwargs = {'specific_model_path': specific_path} if specific_path else {}
@@ -1354,7 +1354,7 @@ def make_admission_embedder(*, model_id: str):
     """
 
     from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_TOKENS
-    from daecore.inference.model_registry import ADMISSION_CPU_BATCH_CAP
+    from daecore.inference.model.registry import ADMISSION_CPU_BATCH_CAP
     from daecore.inference.providers import admission_intra_op_threads
 
     result = make_embedder(
@@ -1723,7 +1723,7 @@ def _reconcile_discovered_admission(
 
     try:
         from daecore.admission.ignore_policy import compiled_patterns_cached
-        from daecore.inference.model_registry import admission_embedder_fingerprint
+        from daecore.inference.model.registry import admission_embedder_fingerprint
 
         # Re-admission must run under the SAME carried corpus policy the
         # build pinned; the fallback rules would stamp a different inventory
@@ -4011,7 +4011,7 @@ def _reembed_core(
             for rowid, vec in zip(rowids, vectors, strict=True):
                 storage.insert_chunk_vector(conn, rowid, vec)
             from daecore.config.schema import _effective_embedder_max_seq
-            from daecore.inference.model_registry import embed_model_fingerprint
+            from daecore.inference.model.registry import embed_model_fingerprint
             storage.set_meta(conn, 'embedder_model', effective_embedder)
             storage.set_meta(
                 conn,
@@ -5707,7 +5707,7 @@ def _build_workspace_rows_into(
                         conn, chunk=c, embedding=emb, now_epoch=now_epoch,
                     )
                 storage.set_meta(conn, 'embedder_model', effective_embedder)
-                from daecore.inference.model_registry import embed_model_fingerprint
+                from daecore.inference.model.registry import embed_model_fingerprint
                 storage.set_meta(
                     conn,
                     'embedder_fingerprint',

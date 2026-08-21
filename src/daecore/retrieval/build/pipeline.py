@@ -893,7 +893,7 @@ def run_candidate_pipeline(
         memory_rows = memory_metrics.projected
 
         from daecore.config.schema import _effective_embedder_max_seq
-        from daecore.inference.model_registry import embed_model_fingerprint
+        from daecore.inference.model.registry import embed_model_fingerprint
 
         with metrics.measure("write"):
             storage.set_meta(conn, "embedder_model", contract.embedder_model)

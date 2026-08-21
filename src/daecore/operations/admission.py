@@ -56,7 +56,7 @@ def _maintenance_refusal(
     # authority every surface already agrees on, and reading them costs no
     # lock. Consulting the lifecycle lease here instead would refuse an
     # operation's OWN child processes (`update` holds the lease across the
-    # `setup`/`reconcile`/`warm` children it spawns) and would put an
+    # `setup`/`reconcile`/`models prepare` children it spawns) and would put an
     # exclusive lock probe on every admission, where it can lose the
     # single-shot acquire that `update` and `uninstall` depend on.
     from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal

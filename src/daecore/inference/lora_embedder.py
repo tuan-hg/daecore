@@ -31,15 +31,7 @@ from __future__ import annotations
 # Resolution order:
 #   1. `[embedder].lora_dir` in the configuration authority (power users
 #      and bring-your-own bundles).
-#   2. `<repo_root>/models/bge-base-lora/` — the source-tree convention.
-#      The wheel doesn't ship a bundle, so OSS users without the setting
-#      (or without the directory) see a clear "path not found" error
-#      directing them to one of the two options.
-#
-# Resolving from `Path(__file__).parent` would point at the installed
-# package directory, where users won't drop their bundles. Walk upward
-# for a source checkout; installed wheels fall back to the runtime model
-# directory so the error message points users at the right location.
+#   2. The installation-wide per-user model directory.
 import json as _json
 import sys as _sys
 import time as _time
@@ -66,26 +58,14 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
         print(line, file=_sys.stderr)
 
 
-def _source_tree_models_dir() -> Path:
-    """Return `<repo>/models` for source checkouts, else the runtime models dir."""
-    if envconf.get('DAECORE_MODELS_HOME'):
-        return models_home()
-    for parent in Path(__file__).resolve().parents:
-        if (parent / "pyproject.toml").is_file() and (parent / "src" / "daecore").is_dir():
-            return parent / "models"
-    return models_home()
-
-
 def _resolve_default_onnx_dir() -> Path:
     """Bundle dir resolution. Order:
 
     1. `[embedder].lora_dir` in the configuration authority (operator
        override; the retired `DAECORE_LORA_ONNX_DIR` env no longer
        participates).
-    2. `~/.daecore/models/bge-base-lora/` — canonical runtime location
-       for pipx-installed daecore (matches the runtime data dir at
-       `~/.daecore/`).
-    3. `<repo_root>/models/bge-base-lora/` — source-tree convention.
+    2. `<DAECORE_HOME>/models/bge-base-lora/` — the one canonical location
+       for both source checkouts and installed Daecore runtimes.
 
     Returning the path even when it doesn't exist preserves the prior
     behaviour of deferring the "path not found" error to `__init__`,
@@ -96,10 +76,7 @@ def _resolve_default_onnx_dir() -> Path:
     explicit = installation_lora_dir('embedder')
     if explicit:
         return Path(explicit)
-    runtime = models_home() / "bge-base-lora"
-    if runtime.is_dir():
-        return runtime
-    return _source_tree_models_dir() / "bge-base-lora"
+    return models_home() / "bge-base-lora"
 
 
 # Logical model id used as the `storage.EMBED_MODEL` cache key. Any id

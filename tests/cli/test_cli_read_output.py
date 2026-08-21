@@ -494,36 +494,35 @@ def test_report_stats_renders_stale_schema_as_an_untruncated_action(
     assert 'refresh …' not in captured.out
 
 
-def test_runtime_warm_download_failure_keeps_detail_and_exact_retry(
+def test_models_prepare_download_failure_keeps_detail_and_exact_retry(
     monkeypatch, capsys,
 ):
+    from daecore.cli.models_commands import cmd_models_prepare
+
     monkeypatch.setattr(
-        retrieval,
-        "_load_config",
+        retrieval, "_load_config",
         lambda _args: SimpleNamespace(
             embedder_model="test/embedder", reranker_model="test/reranker"
         ),
     )
     monkeypatch.setattr("daecore.storage._check_model_allowed", lambda *_args: None)
+    prep = "daecore.inference.model.prepare."
+    monkeypatch.setattr(prep + "prepare_embedder", lambda _model: None)
     monkeypatch.setattr(
-        "daecore.inference.warm.models_already_warm", lambda *_args: False
-    )
-    monkeypatch.setattr(
-        "daecore.inference.classifier._classifier_staged_ok",
-        lambda *_args: False,
-    )
-    monkeypatch.setattr(
-        "daecore.inference.warm.warm_embedder",
+        prep + "prepare_reranker",
         lambda _model: (_ for _ in ()).throw(RuntimeError("network down")),
     )
+    # The run continues past the hard reranker failure so the classifier must
+    # be hermetic here as well.
+    monkeypatch.setattr(prep + "prepare_classifier", lambda: None)
 
-    code = retrieval.cmd_warm(SimpleNamespace())
+    code = cmd_models_prepare(SimpleNamespace())
 
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
-    assert "\u2717 Warming embedder" in captured.out
-    assert "download failed: network down" in captured.out
-    assert "fix: daecore runtime warm" in captured.out
+    assert "\u2717" in captured.out
+    assert "network down" in captured.out
+    assert "fix: daecore models prepare" in captured.out
     assert captured.err == ""
 
 

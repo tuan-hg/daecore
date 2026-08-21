@@ -10,12 +10,12 @@ from daecore import envconf
 #
 # Default ships a fastembed-servable model so a fresh checkout works without
 # any local bundle: `Alibaba-NLP/gte-modernbert-base` (768-dim, Apache-2.0,
-# prefix-free CLS encoder; registered + staged by `inference.model_registry`).
+# prefix-free CLS encoder; registered + staged by `inference.model.registry`).
 #
 # To opt-in to a custom LoRA fine-tune produced outside the shipped CLI, set
 # `[embedder] model = "daecore/<your-bundle-name>"` in the configuration
-# authority. The bundle must be present at `<repo_root>/models/<name>/` or
-# at the `[embedder].lora_dir` path. Any model id starting with `daecore/`
+# authority. The bundle must be present at the `[embedder].lora_dir` path.
+# Any model id starting with `daecore/`
 # routes through `lora_embedder.LoraOnnxEmbedder`; everything else through
 # fastembed. Corpus-facing consumers resolve the CONFIGURED model from
 # `Config.embedder_model`; this constant is the packaged default for
@@ -26,7 +26,7 @@ EMBED_MODEL = DEFAULT_EMBED_MODEL
 
 # The default (gte-modernbert-base) and the bge-base family are 768d. bge-large
 # variants are 1024d. bge-small is 384d. Keep this map in sync with the embedder
-# specs in ``inference.model_registry`` (drift-guarded by its tests).
+# specs in ``inference.model.registry`` (drift-guarded by its tests).
 _DIM_BY_MODEL_PREFIX = {
     'Alibaba-NLP/gte-modernbert-base': 768,
     'daecore/bge-base-': 768,
@@ -58,14 +58,15 @@ EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix
 #
 # Default ships the gte-reranker-modernbert base (FP16 ONNX, torch-free),
 # staged on first use from a pinned, checksum-verified HF revision and served
-# on CUDA. Search retains fused order when CUDA is unavailable. A fine-tuned
+# on CUDA or DirectML. Search retains fused order when no supported accelerator
+# is available. A fine-tuned
 # bundle hot-swaps in via `[reranker].lora_dir` (or a `daecore/<name>` id)
 # with no code change.
 #
 # Override with your own reranker by setting `[reranker] model =
 # "daecore/<your-bundle-name>"` in the configuration authority. The bundle
-# must live at `<repo_root>/models/<name>/` or at the `[reranker].lora_dir`
-# path. `daecore/`-prefixed ids route through `LoraOnnxReranker`; everything
+# must live at the `[reranker].lora_dir` path. `daecore/`-prefixed ids route
+# through `LoraOnnxReranker`; everything
 # else through `fastembed.TextCrossEncoder`.
 DEFAULT_RERANKER_MODEL = 'daecore/gte-reranker-modernbert'
 RERANKER_MODEL = DEFAULT_RERANKER_MODEL

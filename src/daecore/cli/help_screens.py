@@ -46,6 +46,7 @@ _GROUP_ORDER = (
     'store',
     'reports',
     'runtime',
+    'models',
     'maintenance',
     'verify',
 )

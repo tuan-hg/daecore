@@ -127,7 +127,7 @@ def _embed_query_or_degrade(query: str):
     this exception to the structured retryable refusal (retry_after_sec).
     """
     import daecore.server as _s
-    from daecore.inference.model_registry import ModelStagingInProgress
+    from daecore.inference.model.registry import ModelStagingInProgress
 
     try:
         return _s._embed(query), None

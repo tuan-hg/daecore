@@ -8,26 +8,63 @@ from daecore import envconf
 from daecore.assurance.repair.probes.findings import ProbeFinding
 
 
+def _check_embedder_cache(config) -> ProbeFinding:
+    """Surface the embedder delivery state through the shared status authority."""
+    from daecore.inference.model.status import POSTURE_MANAGED, embedder_status
+
+    record = embedder_status(config)
+    if record.ready:
+        return ProbeFinding(
+            'embedder', 'OK', f'{record.model_id} {record.state} at {record.location}'
+        )
+    if record.posture == POSTURE_MANAGED:
+        detail = f' ({record.detail})' if record.detail else ''
+        return ProbeFinding(
+            'embedder', 'WARN',
+            f'{record.model_id} {record.state}{detail} — run `daecore models prepare`',
+        )
+    return ProbeFinding(
+        'embedder', 'WARN',
+        f'{record.model_id} not found locally — run `daecore models prepare`',
+    )
+
+
 def _check_reranker_cache(config) -> ProbeFinding:
     name = config.reranker_model
     if name.startswith('daecore/'):
         # Explicit bring-your-own bundle path wins; trust the operator's dir.
-        bundle_dir = getattr(config, 'reranker_lora_dir', None)
+        # Resolved through the SAME authority the status layer reads
+        # (`installation_lora_dir`), not a config-object attribute — a daemon
+        # holding a pinned config must not disagree with `models status`.
+        try:
+            from daecore.config.loader import installation_lora_dir
+            bundle_dir = installation_lora_dir('reranker')
+        except Exception:  # noqa: BLE001 — probes report, never crash
+            bundle_dir = None
         if bundle_dir:
-            if not Path(bundle_dir).exists():
-                return ProbeFinding('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
+            # Same presence predicate as the status authority (the loader's
+            # anchor file), not bare directory existence — an empty or
+            # half-copied dir must not read OK here and missing there.
+            from daecore.inference.model.status import _custom_dir_present
+            if not _custom_dir_present(Path(bundle_dir)):
+                return ProbeFinding(
+                    'reranker', 'FAIL',
+                    f'{name} bundle missing or incomplete at {bundle_dir}',
+                )
             return ProbeFinding('reranker', 'OK', f'{name} at {bundle_dir}')
-        # No configured override: probe the AUTO-STAGED bundle dir the runtime
-        # resolves via `make_reranker`, so a correctly download-on-demand-staged
-        # default reranker reports OK instead of a spurious "set lora_dir"
-        # WARN. Only WARN when the bundle is genuinely not staged yet.
+        # No configured override: probe the managed bundle the runtime resolves
+        # via `make_reranker`, so a correctly download-on-demand-staged default
+        # reranker reports OK instead of a spurious "set lora_dir" WARN. Only
+        # WARN when the bundle is genuinely not staged yet.
         try:
             from daecore.inference.lora_reranker import (
                 RERANK_BUNDLE_SPECS,
-                _bundle_dir_for_model_id,
-                _bundle_staged_ok,
+                rerank_bundle_ready,
             )
-            staged_dir = _bundle_dir_for_model_id(name)
+            from daecore.inference.model.status import (
+                reranker_applicable,
+                selected_reranker_realization,
+            )
             spec = RERANK_BUNDLE_SPECS.get(name)
         except Exception as exc:  # noqa: BLE001 — probes report, never crash
             return ProbeFinding(
@@ -35,25 +72,6 @@ def _check_reranker_cache(config) -> ProbeFinding:
                 f'{name} (bundle path unresolvable: {type(exc).__name__}; '
                 'set [reranker].lora_dir in the configuration authority)',
             )
-        if spec is not None and spec.required_provider is not None:
-            # A provider-gated bundle on hardware without that provider can
-            # never stage or serve: `warm` refuses before download, so a
-            # "run `daecore runtime warm`" hint would loop forever. The gpu
-            # check owns the hardware story; this check steps aside.
-            try:
-                from daecore.inference.accelerator import detect_accelerator_status
-                available = list(detect_accelerator_status().providers)
-            except Exception:  # noqa: BLE001 — probe failure keeps the staging report
-                available = None
-            if available is not None and spec.required_provider not in available:
-                return ProbeFinding(
-                    'reranker', 'SKIP',
-                    f'{name} requires {spec.required_provider}, which this '
-                    'machine does not offer — search serves fusion-only '
-                    '(see the gpu check)',
-                )
-        if spec is not None and _bundle_staged_ok(staged_dir, spec):
-            return ProbeFinding('reranker', 'OK', f'{name} staged at {staged_dir}')
         if spec is None:
             # Unknown daecore/ id with no configured override: a
             # bring-your-own bundle that hasn't been placed on disk.
@@ -62,9 +80,39 @@ def _check_reranker_cache(config) -> ProbeFinding:
                 f'{name} (unknown bundle id; set [reranker].lora_dir in '
                 'the configuration authority)',
             )
+        if not reranker_applicable(name):
+            # No realization's provider exists on this hardware, so the bundle
+            # can never stage or serve: `models prepare` reports the same
+            # degradation, so a "prepare" hint would loop forever. The gpu
+            # check owns the hardware story; this check steps aside.
+            return ProbeFinding(
+                'reranker', 'SKIP',
+                f'{name} has no supported accelerator on this machine — '
+                'search serves fusion-only (see the gpu check)',
+            )
+        realization = selected_reranker_realization(name)
+        if realization is None:
+            # Applicability failed closed but no realization was selected:
+            # the provider chain could not be inspected. The role is still
+            # required — an unknown must never read as the documented
+            # fusion-only degradation.
+            return ProbeFinding(
+                'reranker', 'WARN',
+                f'{name} provider state could not be inspected — '
+                'the reranker is still required',
+            )
+        try:
+            staged_dir = realization.managed_bundle().dir()
+        except ValueError as exc:  # registration inconsistency, not a crash
+            return ProbeFinding(
+                'reranker', 'WARN',
+                f'{name} registered realization is unusable: {exc}',
+            )
+        if rerank_bundle_ready(realization):
+            return ProbeFinding('reranker', 'OK', f'{name} staged at {staged_dir}')
         return ProbeFinding(
             'reranker', 'WARN',
-            f'{name} not staged at {staged_dir} — run `daecore runtime warm`',
+            f'{name} not staged at {staged_dir} — run `daecore models prepare`',
         )
     for candidate in _model_cache_candidates(name):
         if candidate.exists():
@@ -84,11 +132,11 @@ def _check_classifier_cache(config) -> ProbeFinding:
     degradation is exactly the latent leak this check exists to catch.
 
     Outcomes:
-      - OK         — an env-override dir or a staged bundle resolves.
+      - OK         — an env-override dir or a verified managed bundle resolves.
       - ACTIVATION — the feature is APPLICABLE (an index exists, so facet
                      stamping is meaningful) but the bundle is not staged. Loud
-                     (exit-1) so an install that never warmed the classifier
-                     cannot read as success. Run ``daecore runtime warm``.
+                     (exit-1) so an install that never prepared the classifier
+                     cannot read as success. Run ``daecore models prepare``.
       - WARN       — applicable but mis-configured (env override points at a
                      non-directory): a config error, not plain inactivity.
       - SKIP       — not applicable yet (no index built), so stamping has
@@ -100,16 +148,26 @@ def _check_classifier_cache(config) -> ProbeFinding:
     override = envconf.get('DAECORE_CLASSIFIER_DIR')
     if override:
         path = Path(str(override))
-        if path.is_dir():
+        if not path.is_dir():
+            return ProbeFinding(
+                'classifier', 'WARN',
+                f'DAECORE_CLASSIFIER_DIR={path} is not a directory — '
+                'facet stamping degraded to deterministic/observation',
+            )
+        # Servability, not bare existence: an empty or incomplete override
+        # dir silently degrades every stamp to deterministic mode, which is
+        # exactly the latent state this check exists to surface.
+        if cc.available():
             return ProbeFinding('classifier', 'OK', f'classifier dir at {path} (env override)')
         return ProbeFinding(
             'classifier', 'WARN',
-            f'DAECORE_CLASSIFIER_DIR={path} is not a directory — '
-            'facet stamping degraded to deterministic/observation',
+            f'DAECORE_CLASSIFIER_DIR={path} does not resolve to a servable '
+            'bundle — facet stamping degraded to deterministic/observation',
         )
-    staged = cc._classifier_bundle_dir()
-    if cc._classifier_staged_ok(staged, cc.CLASSIFIER_BUNDLE):
-        return ProbeFinding('classifier', 'OK', f'classifier staged at {staged}')
+    if cc.classifier_bundle_ready():
+        return ProbeFinding(
+            'classifier', 'OK', f'classifier staged at {cc._classifier_bundle_dir()}'
+        )
     # Applicability predicate: the classifier only matters once there is an
     # index to stamp facets onto. On a fresh install with no index yet, an
     # unstaged classifier is not an inactive-applicable feature — it is a
@@ -128,12 +186,12 @@ def _check_classifier_cache(config) -> ProbeFinding:
     return ProbeFinding(
         'classifier', 'ACTIVATION',
         'classifier not staged — facet stamping degraded to '
-        'deterministic/observation; run `daecore runtime warm` to activate it',
+        'deterministic/observation; run `daecore models prepare` to activate it',
     )
 
 
 def _model_cache_candidates(name: str) -> list[Path]:
-    # Single source of truth lives in the low-level warm helper; repair consumes
-    # it so the probe can't drift between the health check and the warm-skip.
-    from daecore.inference.warm import model_cache_candidates
+    # Single source of truth lives in the shared status authority; repair
+    # consumes it so the probe can't drift from what status reports.
+    from daecore.inference.model.status import model_cache_candidates
     return model_cache_candidates(name)

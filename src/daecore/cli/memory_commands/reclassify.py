@@ -760,7 +760,7 @@ def _cmd_reclassify_locked(
                     detail='set DAECORE_CLASSIFIER_DIR',
                     stream=sys.stdout,
                 )
-                term.fix_hint('daecore runtime warm', stream=sys.stdout)
+                term.fix_hint('daecore models prepare', stream=sys.stdout)
                 if flow is not None and finish_flow:
                     flow.finish('failed', detail='classifier unavailable; nothing changed')
                 else:

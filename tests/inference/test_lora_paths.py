@@ -4,8 +4,6 @@ from unittest import mock
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-
 
 @pytest.fixture
 def clean_model_path_env(monkeypatch, tmp_path):
@@ -13,20 +11,20 @@ def clean_model_path_env(monkeypatch, tmp_path):
     monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
 
 
-def test_lora_embedder_source_tree_fallback(clean_model_path_env):
+def test_lora_embedder_uses_the_same_user_cache_from_source(clean_model_path_env, tmp_path):
     from daecore.inference import lora_embedder
 
-    expected = ROOT / 'models' / 'bge-base-lora'
+    expected = tmp_path / 'home' / 'models' / 'bge-base-lora'
     assert lora_embedder._resolve_default_onnx_dir() == expected
 
 
-def test_lora_reranker_source_tree_fallback(clean_model_path_env):
+def test_lora_reranker_uses_the_same_user_cache_from_source(clean_model_path_env, tmp_path):
     from daecore.inference import lora_reranker
 
-    expected = ROOT / 'models' / 'gte-reranker-modernbert'
+    expected = tmp_path / 'home' / 'models' / 'gte-reranker-modernbert'
     assert lora_reranker._resolve_default_onnx_dir() == expected
     assert lora_reranker._bundle_dir_for_model_id('daecore/custom-reranker') == (
-        ROOT / 'models' / 'custom-reranker'
+        tmp_path / 'home' / 'models' / 'custom-reranker'
     )
 
 

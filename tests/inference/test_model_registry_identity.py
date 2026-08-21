@@ -1,8 +1,6 @@
 """Identity contracts for the registered dense model bundle."""
 from __future__ import annotations
 
-import json
-import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +8,7 @@ from unittest import mock
 
 from daecore import storage
 from daecore.config import schema as config_schema
-from daecore.inference import model_registry as mr
+from daecore.inference.model import registry as mr
 from daecore.inference.sequence_budget import (
     DENSE_SEQUENCE_BUDGET,
     MODERNBERT_CONTENT_TOKENIZER_SHA256,
@@ -122,36 +120,7 @@ class SpecConsistencyTests(unittest.TestCase):
         self.assertIn("|admission-max-tokens=384|", fingerprint)
 
 
-class StageIdentityTests(unittest.TestCase):
-    @staticmethod
-    def _snapshot_download(_repo, **kwargs):
-        dest = Path(kwargs["local_dir"])
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        (dest / spec.onnx_file).parent.mkdir(parents=True, exist_ok=True)
-        (dest / spec.onnx_file).write_bytes(b"\x00")
-        for name in mr._REQUIRED_STAGE_FILES:
-            payload = (
-                {"model_max_length": 10 ** 30}
-                if name == "tokenizer_config.json"
-                else {}
-            )
-            (dest / name).write_text(json.dumps(payload), encoding="utf-8")
-        return str(dest)
-
-    def test_stage_rejects_content_tokenizer_drift(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(
-            mr, "models_home", return_value=Path(td) / "models",
-        ), mock.patch(
-            "huggingface_hub.snapshot_download",
-            side_effect=self._snapshot_download,
-        ), mock.patch.object(
-            mr, "content_tokenizer_fingerprint", return_value="f" * 64,
-        ):
-            with self.assertRaisesRegex(
-                RuntimeError, "content tokenizer does not match",
-            ):
-                mr._stage_model(spec)
-            self.assertFalse(
-                (mr._staged_dir(spec.model_id) / mr._STAGE_SENTINEL).is_file()
-            )
+# The tokenizer-drift staging refusal is pinned in
+# tests/inference/test_model_registry.py against a fixture spec whose
+# artifact manifest matches its fixture bytes, so the refusal under test is
+# the tokenizer identity check rather than an earlier byte mismatch.

@@ -149,23 +149,23 @@ def _append_audit_log(entry: dict) -> None:
         pass
 
 
-def _apply_warm_install_plan(plan: RuntimeConfigPlan) -> int:
-    """Warm the exact approved model ids without reloading configuration."""
+def _apply_models_install_plan(plan: RuntimeConfigPlan) -> int:
+    """Prepare the exact approved model ids without reloading configuration."""
     import daecore.setup.install as _install
     stale = _install._validate_runtime_config_plan(plan)
     if stale:
         term.step('fail', 'runtime config is stale', detail=stale, stream=sys.stderr)
         return 1
-    from daecore.cli.retrieval_commands.warm import cmd_warm
+    from daecore.cli.models_commands import cmd_models_prepare
 
     return _safe_call(
-        lambda args: cmd_warm(
+        lambda args: cmd_models_prepare(
             args,
             config_override=plan.config,
             connected=True,
         ),
         argparse.Namespace(config=None),
-        required_attrs=_install._CMD_WARM_REQUIRED_ATTRS,
+        required_attrs=_install._CMD_MODELS_REQUIRED_ATTRS,
     )
 
 

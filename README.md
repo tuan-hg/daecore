@@ -246,7 +246,8 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, models, host setup, workspace intake (`absorb`), refresh, and doctor; verifies daemon + MCP before reporting readiness |
-| `daecore runtime warm` | Stage and verify the configured embedder and reranker bundles; the default reranker is a ~300 MB CUDA model |
+| `daecore models prepare` | Download, verify, and probe the configured embedder, reranker, and classifier bundles; the default reranker is a ~300 MB CUDA model |
+| `daecore models status [--json]` | Report each configured model role offline: identity, pinned revision, cache location, and exact readiness |
 | `daecore setup` | Wire Daecore into agent hosts — user-scope by default (`~/.claude`, `~/.codex`, `~/.cursor`); `--scope project` for an in-repo install |
 | `daecore sync [--auto \| --off \| --status]` | Catch up every enabled corpus workspace and consented native-memory mirror, or control/inspect automatic synchronization |
 | `daecore refresh [--all [--cold]]` | Re-index the current workspace with compatible reuse; staged hard geometry automatically widens a plain refresh to an all-workspace cold build, while explicit `--all --cold` forces that clean-room path for repair |

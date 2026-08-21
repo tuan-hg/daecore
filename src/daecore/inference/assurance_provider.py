@@ -37,9 +37,23 @@ class ModelExecutionReport:
 
 
 def _existing_cache_anchor(model_id: str) -> Path | None:
-    from daecore.inference.warm import model_cache_candidates
+    from daecore.inference.model.status import model_cache_candidates
 
     return next((path for path in model_cache_candidates(model_id) if path.exists()), None)
+
+
+def _embedder_anchor(model_id: str) -> Path | None:
+    from daecore.inference.model.registry import get_embed_spec, staged_embed_onnx_path
+
+    staged = staged_embed_onnx_path(model_id)
+    if staged is not None:
+        return staged
+    # The cache-presence heuristic serves unmanaged (fastembed-native) ids
+    # only: a managed bundle that does not verify has no honest anchor, and a
+    # bring-your-own id has no hub cache to guess at.
+    if get_embed_spec(model_id) is not None or model_id.startswith("daecore/"):
+        return None
+    return _existing_cache_anchor(model_id)
 
 
 def _resolve_onnx_graph(anchor: Path | None) -> Path | None:
@@ -62,38 +76,33 @@ def _resolve_onnx_graph(anchor: Path | None) -> Path | None:
     return candidates[0] if candidates else None
 
 
-def _reranker_is_applicable(model_id: str, providers: tuple[str, ...]) -> bool:
-    """Whether this runtime can serve a registered reranker realization."""
-    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+def _reranker_anchor(config: Any, record: Any | None = None) -> Path | None:
+    """Where the configured reranker's bytes would live, if anywhere.
 
-    spec = RERANK_BUNDLE_SPECS.get(model_id)
-    if spec is None:
-        return True
-    available = set(providers)
-    return any(
-        realization.required_provider is None
-        or realization.required_provider in available
-        for realization in (spec, *spec.serving_realizations)
-    )
+    The shared status authority resolves the location (managed realization
+    directory or bring-your-own directory); fastembed-native ids fall back to
+    the cache-candidate heuristic because they have no registered manifest.
+    Callers that already resolved the role's status record pass it through
+    instead of paying a second resolution."""
+    if record is None:
+        from daecore.inference.model.status import reranker_status
+
+        record = reranker_status(config)
+    if record.location is not None:
+        return Path(record.location)
+    if not str(config.reranker_model).startswith("daecore/"):
+        return _existing_cache_anchor(str(config.reranker_model))
+    return None
 
 
 def _model_graphs(config: Any, inventory: ModelInventory) -> tuple[tuple[str, Path | None], ...]:
     from daecore.inference.classifier import _resolve_model_dir
-    from daecore.inference.model_registry import staged_embed_onnx_path
-    from daecore.inference.warm import _lora_bundle_dir
 
     embedder = str(config.embedder_model)
-    reranker = str(config.reranker_model)
-    reranker_anchor = (
-        _lora_bundle_dir("reranker")
-        if reranker.startswith("daecore/")
-        else _existing_cache_anchor(reranker)
-    )
+    reranker_anchor = _reranker_anchor(config)
     graphs: list[tuple[str, Path | None]] = [(
         "embedder",
-        _resolve_onnx_graph(
-            staged_embed_onnx_path(embedder) or _existing_cache_anchor(embedder)
-        ),
+        _resolve_onnx_graph(_embedder_anchor(embedder)),
     )]
     if inventory.reranker_applicable:
         graphs.append(("reranker", _resolve_onnx_graph(reranker_anchor)))
@@ -175,22 +184,19 @@ def verify_active_runtime_route(status: Any) -> bool:
 
 
 def inspect_model_inventory(config: Any) -> ModelInventory:
-    """Inspect configured local model identities without staging or inference."""
+    """Inspect configured local model identities without staging or inference.
+
+    Per-role readiness and locations come from the shared status authority
+    (`inference.model.status`) — the same records `daecore models status`
+    reports — so the assurance ledger and the operator command can never
+    disagree about what counts as ready."""
     from daecore import storage
-    from daecore.inference.classifier import (
-        CLASSIFIER_BUNDLE,
-        _classifier_bundle_dir,
-        _classifier_staged_ok,
-        _resolve_model_dir,
-    )
-    from daecore.inference.model_registry import (
-        embed_model_fingerprint,
-        staged_embed_onnx_path,
-    )
-    from daecore.inference.warm import (
-        _embedder_present,
-        _lora_bundle_dir,
-        _reranker_present,
+    from daecore.inference.classifier import CLASSIFIER_BUNDLE, _resolve_model_dir
+    from daecore.inference.model.registry import embed_model_fingerprint
+    from daecore.inference.model.status import (
+        classifier_status,
+        embedder_status,
+        reranker_status,
     )
 
     embedder = str(config.embedder_model)
@@ -199,35 +205,17 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         storage.model_is_allowed(embedder, storage.ALLOWED_EMBEDDER_MODELS)
         and storage.model_is_allowed(reranker, storage.ALLOWED_RERANKER_MODELS)
     )
-    embedder_ready = valid_policy and _embedder_present(embedder)
-    try:
-        from daecore.inference.accelerator import detect_accelerator_status
-
-        status = detect_accelerator_status()
-        reranker_applicable = (
-            True
-            if status.import_error
-            else _reranker_is_applicable(reranker, tuple(status.providers))
-        )
-    except Exception:  # provider applicability must fail closed when unknown
-        reranker_applicable = True
-    reranker_dir = _lora_bundle_dir("reranker") if reranker.startswith("daecore/") else None
-    reranker_ready = (
-        valid_policy
-        and reranker_applicable
-        and _reranker_present(reranker, reranker_dir)
-    )
+    embedder_record = embedder_status(config)
+    reranker_record = reranker_status(config)
+    classifier_record = classifier_status()
+    embedder_ready = valid_policy and embedder_record.ready
+    reranker_applicable = reranker_record.applicable
+    reranker_ready = valid_policy and reranker_applicable and reranker_record.ready
+    classifier_ready = classifier_record.ready
 
     classifier_dir = _resolve_model_dir()
-    classifier_ready = bool(
-        classifier_dir is not None
-        and (
-            classifier_dir != _classifier_bundle_dir()
-            or _classifier_staged_ok(classifier_dir, CLASSIFIER_BUNDLE)
-        )
-    )
-    embedder_anchor = staged_embed_onnx_path(embedder) or _existing_cache_anchor(embedder)
-    reranker_anchor = reranker_dir or _existing_cache_anchor(reranker)
+    embedder_anchor = _embedder_anchor(embedder)
+    reranker_anchor = _reranker_anchor(config, reranker_record)
     anchor_identities = {
         "embedder": (
             path_identity(embedder_anchor)

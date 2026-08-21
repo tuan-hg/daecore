@@ -39,16 +39,16 @@ uses the recall-leaning τ table; sub-threshold facets stay on the shelf
 expansion or explicit ask.
 
 Resolution is layered. The fine-tuned bundle ships from a PUBLIC Hugging Face
-repo and is staged on first `warm` exactly like the reranker bundle
-(`_stage_classifier_bundle`, mirroring `lora_reranker._stage_rerank_bundle`).
-`load_default()` then RESOLVES — never downloads — the model directory in
-precedence order: an explicit `DAECORE_CLASSIFIER_DIR` env
-override wins; else the staged bundle directory when it passes
-`_classifier_staged_ok`; else None. When nothing resolves, or the matching
-engine's dependencies fail to import, `load_default()` returns None and callers
-degrade to deterministic stamping — fail-soft, never fail-broken. So a fresh
-install with the bundle staged serves a working classifier with no env var set,
-and a machine that never ran `warm` simply stays in the pre-classifier
+repo and is delivered through the shared managed-artifact layer
+(`model.assets.stage_managed_bundle`) — the same pinned-revision, exact-manifest
+staging the embedder and reranker use. `load_default()` then RESOLVES — never
+downloads — the model directory in precedence order: an explicit
+`DAECORE_CLASSIFIER_DIR` env override wins; else the managed bundle directory
+when it verifies; else None. When nothing resolves, or the matching engine's
+dependencies fail to import, `load_default()` returns None and callers degrade
+to deterministic stamping — fail-soft, never fail-broken. So a fresh install
+with the bundle staged serves a working classifier with no env var set, and a
+machine whose models were never prepared simply stays in the pre-classifier
 deterministic mode.
 """
 from __future__ import annotations
@@ -56,15 +56,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
-import shutil
-import threading
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore import envconf
 from daecore.inference._locked_session import LockedSession
+from daecore.inference.model.assets import (
+    ArtifactFile,
+    ManagedBundle,
+    bundle_ready,
+    stage_managed_bundle,
+)
 from daecore.memory.coordinates import CLASSIFIER_FACETS
 
 # The asserted facets (single taxonomy source: memory/coordinates.py), in
@@ -756,14 +758,16 @@ def _detect_backend(model_dir: Path) -> str:
     return 'torch'
 
 
-# === Bundle staging (stage-on-first-warm from a PUBLIC HF repo) ===
+# === Bundle delivery (shared managed-artifact layer) ===
 #
-# The fine-tuned classifier ships from a public Hugging Face repo and is staged
-# on first `warm` exactly like the off-the-shelf reranker bundle
-# (`lora_reranker._stage_rerank_bundle`). The wheel stays small; the binary is
-# pulled on demand, pinned to an immutable commit, and checksum-verified before
-# the directory is trusted. `load_default()` only RESOLVES an already-staged
-# bundle — it never downloads — so the cheap/offline guarantee holds.
+# The fine-tuned classifier ships from a public Hugging Face repo and is
+# delivered through `model.assets.stage_managed_bundle` exactly like the
+# embedder and reranker bundles: pinned immutable revision, complete artifact
+# manifest with exact byte counts and digests, cross-process locking,
+# resumable staging, sentinel-last publication. The wheel stays small; the
+# binary is pulled on demand and byte-verified before the directory is
+# trusted. `load_default()` only RESOLVES an already-staged bundle — it never
+# downloads — so the cheap/offline guarantee holds.
 
 
 @dataclass(frozen=True)
@@ -776,13 +780,21 @@ class ClassifierBundleSpec:
     hf_repo: str
     revision: str          # immutable HF commit pin — never stage from a mutable `main`
     onnx_file: str         # name within the HF repo; copied flat to model.onnx
-    files: tuple[tuple[str, str], ...] = field(default_factory=tuple)  # (name, sha256)
+    artifacts: tuple[ArtifactFile, ...] = field(default_factory=tuple)
     classifier_version: str = ''
+
+    def managed_bundle(self) -> ManagedBundle:
+        return ManagedBundle(
+            bundle=self.bundle_id.removeprefix('daecore/'),
+            hf_repo=self.hf_repo,
+            revision=self.revision,
+            artifacts=self.artifacts,
+        )
 
 
 # The single bundle daecore stages for the classifier. Pins are
-# immutable: the revision is a commit SHA (not `main`), and every file carries
-# its expected sha256 so a corrupt copy is never trusted.
+# immutable: the revision is a commit SHA (not `main`), and every artifact
+# carries its exact byte count and sha256 so a corrupt copy is never trusted.
 CLASSIFIER_BUNDLE = ClassifierBundleSpec(
     bundle_id='daecore/classifier',
     # Temporary publication source for the live interim artifact. The
@@ -791,217 +803,66 @@ CLASSIFIER_BUNDLE = ClassifierBundleSpec(
     hf_repo='Daecore/comprehension-classifier',
     revision='6c2719f35780924b365594b9a7055074359639c6',
     onnx_file='model.onnx',
-    files=(
-        ('model.onnx', '4ee59d0132cf9a361581c371e627759b7348fb36f1724f7315275f54938ff582'),
-        ('tokenizer.json', '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30'),
-        ('config.json', 'c11dd530208f9e9c0e6b69f128fc748271659aa052076c0829ee9044a967a4d6'),
-        ('tokenizer_config.json', '94945a9b4fd4889a497ddf7b56e16b3dd48ea6a176b60c0c39fbcdcaa693040f'),
+    artifacts=(
+        ArtifactFile(
+            'model.onnx', 'model.onnx',
+            '4ee59d0132cf9a361581c371e627759b7348fb36f1724f7315275f54938ff582',
+            599_027_211,
+        ),
+        ArtifactFile(
+            'tokenizer.json', 'tokenizer.json',
+            '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30',
+            3_583_228,
+        ),
+        ArtifactFile(
+            'config.json', 'config.json',
+            'c11dd530208f9e9c0e6b69f128fc748271659aa052076c0829ee9044a967a4d6',
+            2_103,
+        ),
+        ArtifactFile(
+            'tokenizer_config.json', 'tokenizer_config.json',
+            '94945a9b4fd4889a497ddf7b56e16b3dd48ea6a176b60c0c39fbcdcaa693040f',
+            21_784,
+        ),
     ),
     classifier_version='mb5-v0-interim',
 )
 
-_CLASSIFIER_STAGE_SENTINEL = '.staged-ok'
-# Dedicated lock so a warmup thread and a first-classify thread racing the same
-# cold bundle can't write the dir concurrently. Never the daemon's locks.
-_CLASSIFIER_STAGE_LOCK = threading.Lock()
-
-
-def _sha256(path: Path) -> str:
-    """SHA-256 of a file, streamed in 1 MiB blocks. Mirrors the reranker's
-    `lora_reranker._sha256` so the two staging paths verify identically."""
-    h = hashlib.sha256()
-    with open(path, 'rb') as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _source_tree_models_dir() -> Path:
-    """`<repo>/models` for a source checkout, else `~/.daecore/models`.
-
-    Mirrors `lora_reranker._source_tree_models_dir`; replicated rather than
-    imported so the classifier staging path stays self-contained and does not
-    pull the reranker module's (heavier) import graph on a cheap availability
-    check."""
-    from daecore.paths import models_home
-    if envconf.get('DAECORE_MODELS_HOME'):
-        return models_home()
-    for parent in Path(__file__).resolve().parents:
-        if (parent / 'pyproject.toml').is_file() and (parent / 'src' / 'daecore').is_dir():
-            return parent / 'models'
-    return models_home()
+# Stable display/version tag for the managed classifier bundle. The bundle
+# DIRECTORY name now carries revision + manifest identity, so the stamped
+# classifier version must not derive from it — stamps written before the
+# layout change would otherwise read as a different classifier.
+_CLASSIFIER_BUNDLE_TAG = 'classifier'
 
 
 def _classifier_bundle_dir() -> Path:
-    """Staged-bundle directory: `<models>/classifier`."""
-    return _source_tree_models_dir() / 'classifier'
+    """The managed bundle directory the registered classifier serves from."""
+    return CLASSIFIER_BUNDLE.managed_bundle().dir()
 
 
-def _stage_scratch_cache(dest: Path) -> Path:
-    """Per-bundle Hugging Face cache used ONLY while staging.
+def classifier_bundle_ready() -> bool:
+    """True when the registered classifier bundle verifies on disk.
 
-    Downloading through the global hub cache left every artifact on disk twice
-    — once as a cache blob, once as the flat staged copy — for no later
-    benefit, since the bundle is always loaded from the flat layout. A
-    dedicated cache confines the intermediate copy so it can be dropped once
-    the bundle is verified. A SIBLING of the bundle dir, never a child, so a
-    scratch left by an interrupted stage cannot sit inside the directory the
-    classifier loads from. PER-PROCESS (pid-suffixed): the staging locks are
-    in-process only, so a fixed shared path let two concurrent stagers rmtree
-    the cache out from under each other's in-flight transfer. Mirrors
-    `lora_reranker._stage_scratch_cache`."""
-    return dest.with_name(f'{dest.name}.hf-cache.{os.getpid()}')
-
-
-# A scratch untouched this long is abandoned, not in-flight: no download
-# takes a day, and resume only ever needs a scratch briefly.
-_SCRATCH_STALE_SECONDS = 86_400.0
-
-
-def _sweep_stale_scratches(dest: Path) -> None:
-    """Remove sibling scratches abandoned by processes that never finished.
-
-    Only STALE ones: a fresh sibling may be another process's in-flight
-    download, and deleting it out from under that transfer is exactly the
-    cross-process race the pid-scoped scratch exists to prevent. Best-effort
-    throughout. Mirrors `lora_reranker._sweep_stale_scratches`."""
+    Exact evidence through the shared managed layer: sentinel plus every
+    registered artifact's byte count and digest (memoized per process)."""
     try:
-        cutoff = time.time() - _SCRATCH_STALE_SECONDS
-        for sibling in dest.parent.glob(dest.name + '.hf-cache*'):
-            try:
-                if sibling.stat().st_mtime < cutoff:
-                    shutil.rmtree(sibling, ignore_errors=True)
-            except OSError:
-                continue
-    except OSError:
-        pass
-
-
-def _drop_stage_scratch_cache(dest: Path) -> None:
-    """Remove THIS process's staging cache once the flat bundle stands alone.
-
-    Called after the sentinel (never before): while staging can still fail, the
-    partial cache is what lets Hugging Face resume rather than restart the
-    transfer. Also swept on the already-staged fast path so a scratch stranded
-    by an earlier interrupted run does not outlive the bundle it was building.
-    Only the pid-scoped scratch is dropped eagerly; siblings from other
-    processes are swept once stale. Best-effort — a still-open file handle
-    costs disk, never correctness."""
-    scratch = _stage_scratch_cache(dest)
-    if scratch.exists():
-        shutil.rmtree(scratch, ignore_errors=True)
-    _sweep_stale_scratches(dest)
-
-
-def _classifier_staged_ok(dest: Path, spec: ClassifierBundleSpec) -> bool:
-    """True only when `dest` holds a COMPLETE bundle at the spec's pinned
-    revision. The sentinel (written LAST) records the staged commit; a sentinel
-    from a different — or revision-less — stage is rejected so the bundle
-    re-stages. The file set is then re-checked so a snapshot that wrote the
-    sentinel but dropped a file is never trusted forever."""
-    sentinel = dest / _CLASSIFIER_STAGE_SENTINEL
-    if not sentinel.is_file():
+        return bundle_ready(CLASSIFIER_BUNDLE.managed_bundle())
+    except ValueError:
         return False
-    if sentinel.read_text(encoding='utf-8').strip() != spec.revision:
-        return False
-    return all((dest / name).is_file() for name, _sha in spec.files)
 
 
-def _quiet_hub_noise() -> None:
-    """Silence huggingface_hub telemetry + symlink chatter during staging.
-    `setdefault` keeps any explicit operator override; nothing reads either
-    variable as intent, so both are safe to leave set for the process.
+def _ensure_classifier_staged() -> Path:
+    """Deliver the classifier bundle on first use; return the verified dir.
 
-    Progress bars are NOT handled here: their variable doubles as an operator
-    opt-out that `model_registry._quiet_hf_download` honours process-wide, so
-    suppressing them is scoped to the download itself via
-    `model_registry.quiet_hub_progress`."""
-    import os
-    os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
-    os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
-
-
-def _stage_classifier_bundle(spec: ClassifierBundleSpec, dest: Path) -> Path:
-    """Download the spec's ONNX + tokenizer/config into `dest` (flat layout),
-    pinned to spec.revision (an immutable commit). The repo is PUBLIC, so the
-    anonymous `hf_hub_download` works with no token logic; it verifies each blob
-    against that revision on download. The copy is then re-hashed against the
-    spec's recorded sha256 BEFORE the bundle is marked ready, so a corrupt copy
-    is never trusted. Idempotent + concurrency-safe (sentinel + dedicated lock),
-    mirroring `lora_reranker._stage_rerank_bundle`.
-
-    The hub download lands in a per-bundle scratch cache instead of the global
-    one, so exactly ONE persistent copy of each artifact survives staging (see
-    `_stage_scratch_cache`)."""
-    if _classifier_staged_ok(dest, spec):
-        _drop_stage_scratch_cache(dest)
-        return dest
-    with _CLASSIFIER_STAGE_LOCK:
-        if _classifier_staged_ok(dest, spec):  # double-checked under the lock
-            _drop_stage_scratch_cache(dest)
-            return dest
-        if not spec.revision:
-            raise RuntimeError(
-                f'classifier bundle {spec.bundle_id} has no pinned revision; '
-                'refusing to stage from a mutable ref'
-            )
-        try:
-            from huggingface_hub import hf_hub_download
-        except ImportError as e:  # pragma: no cover - hf_hub is a fastembed dep
-            raise RuntimeError(
-                'huggingface_hub is required to stage the classifier bundle'
-            ) from e
-        from daecore.inference.model_registry import quiet_hub_progress
-        _quiet_hub_noise()
-        expected = {name: sha for name, sha in spec.files}
-        dest.mkdir(parents=True, exist_ok=True)
-        scratch = _stage_scratch_cache(dest)
-        scratch.mkdir(parents=True, exist_ok=True)
-        # Scoped to this download: suppression that outlived it would read as an
-        # operator opting out of progress and silence a later embedder stage.
-        with quiet_hub_progress():
-            for name, want_sha in spec.files:
-                repo_file = spec.onnx_file if name == 'model.onnx' else name
-                src = hf_hub_download(
-                    spec.hf_repo, repo_file, revision=spec.revision,
-                    cache_dir=str(scratch),
-                )
-                out = dest / name
-                shutil.copy2(src, out)
-                got_sha = _sha256(out)
-                if got_sha != want_sha:
-                    # Drop the corrupt copy so a retry re-downloads cleanly, and
-                    # never write the sentinel — a mismatched file must not cache.
-                    out.unlink(missing_ok=True)
-                    raise RuntimeError(
-                        f'staging classifier {spec.bundle_id}: checksum mismatch on '
-                        f'{name} (got {got_sha[:12]}, want {want_sha[:12]}); '
-                        'refusing to mark the bundle ready'
-                    )
-        # Confirm the FULL set landed before writing the sentinel — an unguarded
-        # sentinel on a partial download caches an unusable bundle.
-        missing = [name for name in expected if not (dest / name).is_file()]
-        if missing:
-            raise RuntimeError(
-                f'staging classifier {spec.bundle_id} is incomplete — missing '
-                f'{missing}; refusing to mark the bundle ready'
-            )
-        (dest / _CLASSIFIER_STAGE_SENTINEL).write_text(spec.revision, encoding='utf-8')
-        # Sentinel written, so every artifact is present and checksum-verified:
-        # the scratch cache is now pure duplication. Dropping it only here
-        # keeps download resume available for every attempt that failed.
-        _drop_stage_scratch_cache(dest)
-    return dest
-
-
-def _ensure_classifier_staged(dest: Path | None = None) -> Path:
-    """Stage the classifier bundle on first use; return the staged dir.
-
-    `dest` defaults to `_classifier_bundle_dir()`. On a staging failure
-    (network / checksum) the sentinel is NOT written, so a later call re-stages
-    — and `_classifier_staged_ok` keeps reporting unstaged in the meantime."""
-    target = Path(dest) if dest is not None else _classifier_bundle_dir()
-    return _stage_classifier_bundle(CLASSIFIER_BUNDLE, target)
+    On a staging failure (network / checksum) the sentinel is NOT written, so
+    a later call re-stages — and `classifier_bundle_ready` keeps reporting
+    unstaged in the meantime. Interrupted transfers resume from the shared
+    staging directory in any process."""
+    return stage_managed_bundle(
+        CLASSIFIER_BUNDLE.managed_bundle(),
+        quiet=True,
+        label=f'classifier {CLASSIFIER_BUNDLE.bundle_id}',
+    )
 
 
 def stamps_from_posteriors(
@@ -1042,10 +903,16 @@ class FacetClassifier:
         tau_version: str | None = None,
         backend: str | None = None,
         providers: list[str] | None = None,
+        version_tag: str | None = None,
     ) -> None:
         if backend not in (None, 'onnx', 'torch'):
             raise ValueError(f'unknown backend {backend!r}')
         self.model_dir = Path(model_dir)
+        # Stable stamp prefix for bundles whose directory name is not a model
+        # identity (the managed layout encodes revision + manifest in the
+        # directory name). Defaults to the directory name for bring-your-own
+        # bundles, preserving their existing stamp shape.
+        self._version_tag = version_tag
         contract = _resolve_artifact_architecture(self.model_dir)
         self._architecture = (
             contract.architecture if contract is not None else None
@@ -1138,7 +1005,7 @@ class FacetClassifier:
         not a new instrument — with `model.onnx` as the hash source only for
         bundles that ship without the original weights."""
         if self._version is None:
-            tag = self.model_dir.name
+            tag = self._version_tag or self.model_dir.name
             weights = self.model_dir / 'model.safetensors'
             if not weights.exists():
                 weights = self.model_dir / 'model.onnx'
@@ -1491,19 +1358,19 @@ def _resolve_model_dir() -> Path | None:
       1. `DAECORE_CLASSIFIER_DIR` env override (must be an
          existing directory) — wins, preserving the bring-your-own-bundle
          contract.
-      2. the staged bundle dir, but only when `_classifier_staged_ok` — a fresh
-         install that ran `warm` lands here with no env var set.
+      2. the managed bundle dir, but only when `classifier_bundle_ready` — a
+         fresh install that prepared its models lands here with no env var set.
       3. None — degrade to deterministic/observation stamping (unchanged).
 
     This stays cheap + offline-safe: it never calls `_ensure_classifier_staged`
-    (which would download). Staging happens in `warm`, resolution happens here."""
+    (which would download). Staging happens in `daecore models prepare` (and
+    the install/update/daemon paths that share it); resolution happens here."""
     override = envconf.get('DAECORE_CLASSIFIER_DIR')
     if override:
         path = Path(str(override))
         return path if path.is_dir() else None
-    staged = _classifier_bundle_dir()
-    if _classifier_staged_ok(staged, CLASSIFIER_BUNDLE):
-        return staged
+    if classifier_bundle_ready():
+        return _classifier_bundle_dir()
     return None
 
 
@@ -1560,20 +1427,23 @@ def resolved_model_identity() -> str | None:
         return f'{model_dir} (custom bundle)'
     # Report the version the staged classifier actually stamps. The declared
     # classifier_version applies only when classifier-metadata.json ships in
-    # the bundle; otherwise loading falls through to <dir>@<weights-hash>.
+    # the bundle; otherwise loading falls through to <tag>@<weights-hash>,
+    # where the tag is the stable bundle name — never the revision-addressed
+    # directory name (see `_CLASSIFIER_BUNDLE_TAG`).
     if CLASSIFIER_BUNDLE.classifier_version and any(
-        name == ARTIFACT_METADATA_FILENAME for name, _digest in CLASSIFIER_BUNDLE.files
+        item.local_path == ARTIFACT_METADATA_FILENAME
+        for item in CLASSIFIER_BUNDLE.artifacts
     ):
         version = CLASSIFIER_BUNDLE.classifier_version
     else:
         digest = next(
             (
-                digest for name, digest in CLASSIFIER_BUNDLE.files
-                if name == CLASSIFIER_BUNDLE.onnx_file
+                item.local_sha256 for item in CLASSIFIER_BUNDLE.artifacts
+                if item.local_path == CLASSIFIER_BUNDLE.onnx_file
             ),
             None,
         )
-        version = f'{model_dir.name}@{digest[:8]}' if digest else None
+        version = f'{_CLASSIFIER_BUNDLE_TAG}@{digest[:8]}' if digest else None
     return (
         f'{CLASSIFIER_BUNDLE.bundle_id} ({version})'
         if version else str(CLASSIFIER_BUNDLE.bundle_id)
@@ -1587,7 +1457,7 @@ def load_default(
     staged bundle, or missing inference dependencies). Callers treat None as
     'stamp deterministically only' — the degraded mode is the pre-classifier
     behavior, never an error. Resolution is offline: staging the bundle is a
-    `warm`-time concern, never paid on the load path.
+    preparation-time concern, never paid on the load path.
 
     `providers` pins the ONNX execution providers; None keeps the bulk
     (GPU-first) default. The async write path passes CPU (see
@@ -1597,7 +1467,12 @@ def load_default(
     model_dir = _resolve_model_dir()
     if model_dir is None:  # pragma: no cover - available() already gated this
         return None
-    return FacetClassifier(str(model_dir), providers=providers)
+    version_tag = (
+        _CLASSIFIER_BUNDLE_TAG
+        if model_dir == _classifier_bundle_dir()
+        else None
+    )
+    return FacetClassifier(str(model_dir), providers=providers, version_tag=version_tag)
 
 
 __all__ = [

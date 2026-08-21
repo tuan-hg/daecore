@@ -126,7 +126,7 @@ complete parity, dry-run, and typed-purge contracts.
 you want to drive them individually:
 
 ```bash
-daecore runtime warm    # 1. Stage and execute the configured model bundles.
+daecore models prepare  # 1. Download, verify, and probe the configured model bundles.
 daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
 daecore absorb          # 3. Register this workspace in the shared index.
 daecore refresh         # 4. Index your markdown corpus.
@@ -135,6 +135,11 @@ daecore sync --status   # 6. Confirm automatic corpus/native sync is active.
 
 daecore search "how to handle webhook signatures"
 ```
+
+`daecore models prepare` exits `4` — not failure — when it completes with a
+documented degradation, for example on a machine without a supported reranker
+accelerator; treat `4` as success-with-fallback in scripts that chain these
+verbs.
 
 Normal edits are synchronized automatically. Run bare `daecore sync` for a
 complete catch-up of every enabled registered workspace and consented native
@@ -161,7 +166,7 @@ versus new-vector work, and shows remaining-time ETA only after it is stable.
 Skip a step in the orchestrator with `--skip`:
 
 ```bash
-daecore install --skip warm        # if models already cached
+daecore install --skip models      # if models are already prepared
 daecore install --skip refresh               # re-wire hosts and verify the workspace
 ```
 

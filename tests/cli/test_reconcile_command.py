@@ -298,7 +298,7 @@ def test_package_fingerprints_threads_config_to_embedder():
     from types import SimpleNamespace
 
     from daecore.cli.drift_planner import RECONCILE_RULES
-    from daecore.inference.model_registry import embed_model_fingerprint
+    from daecore.inference.model.registry import embed_model_fingerprint
 
     embedder_rule = next(r for r in RECONCILE_RULES if r.name == 'embedder')
     cfg = SimpleNamespace(embedder_model='explicit-model-xyz')

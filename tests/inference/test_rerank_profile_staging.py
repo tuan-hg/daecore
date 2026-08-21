@@ -8,7 +8,7 @@ from unittest import mock
 
 from daecore import storage
 from daecore.inference import lora_reranker as reranker
-from daecore.inference import model_registry
+from daecore.inference.model import registry as model_registry
 from daecore.inference.sequence_budget import (
     DENSE_SEQUENCE_BUDGET,
     PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
@@ -78,12 +78,11 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         self.assertEqual(embed_len, DENSE_SEQUENCE_BUDGET)
 
     def test_ranking_contract_is_independent_of_serving_realization(self):
-        spec = reranker.RERANK_BUNDLE_SPECS[
-            storage.DEFAULT_RERANKER_MODEL
-        ]
+        spec = reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
+        alternate_graph = dataclasses.replace(spec.artifacts[0], source_sha256="b" * 64)
         alternate = dataclasses.replace(
             spec,
-            artifact_sha256="b" * 64,
+            artifacts=(alternate_graph, *spec.artifacts[1:]),
             precision="fp32",
             required_provider="OpenVINOExecutionProvider",
             runtime_requirement="onnxruntime-openvino==1.24.0",
@@ -100,26 +99,25 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
             alternate.serving_identity()["sha256"],
         )
 
-    def test_stage_identity_binds_contract_and_serving_realization(self):
-        spec = reranker.RERANK_BUNDLE_SPECS[
-            storage.DEFAULT_RERANKER_MODEL
-        ]
-        identity = reranker._bundle_stage_identity(spec)
-        self.assertEqual(
-            identity["schema"],
-            "daecore.rerank-bundle-stage.v4",
-        )
-        self.assertEqual(
-            identity["ranking_contract"]["sequence"]["pair_total_tokens"],
-            PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
-        )
-        self.assertEqual(
-            identity["ranking_contract"]["schema"],
-            "daecore.rerank-ranking-contract.v1",
-        )
-        self.assertEqual(
-            identity["serving_realization"],
-            spec.serving_identity(),
+    def test_realizations_address_distinct_managed_bundles(self):
+        # The realization discriminator is structural: a different graph means
+        # a different manifest, and the sentinel payload binds bundle name,
+        # pinned revision, and that manifest — so realizations can never
+        # overwrite one another and both retain their exact identity on disk.
+        spec = reranker.RERANK_BUNDLE_SPECS[storage.DEFAULT_RERANKER_MODEL]
+        directml = spec.serving_realizations[0]
+        cuda_bundle = spec.managed_bundle()
+        dml_bundle = directml.managed_bundle()
+        self.assertNotEqual(cuda_bundle.dir(), dml_bundle.dir())
+        self.assertEqual(spec.realization, "cuda-fp16")
+        self.assertEqual(directml.realization, "dml-fp32")
+        for bundle in (cuda_bundle, dml_bundle):
+            payload = bundle.sentinel_payload()
+            self.assertEqual(payload["schema"], "daecore.model-bundle.v1")
+            self.assertEqual(payload["revision"], spec.revision)
+            self.assertEqual(payload["manifest_sha256"], bundle.manifest_sha256)
+        self.assertNotEqual(
+            cuda_bundle.manifest_sha256, dml_bundle.manifest_sha256,
         )
 
     @staticmethod

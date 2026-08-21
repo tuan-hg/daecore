@@ -6,6 +6,58 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: one managed delivery layer for the embedder, reranker, and
+  classifier bundles (2026-08-20).** All three roles now deliver through one
+  shared managed-artifact layer: pinned immutable Hugging Face revisions,
+  complete per-file manifests with exact byte counts and digests (source and
+  installed identities recorded separately where Daecore transforms a file),
+  streamed verification, cross-process locking, resumable staging in a stable
+  sibling directory, and sentinel-last atomic publication. Managed bundles
+  live under `~/.daecore/models/managed/<bundle>/<revision>-<manifest>/`, so a
+  new revision stages beside the previous one, CUDA and DirectML reranker
+  realizations coexist instead of overwriting each other, two runtimes can pin
+  different revisions, and rollback serves the retained older bundle offline.
+  The source-checkout repository-models fallback is removed: source and
+  installed runtimes share the same per-user cache, with `DAECORE_MODELS_HOME`
+  and the `lora_dir`/`DAECORE_CLASSIFIER_DIR` overrides unchanged.
+  `huggingface-hub` 1.x is now supported and is what a fresh install resolves
+  to, so downloads use the hub's Xet-backed transfer path on supported
+  platforms; the window stays open below 1.0 because the `training` extra's
+  pinned transformers requires it. Existing installs re-download their
+  bundles into the new layout on the first preparation (roughly 750 MB–1.3 GB
+  depending on the reranker realization): the old flat
+  locations are not adopted, because they carry no per-file manifests to
+  verify against. Legacy copies are preserved so a retained older runtime can
+  still roll back and serve offline; cleanup waits for a future runtime-aware
+  garbage collector that can prove no rollback target needs them.
+
+- **Added: `daecore models prepare` and `daecore models status`
+  (2026-08-20).** `models prepare` downloads, verifies, and functionally
+  probes the configured model bundles, reporting full readiness (exit 0),
+  documented degradation such as fusion-only search or deterministic stamping
+  (exit 4), or failure (exit 1) — never a success shape over a failed
+  component. `models status` is read-only and offline, with a versioned
+  `--json` form; it reports each role's identity, pinned revision or
+  custom/unmanaged posture, selected reranker realization, cache location,
+  expected bytes, and exact readiness, saying "verified" only after hashing
+  the registered artifacts. Install runs the shared preparation directly as
+  its `models` step (`--skip models` replaces `--skip warm`), update prepares
+  the promoted runtime's bundles through that runtime's own
+  `models prepare` — a hard preparation failure there fails the update's
+  verdict rather than reading as complete (`--skip-models` replaces
+  `--skip-warm`) — and Doctor's repair inbox offers the same operation as the
+  `models.prepare` recipe.
+
+- **Removed: `daecore runtime warm` and the warm-state marker (2026-08-20).**
+  The command is retired with no alias; `daecore models prepare` is the
+  successor. The persistent `warm-state.json` skip marker, the per-role
+  in-process staging locks, the pid-scoped download scratch directories, and
+  the heuristic cache-location detection for managed bundles are retired with
+  it — readiness now means exact verified bytes. The new runtime ignores the
+  legacy marker and paths but preserves their bytes for offline rollback.
+  In-memory model loading remains the daemon's
+  background job; a preparation run never claims the daemon is warm.
+
 - **Fixed: clean checkouts can run the release smoke gate (2026-08-20).**
   Classifier asset-isolation tests now supply a tracked synthetic held set
   through the validator's explicit `--held` input instead of depending on

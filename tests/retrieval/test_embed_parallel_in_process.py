@@ -3,7 +3,7 @@
 fastembed's spawn-method worker pool re-imports fastembed in a fresh process
 and resolves the model name against fastembed's BUILT-IN registry. A custom
 encoder registered at runtime via ``TextEmbedding.add_custom_model`` (the
-gte-modernbert path in ``inference/model_registry``) is invisible to that
+gte-modernbert path in ``inference/model/registry``) is invisible to that
 worker, so any embed call that passes ``parallel >= 1`` with a non-small batch
 raises ``Model ... is not supported in OnnxTextEmbedding`` inside the worker —
 and a worker that dies mid-embed deadlocks the parent (the ``daecore refresh``

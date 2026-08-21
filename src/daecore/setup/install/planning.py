@@ -58,7 +58,7 @@ def _blocked_install_dependencies(
     return tuple(
         dependency
         for dependency in plan.dependency_map.get(node, ())
-        if observed.get(dependency) != 'ok'
+        if observed.get(dependency) not in {'ok', 'advisory'}
     )
 
 

@@ -187,7 +187,7 @@ def test_model_staging_in_progress_reraises_instead_of_degrading(
     refusal (retry_after_sec); swallowing it into a silently weaker lexical
     answer here would deny the caller the strictly better 'retry shortly'.
     """
-    from daecore.inference.model_registry import ModelStagingInProgress
+    from daecore.inference.model.registry import ModelStagingInProgress
 
     tool, _seen = recall_boundary
 

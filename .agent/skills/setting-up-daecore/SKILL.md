@@ -48,7 +48,7 @@ does not consent to newly detected Claude Code or Codex native-memory sources.
 Use `--confirm-detected` only when the user explicitly approves every detected
 source.
 
-The install orchestrator warms models, wires selected hosts, registers the
+The install orchestrator prepares models, wires selected hosts, registers the
 workspace, refreshes the shared index, and runs readiness checks. Its final
 verdict is meaningful:
 
@@ -66,7 +66,7 @@ after intake; later edits do not configure Daecore.
 The component commands remain available when a specific stage must be rerun:
 
 ```bash
-daecore runtime warm
+daecore models prepare
 daecore setup
 daecore absorb
 daecore refresh

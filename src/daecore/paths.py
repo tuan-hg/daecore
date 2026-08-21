@@ -208,6 +208,7 @@ def store_on_disk(config=None) -> bool:
 __all__ = [
     "home",
     "codex_config_home",
+    "models_home",
     "relay_script_path",
     "paths_equal",
     "memory_store_present",

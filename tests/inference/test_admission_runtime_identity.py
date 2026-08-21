@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from unittest import mock
 
-from daecore.inference import model_registry
+from daecore.inference.model import registry as model_registry
 
 MODEL_ID = "Alibaba-NLP/gte-modernbert-base"
 

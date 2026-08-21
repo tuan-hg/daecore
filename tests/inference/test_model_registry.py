@@ -1,11 +1,20 @@
-"""Embedder registry — spec consistency, tokenizer clamp, staging, routing."""
+"""Embedder registry — spec consistency, tokenizer clamp, staging, routing.
+
+Staging runs through the shared managed-artifact layer with
+``hf_hub_download`` monkeypatched to drop fixture bytes into the engine's
+staging directory. The fixture spec's artifact digests are computed from the
+fixture bytes (including the post-clamp installed identity), so verification
+passes or fails exactly as registered.
+"""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,9 +24,88 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.inference import model_registry as mr  # noqa: E402
+from daecore.inference.model import assets as ma  # noqa: E402
+from daecore.inference.model import registry as mr  # noqa: E402
 
 GTE = "Alibaba-NLP/gte-modernbert-base"
+
+_RAW_TC = json.dumps({"model_max_length": 10 ** 30, "pad_token": "[PAD]"}).encode("utf-8")
+
+
+def _clamped_tc(cap: int) -> bytes:
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "tokenizer_config.json"
+        path.write_bytes(_RAW_TC)
+        mr._clamp_tokenizer_max_length(path, cap)
+        return path.read_bytes()
+
+
+def _fixture_spec(*, max_seq_len: int = 512) -> tuple[mr.EmbedModelSpec, dict[str, bytes]]:
+    """A small registered spec whose manifest matches its fixture bytes."""
+    contents = {
+        "onnx/model_int8.onnx": b"tiny-int8-graph",
+        "config.json": b"{}",
+        "tokenizer.json": b'{"model": {}}',
+        "tokenizer_config.json": _RAW_TC,
+        "special_tokens_map.json": b"{}",
+    }
+    clamped = _clamped_tc(max_seq_len)
+
+    def artifact(source: str) -> ma.ArtifactFile:
+        raw = contents[source]
+        if source == "tokenizer_config.json":
+            return ma.ArtifactFile(
+                source, source,
+                hashlib.sha256(raw).hexdigest(), len(raw),
+                installed_sha256=hashlib.sha256(clamped).hexdigest(),
+                installed_bytes=len(clamped),
+            )
+        return ma.ArtifactFile(source, source, hashlib.sha256(raw).hexdigest(), len(raw))
+
+    spec = mr.EmbedModelSpec(
+        model_id=GTE,
+        dim=768,
+        hf_repo="example/embedder",
+        onnx_file="onnx/model_int8.onnx",
+        revision="e" * 40,
+        content_tokenizer_sha256="f" * 64,
+        artifacts=tuple(artifact(name) for name in contents),
+        max_seq_len=max_seq_len,
+    )
+    return spec, contents
+
+
+def _fake_download(contents: dict[str, bytes], *, calls: list[str] | None = None):
+    def download(repo_id, filename, *, revision=None, local_dir=None, **_kw):
+        if calls is not None:
+            calls.append(filename)
+        target = Path(local_dir) / Path(filename)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(contents[filename])
+        return str(target)
+
+    return download
+
+
+class _ModelHome:
+    """Context: isolated DAECORE_HOME so bundle dirs land in a temp root."""
+
+    def __enter__(self):
+        self._td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self._patch = mock.patch.dict(
+            "os.environ",
+            {"DAECORE_HOME": self._td.name},
+            clear=False,
+        )
+        self._patch.start()
+        os.environ.pop("DAECORE_MODELS_HOME", None)
+        os.environ.pop("DAECORE_MODELS_READ_ONLY", None)
+        return Path(self._td.name)
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+        self._td.cleanup()
+        return False
 
 
 class ClampTokenizerTests(unittest.TestCase):
@@ -55,259 +143,137 @@ class ClampTokenizerTests(unittest.TestCase):
         mr._clamp_tokenizer_max_length(p, 512)
         self.assertEqual(json.loads(p.read_text())["model_max_length"], 512)
 
+    def test_pinned_installed_identity_tracks_the_clamp_budget(self):
+        # The production spec's installed tokenizer_config identity is a
+        # digest of the clamp's output under _PINNED_TOKENIZER_CLAMP. The
+        # clamp cap is DENSE_SEQUENCE_BUDGET, so changing the budget stales
+        # the pin and staging would hard-fail for every user. This trips
+        # loudly instead: re-download the pinned revision's
+        # tokenizer_config.json, re-clamp, re-hash, and update the pinned
+        # installed identity together with the constant.
+        from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
 
-def _fake_download_factory(onnx_rel: str, sentinel_value, *, drop: tuple[str, ...] = ()):
-    """Return a snapshot_download stub that materializes the staged files.
-
-    Writes the ONNX graph plus every file in ``_REQUIRED_STAGE_FILES`` so the
-    staged bundle is COMPLETE (the validation in `_stage_model`/`_staged_ok`
-    requires the full set). ``drop`` omits the named required file(s) to
-    simulate a partial/interrupted snapshot."""
-    def _fake(repo, **kw):
-        d = Path(kw["local_dir"])
-        (d / onnx_rel).parent.mkdir(parents=True, exist_ok=True)
-        (d / onnx_rel).write_bytes(b"\x00")
-        for name in mr._REQUIRED_STAGE_FILES:
-            if name in drop:
-                continue
-            if name == "tokenizer_config.json":
-                (d / name).write_text(
-                    json.dumps({"model_max_length": sentinel_value}), encoding="utf-8")
-            else:
-                (d / name).write_text("{}", encoding="utf-8")
-        return str(d)
-    return _fake
-
-
-def _write_legacy_bundle(dest: Path, spec: mr.EmbedModelSpec) -> None:
-    files = (spec.onnx_file, *mr._REQUIRED_STAGE_FILES)
-    for relative in files:
-        path = dest / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if relative == "tokenizer_config.json":
-            path.write_text(
-                json.dumps({"model_max_length": spec.max_seq_len}),
-                encoding="utf-8",
-            )
-        elif relative == spec.onnx_file:
-            path.write_bytes(b"\x00")
-        else:
-            path.write_text("{}", encoding="utf-8")
-        metadata = (
-            dest
-            / ".cache"
-            / "huggingface"
-            / "download"
-            / Path(f"{relative}.metadata")
-        )
-        metadata.parent.mkdir(parents=True, exist_ok=True)
-        metadata.write_text(f"{spec.revision}\nobject-id\n0\n", encoding="utf-8")
-    (dest / mr._STAGE_SENTINEL).write_text(
-        str(spec.max_seq_len),
-        encoding="utf-8",
-    )
+        spec = mr.EMBED_MODEL_SPECS[GTE]
+        self.assertEqual(spec.max_seq_len, DENSE_SEQUENCE_BUDGET)
+        self.assertEqual(DENSE_SEQUENCE_BUDGET, mr._PINNED_TOKENIZER_CLAMP)
 
 
 class StageModelTests(unittest.TestCase):
-    def test_stage_uses_shared_models_home(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            model_root = Path(td) / 'shared-models'
-            expected = model_root / 'staged' / GTE.replace('/', '--')
+    def test_bundle_dir_lives_in_the_shared_managed_cache(self):
+        spec, _ = _fixture_spec()
+        with _ModelHome() as home:
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+                resolved = mr.embed_bundle(GTE)
+            self.assertIsNotNone(resolved)
+            expected_root = home.resolve() / "models" / "managed"
+            self.assertEqual(resolved.dir().parents[1], expected_root)
+            self.assertEqual(resolved.dir().parent.name, GTE.replace("/", "--"))
+            # The explicit model-home override relocates the whole cache.
+            override = home / "shared-models"
             with mock.patch.dict(
-                'os.environ', {'DAECORE_MODELS_HOME': str(model_root)}, clear=False,
+                "os.environ", {"DAECORE_MODELS_HOME": str(override)}, clear=False,
+            ), mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+                relocated = mr.embed_bundle(GTE).dir()
+            self.assertEqual(relocated.parents[1], override.resolve() / "managed")
+
+    def test_read_only_model_home_refuses_missing_bundle_before_network(self):
+        spec, _ = _fixture_spec()
+        with _ModelHome():
+            with mock.patch.dict(
+                "os.environ", {"DAECORE_MODELS_READ_ONLY": "1"}, clear=False,
+            ), mock.patch("huggingface_hub.hf_hub_download") as download:
+                with self.assertRaisesRegex(RuntimeError, "read-only model home"):
+                    mr._stage_model(spec)
+                download.assert_not_called()
+
+    def test_stage_downloads_clamps_verifies_and_writes_sentinel(self):
+        spec, contents = _fixture_spec()
+        calls: list[str] = []
+        with _ModelHome():
+            with mock.patch(
+                "huggingface_hub.hf_hub_download",
+                side_effect=_fake_download(contents, calls=calls),
+            ), mock.patch.object(
+                mr, "content_tokenizer_fingerprint",
+                return_value=spec.content_tokenizer_sha256,
             ):
-                self.assertEqual(mr._staged_dir(spec.model_id), expected.resolve())
-
-    def test_read_only_model_home_refuses_incomplete_bundle(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td)):
-                with mock.patch.dict(
-                    'os.environ', {'DAECORE_MODELS_READ_ONLY': '1'}, clear=False,
-                ):
-                    with mock.patch(
-                        'huggingface_hub.snapshot_download',
-                    ) as download:
-                        with self.assertRaisesRegex(RuntimeError, 'read-only model home'):
-                            mr._stage_model(spec)
-                    download.assert_not_called()
-
-    def test_read_only_model_home_accepts_proven_legacy_bundle(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "models"
-            with mock.patch.object(mr, "models_home", return_value=root):
-                dest = mr._staged_dir(spec.model_id)
-                _write_legacy_bundle(dest, spec)
-                with mock.patch.dict(
-                    "os.environ", {"DAECORE_MODELS_READ_ONLY": "1"}, clear=False,
-                ), mock.patch.object(
-                    mr,
-                    "content_tokenizer_fingerprint",
-                    return_value=spec.content_tokenizer_sha256,
-                ), mock.patch(
-                    "huggingface_hub.snapshot_download",
-                ) as download:
-                    resolved = mr._stage_model(spec)
-
-                self.assertEqual(resolved, dest)
-                self.assertEqual(
-                    (dest / mr._STAGE_SENTINEL).read_text(encoding="utf-8"),
-                    str(spec.max_seq_len),
-                )
-                download.assert_not_called()
-
-    def test_writable_legacy_bundle_upgrades_marker_without_download(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "models"
-            with mock.patch.object(mr, "models_home", return_value=root):
-                dest = mr._staged_dir(spec.model_id)
-                _write_legacy_bundle(dest, spec)
-                with mock.patch.object(
-                    mr,
-                    "content_tokenizer_fingerprint",
-                    return_value=spec.content_tokenizer_sha256,
-                ), mock.patch(
-                    "huggingface_hub.snapshot_download",
-                ) as download:
-                    resolved = mr._stage_model(spec)
-
-                self.assertEqual(resolved, dest)
-                self.assertEqual(
-                    json.loads((dest / mr._STAGE_SENTINEL).read_text()),
-                    mr._embed_stage_identity(spec),
-                )
-                download.assert_not_called()
-
-    def test_read_only_legacy_bundle_rejects_wrong_hf_revision(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / "models"
-            with mock.patch.object(mr, "models_home", return_value=root):
-                dest = mr._staged_dir(spec.model_id)
-                _write_legacy_bundle(dest, spec)
-                metadata = (
-                    dest
-                    / ".cache"
-                    / "huggingface"
-                    / "download"
-                    / Path(f"{spec.onnx_file}.metadata")
-                )
-                metadata.write_text("wrong-revision\nobject-id\n0\n", encoding="utf-8")
-                with mock.patch.dict(
-                    "os.environ", {"DAECORE_MODELS_READ_ONLY": "1"}, clear=False,
-                ), mock.patch.object(
-                    mr,
-                    "content_tokenizer_fingerprint",
-                    return_value=spec.content_tokenizer_sha256,
-                ), mock.patch(
-                    "huggingface_hub.snapshot_download",
-                ) as download:
-                    with self.assertRaisesRegex(RuntimeError, "read-only model home"):
-                        mr._stage_model(spec)
-
-                download.assert_not_called()
-
-    def test_stage_downloads_clamps_and_writes_sentinel(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
-                fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
-                with mock.patch(
-                    "huggingface_hub.snapshot_download", side_effect=fake,
-                ) as dl, mock.patch.object(
-                    mr,
-                    "content_tokenizer_fingerprint",
-                    return_value=spec.content_tokenizer_sha256,
-                ):
-                    dest = mr._stage_model(spec)
-                    dl.assert_called_once()
+                dest = mr._stage_model(spec)
+                self.assertEqual(sorted(calls), sorted(contents))
                 self.assertTrue((dest / spec.onnx_file).is_file())
                 tc = json.loads((dest / "tokenizer_config.json").read_text())
                 self.assertEqual(tc["model_max_length"], spec.max_seq_len)
-                self.assertEqual(
-                    json.loads((dest / mr._STAGE_SENTINEL).read_text()),
-                    mr._embed_stage_identity(spec),
-                )
-                self.assertEqual(dl.call_args.kwargs["revision"], spec.revision)
+                self.assertTrue((dest / ma.BUNDLE_SENTINEL).is_file())
 
-                # Idempotent: a complete staged dir with the matching cap is
-                # reused without re-downloading (a re-download would restore the
-                # unclamped tokenizer config).
-                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake) as dl2:
-                    dest2 = mr._stage_model(spec)
-                    dl2.assert_not_called()
+                # Idempotent: a verified staged dir is reused without any
+                # re-download (a re-download would restore the unclamped
+                # tokenizer config).
+                calls.clear()
+                dest2 = mr._stage_model(spec)
+                self.assertEqual(calls, [])
                 self.assertEqual(dest, dest2)
 
-    def test_stage_restages_when_sentinel_cap_differs(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
-                fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
+    def test_wrong_content_tokenizer_identity_blocks_the_sentinel(self):
+        spec, contents = _fixture_spec()
+        with _ModelHome():
+            with mock.patch(
+                "huggingface_hub.hf_hub_download",
+                side_effect=_fake_download(contents),
+            ), mock.patch.object(
+                mr, "content_tokenizer_fingerprint", return_value="0" * 64,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "content tokenizer"):
+                    mr._stage_model(spec)
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
+
+    def test_changed_registered_geometry_stages_beside_the_old_bundle(self):
+        # A max_seq_len change flows into the clamped installed identity, so
+        # the manifest — and therefore the bundle directory — changes. The
+        # previous bundle stays untouched beside it for rollback.
+        old_spec, old_contents = _fixture_spec(max_seq_len=512)
+        new_spec, new_contents = _fixture_spec(max_seq_len=1024)
+        with _ModelHome():
+            with mock.patch(
+                "huggingface_hub.hf_hub_download",
+                side_effect=_fake_download(old_contents),
+            ), mock.patch.object(
+                mr, "content_tokenizer_fingerprint",
+                return_value=old_spec.content_tokenizer_sha256,
+            ):
+                old_dest = mr._stage_model(old_spec)
+            with mock.patch(
+                "huggingface_hub.hf_hub_download",
+                side_effect=_fake_download(new_contents),
+            ), mock.patch.object(
+                mr, "content_tokenizer_fingerprint",
+                return_value=new_spec.content_tokenizer_sha256,
+            ):
+                new_dest = mr._stage_model(new_spec)
+            self.assertNotEqual(old_dest, new_dest)
+            self.assertTrue((old_dest / ma.BUNDLE_SENTINEL).is_file())
+            self.assertTrue((new_dest / ma.BUNDLE_SENTINEL).is_file())
+
+    def test_staged_embed_onnx_path_requires_full_verification(self):
+        spec, contents = _fixture_spec()
+        with _ModelHome():
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
                 with mock.patch(
-                    "huggingface_hub.snapshot_download", side_effect=fake,
+                    "huggingface_hub.hf_hub_download",
+                    side_effect=_fake_download(contents),
                 ), mock.patch.object(
-                    mr,
-                    "content_tokenizer_fingerprint",
+                    mr, "content_tokenizer_fingerprint",
                     return_value=spec.content_tokenizer_sha256,
                 ):
                     dest = mr._stage_model(spec)
-                # Simulate a stale sentinel from a different cap.
-                stale = {**mr._embed_stage_identity(spec), "max_seq_len": 999}
-                (dest / mr._STAGE_SENTINEL).write_text(
-                    json.dumps(stale), encoding="utf-8"
-                )
-                with mock.patch(
-                    "huggingface_hub.snapshot_download", side_effect=fake,
-                ) as dl, mock.patch.object(
-                    mr,
-                    "content_tokenizer_fingerprint",
-                    return_value=spec.content_tokenizer_sha256,
-                ):
-                    mr._stage_model(spec)
-                    dl.assert_called_once()  # re-download because cap changed
-
-    def test_stage_rejects_incomplete_snapshot(self):
-        # A snapshot missing a required tokenizer/config file must NOT be marked
-        # ready — the sentinel is the only signal _staged_ok trusts, so an
-        # unguarded write would cache an unusable bundle permanently.
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
-                fake = _fake_download_factory(
-                    spec.onnx_file, 10 ** 30, drop=("tokenizer.json",),
-                )
-                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake):
-                    with self.assertRaises(RuntimeError):
-                        mr._stage_model(spec)
-                dest = mr._staged_dir(spec.model_id)
-                # No sentinel → not trusted; a retry re-downloads instead of
-                # serving the partial bundle forever.
-                self.assertFalse((dest / mr._STAGE_SENTINEL).is_file())
-                self.assertFalse(mr._staged_ok(dest, spec))
-
-    def test_staged_ok_requires_every_file_not_just_sentinel(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            dest = Path(td)
-            (dest / spec.onnx_file).parent.mkdir(parents=True, exist_ok=True)
-            (dest / spec.onnx_file).write_bytes(b"\x00")
-            (dest / mr._STAGE_SENTINEL).write_text(
-                json.dumps(mr._embed_stage_identity(spec)), encoding="utf-8")
-            # Every required file EXCEPT tokenizer.json present, sentinel valid.
-            for name in mr._REQUIRED_STAGE_FILES:
-                if name == "tokenizer.json":
-                    continue
-                (dest / name).write_text("{}", encoding="utf-8")
-            self.assertFalse(
-                mr._staged_ok(dest, spec),
-                "sentinel + onnx is not enough — a missing tokenizer file must "
-                "fail the completeness check",
-            )
-            (dest / "tokenizer.json").write_text("{}", encoding="utf-8")
-            self.assertTrue(mr._staged_ok(dest, spec))
+                resolved = mr.staged_embed_onnx_path(GTE)
+                self.assertEqual(resolved, dest / spec.onnx_file)
+                # Same-sized corruption after readiness: exact verification
+                # (not the sentinel, not timestamps) is what gates serving.
+                graph = dest / spec.onnx_file
+                graph.write_bytes(b"tiny-int8-grapX")
+                ma._VERIFIED_MEMO.clear()
+                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
 
 
 class StagingConcurrencyTests(unittest.TestCase):
@@ -319,71 +285,95 @@ class StagingConcurrencyTests(unittest.TestCase):
     daemon mid-download.
     """
 
+    def _hold_bundle_lock(self, dest):
+        holder = threading.Event()
+        release = threading.Event()
+
+        def hold():
+            # A real stager creates the staging sibling right after taking
+            # the lock; the probe short-circuits to "not staging" without it.
+            with ma.model_stage_lock(dest):
+                ma.bundle_staging_dir(dest).mkdir(parents=True, exist_ok=True)
+                holder.set()
+                release.wait(10)
+
+        thread = threading.Thread(target=hold, daemon=True)
+        thread.start()
+        self.assertTrue(holder.wait(10))
+        return release, thread
+
     def test_probe_reports_a_held_stage_lock_without_waiting(self):
-        self.assertFalse(mr.staging_in_progress())
-        mr._STAGE_LOCK.acquire()
-        try:
-            self.assertTrue(mr.staging_in_progress())
-        finally:
-            mr._STAGE_LOCK.release()
-        # The probe gives the lock straight back, so it never becomes the
-        # blocking it exists to detect.
-        self.assertFalse(mr.staging_in_progress())
+        from daecore.inference.model.status import models_staging_in_progress
+
+        spec, _ = _fixture_spec()
+        with _ModelHome():
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+                self.assertFalse(models_staging_in_progress())
+                dest = mr.embed_bundle(GTE).dir()
+                release, thread = self._hold_bundle_lock(dest)
+                try:
+                    self.assertTrue(models_staging_in_progress())
+                finally:
+                    release.set()
+                    thread.join(timeout=10)
+                # The probe gives the lock straight back, so it never becomes
+                # the blocking it exists to detect.
+                self.assertFalse(models_staging_in_progress())
 
     def test_wait_false_refuses_instead_of_queueing(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
-                mr._STAGE_LOCK.acquire()  # stand in for the warmup thread's stage
+        spec, _ = _fixture_spec()
+        with _ModelHome():
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+                dest = mr.embed_bundle(GTE).dir()
+                release, thread = self._hold_bundle_lock(dest)
                 try:
-                    with mock.patch("huggingface_hub.snapshot_download") as dl:
-                        with self.assertRaises(mr.ModelStagingInProgress):
+                    with mock.patch("huggingface_hub.hf_hub_download") as dl:
+                        with self.assertRaises(mr.ModelStagingInProgress) as caught:
                             mr._stage_model(spec, wait=False)
                     dl.assert_not_called()
-                finally:
-                    mr._STAGE_LOCK.release()
-
-    def test_register_embed_model_propagates_the_refusal(self):
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
-                mr._STAGE_LOCK.acquire()
-                try:
+                    # The refusal keeps the lock layer's own diagnosis — the
+                    # wait=True timeout names the lock file and stall hint,
+                    # which must reach the operator, not only __cause__.
+                    self.assertIn("already being staged", str(caught.exception))
                     with self.assertRaises(mr.ModelStagingInProgress):
-                        mr.register_embed_model(spec.model_id, wait=False)
+                        with mock.patch.object(mr, "_register_custom"):
+                            mr.register_embed_model(spec.model_id, wait=False)
                 finally:
-                    mr._STAGE_LOCK.release()
+                    release.set()
+                    thread.join(timeout=10)
 
     def test_default_still_waits_for_the_bundle(self):
         # Build/CLI paths exist to PRODUCE the bundle; they must keep blocking.
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
-                fake = _fake_download_factory(spec.onnx_file, 10 ** 30)
-                with mock.patch(
-                    "huggingface_hub.snapshot_download", side_effect=fake,
-                ), mock.patch.object(
-                    mr,
-                    "content_tokenizer_fingerprint",
-                    return_value=spec.content_tokenizer_sha256,
-                ):
-                    dest = mr._stage_model(spec)  # no wait= -> blocking default
-                self.assertTrue((dest / mr._STAGE_SENTINEL).is_file())
+        spec, contents = _fixture_spec()
+        with _ModelHome():
+            with mock.patch(
+                "huggingface_hub.hf_hub_download",
+                side_effect=_fake_download(contents),
+            ), mock.patch.object(
+                mr, "content_tokenizer_fingerprint",
+                return_value=spec.content_tokenizer_sha256,
+            ):
+                dest = mr._stage_model(spec)  # no wait= -> blocking default
+            self.assertTrue((dest / ma.BUNDLE_SENTINEL).is_file())
 
     def test_lock_is_released_when_staging_raises(self):
         # A checksum/completeness refusal raises OUT of the critical section.
         # Leaking the lock there would make every later caller report a stage
         # that is not running — a permanent, self-inflicted refusal.
-        spec = mr.EMBED_MODEL_SPECS[GTE]
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(mr, "models_home", return_value=Path(td) / "models"):
-                fake = _fake_download_factory(
-                    spec.onnx_file, 10 ** 30, drop=("tokenizer.json",),
-                )
-                with mock.patch("huggingface_hub.snapshot_download", side_effect=fake):
+        from daecore.inference.model.status import models_staging_in_progress
+
+        spec, contents = _fixture_spec()
+        tampered = dict(contents)
+        tampered["tokenizer.json"] = b'{"model": "tampered"}'
+        with _ModelHome():
+            with mock.patch.dict(mr.EMBED_MODEL_SPECS, {GTE: spec}):
+                with mock.patch(
+                    "huggingface_hub.hf_hub_download",
+                    side_effect=_fake_download(tampered),
+                ):
                     with self.assertRaises(RuntimeError):
                         mr._stage_model(spec)
-        self.assertFalse(mr.staging_in_progress())
+                self.assertFalse(models_staging_in_progress())
 
 
 class _FakeTTY:
@@ -397,18 +387,22 @@ class _FakePipe:
 
 
 class StagingProgressTests(unittest.TestCase):
-    """Progress belongs to an operator watching a terminal — and only there."""
+    """Progress belongs to an operator watching a terminal — and only there.
+
+    The posture helpers moved into the shared managed layer with the staging
+    engine; the behaviors they pin are unchanged.
+    """
 
     def setUp(self):
-        self._saved_server_context = mr._SERVER_CONTEXT
-        mr._SERVER_CONTEXT = False
+        self._saved_server_context = ma._SERVER_CONTEXT
+        ma._SERVER_CONTEXT = False
         self.addCleanup(self._restore)
 
     def _restore(self):
-        mr._SERVER_CONTEXT = self._saved_server_context
+        ma._SERVER_CONTEXT = self._saved_server_context
 
     def _quiet(self, stream, env=None):
-        """Run _quiet_hf_download against `stream`; return (env, enabled?)."""
+        """Run quiet_hub_download against `stream`; return (env, enabled?)."""
         base = {
             k: v for k, v in os.environ.items()
             if not k.startswith("HF_HUB_DISABLE_")
@@ -422,7 +416,7 @@ class StagingProgressTests(unittest.TestCase):
                 mock.patch(
                     "huggingface_hub.utils.disable_progress_bars",
                 ) as disable:
-            mr._quiet_hf_download()
+            ma.quiet_hub_download()
             return dict(os.environ), enable.called, disable.called
 
     def test_tty_outside_a_server_shows_progress(self):
@@ -435,7 +429,7 @@ class StagingProgressTests(unittest.TestCase):
         self.assertEqual(env.get("HF_HUB_DISABLE_SYMLINKS_WARNING"), "1")
 
     def test_server_context_suppresses_progress_even_on_a_tty(self):
-        mr.suppress_staging_progress()
+        ma.suppress_staging_progress()
         env, enabled, disabled = self._quiet(_FakeTTY())
         self.assertEqual(env.get("HF_HUB_DISABLE_PROGRESS_BARS"), "1")
         self.assertTrue(disabled)
@@ -451,14 +445,14 @@ class StagingProgressTests(unittest.TestCase):
         # A progress bar is a direct third-party write to the same terminal;
         # without suspending, the rail repaints over it and leaves stale rows.
         with mock.patch.object(sys, "stderr", _FakeTTY()):
-            guard = mr._staging_output_guard()
+            guard = ma._staging_output_guard()
         self.assertIsNotNone(getattr(guard, "__enter__", None))
         self.assertNotIsInstance(guard, contextlib.nullcontext)
 
     def test_suppressed_run_leaves_the_renderer_alone(self):
-        mr.suppress_staging_progress()
+        ma.suppress_staging_progress()
         with mock.patch.object(sys, "stderr", _FakeTTY()):
-            self.assertIsInstance(mr._staging_output_guard(), contextlib.nullcontext)
+            self.assertIsInstance(ma._staging_output_guard(), contextlib.nullcontext)
 
     def test_explicit_operator_opt_out_outranks_the_terminal(self):
         env, enabled, _disabled = self._quiet(
@@ -509,22 +503,22 @@ class RegisterCustomTests(unittest.TestCase):
             add.assert_not_called()
 
 
-class WarmEmbedderWiringTests(unittest.TestCase):
-    """warm_embedder must thread the registry's specific_model_path into
-    fastembed (composition seam, not just the registry unit)."""
+class PrepareEmbedderWiringTests(unittest.TestCase):
+    """prepare_embedder threads registry paths into the serving constructor."""
 
     def _run(self, model_id, staged):
-        from daecore.inference import warm
+        from daecore.inference.model import prepare
         captured = {}
 
         class FakeTE:
             def __init__(self, mid, **kw):
                 captured["model"] = mid
                 captured["kwargs"] = kw
+                self.embed = lambda _texts: iter(([0.0] * 768,))
 
         with mock.patch.object(mr, "register_embed_model", return_value=staged), \
              mock.patch("fastembed.TextEmbedding", FakeTE):
-            warm.warm_embedder(model_id)
+            prepare.prepare_embedder(model_id)
         return captured
 
     def test_specific_model_path_passed_for_staged_model(self):
@@ -537,11 +531,11 @@ class WarmEmbedderWiringTests(unittest.TestCase):
         self.assertEqual(cap["kwargs"], {})
 
     def test_daecore_prefixed_skips_fastembed(self):
-        # daecore/ ids must route to LoraOnnxEmbedder, never fastembed.
-        from daecore.inference import warm
+        from daecore.inference.model import prepare
         with mock.patch("fastembed.TextEmbedding") as te, \
              mock.patch("daecore.inference.lora_embedder.LoraOnnxEmbedder") as lora:
-            warm.warm_embedder("daecore/bge-base-lora")
+            lora.return_value.embed.return_value = [[0.0] * 768]
+            prepare.prepare_embedder("daecore/bge-base-lora")
             te.assert_not_called()
             lora.assert_called_once()
 
@@ -590,11 +584,8 @@ class ProviderFilterTests(unittest.TestCase):
         self.assertIsNone(mr.staged_embed_onnx_path("no/such-model"))
 
     def test_staged_path_none_when_bundle_not_staged(self):
-        with tempfile.TemporaryDirectory() as home:
-            with mock.patch.object(
-                mr, "models_home", return_value=Path(home),
-            ):
-                self.assertIsNone(mr.staged_embed_onnx_path(GTE))
+        with _ModelHome():
+            self.assertIsNone(mr.staged_embed_onnx_path(GTE))
 
 
 if __name__ == "__main__":

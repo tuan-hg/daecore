@@ -1,4 +1,4 @@
-"""Noun-group wiring: store, reports, runtime, maintenance, verify, and memory.
+"""Noun-group wiring: store, reports, runtime, models, maintenance, verify, and memory.
 
 Each function attaches one group's subcommands to its subparsers handle in the
 group's canonical registration order (the order its help inventory renders in).
@@ -15,7 +15,7 @@ from daecore.cli.parser.visibility import _help_for, _unstable_json_help
 
 def _wire_group_parents(sub):
     """Create the noun-group parent parsers (top-level order: store, reports,
-    runtime, maintenance, and verify) and the maintenance leaves."""
+    runtime, models, maintenance, and verify) and the maintenance leaves."""
     store_p = sub.add_parser(
         'store',
         help='Back up, restore, export/import, forget, and prune the memory store',
@@ -42,9 +42,14 @@ def _wire_group_parents(sub):
         'runtime',
         # `hosts` is DEV_ONLY, so the description names only the rows the
         # default help renders.
-        help='Manage side-by-side runtime targets and warm local models',
+        help='Manage side-by-side runtime targets',
     )
     runtime_sub = runtime_p.add_subparsers(dest='runtime_cmd', required=True)
+    models_p = sub.add_parser(
+        'models',
+        help='Inspect and prepare the local model bundles',
+    )
+    models_sub = models_p.add_subparsers(dest='models_cmd', required=True)
     maintenance_p = sub.add_parser(
         'maintenance',
         help='Inspect or recover an installation maintenance barrier',
@@ -91,7 +96,7 @@ def _wire_group_parents(sub):
         ),
     )
     verify_sub = verify_p.add_subparsers(dest='verify_cmd', required=True)
-    return store_sub, reports_sub, runtime_sub, maintenance_sub, verify_sub
+    return store_sub, reports_sub, runtime_sub, models_sub, maintenance_sub, verify_sub
 
 
 def _wire_store(store_sub):
@@ -481,8 +486,36 @@ def _wire_reports(reports_sub):
     )
 
 
+def _wire_models(models_sub):
+    """Models group, internal order: status, prepare."""
+    models_status_p = models_sub.add_parser(
+        'status',
+        help='Report each configured model role: identity, location, readiness',
+    )
+    models_status_p.add_argument(
+        '--json', action='store_true',
+        help='Emit the per-role model status as a versioned JSON object',
+    )
+    # `status` is contracted read-only (agents may poll `--json`), and
+    # `prepare` runs inside install/update flows through the new runtime —
+    # neither may carry the dispatch-time forget sweep's durable deletions or
+    # the drift-snapshot write as a side effect.
+    models_status_p.set_defaults(
+        models_func=lazy('models_commands', 'cmd_models_status'),
+        _skip_autonomous_housekeeping=True,
+    )
+    models_prepare_p = models_sub.add_parser(
+        'prepare',
+        help='Download, verify, and probe the configured model bundles',
+    )
+    models_prepare_p.set_defaults(
+        models_func=lazy('models_commands', 'cmd_models_prepare'),
+        _skip_autonomous_housekeeping=True,
+    )
+
+
 def _wire_runtime(runtime_sub):
-    """Runtime group, internal order: rollback, versions, warm, diagnostics, hosts."""
+    """Runtime group, internal order: rollback, versions, diagnostics, hosts."""
     runtime_rollback_p = runtime_sub.add_parser(
         'rollback',
         help='Flip the active runtime back to the previously-installed target',
@@ -508,11 +541,6 @@ def _wire_runtime(runtime_sub):
     runtime_versions_p.set_defaults(
         runtime_func=lazy('runtime_commands', 'cmd_runtime_versions'),
     )
-    warm_p = runtime_sub.add_parser(
-        'warm',
-        help='Warm the local cache with the embedder + reranker model bundles',
-    )
-    warm_p.set_defaults(runtime_func=lazy('retrieval_commands.warm', 'cmd_warm'))
 
     hosts_p = runtime_sub.add_parser('hosts', help='Detect or repair Daecore MCP host config drift')
     hosts_p.add_argument(

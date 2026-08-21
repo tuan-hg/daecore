@@ -263,7 +263,7 @@ def child_env(sandbox: Sandbox) -> dict[str, str]:
         # roots, so redirecting only one would leave a warm operator cache able
         # to mask a missing remote asset.
         'HF_HOME': str(sandbox.models_home / 'hf'),
-        'HUGGINGFACE_HUB_CACHE': str(sandbox.models_home / 'hf' / 'hub'),
+        'HF_HUB_CACHE': str(sandbox.models_home / 'hf' / 'hub'),
         'FASTEMBED_CACHE_PATH': str(sandbox.models_home / 'fastembed'),
         'PYTHONNOUSERSITE': '1',
         'PYTHONIOENCODING': 'utf-8',

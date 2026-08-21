@@ -133,7 +133,7 @@ def test_package_caches_are_pinned_inside_the_run_root(box) -> None:
         'TMP',
         'TMPDIR',
         'HF_HOME',
-        'HUGGINGFACE_HUB_CACHE',
+        'HF_HUB_CACHE',
         'FASTEMBED_CACHE_PATH',
     ):
         assert name in env, f'{name} is unset; the child would pick its own'

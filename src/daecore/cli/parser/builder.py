@@ -12,6 +12,7 @@ import argparse
 from daecore.cli.parser.groups import (
     _wire_group_parents,
     _wire_memory,
+    _wire_models,
     _wire_reports,
     _wire_runtime,
     _wire_store,
@@ -30,6 +31,7 @@ from daecore.cli.parser.verbs import (
 from daecore.cli.parser.visibility import (
     _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
+    _MODELS_COMMAND_VISIBILITY,
     _REPORTS_COMMAND_VISIBILITY,
     _RUNTIME_COMMAND_VISIBILITY,
     _STORE_COMMAND_VISIBILITY,
@@ -72,7 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
         _WHILE_DISABLED_FLAG, dest='while_disabled', action='store_true',
         help='Run the command even while Daecore is disabled by a lifecycle '
              'sentinel. Without it, commands other than '
-             f'{_disabled_allowed_commands_text()} refuse while disabled.',
+             f'{_disabled_allowed_commands_text()} refuse while disabled; '
+             'mutating leaves under those groups still refuse.',
     )
     show_dev = _show_dev_commands()
     # parser_class propagates the suggestion-aware error() to first-level
@@ -117,6 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
         store_sub,
         reports_sub,
         runtime_sub,
+        models_sub,
         maintenance_sub,
         verify_sub,
     ) = _wire_group_parents(sub)
@@ -126,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     _wire_store(store_sub)
     _wire_reports(reports_sub)
     _wire_runtime(runtime_sub)
+    _wire_models(models_sub)
     _wire_lifecycle_verbs(sub)
     _wire_versioning_verbs(sub)
     _wire_verify(verify_sub)
@@ -144,6 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
     _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
     _finalize_help_surface(reports_sub, show_dev, _REPORTS_COMMAND_VISIBILITY)
     _finalize_help_surface(runtime_sub, show_dev, _RUNTIME_COMMAND_VISIBILITY)
+    _finalize_help_surface(models_sub, show_dev, _MODELS_COMMAND_VISIBILITY)
     _finalize_help_surface(
         maintenance_sub,
         show_dev,

@@ -881,7 +881,7 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
         # promise GPU embedding that will not happen.
         try:
             from daecore import storage
-            from daecore.inference.model_registry import get_embed_spec
+            from daecore.inference.model.registry import get_embed_spec
 
             lead = status.accelerated_providers[0]
             spec = get_embed_spec(storage.EMBED_MODEL)

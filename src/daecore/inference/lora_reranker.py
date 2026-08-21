@@ -29,12 +29,10 @@ bundles retain the conservative 512-token pair-wide behavior.
 from __future__ import annotations
 
 # Default location of the exported reranker ONNX bundle. Same resolution
-# rules as lora_embedder._resolve_default_onnx_dir: configured lora_dir first, then
-# the runtime model dir, then the source checkout's `<repo_root>/models/`.
+# rules as lora_embedder._resolve_default_onnx_dir: configured lora_dir first,
+# then the installation-wide per-user model directory.
 import hashlib as _hashlib
 import json as _json
-import os as _os
-import shutil as _shutil
 import sys as _sys
 import threading as _threading
 import time as _time
@@ -43,10 +41,25 @@ from dataclasses import replace as _dc_replace
 from pathlib import Path
 
 from daecore import envconf
+from daecore._atomic_file import _replace_with_retry
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
     DML_RUNTIME_REQUIREMENT,
+)
+from daecore.inference.model.assets import (
+    ArtifactFile,
+    ManagedBundle,
+    _quiet_hub_noise,
+    artifact_path,
+    artifact_verified,
+    bundle_ready,
+    bundle_staging_dir,
+    file_sha256,
+    model_stage_lock,
+    quiet_hub_progress,
+    read_only_model_home,
+    stage_managed_bundle,
 )
 from daecore.inference.sequence_budget import (
     MODERNBERT_CONTENT_TOKENIZER_SHA256,
@@ -85,37 +98,24 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
         print(line, file=_sys.stderr)
 
 
-def _source_tree_models_dir() -> Path:
-    """Return `<repo>/models` for source checkouts, else the runtime models dir."""
-    if envconf.get('DAECORE_MODELS_HOME'):
-        return models_home()
-    for parent in Path(__file__).resolve().parents:
-        if (parent / "pyproject.toml").is_file() and (parent / "src" / "daecore").is_dir():
-            return parent / "models"
-    return models_home()
-
-
 def _resolve_default_onnx_dir() -> Path:
     """Fallback bundle dir for a bare `LoraOnnxReranker()` call with no
     explicit `onnx_dir`. `make_reranker()` never consults this: it always
-    resolves an explicit `onnx_dir` itself first (a BYO dir, or
-    `_bundle_dir_for_model_id()` for a staged bundle) before constructing
-    `LoraOnnxReranker`. Mirrors `lora_embedder._resolve_default_onnx_dir`:
-    `[reranker].lora_dir` → `~/.daecore/models/gte-reranker-modernbert/`
-    runtime dir → source-tree default -- named after the current default
-    reranker bundle (`storage.DEFAULT_RERANKER_MODEL`) so a bare
-    construction resolves real, currently-staged bytes rather than a stale
-    bundle name.
+    resolves an explicit `onnx_dir` itself first (a BYO dir, or the managed
+    bundle dir for a registered spec) before constructing `LoraOnnxReranker`.
+    Mirrors `lora_embedder._resolve_default_onnx_dir`:
+    `[reranker].lora_dir` → `<DAECORE_HOME>/models/gte-reranker-modernbert/`,
+    the bring-your-own convention location named after the default reranker
+    bundle (`storage.DEFAULT_RERANKER_MODEL`). Managed staging never writes
+    here; a missing directory surfaces as the constructor's ordinary
+    "path not found" error.
     """
     from daecore.config.loader import installation_lora_dir
 
     explicit = installation_lora_dir('reranker')
     if explicit:
         return Path(explicit)
-    runtime = models_home() / "gte-reranker-modernbert"
-    if runtime.is_dir():
-        return runtime
-    return _source_tree_models_dir() / "gte-reranker-modernbert"
+    return models_home() / "gte-reranker-modernbert"
 
 
 class RerankerProviderUnavailable(RuntimeError):
@@ -605,8 +605,10 @@ def _gpu_dispatch_available(providers) -> bool:
 
 
 def _bundle_dir_for_model_id(model_id: str) -> Path:
-    """Resolve a `daecore/<bundle-name>` reranker bundle directory."""
-    return _source_tree_models_dir() / model_id[len("daecore/"):]
+    """Bring-your-own convention directory for an UNREGISTERED
+    `daecore/<bundle-name>` id. Registered specs never resolve here — their
+    bytes live in realization-addressed managed bundle directories."""
+    return models_home() / model_id[len("daecore/"):]
 
 
 def _identity_with_sha256(material: dict[str, object]) -> dict[str, object]:
@@ -621,25 +623,26 @@ def _identity_with_sha256(material: dict[str, object]) -> dict[str, object]:
 
 @dataclass(frozen=True)
 class RerankBundleSpec:
-    """What to download to stand up a `daecore/<name>` reranker bundle on first
-    use. The ONNX graph is flattened from the HF repo's `onnx/` subdir to the
+    """One serving realization of a `daecore/<name>` reranker bundle: the exact
+    registered artifact set it downloads plus the provider chain it serves on.
+    The ONNX graph is flattened from the HF repo's `onnx/` subdir to the
     bundle root under its source basename."""
 
     bundle_id: str
     hf_repo: str
     onnx_file: str  # path within the HF repo; flattened to its basename
     revision: str   # immutable HF commit pin — never stage from a mutable `main`
-    files: tuple[str, ...] = (
-        "tokenizer.json", "config.json", "tokenizer_config.json",
-        "special_tokens_map.json",
-    )
+    # Complete registered manifest for THIS realization (graph + tokenizer +
+    # config files) with exact byte counts and digests. Realizations that
+    # select different graphs therefore have different manifests, and the
+    # shared managed layer keeps their bundles in different directories.
+    artifacts: tuple[ArtifactFile, ...] = ()
     # Safe total-pair floor for unregistered BERT-family bundles. A registered
     # independent profile replaces this with its larger assembled-pair cap.
     max_seq_len: int = 512
     sequence_profile: RerankSequenceProfile | None = None
     content_tokenizer_sha256: str | None = None
     pair_template_sha256: str | None = None
-    artifact_sha256: str | None = None
     precision: str | None = None
     required_provider: str | None = None
     include_cpu_control_provider: bool = False
@@ -651,6 +654,38 @@ class RerankBundleSpec:
     @property
     def local_onnx_file(self) -> str:
         return Path(self.onnx_file).name
+
+    @property
+    def artifact_sha256(self) -> str | None:
+        """The registered graph's source digest, from the artifact manifest."""
+        for item in self.artifacts:
+            if item.local_path == self.local_onnx_file:
+                return item.source_sha256
+        return None
+
+    @property
+    def realization(self) -> str | None:
+        """Short realization key for status output, e.g. ``cuda-fp16``."""
+        if self.required_provider is None:
+            return None
+        provider = {
+            "CUDAExecutionProvider": "cuda",
+            "DmlExecutionProvider": "dml",
+            "CPUExecutionProvider": "cpu",
+        }.get(self.required_provider, self.required_provider.lower())
+        return f"{provider}-{self.precision}" if self.precision else provider
+
+    def managed_bundle(self) -> ManagedBundle:
+        if not self.artifacts:
+            raise ValueError(
+                f"reranker bundle {self.bundle_id} has no registered artifact manifest"
+            )
+        return ManagedBundle(
+            bundle=self.bundle_id.removeprefix("daecore/"),
+            hf_repo=self.hf_repo,
+            revision=self.revision,
+            artifacts=self.artifacts,
+        )
 
     def serving_identity(self) -> dict[str, object]:
         return _identity_with_sha256({
@@ -700,18 +735,49 @@ class RerankBundleSpec:
 # off-the-shelf cross-encoder is served torch-free through the same
 # LoraOnnxReranker path the LoRA bundles use.
 #
+# Companion files every realization of the default reranker shares. The graph
+# artifact differs per realization, so each realization's complete manifest —
+# and therefore its managed bundle directory — is distinct.
+_GTE_RERANKER_COMPANIONS: tuple[ArtifactFile, ...] = (
+    ArtifactFile(
+        "config.json", "config.json",
+        "c9316ff715158502dad782f35454eee18de984160618dc30afe7508feb46b7ce",
+        1_333,
+    ),
+    ArtifactFile(
+        "tokenizer.json", "tokenizer.json",
+        "2aea6ff4701d063e7e029b6be695a1659f2caaa2ae4fb0e8b18285818271becd",
+        3_583_499,
+    ),
+    ArtifactFile(
+        "tokenizer_config.json", "tokenizer_config.json",
+        "626c86908d7c711f93b0feffd8657b782cc2727b391f9be190240e8cafb626d5",
+        21_031,
+    ),
+    ArtifactFile(
+        "special_tokens_map.json", "special_tokens_map.json",
+        "ea97ecdbcc73713039d8d64dbb05e3689495c96657fbd9a18f5bed381be81049",
+        694,
+    ),
+)
+
 _GTE_RERANKER_CUDA = RerankBundleSpec(
     bundle_id="daecore/gte-reranker-modernbert",
     hf_repo="Alibaba-NLP/gte-reranker-modernbert-base",
     onnx_file="onnx/model_fp16.onnx",
     revision="f7481e6055501a30fb19d090657df9ec1f79ab2c",
+    artifacts=(
+        ArtifactFile(
+            "onnx/model_fp16.onnx", "model_fp16.onnx",
+            "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b",
+            299_592_530,
+        ),
+        *_GTE_RERANKER_COMPANIONS,
+    ),
     max_seq_len=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS,
     sequence_profile=PRODUCTION_RERANK_SEQUENCE_PROFILE,
     content_tokenizer_sha256=MODERNBERT_CONTENT_TOKENIZER_SHA256,
     pair_template_sha256=MODERNBERT_PAIR_TEMPLATE_SHA256,
-    artifact_sha256=(
-        "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b"
-    ),
     precision="fp16",
     required_provider="CUDAExecutionProvider",
     runtime_requirement=CUDA_RUNTIME_REQUIREMENT,
@@ -722,8 +788,13 @@ _GTE_RERANKER_CUDA = RerankBundleSpec(
 _GTE_RERANKER_DIRECTML = _dc_replace(
     _GTE_RERANKER_CUDA,
     onnx_file="onnx/model.onnx",
-    artifact_sha256=(
-        "c6d3226502addbcd4d2cf273802957ebf8a2a6bf94037dcb9b1d95bfc01e5d93"
+    artifacts=(
+        ArtifactFile(
+            "onnx/model.onnx", "model.onnx",
+            "c6d3226502addbcd4d2cf273802957ebf8a2a6bf94037dcb9b1d95bfc01e5d93",
+            598_803_940,
+        ),
+        *_GTE_RERANKER_COMPANIONS,
     ),
     precision="fp32",
     required_provider="DmlExecutionProvider",
@@ -740,138 +811,34 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
     "daecore/gte-reranker-modernbert": _GTE_RERANKER_CUDA,
 }
 
-_RERANK_STAGE_SENTINEL = ".staged-ok"
-# Dedicated lock so a warmup thread and a first-search thread racing the same
-# cold bundle can't write the dir concurrently. Never the daemon's locks.
-_RERANK_STAGE_LOCK = _threading.Lock()
-_RERANK_BUNDLE_VERIFICATION_CACHE: dict[str, tuple[object, ...]] = {}
-_RERANK_BUNDLE_VERIFICATION_CACHE_LOCK = _threading.Lock()
+# In-process memo for tokenizer identity checks: chunk-geometry paths may
+# re-probe the registered tokenizer often, and re-fingerprinting a multi-MB
+# JSON per probe is avoidable. The stat stamp guards only this process's memo;
+# a fresh process always re-fingerprints once.
 _RERANK_TOKENIZER_VERIFICATION_CACHE: dict[
     str,
     tuple[tuple[object, ...], bool],
 ] = {}
+_RERANK_TOKENIZER_VERIFICATION_CACHE_LOCK = _threading.Lock()
 
 
-def _sha256(path: Path) -> str:
-    import hashlib
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _bundle_verification_stamp(
-    dest: Path,
-    spec: RerankBundleSpec,
-    identity: dict[str, object],
-) -> tuple[object, ...] | None:
-    files = (_RERANK_STAGE_SENTINEL, spec.local_onnx_file, *spec.files)
-    stats: list[tuple[object, ...]] = []
-    try:
-        for filename in files:
-            stat = (dest / filename).stat()
-            stats.append((
-                filename,
-                stat.st_dev,
-                stat.st_ino,
-                stat.st_size,
-                stat.st_mtime_ns,
-                stat.st_ctime_ns,
-            ))
-    except OSError:
-        return None
-    identity_json = _json.dumps(
-        identity,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
+def _tokenizer_artifact(spec: RerankBundleSpec) -> ArtifactFile | None:
+    return next(
+        (item for item in spec.artifacts if item.local_path == "tokenizer.json"),
+        None,
     )
-    return identity_json, *stats
-
-
-def _bundle_stage_identity(spec: RerankBundleSpec) -> dict[str, object]:
-    """Exact ranking contract and serving realization staged together."""
-
-    return {
-        "schema": "daecore.rerank-bundle-stage.v4",
-        "bundle_id": spec.bundle_id,
-        "revision": spec.revision,
-        "artifact": {
-            "local_file": spec.local_onnx_file,
-            "sha256": spec.artifact_sha256,
-            "source_file": spec.onnx_file,
-        },
-        "max_seq_len": spec.max_seq_len,
-        "content_tokenizer_sha256": spec.content_tokenizer_sha256,
-        "pair_template_sha256": spec.pair_template_sha256,
-        "ranking_contract": spec.ranking_contract_identity(),
-        "serving_realization": spec.serving_identity(),
-    }
-
-
-def _stage_scratch_cache(dest: Path) -> Path:
-    """Per-bundle Hugging Face cache used ONLY while staging.
-
-    Pointing `hf_hub_download` at the global hub cache left every artifact on
-    disk twice — once as a cache blob, once as the flat staged copy — for no
-    later benefit, since nothing reads the bundle through the hub. A dedicated
-    cache confines the intermediate copy so it can be dropped once the bundle
-    is verified. A SIBLING of the bundle dir, never a child: a scratch left by
-    an interrupted stage must not sit inside the directory the reranker loads
-    from. PER-PROCESS (pid-suffixed): the staging locks are in-process only,
-    so a fixed shared path let `daecore runtime warm` and the daemon's warmup
-    thread stage the same cold bundle concurrently and rmtree the cache out
-    from under each other's in-flight transfer. A retry in a NEW process
-    loses download resume from the old process's attempt; it never loses
-    correctness."""
-    return dest.with_name(f"{dest.name}.hf-cache.{_os.getpid()}")
-
-
-# A scratch untouched this long is abandoned, not in-flight: no download
-# takes a day, and resume only ever needs a scratch briefly.
-_SCRATCH_STALE_SECONDS = 86_400.0
-
-
-def _sweep_stale_scratches(dest: Path) -> None:
-    """Remove sibling scratches abandoned by processes that never finished.
-
-    Only STALE ones: a fresh sibling may be another process's in-flight
-    download, and deleting it out from under that transfer is exactly the
-    cross-process race the pid-scoped scratch exists to prevent. Best-effort
-    throughout."""
-    try:
-        cutoff = _time.time() - _SCRATCH_STALE_SECONDS
-        for sibling in dest.parent.glob(dest.name + ".hf-cache*"):
-            try:
-                if sibling.stat().st_mtime < cutoff:
-                    _shutil.rmtree(sibling, ignore_errors=True)
-            except OSError:
-                continue
-    except OSError:
-        pass
-
-
-def _drop_stage_scratch_cache(dest: Path) -> None:
-    """Remove THIS process's staging cache once the flat bundle stands alone.
-
-    Called after the sentinel (never before): while staging can still fail, the
-    partial cache is what lets Hugging Face resume the download on the next
-    attempt instead of restarting a multi-hundred-megabyte transfer. Also swept
-    on the already-staged fast path so a scratch stranded by an earlier
-    interrupted run does not outlive the bundle it was building. Only the
-    pid-scoped scratch is dropped eagerly; siblings from other processes are
-    swept once stale (see `_sweep_stale_scratches`). Best-effort — a Windows
-    file handle still open on a cache blob costs disk, never correctness."""
-    scratch = _stage_scratch_cache(dest)
-    if scratch.exists():
-        _shutil.rmtree(scratch, ignore_errors=True)
-    _sweep_stale_scratches(dest)
 
 
 def _registered_tokenizer_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
-    """Verify registered tokenizer bytes without requiring the ONNX graph."""
+    """Verify registered tokenizer bytes without requiring the ONNX graph.
 
+    Exact evidence: the registered artifact byte count and digest plus both
+    tokenizer identity fingerprints. Memoized in-process behind a file-identity
+    stamp so chunk-geometry probes stay cheap."""
+
+    tokenizer_artifact = _tokenizer_artifact(spec)
+    if tokenizer_artifact is None:
+        return False
     path = dest / "tokenizer.json"
     try:
         stat = path.stat()
@@ -887,19 +854,21 @@ def _registered_tokenizer_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
         spec.pair_template_sha256,
     )
     cache_key = str(path.resolve())
-    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
+    with _RERANK_TOKENIZER_VERIFICATION_CACHE_LOCK:
         cached = _RERANK_TOKENIZER_VERIFICATION_CACHE.get(cache_key)
         if cached is not None and cached[0] == stamp:
             return cached[1]
     try:
-        content_sha256, template_sha256 = tokenizer_identity_fingerprints(path)
-        valid = (
-            content_sha256 == spec.content_tokenizer_sha256
-            and template_sha256 == spec.pair_template_sha256
-        )
+        valid = artifact_verified(dest, tokenizer_artifact)
+        if valid:
+            content_sha256, template_sha256 = tokenizer_identity_fingerprints(path)
+            valid = (
+                content_sha256 == spec.content_tokenizer_sha256
+                and template_sha256 == spec.pair_template_sha256
+            )
     except (OSError, TypeError, ValueError):
         valid = False
-    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
+    with _RERANK_TOKENIZER_VERIFICATION_CACHE_LOCK:
         if len(_RERANK_TOKENIZER_VERIFICATION_CACHE) >= 16:
             _RERANK_TOKENIZER_VERIFICATION_CACHE.clear()
         _RERANK_TOKENIZER_VERIFICATION_CACHE[cache_key] = (stamp, valid)
@@ -907,18 +876,27 @@ def _registered_tokenizer_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
 
 
 def resolve_staged_reranker_tokenizer(model_id: str) -> Path | None:
-    """Return a verified registered tokenizer already present on this host."""
+    """Return a verified registered tokenizer already present on this host.
+
+    Every realization shares the same tokenizer bytes, so whichever
+    realization's managed bundle holds a verified copy serves the geometry
+    path — no realization selection and no download."""
 
     spec = RERANK_BUNDLE_SPECS.get(model_id)
     if spec is None:
         return None
-    dest = _bundle_dir_for_model_id(model_id)
-    tokenizer = dest / "tokenizer.json"
-    return tokenizer if _registered_tokenizer_staged_ok(dest, spec) else None
+    for realization in (spec, *spec.serving_realizations):
+        dest = realization.managed_bundle().dir()
+        if _registered_tokenizer_staged_ok(dest, realization):
+            return dest / "tokenizer.json"
+    return None
 
 
 def stage_reranker_tokenizer(model_id: str) -> Path | None:
-    """Stage only registered tokenizer bytes needed by passage geometry."""
+    """Stage only registered tokenizer bytes needed by passage geometry.
+
+    Targets the primary realization's managed bundle directory; a later full
+    stage of that realization skips the already-verified tokenizer artifact."""
 
     spec = RERANK_BUNDLE_SPECS.get(model_id)
     if spec is None:
@@ -926,12 +904,15 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
     existing = resolve_staged_reranker_tokenizer(model_id)
     if existing is not None:
         return existing
-    dest = _bundle_dir_for_model_id(model_id)
-    if envconf.get("DAECORE_MODELS_READ_ONLY"):
+    tokenizer_artifact = _tokenizer_artifact(spec)
+    if tokenizer_artifact is None:
+        return None
+    dest = spec.managed_bundle().dir()
+    if read_only_model_home():
         raise RuntimeError(
             f"reranker tokenizer is missing or invalid in read-only model home: {dest}"
         )
-    with _RERANK_STAGE_LOCK:
+    with model_stage_lock(dest):
         existing = resolve_staged_reranker_tokenizer(model_id)
         if existing is not None:
             return existing
@@ -941,25 +922,32 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
             raise RuntimeError(
                 "huggingface_hub is required to stage the reranker tokenizer"
             ) from exc
-        from daecore.inference.model_registry import quiet_hub_progress
-
-        _os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        # Telemetry/symlink noise off, progress silence SCOPED: a quiet stage
+        # must not plant the sticky progress opt-out the interactive policy
+        # reads as operator intent (see `quiet_hub_download`).
+        _quiet_hub_noise()
         dest.mkdir(parents=True, exist_ok=True)
-        scratch = _stage_scratch_cache(dest)
-        scratch.mkdir(parents=True, exist_ok=True)
+        staging = bundle_staging_dir(dest)
+        staging.mkdir(parents=True, exist_ok=True)
         with quiet_hub_progress():
-            source = Path(
+            fetched = Path(
                 hf_hub_download(
                     spec.hf_repo,
-                    "tokenizer.json",
+                    tokenizer_artifact.source_path,
                     revision=spec.revision,
-                    cache_dir=str(scratch),
+                    local_dir=str(staging),
                 )
             )
-        temporary = dest / f".tokenizer.json.{_os.getpid()}.tmp"
         try:
-            _shutil.copy2(source, temporary)
-            content_sha256, template_sha256 = tokenizer_identity_fingerprints(temporary)
+            if (
+                fetched.stat().st_size != tokenizer_artifact.download_bytes
+                or file_sha256(fetched) != tokenizer_artifact.source_sha256
+            ):
+                raise RuntimeError(
+                    f"staging reranker {model_id}: tokenizer bytes do not match "
+                    "the registered source identity"
+                )
+            content_sha256, template_sha256 = tokenizer_identity_fingerprints(fetched)
             if (
                 content_sha256 != spec.content_tokenizer_sha256
                 or template_sha256 != spec.pair_template_sha256
@@ -967,213 +955,75 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
                 raise RuntimeError(
                     f"staging reranker {model_id}: tokenizer identity mismatch"
                 )
-            _os.replace(temporary, dest / "tokenizer.json")
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
-        _drop_stage_scratch_cache(dest)
+        except Exception:
+            fetched.unlink(missing_ok=True)
+            raise
+        target = artifact_path(dest, tokenizer_artifact.local_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Retried: a concurrent verification reader holding the published
+        # file open makes a bare os.replace fail with PermissionError on
+        # Windows.
+        _replace_with_retry(fetched, target)
         verified = resolve_staged_reranker_tokenizer(model_id)
         if verified is None:
             raise RuntimeError(
                 f"staging reranker {model_id}: tokenizer verification failed"
             )
+        # This sibling is shared with the full realization stage. It may hold
+        # a complete graph downloaded just before an interrupted publication,
+        # not only a `*.incomplete` transfer. Tokenizer-only preparation never
+        # owns enough evidence to delete it; the full bundle stage cleans the
+        # sibling after successful publication.
         return verified
 
 
-def _bundle_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
-    """True only when the marker and staged bytes match the registered identity."""
-    sentinel = dest / _RERANK_STAGE_SENTINEL
-    if not sentinel.is_file():
-        return False
+def rerank_bundle_ready(spec: RerankBundleSpec) -> bool:
+    """True when this realization's managed bundle verifies on disk."""
     try:
-        recorded = _json.loads(sentinel.read_text(encoding="utf-8"))
-        current_identity = _bundle_stage_identity(spec)
-    except (OSError, ValueError):
+        return bundle_ready(spec.managed_bundle())
+    except ValueError:
         return False
-    if recorded != current_identity:
-        return False
-    complete = all(
-        (dest / f).is_file()
-        for f in (spec.local_onnx_file, *spec.files)
+
+
+def _verify_reranker_tokenizer_identity(spec: RerankBundleSpec, dest: Path) -> None:
+    """Registered tokenizer fingerprints, checked after byte verification."""
+    tokenizer_path = dest / "tokenizer.json"
+    if spec.content_tokenizer_sha256 is not None:
+        if (
+            content_tokenizer_fingerprint(tokenizer_path)
+            != spec.content_tokenizer_sha256
+        ):
+            raise RuntimeError(
+                f"staging reranker {spec.bundle_id}: content tokenizer "
+                "does not match the registered profile"
+            )
+    if spec.pair_template_sha256 is not None:
+        if (
+            tokenizer_post_processor_fingerprint(tokenizer_path)
+            != spec.pair_template_sha256
+        ):
+            raise RuntimeError(
+                f"staging reranker {spec.bundle_id}: pair template "
+                "does not match the registered profile"
+            )
+
+
+def _stage_rerank_bundle(spec: RerankBundleSpec) -> Path:
+    """Deliver this realization's registered artifacts through the shared
+    managed layer: pinned immutable revision, exact per-file verification,
+    cross-process locking, resumable staging, sentinel-last publication.
+
+    Each realization owns a distinct managed bundle directory, so staging the
+    CUDA graph never disturbs a staged DirectML bundle (or vice versa) and a
+    provider switch that returns later still finds its bytes on disk.
+    Stays quiet even on an attached terminal: the reranker stages on serving
+    paths whose progress rendering the caller owns."""
+    return stage_managed_bundle(
+        spec.managed_bundle(),
+        quiet=True,
+        verify_extra=lambda dest: _verify_reranker_tokenizer_identity(spec, dest),
+        label=f"reranker {spec.bundle_id}",
     )
-    if not complete:
-        return False
-    cache_key = str(dest.resolve())
-    stamp = _bundle_verification_stamp(dest, spec, current_identity)
-    if stamp is None:
-        return False
-    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
-        if _RERANK_BUNDLE_VERIFICATION_CACHE.get(cache_key) == stamp:
-            return True
-    try:
-        if (
-            spec.artifact_sha256 is not None
-            and _sha256(dest / spec.local_onnx_file) != spec.artifact_sha256
-        ):
-            return False
-        tokenizer_path = dest / "tokenizer.json"
-        if (
-            spec.content_tokenizer_sha256 is not None
-            and spec.pair_template_sha256 is not None
-        ):
-            observed_content, observed_template = tokenizer_identity_fingerprints(
-                tokenizer_path
-            )
-            if observed_content != spec.content_tokenizer_sha256:
-                return False
-            if observed_template != spec.pair_template_sha256:
-                return False
-        else:
-            if (
-                spec.content_tokenizer_sha256 is not None
-                and content_tokenizer_fingerprint(tokenizer_path)
-                != spec.content_tokenizer_sha256
-            ):
-                return False
-            if (
-                spec.pair_template_sha256 is not None
-                and tokenizer_post_processor_fingerprint(tokenizer_path)
-                != spec.pair_template_sha256
-            ):
-                return False
-    except (OSError, TypeError, ValueError):
-        return False
-    verified_stamp = _bundle_verification_stamp(dest, spec, current_identity)
-    if verified_stamp != stamp:
-        return False
-    with _RERANK_BUNDLE_VERIFICATION_CACHE_LOCK:
-        if len(_RERANK_BUNDLE_VERIFICATION_CACHE) >= 16:
-            _RERANK_BUNDLE_VERIFICATION_CACHE.clear()
-        _RERANK_BUNDLE_VERIFICATION_CACHE[cache_key] = verified_stamp
-    return True
-
-
-def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
-    """Download the spec's ONNX graph + tokenizer/config into `dest` (flat
-    layout), pinned to spec.revision (an immutable commit) so the staged bundle
-    can't drift with upstream `main`. hf_hub_download verifies each blob against
-    that revision on download; the copy is then re-hashed against its source
-    before the bundle is marked ready, so a corrupt copy is never trusted.
-    Idempotent + concurrency-safe (sentinel + lock), mirroring the embedder's
-    model_registry staging.
-
-    The hub download lands in a per-bundle scratch cache instead of the global
-    one, so exactly ONE persistent copy of each artifact survives staging (see
-    `_stage_scratch_cache`)."""
-    if _bundle_staged_ok(dest, spec):
-        _drop_stage_scratch_cache(dest)
-        return dest
-    if envconf.get('DAECORE_MODELS_READ_ONLY'):
-        raise RuntimeError(
-            f'reranker bundle is missing or incomplete in read-only model home: {dest}'
-        )
-    with _RERANK_STAGE_LOCK:
-        if _bundle_staged_ok(dest, spec):  # double-checked under the lock
-            _drop_stage_scratch_cache(dest)
-            return dest
-        if not spec.revision:
-            raise RuntimeError(
-                f"reranker bundle {spec.bundle_id} has no pinned revision; "
-                "refusing to stage from a mutable ref"
-            )
-        try:
-            from huggingface_hub import hf_hub_download
-        except ImportError as e:  # pragma: no cover - hf_hub is a fastembed dep
-            raise RuntimeError(
-                "huggingface_hub is required to stage the reranker bundle"
-            ) from e
-        import os as _os
-
-        from daecore.inference.model_registry import quiet_hub_progress
-        _os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-        dest.mkdir(parents=True, exist_ok=True)
-        scratch = _stage_scratch_cache(dest)
-        scratch.mkdir(parents=True, exist_ok=True)
-        # Scoped to this download: suppression that outlived it would read as an
-        # operator opting out of progress and silence a later embedder stage.
-        with quiet_hub_progress():
-            for repo_file, local_name in (
-                (spec.onnx_file, spec.local_onnx_file),
-                *((f, f) for f in spec.files)
-            ):
-                src = hf_hub_download(
-                    spec.hf_repo, repo_file, revision=spec.revision,
-                    cache_dir=str(scratch),
-                )
-                out = dest / local_name
-                _shutil.copy2(src, out)
-                source_sha256 = _sha256(Path(src))
-                staged_sha256 = _sha256(out)
-                if staged_sha256 != source_sha256:
-                    raise RuntimeError(
-                        f"staging reranker {spec.bundle_id}: checksum mismatch on "
-                        f"{local_name}; refusing to mark the bundle ready"
-                    )
-                if (
-                    local_name == spec.local_onnx_file
-                    and spec.artifact_sha256 is not None
-                    and staged_sha256 != spec.artifact_sha256
-                ):
-                    raise RuntimeError(
-                        f"staging reranker {spec.bundle_id}: registered artifact "
-                        "checksum mismatch; refusing to mark the bundle ready"
-                    )
-        # Validate the FULL set landed before writing the sentinel — an
-        # unguarded sentinel on a partial download caches an unusable bundle.
-        missing = [
-            f
-            for f in (spec.local_onnx_file, *spec.files)
-            if not (dest / f).is_file()
-        ]
-        if missing:
-            raise RuntimeError(
-                f"staging reranker {spec.bundle_id} is incomplete — missing {missing}; "
-                "refusing to mark the bundle ready"
-            )
-        if spec.content_tokenizer_sha256 is not None:
-            observed_tokenizer = content_tokenizer_fingerprint(
-                dest / 'tokenizer.json'
-            )
-            if observed_tokenizer != spec.content_tokenizer_sha256:
-                raise RuntimeError(
-                    f"staging reranker {spec.bundle_id}: content tokenizer "
-                    "does not match the registered profile"
-                )
-        if spec.pair_template_sha256 is not None:
-            observed_template = tokenizer_post_processor_fingerprint(
-                dest / 'tokenizer.json'
-            )
-            if observed_template != spec.pair_template_sha256:
-                raise RuntimeError(
-                    f"staging reranker {spec.bundle_id}: pair template "
-                    "does not match the registered profile"
-                )
-        (dest / _RERANK_STAGE_SENTINEL).write_text(
-            _json.dumps(
-                _bundle_stage_identity(spec),
-                ensure_ascii=False,
-                separators=(',', ':'),
-                sort_keys=True,
-            ),
-            encoding="utf-8",
-        )
-        # A profile replacement may leave the superseded graph beside the
-        # active one. Remove only known generated model artifacts after the
-        # new sentinel is durable; tokenizer/config inputs remain untouched.
-        for stale_name in ("model_int8.onnx", "model_fp16.onnx", "model.onnx"):
-            if stale_name == spec.local_onnx_file:
-                continue
-            try:
-                (dest / stale_name).unlink(missing_ok=True)
-            except OSError:
-                pass
-        # Sentinel written, so every artifact is present and checksum-verified:
-        # the scratch cache is now pure duplication. Dropping it only here
-        # keeps download resume available for every attempt that failed.
-        _drop_stage_scratch_cache(dest)
-    return dest
 
 
 def _select_serving_realization(
@@ -1236,7 +1086,7 @@ def _construct_registered(
         # Session construction below remains the authoritative failure surface.
         from daecore.inference.providers import _ensure_cuda_ready
         _ensure_cuda_ready(["CUDAExecutionProvider"])
-    onnx_dir = _stage_rerank_bundle(spec, _bundle_dir_for_model_id(model_id))
+    onnx_dir = _stage_rerank_bundle(spec)
     result = LoraOnnxReranker(
         onnx_dir=onnx_dir,
         providers=providers,
@@ -1268,9 +1118,9 @@ def _construct_registered(
 def make_reranker(providers=None, model_id: str | None = None):
     """Return a reranker for `model_id` (defaults to `storage.RERANKER_MODEL`).
 
-    Routes `daecore/<bundle-name>` ids to LoraOnnxReranker against
-    `<repo>/models/<bundle-name>/`; else falls back to
-    fastembed.TextCrossEncoder.
+    Routes registered `daecore/<bundle-name>` ids through the managed model
+    cache and configured custom ids through `[reranker].lora_dir`; all other
+    ids fall back to fastembed.TextCrossEncoder.
 
     The registered default serves one release-fixed CUDA or DirectML
     realization and verifies its pinned runtime, graph hash, and realized
@@ -1279,8 +1129,7 @@ def make_reranker(providers=None, model_id: str | None = None):
     `DAECORE_RERANK_GPU_THRESHOLD=0` disables the adaptive layer; the call
     routes straight to the GPU session every time.
 
-    `[reranker].lora_dir` overrides bundle resolution wholesale
-    (for putting bundles outside the repo).
+    `[reranker].lora_dir` overrides bundle resolution wholesale.
 
     Cold-start instrumentation: per-stage `_emit_init` calls capture
     where the cost lives — module imports vs. provider check vs. factory

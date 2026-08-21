@@ -177,10 +177,16 @@ _NEVER_TOUCH_PREFIXES = (
 )
 
 
-def _under_models_staged(path: Path) -> bool:
+def _under_managed_models(path: Path) -> bool:
+    """True beneath a model bundle root the janitor must never plan against.
+
+    ``models/managed`` is the current managed-bundle layout; ``models/staged``
+    is the retired predecessor retained for offline runtime rollback. The
+    janitor stays out of both so model bytes and resumable download scratch
+    are never mistaken for crash orphans."""
     parts = path.parts
     return any(
-        parts[i] == 'models' and parts[i + 1] == 'staged'
+        parts[i] == 'models' and parts[i + 1] in ('managed', 'staged')
         for i in range(len(parts) - 1)
     )
 
@@ -198,7 +204,7 @@ def _is_hard_excluded(path: Path) -> bool:
         return True
     if any(name.startswith(prefix) for prefix in _NEVER_TOUCH_PREFIXES):
         return True
-    if _under_models_staged(path):
+    if _under_managed_models(path):
         return True
     return False
 

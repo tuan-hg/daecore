@@ -47,19 +47,5 @@ def test_unsupported_registered_reranker_is_typed_degradation() -> None:
         "The registered reranker cannot run with the installed ONNX provider; "
         "search is using fusion-only ranking."
     )
-
-
-def test_registered_reranker_applicability_matches_serving_realizations() -> None:
-    from daecore.inference.assurance_provider import _reranker_is_applicable
-
-    model_id = "daecore/gte-reranker-modernbert"
-    assert not _reranker_is_applicable(model_id, ("CPUExecutionProvider",))
-    assert _reranker_is_applicable(
-        model_id,
-        ("DmlExecutionProvider", "CPUExecutionProvider"),
-    )
-    assert _reranker_is_applicable(
-        model_id,
-        ("CUDAExecutionProvider", "CPUExecutionProvider"),
-    )
-    assert _reranker_is_applicable("custom/cpu-reranker", ("CPUExecutionProvider",))
+    # The per-provider applicability matrix behind this verdict is pinned in
+    # tests/inference/test_model_status.py (the status authority's own suite).

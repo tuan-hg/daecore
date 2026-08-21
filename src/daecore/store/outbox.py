@@ -172,7 +172,7 @@ class OutboxDrainer:
             except ProjectionDeferred:
                 break
             except Exception as exc:  # noqa: BLE001 — retry is the contract
-                from daecore.inference.model_registry import (
+                from daecore.inference.model.registry import (
                     ModelStagingInProgress,
                 )
                 from daecore.security.sqlcipher_keystore import (

@@ -52,12 +52,5 @@ def test_bare_reports_parses_as_stats() -> None:
     assert callable(args.reports_func)
 
 
-def test_runtime_help_hides_dev_only_escape_hatches() -> None:
-    result = _run_cli('runtime', '--help')
-    assert result.returncode == 0
-    commands = _screen_commands(result.stdout)
-    assert {'rollback', 'versions', 'warm'} <= commands
-    assert 'hosts' not in commands
-    dev = _run_cli('runtime', '--help', env={'DAECORE_SHOW_DEV': '1'})
-    dev_commands = _screen_commands(dev.stdout)
-    assert 'hosts' in dev_commands
+# `runtime warm` retirement (help + parsing + dev gating) is pinned in
+# tests/cli/test_runtime_warm_retired.py.

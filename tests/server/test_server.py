@@ -19,7 +19,7 @@ _stub_deps()
 
 
 def test_get_model_warm_path_never_reenters_model_staging(monkeypatch):
-    from daecore.inference import model_registry
+    from daecore.inference.model import registry as model_registry
     from daecore.server import lifecycle
 
     warm = object()

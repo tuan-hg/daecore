@@ -220,7 +220,7 @@ def test_stage_embedder_bundle_does_not_construct_inference_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore.inference import model_registry
+    from daecore.inference.model import registry as model_registry
 
     bundle = tmp_path / "bundle"
     bundle.mkdir()

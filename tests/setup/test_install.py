@@ -34,7 +34,7 @@ class CliParserTests:
         with pytest.raises(SystemExit):
             parser.parse_args(['--help'])
         out = capsys.readouterr().out
-        for step in ('warm', 'setup', 'refresh', 'doctor'):
+        for step in ('models', 'setup', 'refresh', 'doctor'):
             assert step in out
 
     def test_help_documents_readiness_exit_classes(self, capsys):
@@ -51,8 +51,8 @@ class CliParserTests:
 
     def test_repeated_skip_flags_aggregate(self):
         from daecore.setup.install import build_parser
-        args = build_parser().parse_args(['--skip', 'warm', '--skip', 'refresh'])
-        assert set(args.skip) == {'warm', 'refresh'}
+        args = build_parser().parse_args(['--skip', 'models', '--skip', 'refresh'])
+        assert set(args.skip) == {'models', 'refresh'}
 
     def test_allow_editable_runtime_flag_is_exposed(self):
         from daecore.setup.install import build_parser
@@ -141,7 +141,7 @@ class OrchestratorTests:
         (tmp_path / 'AGENTS.md').write_text('# Project\n', encoding='utf-8')
 
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -162,7 +162,7 @@ class OrchestratorTests:
         assert 'APPLY summary:' not in out
         # Requested skips remain durable exceptions even though routine success
         # receipts are folded into the live row.
-        for step_name in ('warm', 'refresh', 'doctor'):
+        for step_name in ('models', 'refresh', 'doctor'):
             # '—' on a UTF-8 stream, '--' on the ASCII tier.
             assert re.search(rf'{step_name} (—|--) --skip flag', out), step_name
         assert 'live readiness withheld by requested skip:' in out
@@ -190,7 +190,7 @@ class OrchestratorTests:
 
         monkeypatch.setattr(install, '_approve_install_plan', approve_and_race)
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'absorb', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'absorb', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -226,7 +226,7 @@ class OrchestratorTests:
             lambda _plan: pytest.fail('planning failure must precede approval'),
         )
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'absorb', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'absorb', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -258,7 +258,7 @@ class OrchestratorTests:
         (codex_memory / 'memory_summary.md').write_text('Persisted Codex profile.', encoding='utf-8')
 
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'setup', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'setup', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -310,7 +310,7 @@ class OrchestratorTests:
         )
 
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'setup', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'setup', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -349,7 +349,7 @@ class OrchestratorTests:
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(mem_home))
 
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -384,7 +384,7 @@ class OrchestratorTests:
         bogus = tmp_path / 'not-a-dir.txt'
         bogus.write_text('', encoding='utf-8')
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=bogus,
@@ -415,7 +415,7 @@ class OrchestratorTests:
         (tmp_path / 'AGENTS.md').write_text('# Project\n', encoding='utf-8')
 
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -498,7 +498,7 @@ class OrchestratorTests:
         # Skip all five named steps — only drift-audit (which is unconditional
         # and runs before the step loop) will do any work.
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'setup', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'setup', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=project,
@@ -666,8 +666,8 @@ class InstallReadinessTests:
         return [
             install.StepResult(
                 name=name,
-                status='skipped' if skipped and name == 'warm' else 'ok',
-                note='--skip flag' if skipped and name == 'warm' else '',
+                status='skipped' if skipped and name == 'models' else 'ok',
+                note='--skip flag' if skipped and name == 'models' else '',
             )
             for name in install.STEP_NAMES
         ]
@@ -1119,7 +1119,7 @@ class InstallReadinessTests:
 
         install._finalize_orphaned_bundle(
             {'record_count': 3},
-            install.InstallReadiness('partial', False, 0, 'warm skipped'),
+            install.InstallReadiness('partial', False, 0, 'models skipped'),
         )
         assert deleted == []
 
@@ -1649,7 +1649,7 @@ class InstallPlanApprovalTests:
 
         monkeypatch.setattr(install, '_approve_install_plan', inspect_then_decline)
         opts = install.InstallOptions(
-            skip=frozenset({'warm', 'setup', 'absorb', 'doctor'}),
+            skip=frozenset({'models', 'setup', 'absorb', 'doctor'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -2071,11 +2071,11 @@ class AcceleratorPreflightTests:
         assert 'could not be determined' in resolved.notice
         assert 'onnxruntime is not importable' in resolved.notice
 
-    def test_warm_and_doctor_receive_the_exact_frozen_config_object(
+    def test_models_and_doctor_receive_the_exact_frozen_config_object(
         self, tmp_path, monkeypatch,
     ):
+        from daecore.cli import models_commands
         from daecore.cli.daemon_commands import doctor as doctor_commands
-        from daecore.cli.retrieval_commands import warm as warm_commands
         from daecore.setup import install
 
         for name in (
@@ -2088,23 +2088,23 @@ class AcceleratorPreflightTests:
         plan = install.RuntimeConfigPlan(config=frozen)
         seen = []
         monkeypatch.setattr(
-            warm_commands,
-            'cmd_warm',
-            lambda _args, **kwargs: seen.append(('warm', kwargs)) or 0,
+            models_commands,
+            'cmd_models_prepare',
+            lambda _args, **kwargs: seen.append(('models', kwargs)) or 0,
         )
         monkeypatch.setattr(
             doctor_commands, 'cmd_doctor',
             lambda args, **kw: seen.append(('doctor', kw, args.project_root)) or 0,
         )
 
-        assert install._apply_warm_install_plan(plan) == 0
+        assert install._apply_models_install_plan(plan) == 0
         assert install._apply_doctor_install_plan(
             self._opts(tmp_path, yes=True),
             plan,
         ) == 0
 
         assert seen == [
-            ('warm', {'config_override': frozen, 'connected': True}),
+            ('models', {'config_override': frozen, 'connected': True}),
             ('doctor', {'config_override': frozen, 'connected': True}, tmp_path),
         ]
 
@@ -2723,8 +2723,8 @@ class AcceleratorPreflightTests:
         )
         monkeypatch.setattr(
             install,
-            '_apply_warm_install_plan',
-            lambda _config: fired.append('warm') or 0,
+            '_apply_models_install_plan',
+            lambda _config: fired.append('models') or 0,
         )
         monkeypatch.setattr(
             install,
@@ -2753,7 +2753,7 @@ class AcceleratorPreflightTests:
 
         assert rc == 0
         assert replaced == []
-        assert fired == ['warm', 'absorb', 'refresh', 'doctor']
+        assert fired == ['models', 'absorb', 'refresh', 'doctor']
         # Provenance changes the exact next action (bare update for an
         # index-resolved runtime, --source for a direct artifact); this test
         # owns only the invariant that install renders the offer and performs
@@ -2808,7 +2808,7 @@ class AcceleratorPreflightTests:
             install,
             '_verify_install_readiness',
             lambda _opts, _results, **_kwargs: install.InstallReadiness(
-                'partial', False, 4, 'requested skips: warm',
+                'partial', False, 4, 'requested skips: models',
             ),
         )
         monkeypatch.setattr(
@@ -2818,7 +2818,7 @@ class AcceleratorPreflightTests:
         )
 
         opts = install.InstallOptions(
-            skip=frozenset({'warm'}),
+            skip=frozenset({'models'}),
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
@@ -2841,6 +2841,7 @@ class InstallDependencyGraphTests:
         monkeypatch,
         *,
         failures=frozenset(),
+        step_rcs=None,
         readiness_failure: bool = False,
         readiness_success: bool = False,
         drift_advisory: bool = False,
@@ -2942,9 +2943,11 @@ class InstallDependencyGraphTests:
 
         def result(name):
             calls.append(name)
+            if step_rcs and name in step_rcs:
+                return step_rcs[name]
             return 1 if name in failures else 0
 
-        monkeypatch.setattr(install, '_apply_warm_install_plan', lambda _plan: result('warm'))
+        monkeypatch.setattr(install, '_apply_models_install_plan', lambda _plan: result('models'))
         monkeypatch.setattr(install, '_apply_resolved_setup_plan', lambda *_args, **_kwargs: result('setup'))
         monkeypatch.setattr(install, '_apply_workspace_intake_plan', lambda *_args, **_kwargs: result('absorb'))
         monkeypatch.setattr(install, '_apply_refresh_install_plan', lambda *_args, **_kwargs: result('refresh'))
@@ -3042,15 +3045,39 @@ class InstallDependencyGraphTests:
         rc, _calls, _captured = self._run(
             tmp_path,
             monkeypatch,
-            failures=frozenset({'warm'}),
+            failures=frozenset({'models'}),
         )
 
         rendered = capsys.readouterr().out
         assert rc == 1
-        assert 'Failed — steps requiring attention: warm' in rendered
+        assert 'Failed — steps requiring attention: models' in rendered
         assert 'Failed — failed' not in rendered
 
-    @pytest.mark.parametrize('failed_node', ['warm', 'absorb'])
+    def test_degraded_models_step_warns_and_unblocks_dependants(
+        self, tmp_path, monkeypatch,
+    ):
+        # `models prepare` exits 4 for its documented supported degradation
+        # (no reranker accelerator, classifier unstageable) — the embedder,
+        # the only bundle later steps require, verified. A CPU-only install
+        # must map that to a non-blocking warning, never a green false-success
+        # or a failure that blocks refresh and live readiness.
+        from daecore.cli import exit_codes
+
+        rc, calls, captured = self._run(
+            tmp_path,
+            monkeypatch,
+            readiness_success=True,
+            step_rcs={'models': exit_codes.PARTIAL},
+        )
+
+        results = {result.name: result for result in captured['results']}
+        assert rc == 0
+        assert 'refresh' in calls and 'doctor' in calls
+        assert results['models'].status == 'advisory'
+        assert 'degraded' in results['models'].note
+        assert captured['readiness'].status == 'ready'
+
+    @pytest.mark.parametrize('failed_node', ['models', 'absorb'])
     def test_failed_corpus_dependency_blocks_refresh_and_live_readiness(
         self, tmp_path, monkeypatch, failed_node,
     ):

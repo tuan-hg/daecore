@@ -76,7 +76,7 @@ The automatic fixer verifies a replacement runtime in a fresh interpreter. If
 verification fails, the previous CPU or accelerated runtime remains active and
 untouched.
 
-### `daecore runtime warm` fails: `ERROR: model 'foo/bar' is not in the allow-list`
+### `daecore models prepare` fails: `ERROR: model 'foo/bar' is not in the allow-list`
 
 **Cause:** allow-list of permitted embedder/reranker model names rejected
 your config.
@@ -233,9 +233,12 @@ processes first, back up the empty `index.db`, then copy the populated
 **Cause:** model download in progress. fastembed/HF lazy-fetch on first
 use, so the process can look idle while the model downloads.
 
-**Fix:** wait. If you want determinism, run `daecore runtime warm` first
-(it pre-downloads). For repeated indexing without re-download, `HF_HOME`
-or `HUGGINGFACE_HUB_CACHE` should point at a persistent location.
+**Fix:** wait. If you want determinism, run `daecore models prepare` first
+(it pre-downloads and verifies). `daecore models status` shows what is
+already on disk. For repeated indexing of fastembed-native models without
+re-download, `HF_HOME` or `HF_HUB_CACHE` should point at a
+persistent location; the managed default bundles live under
+`~/.daecore/models/managed/` regardless.
 
 ### `daecore doctor` warns `build-residency`: an automatic index rebuild was deferred
 
@@ -307,11 +310,11 @@ could not realize CUDA. Daecore preserves fusion order and logs the failure once
 per retry window.
 
 **Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a supported
-NVIDIA host. `daecore runtime warm` verifies the staged artifact with a real
-maximum-shape inference. If the warning names an allow-list failure, check the
-model in `[reranker]` inside `~/.daecore/daecore.toml`. Daecore retries
-automatically after the reported interval; fusion-only results remain
-available meanwhile.
+NVIDIA host. `daecore models prepare` verifies the staged artifact with a real
+maximum-shape inference, and `daecore models status` reports which realization
+is selected. If the warning names an allow-list failure, check the model in
+`[reranker]` inside `~/.daecore/daecore.toml`. Daecore retries automatically
+after the reported interval; fusion-only results remain available meanwhile.
 
 ## Schema / index lifecycle
 

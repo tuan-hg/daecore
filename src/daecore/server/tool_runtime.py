@@ -252,8 +252,8 @@ def _models_staging() -> bool:
     picks the wording and the retry hint, and an unavailable registry must not
     turn an availability signal into a failure."""
     try:
-        from daecore.inference.model_registry import staging_in_progress
-        return bool(staging_in_progress())
+        from daecore.inference.model.status import models_staging_in_progress
+        return bool(models_staging_in_progress())
     except Exception:  # noqa: BLE001 — advisory detail only
         return False
 
@@ -687,7 +687,7 @@ def _busy_error(tool_name: str, client_id: str) -> McpError:
 def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpError | None:
     try:
         from daecore import storage
-        from daecore.inference.model_registry import ModelStagingInProgress
+        from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.storage.fs_safety import StoreFsUnsafeError
     except Exception:  # noqa: BLE001
         return None

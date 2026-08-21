@@ -51,7 +51,7 @@ def _embedder_package_fp(config=None) -> str:
     # embedding geometry rather than only its public id. `config`, when passed,
     # pins resolution to the same workspace whose stored anchor is being read.
     from daecore.config import load_config
-    from daecore.inference.model_registry import embed_model_fingerprint
+    from daecore.inference.model.registry import embed_model_fingerprint
 
     model = (config if config is not None else load_config()).embedder_model
     return embed_model_fingerprint(model)

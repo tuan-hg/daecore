@@ -89,24 +89,13 @@ _PRESENTATIONS = {
         "Managed host configuration changes; unrelated custom content remains intact.",
         "Stable backups preserve the previous managed files for recovery.",
     ),
-    "models.reranker.warm": RepairPresentation(
-        "Install the configured reranker",
-        "Fetch and stage the configured local reranker artifacts.",
+    "models.prepare": RepairPresentation(
+        "Prepare the configured model bundles",
+        "Download, verify, and functionally probe the configured model artifacts.",
         (
-            "Validate the allow-listed model identity.",
-            "Download and stage missing artifacts.",
-            "Load the reranker and verify its identity.",
-        ),
-        "May use the network, several gigabytes of disk, and significant compute time.",
-        "Incomplete artifacts remain non-serving and the finding stays open.",
-    ),
-    "models.classifier.warm": RepairPresentation(
-        "Install the configured classifier",
-        "Fetch and stage the configured local classifier artifacts.",
-        (
-            "Validate the configured classifier identity.",
-            "Download and stage missing artifacts.",
-            "Load the classifier and verify its identity.",
+            "Validate the allow-listed model identities.",
+            "Download and verify only the missing registered artifacts.",
+            "Run one minimal inference probe per prepared role.",
         ),
         "May use the network, several gigabytes of disk, and significant compute time.",
         "Incomplete artifacts remain non-serving and the finding stays open.",
@@ -327,18 +316,39 @@ def _host_target(invocation: RepairInvocation):
     return WorkspaceTarget(root, root.name if workspace_id else None, workspace_id)
 
 
-def _host_template_finding(invocation: RepairInvocation):
+def _worst_finding(findings, *, ok_name: str, ok_detail: str):
+    """Collapse component probe findings into one honest composite.
+
+    The worst status carries (fail-closed loudness), but when several
+    components are actionable every message survives in the composite —
+    ranking picks the alarm level, never which faults the operator gets to
+    see: the optional classifier's ACTIVATION must not hide a missing
+    required embedder."""
     from daecore.assurance.repair.probes.contracts import probe_status_rank
     from daecore.assurance.repair.probes.findings import ProbeFinding
-    from daecore.assurance.repair.probes.setup import _check_host_templates
 
-    findings = tuple(_check_host_templates([_host_target(invocation)]))
     actionable = [
         finding for finding in findings if finding.status not in _GREEN_FINDING_STATES
     ]
     if not actionable:
-        return ProbeFinding("host-templates", "OK", "host templates converged")
-    return max(actionable, key=lambda finding: probe_status_rank(finding.status))
+        return ProbeFinding(ok_name, "OK", ok_detail)
+    worst = max(actionable, key=lambda finding: probe_status_rank(finding.status))
+    if len(actionable) == 1:
+        return worst
+    message = "; ".join(
+        f"{finding.name}: {finding.message}" for finding in actionable
+    )
+    return ProbeFinding(worst.name, worst.status, message, payload=worst.payload)
+
+
+def _host_template_finding(invocation: RepairInvocation):
+    from daecore.assurance.repair.probes.setup import _check_host_templates
+
+    return _worst_finding(
+        tuple(_check_host_templates([_host_target(invocation)])),
+        ok_name="host-templates",
+        ok_detail="host templates converged",
+    )
 
 
 def _host_template_apply(invocation: RepairInvocation) -> None:
@@ -384,37 +394,38 @@ def _host_sentinel_apply(invocation: RepairInvocation) -> None:
     )
 
 
-def _reranker_finding(invocation: RepairInvocation):
-    from daecore.assurance.repair.probes.inference import _check_reranker_cache
-
-    return _check_reranker_cache(_repair_context(invocation, with_config=True).config)
-
-
-def _reranker_apply(invocation: RepairInvocation) -> None:
-    context = _repair_context(invocation, with_config=True)
-    from daecore import storage
-    from daecore.inference.warm import warm_reranker
-
-    model_id = context.config.reranker_model
-    storage._check_model_allowed(
-        model_id,
-        storage.ALLOWED_RERANKER_MODELS,
-        "reranker",
+def _models_finding(invocation: RepairInvocation):
+    """Composite per-role delivery finding across embedder, reranker, classifier."""
+    from daecore.assurance.repair.probes.inference import (
+        _check_classifier_cache,
+        _check_embedder_cache,
+        _check_reranker_cache,
     )
-    warm_reranker(model_id)
+
+    config = _repair_context(invocation, with_config=True).config
+    return _worst_finding(
+        (
+            _check_embedder_cache(config),
+            _check_reranker_cache(config),
+            _check_classifier_cache(config),
+        ),
+        ok_name="models",
+        ok_detail="configured model bundles verified",
+    )
 
 
-def _classifier_finding(invocation: RepairInvocation):
-    from daecore.assurance.repair.probes.inference import _check_classifier_cache
-
-    return _check_classifier_cache(_repair_context(invocation, with_config=True).config)
-
-
-def _classifier_apply(invocation: RepairInvocation) -> None:
+def _models_prepare_apply(invocation: RepairInvocation) -> None:
     context = _repair_context(invocation, with_config=True)
-    from daecore.inference.warm import warm_classifier
+    from daecore.inference.model.prepare import PREPARE_FAILED, prepare_models
 
-    warm_classifier(context.config)
+    result = prepare_models(context.config)
+    if result.state == PREPARE_FAILED:
+        failed = "; ".join(
+            outcome.detail
+            for outcome in result.roles
+            if outcome.state == PREPARE_FAILED
+        )
+        raise RuntimeError(f"model preparation failed: {failed}")
 
 
 def _gpu_state(_invocation: RepairInvocation):
@@ -783,44 +794,29 @@ def build_builtin_repair_registry() -> RepairRegistry:
             max_attempts=2,
         ),
         _binding(
-            recipe_id="models.reranker.warm",
+            recipe_id="models.prepare",
             owner="daecore.inference",
             health_id="models.inference.health",
             issue_namespace="models.inference",
-            reason_codes=frozenset({"reranker_cache_missing"}),
+            # The inventory provider's actual missing-model verdicts, so the
+            # recipe is reachable from real findings: a required embedder or
+            # reranker bundle that is absent, and an applicable classifier
+            # that never staged.
+            reason_codes=frozenset(
+                {"required_model_missing", "classifier_model_unavailable"}
+            ),
             classification=consent,
             safety=_consent_safety(
                 duration=3600.0,
                 disk_mb=4096,
                 network_access=True,
             ),
-            step_id="warm-reranker",
+            step_id="prepare-models",
             adapters=_finding_adapters(
-                _reranker_finding,
-                _reranker_apply,
-                pass_reason="reranker_cache_verified",
-                fail_reason="reranker_cache_unverified",
-            ),
-            max_attempts=2,
-        ),
-        _binding(
-            recipe_id="models.classifier.warm",
-            owner="daecore.inference",
-            health_id="models.inference.health",
-            issue_namespace="models.inference",
-            reason_codes=frozenset({"classifier_cache_missing"}),
-            classification=consent,
-            safety=_consent_safety(
-                duration=3600.0,
-                disk_mb=4096,
-                network_access=True,
-            ),
-            step_id="warm-classifier",
-            adapters=_finding_adapters(
-                _classifier_finding,
-                _classifier_apply,
-                pass_reason="classifier_cache_verified",
-                fail_reason="classifier_cache_unverified",
+                _models_finding,
+                _models_prepare_apply,
+                pass_reason="model_bundles_verified",
+                fail_reason="model_bundles_unverified",
             ),
             max_attempts=2,
         ),
@@ -829,7 +825,14 @@ def build_builtin_repair_registry() -> RepairRegistry:
             owner="daecore.inference",
             health_id="models.acceleration.health",
             issue_namespace="models.acceleration",
-            reason_codes=frozenset({"accelerator_runtime_unavailable"}),
+            reason_codes=frozenset(
+                {
+                    "runtime_provider_unavailable",
+                    "runtime_provider_shadowed",
+                    "runtime_provider_execution_failed",
+                    "acceleration_not_active",
+                }
+            ),
             classification=consent,
             safety=_consent_safety(
                 duration=3600.0,

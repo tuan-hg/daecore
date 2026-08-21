@@ -1,6 +1,6 @@
 """One-shot bootstrap: `daecore install` runs the full new-workspace flow.
 
-Orchestrates warm → setup → absorb → refresh → doctor so the repeatable
+Orchestrates models → setup → absorb → refresh → doctor so the repeatable
 package bootstrap reaches a working,
 agent-wired, indexed workspace with a single workspace command. Each step is
 delegated to the corresponding `cmd_*` handler so power users running
@@ -47,10 +47,10 @@ from daecore.setup.install.apply import (  # noqa: F401
     _apply_authority_install_plan,
     _apply_doctor_install_plan,
     _apply_drift_audit_plan,
+    _apply_models_install_plan,
     _apply_refresh_install_plan,
     _apply_refresh_install_plan_inner,
     _apply_resolved_setup_plan,
-    _apply_warm_install_plan,
     _apply_workspace_intake_plan,
     _autofix_orphans,
     _cleanup_install_refresh_inputs,
@@ -110,13 +110,13 @@ from daecore.setup.install.readiness import (  # noqa: F401
 )
 
 # Steps and their default skip flags. Ordering matters — earlier steps
-# create state that later steps consume (warm → embedder cache; setup → host
-# hooks; absorb → register cwd as workspace #1;
+# create state that later steps consume (models → verified bundle bytes;
+# setup → host hooks; absorb → register cwd as workspace #1;
 # refresh → build the registered workspace's index; doctor reads everything
 # above to verify). `absorb` must precede `refresh`: registration is what makes
 # the --all refresh have a workspace to build.
-STEP_NAMES = ('warm', 'setup', 'absorb', 'refresh', 'doctor')
-_CMD_WARM_REQUIRED_ATTRS = ()
+STEP_NAMES = ('models', 'setup', 'absorb', 'refresh', 'doctor')
+_CMD_MODELS_REQUIRED_ATTRS = ()
 _CMD_REFRESH_REQUIRED_ATTRS = (
     'full',
     'dry_run',
@@ -274,7 +274,7 @@ class AcceleratorInstallPlan:
 
 @dataclass(frozen=True)
 class RuntimeConfigPlan:
-    """Frozen model/source configuration consumed by warm and refresh."""
+    """Frozen model/source configuration consumed by model preparation and refresh."""
 
     config: Any | None = None
     source_path: Path | None = None
@@ -358,11 +358,11 @@ _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     'filesystem': (),
     'native-memory': ('filesystem',),
     'drift-audit': ('filesystem',),
-    'warm': ('filesystem',),
+    'models': ('filesystem',),
     'setup': ('filesystem',),
     'absorb': ('filesystem',),
-    'refresh': ('warm', 'absorb'),
-    'daemon+mcp': ('warm', 'setup', 'absorb', 'refresh', 'native-memory'),
+    'refresh': ('models', 'absorb'),
+    'daemon+mcp': ('models', 'setup', 'absorb', 'refresh', 'native-memory'),
     'doctor': ('daemon+mcp',),
 }
 
@@ -375,7 +375,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog='daecore install',
         description=(
             'Bootstrap a working Daecore install in one shot -- '
-            'warm, setup, absorb, refresh, doctor.'
+            'models, setup, absorb, refresh, doctor.'
         ),
         epilog=(
             'Completion: ready or memory-ready exits 0; operator-selected partial '
@@ -594,7 +594,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     # result is an offer the approval preview carries; install itself keeps
     # whatever runtime it is running in.
     accelerator_needed = next(
-        (n for n in STEP_NAMES if n in ('warm', 'refresh') and n not in opts.skip),
+        (n for n in STEP_NAMES if n in ('models', 'refresh') and n not in opts.skip),
         None,
     )
     accelerator_plan = (
@@ -950,8 +950,8 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     def execute_step(name: str) -> StepResult:
         _print_step_header(name)
         try:
-            if name == 'warm':
-                rc = _apply_warm_install_plan(plan.runtime_config)
+            if name == 'models':
+                rc = _apply_models_install_plan(plan.runtime_config)
             elif name == 'absorb':
                 rc = _apply_workspace_intake_plan(plan.workspace_intake)
             elif name == 'setup':
@@ -978,6 +978,19 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                 stream=sys.stderr,
             )
             return StepResult(name=name, status='failed', rc=1, note=str(exc))
+        from daecore.cli import exit_codes
+        if name == 'models' and rc == exit_codes.PARTIAL:
+            # PARTIAL (4) is the preparation command's documented supported
+            # degradation (no reranker accelerator, classifier unstageable):
+            # search serves fusion order and stamping stays deterministic.
+            # The embedder — the only bundle later steps require — verified,
+            # so dependants proceed and the note carries the honest state.
+            return StepResult(
+                name=name,
+                status='advisory',
+                rc=0,
+                note='degraded: a documented model fallback is in effect',
+            )
         if name == 'setup' and rc == 0:
             preserved, refused = _install_setup_unmet_postconditions(plan.setup)
             if refused:

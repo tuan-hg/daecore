@@ -450,7 +450,7 @@ def _effective_embedder_max_seq(embedder_model: str) -> int:
     module load, and so a ``max_seq_len`` change in the registry flows straight
     into this fingerprint with no config-side edit.
     """
-    from daecore.inference.model_registry import get_embed_spec
+    from daecore.inference.model.registry import get_embed_spec
     from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
     spec = get_embed_spec(embedder_model)
     return spec.max_seq_len if spec is not None else DENSE_SEQUENCE_BUDGET
@@ -623,7 +623,7 @@ class Config:
                 sidecar_fp = _hashlib.sha256(sidecar.read_bytes()).hexdigest()
             except (OSError, FileNotFoundError):
                 sidecar_fp = None
-        from daecore.inference.model_registry import embed_model_fingerprint
+        from daecore.inference.model.registry import embed_model_fingerprint
 
         reranker_geometry = _reranker_passage_geometry_identity(self.reranker_model)
         payload = {

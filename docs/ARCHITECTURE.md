@@ -320,8 +320,9 @@ moved intact to a journal-bound preserved path before the source is restored.
 
 | Command | Purpose |
 |---|---|
-| `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model warm, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
-| `daecore runtime warm` | Stage and execute the configured embedder and reranker serving profiles |
+| `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
+| `daecore models prepare` | Download, verify, and execute one probe of each configured model serving profile |
+| `daecore models status [--json]` | Read-only, offline per-role model report: identity, revision, realization, location, readiness |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |
 | `daecore refresh [--all [--cold]]` | Explicitly rebuild or repair an index generation; plain refresh automatically selects an all-workspace cold build for staged hard geometry, while explicit `--all --cold` forces clean-room recomputation |
@@ -384,7 +385,7 @@ remains an unbanked claim.
 | Path | Purpose | Override |
 |---|---|---|
 | `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `[index] path = ...` in `~/.daecore/daecore.toml` |
-| `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HUGGINGFACE_HUB_CACHE` env |
+| `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HF_HUB_CACHE` env |
 
 ## What Daecore is NOT
 

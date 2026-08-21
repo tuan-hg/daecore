@@ -1,8 +1,8 @@
-"""Retrieval, indexing, warmup, and explain CLI commands.
+"""Retrieval, indexing, and explain CLI commands.
 
-Package facade: the implementation lives in ``refresh``, ``search``,
-``reports``, and ``warm``, and every consumed module-level name from the
-pre-split module is re-exported here.
+Package facade: the implementation lives in ``refresh``, ``search``, and
+``reports``, and every consumed module-level name from the pre-split module
+is re-exported here.
 
 Patching through this namespace is honored for the routed collaborator
 seams -- the names the domain modules resolve back through the package at
@@ -49,7 +49,4 @@ from daecore.cli.retrieval_commands.search import (  # noqa: F401
     _query_variant_pairs,
     _truncate_at_sentence_boundary,
     cmd_search,
-)
-from daecore.cli.retrieval_commands.warm import (  # noqa: F401
-    cmd_warm,
 )

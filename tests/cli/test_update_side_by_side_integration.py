@@ -138,7 +138,7 @@ class _Harness:
     def update(self, **kw) -> int:
         base = dict(
             source=str(self.source),
-            no_restart=True, skip_warm=False,
+            no_restart=True, skip_models=False,
             enable=False, disable=False,
         )
         base.update(kw)
@@ -155,7 +155,7 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertIsNotNone(target)
             self.assertEqual(target.name, 'daecore-9.9.9+srcabcd1234ef')
 
-            self.assertTrue(any(c[-1] == 'warm' for c in h.calls), h.calls)
+            self.assertTrue(any(c[-2:] == ['models', 'prepare'] for c in h.calls), h.calls)
             # Decoupled: no reconcile subprocess ever spawns; only the
             # plan-only detection probe runs, and through the NEW exe so the
             # hint reflects the installed code's fingerprints.

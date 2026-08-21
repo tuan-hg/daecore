@@ -1,12 +1,16 @@
 """Corpus indexed before the classifier: route to the facet-restamp owner."""
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 from unittest import mock
 
 import pytest
 
 from daecore.cli import drift_commands as rc
 from daecore.cli.drift_planner import corpus_restamp_advised
+from daecore.inference import classifier as cc
+from daecore.inference.model import assets as ma
 
 
 @pytest.fixture(autouse=True)
@@ -28,16 +32,11 @@ def test_fires_only_on_indexed_corpus_with_a_staged_bundle_and_no_anchor():
 @pytest.mark.parametrize(
     ('has_index', 'anchor', 'staged'),
     [
-        # Already stamped: nothing to re-stamp.
-        (True, 'mb5-v0-interim', True),
-        # No staged bundle: deterministic stamps are the correct state here.
-        (True, None, False),
-        # No index: nothing to stamp.
-        (False, None, True),
+        (True, 'mb5-v0-interim', True),   # already stamped: nothing to do
+        (True, None, False),              # no bundle: deterministic is correct
+        (False, None, True),              # no index: nothing to stamp
         (False, None, False),
-        # An empty-string anchor is as absent as None, but only matters when a
-        # bundle exists to stamp with.
-        (True, '', False),
+        (True, '', False),                # empty anchor is as absent as None
     ],
 )
 def test_silent_on_every_other_shape(has_index, anchor, staged):
@@ -75,40 +74,41 @@ def test_advisory_is_none_without_a_staged_bundle():
     assert _advisory(anchor=None, has_index=True, staged=False) is None
 
 
-def test_bundle_probe_reads_the_loader_sentinel(tmp_path, monkeypatch):
-    """The probe must trust the same sentinel + file-set check the loader
-    trusts, so a partial bundle never reads as staged — and it must never
-    download to answer. The architecture/backend resolution is stubbed: this
-    test pins the STAGING gate, not artifact parsing."""
-    from daecore.inference import classifier as cc
-
-    dest = tmp_path / 'classifier'
-    monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: dest)
+def test_bundle_probe_reads_the_shared_verification(tmp_path, monkeypatch):
+    """The probe must trust the same exact-manifest verification the loader
+    trusts (partial or unverified bundles never read as staged) and must
+    never download to answer. Architecture/backend resolution is stubbed:
+    this pins the STAGING gate, not artifact parsing."""
+    contents = {'model.onnx': b'onnx-bytes', 'tokenizer.json': b'{"tok": 1}'}
+    spec = dataclasses.replace(
+        cc.CLASSIFIER_BUNDLE,
+        artifacts=tuple(
+            ma.ArtifactFile(
+                name, name, hashlib.sha256(data).hexdigest(), len(data),
+            )
+            for name, data in contents.items()
+        ),
+    )
+    monkeypatch.setattr(cc, 'CLASSIFIER_BUNDLE', spec)
+    dest = spec.managed_bundle().dir()
     monkeypatch.setattr(cc, '_resolve_artifact_architecture', lambda _d: object())
     monkeypatch.setattr(cc, '_detect_backend', lambda _d: 'onnx')
     with mock.patch('huggingface_hub.hf_hub_download') as download:
         assert rc._classifier_bundle_staged() is False
         dest.mkdir(parents=True)
-        for name, _sha in cc.CLASSIFIER_BUNDLE.files:
-            (dest / name).write_bytes(b'x')
+        for name, data in contents.items():
+            (dest / name).write_bytes(data)
         assert rc._classifier_bundle_staged() is False  # no sentinel yet
-        (dest / cc._CLASSIFIER_STAGE_SENTINEL).write_text(
-            cc.CLASSIFIER_BUNDLE.revision, encoding='utf-8',
-        )
+        ma.write_bundle_sentinel(spec.managed_bundle())
         assert rc._classifier_bundle_staged() is True
     download.assert_not_called()
 
 
 def test_bundle_probe_honors_the_env_override_dir(tmp_path, monkeypatch):
-    """Bring-your-own-bundle installs are the classifier opt-in.
-
-    `DAECORE_CLASSIFIER_DIR` is what the write path stamps
-    with (`_resolve_model_dir` honors it FIRST), so the probe must see the
-    same classifier — a staged-dir-only probe left the restamp advisory and
-    the `corpus-classifier-stamps` doctor check permanently silent on the
-    one install shape where they matter."""
-    from daecore.inference import classifier as cc
-
+    """`DAECORE_CLASSIFIER_DIR` is what the write path stamps with
+    (`_resolve_model_dir` honors it FIRST), so the probe must see the same
+    classifier — a staged-dir-only probe left the restamp advisory silent on
+    the one install shape where it matters."""
     override = tmp_path / 'my-clf'
     override.mkdir()
     monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(override))
