@@ -819,6 +819,56 @@ def test_positive_measurement_repeats_are_accepted(verify_installation) -> None:
     assert verify_installation._positive_int('3') == 3
 
 
+def test_a_clean_run_writes_no_failure_transcript(box, tmp_path) -> None:
+    drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
+
+    assert drive.write_failure_transcript(tmp_path / 'r.transcript.txt') is None
+    assert not (tmp_path / 'r.transcript.txt').exists()
+
+
+def test_a_failing_child_is_recoverable_in_full_from_the_transcript(
+    box, tmp_path,
+) -> None:
+    """The receipt digests a failure; the operator still has to read one.
+
+    A receipt that records `exit 1; output <sha256>` and nothing else says
+    that something broke and refuses to say what. The digest keeps the receipt
+    publishable, so the words have to survive somewhere else.
+    """
+    drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
+    drive.failures.append(
+        runner.Outcome(
+            ('daecore', 'install', '--yes'),
+            1,
+            'planning the install',
+            'accelerator remediation could not resolve a published release',
+            12.5,
+        )
+    )
+    target = tmp_path / 'r.transcript.txt'
+
+    digest = drive.write_failure_transcript(target)
+
+    written = target.read_text(encoding='utf-8')
+    assert digest == hashlib.sha256(target.read_bytes()).hexdigest()
+    assert 'daecore install --yes' in written
+    assert 'exit    : 1' in written
+    assert 'planning the install' in written
+    assert 'could not resolve a published release' in written
+
+
+def test_an_exit_zero_command_that_proved_nothing_is_kept_for_diagnosis(
+    box, tmp_path,
+) -> None:
+    """`assert_names` fails commands that succeeded; those need words too."""
+    drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
+    outcome = runner.Outcome(('daecore', 'search', 'zarvintel'), 0, 'no hits', '', 3.0)
+
+    drive.assert_names('recall', outcome, 'zarvintel', why='recall found nothing')
+
+    assert drive.failures == [outcome]
+
+
 @pytest.mark.parametrize(
     ('keep_sandbox', 'expected_exit', 'cleanup_event'),
     [
@@ -872,6 +922,12 @@ def test_finish_stops_daemon_and_records_sandbox_disposition(
                 {'name': name, 'status': fields['status']}
             )
 
+        failures = ()
+        attachments = ()
+
+        def write_failure_transcript(self, _path):
+            return None
+
     monkeypatch.setattr(
         verify_installation.sandbox,
         'port_in_use',
@@ -885,7 +941,10 @@ def test_finish_stops_daemon_and_records_sandbox_disposition(
 
     assert verify_installation._finish(
         FakeReceipt(), FakeDrive(), box,
-        SimpleNamespace(keep_sandbox=keep_sandbox),
+        SimpleNamespace(
+            keep_sandbox=keep_sandbox,
+            receipt=box.root / 'installation-verification.json',
+        ),
     ) == expected_exit
     assert events.index(('run', ('disable',))) < events.index(('probe',))
     assert events.index(('probe',)) < events.index(cleanup_event)
@@ -917,11 +976,22 @@ def test_low_free_memory_does_not_replace_the_product_residency_gate(
             workspace=tmp_path / 'workspace',
             root=tmp_path,
             home=tmp_path / 'home',
+            port=0,
         )
         receipt = FakeReceipt()
 
         def run(self, *args, **_kwargs):
             calls.append(args)
+            if args == ('update',):
+                return runner.Outcome(
+                    tuple(args),
+                    2,
+                    'this runtime was installed from file:///candidate.whl, '
+                    'not from a package index; pass --source <local-tree>',
+                    '',
+                    1.0,
+                    accept=(2,),
+                )
             return runner.Outcome(tuple(args), 1, '', '', 1.0)
 
         def step(self, *_args, **_kwargs):
@@ -933,53 +1003,166 @@ def test_low_free_memory_does_not_replace_the_product_residency_gate(
         def assert_names(self, *_args, **_kwargs):
             return None
 
+        def retain_for_diagnosis(self, _outcome):
+            return None
+
+        def measure(self, *_args, **_kwargs):
+            return {}
+
         def store_provisioned(self):
+            return False
+
+        def attach_diagnosis(self, _label, _source):
             return False
 
     monkeypatch.setattr(verify_installation.runner, 'free_memory_mb', lambda: 1.0)
     monkeypatch.setattr(verify_installation.runner, 'directory_bytes', lambda _root: 0)
+    monkeypatch.setattr(verify_installation.sandbox, 'port_in_use', lambda _p: False)
 
     verify_installation._exercise_lifecycle(
         FakeDrive(),
-        SimpleNamespace(),
+        SimpleNamespace(repeats=1),
     )
 
     assert ('absorb', '--yes') in calls
     assert ('refresh',) in calls
 
 
-def test_a_no_change_refresh_is_not_labeled_as_delta_work(
+def test_a_failing_run_writes_and_names_its_transcript(
     tmp_path,
+    monkeypatch,
     verify_installation,
 ) -> None:
-    measured = []
+    """A receipt of digests cannot explain anything without its transcript.
+
+    The transcript branch only runs when a child actually failed, so a fake
+    that reports no failures leaves the path expression, the file write, the
+    receipt row and the console pointer all unexecuted -- in the one case where
+    the harness itself must not fall over.
+    """
+    from installation_verifier import receipt as receipt_mod
+    from installation_verifier import runner as runner_mod
+
+    said: list[str] = []
+    box = SimpleNamespace(
+        daecore_exe=tmp_path / 'missing.exe',
+        port=61999,
+        root=tmp_path / 'box',
+    )
 
     class FakeReceipt:
-        payload = {'measurements': [], 'open_claims': []}
+        payload = {'measurements': [], 'open_claims': [], 'steps': []}
 
         def open_claim(self, **fields):
             self.payload['open_claims'].append(fields)
 
+        def finish(self, *, finished_at):
+            del finished_at
+            return receipt_mod.STATUS_DEGRADED
+
     class FakeDrive:
         receipt = FakeReceipt()
+        failures = [
+            runner_mod.Outcome(
+                (str(tmp_path / 'daecore.exe'), 'doctor'), 1, 'out', 'err', 2.0,
+            ),
+        ]
+        attachments = []
 
-        def measure(self, name, **_kwargs):
-            measured.append(name)
-            self.receipt.payload['measurements'].append({'name': name})
+        def record(self, name, **fields):
+            self.receipt.payload['steps'].append(
+                {'name': name, 'status': fields['status'], 'data': fields.get('data')}
+            )
 
-        def run(self, *args):
-            return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
+        write_failure_transcript = runner_mod.Runner.write_failure_transcript
 
-        def assert_names(self, *_args, **_kwargs):
-            return None
+    monkeypatch.setattr(
+        verify_installation.sandbox, 'port_in_use', lambda _port: False,
+    )
+    monkeypatch.setattr(verify_installation.sandbox, 'remove', lambda _box: None)
+    monkeypatch.setattr(verify_installation, '_close_all_remaining', lambda _d: None)
+    monkeypatch.setattr(verify_installation, '_say', said.append)
 
-    verify_installation._measure_envelope(
+    receipt_path = tmp_path / 'out' / 'installation-verification.json'
+    rc = verify_installation._finish(
+        FakeReceipt(),
         FakeDrive(),
-        SimpleNamespace(repeats=1),
-        index_published=True,
+        box,
+        SimpleNamespace(keep_sandbox=False, receipt=receipt_path),
     )
 
-    assert 'refresh_noop' in measured
-    assert 'delta_refresh' not in measured
-    opened = {row['name'] for row in FakeDrive.receipt.payload['open_claims']}
-    assert 'measurement:delta_refresh' in opened
+    transcript = receipt_path.with_suffix('.transcript.txt')
+    assert rc == 1
+    assert transcript.is_file()
+    assert 'doctor' in transcript.read_text(encoding='utf-8')
+    rows = {row['name']: row for row in FakeDrive.receipt.payload['steps']}
+    assert rows['failure_transcript']['data']['file'] == transcript.name
+    assert len(rows['failure_transcript']['data']['sha256']) == 64
+    assert any(str(transcript) in line for line in said)
+
+
+def test_a_clean_run_removes_the_previous_runs_transcript(
+    tmp_path,
+    monkeypatch,
+    verify_installation,
+) -> None:
+    """A stale transcript beside a fresh receipt reads as this run's.
+
+    The file carries the receipt's own name, and the clean receipt holds
+    no digest to disprove the association -- so the clean run deletes it.
+    """
+    from installation_verifier import receipt as receipt_mod
+    from installation_verifier import runner as runner_mod
+
+    box = SimpleNamespace(
+        daecore_exe=tmp_path / 'missing.exe',
+        port=61999,
+        root=tmp_path / 'box',
+    )
+
+    class FakeReceipt:
+        payload = {'measurements': [], 'open_claims': [], 'steps': []}
+
+        def open_claim(self, **fields):
+            self.payload['open_claims'].append(fields)
+
+        def finish(self, *, finished_at):
+            del finished_at
+            return receipt_mod.STATUS_PASSED
+
+    class FakeDrive:
+        receipt = FakeReceipt()
+        failures = []
+        attachments = []
+
+        def record(self, name, **fields):
+            self.receipt.payload['steps'].append(
+                {'name': name, 'status': fields['status']}
+            )
+
+        write_failure_transcript = runner_mod.Runner.write_failure_transcript
+
+    monkeypatch.setattr(
+        verify_installation.sandbox, 'port_in_use', lambda _port: False,
+    )
+    monkeypatch.setattr(verify_installation.sandbox, 'remove', lambda _box: None)
+    monkeypatch.setattr(
+        verify_installation, '_close_all_remaining', lambda _d: None,
+    )
+    monkeypatch.setattr(verify_installation, '_say', lambda _line: None)
+
+    receipt_path = tmp_path / 'out' / 'installation-verification.json'
+    stale = receipt_path.with_suffix('.transcript.txt')
+    stale.parent.mkdir(parents=True)
+    stale.write_text('failures from an earlier run', encoding='utf-8')
+
+    verify_installation._finish(
+        FakeReceipt(),
+        FakeDrive(),
+        box,
+        SimpleNamespace(keep_sandbox=False, receipt=receipt_path),
+    )
+
+    assert not stale.exists()
+    recorded = {row['name'] for row in FakeDrive.receipt.payload['steps']}
+    assert 'failure_transcript' not in recorded

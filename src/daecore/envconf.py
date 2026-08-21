@@ -186,19 +186,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Allow setup to render MCP host configs from an editable/source runtime',
         OwnerCategory.SETUP,
     ),
-    'DAECORE_REFRESH_WORKSPACE_ID': EnvVar(
-        'DAECORE_REFRESH_WORKSPACE_ID', str, '',
-        'Restrict an install-spawned cold refresh to its approved workspace id '
-        '(process plumbing, not an operator knob)',
-        OwnerCategory.SETUP,
-    ),
-    'DAECORE_INSTALL_CONFIG_FINGERPRINT': EnvVar(
-        'DAECORE_INSTALL_CONFIG_FINGERPRINT', str, '',
-        'Restrict an install-spawned cold warm/refresh process to the exact '
-        'approved model and source configuration (process plumbing, not an '
-        'operator knob)',
-        OwnerCategory.SETUP,
-    ),
     'DAECORE_ALLOW_EMPTY_REBUILD': EnvVar(
         'DAECORE_ALLOW_EMPTY_REBUILD', bool, False,
         'Allow `daecore refresh` to produce an empty index',

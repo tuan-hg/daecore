@@ -82,7 +82,7 @@ def _render_lifecycle_results(
                 f'Needs attention — already {past}; endpoint ownership is unverified',
                 ok=False, stream=sys.stdout,
             )
-            return exit_codes.PARTIAL
+            return exit_codes.DRIFT
         if daemon_result is not None and daemon_result.status in ('stopped', 'started'):
             # The sentinel needed no change, but the daemon was out of sync
             # with it (a prior run's stop/start leg failed) — surface the
@@ -217,7 +217,7 @@ def _finish_lifecycle_transition(
                 'startups are fenced'
             ),
         )
-        return exit_codes.PARTIAL
+        return exit_codes.DRIFT
 
     changed_status = 'removed' if action == 'enable' else 'created'
     if not any(result.status == changed_status for result in results):
@@ -271,6 +271,10 @@ def _run_lifecycle_transition(
 #: confirmed. A host slow enough to lose the process-exit race is slow enough
 #: that the default probe window is the wrong thing to judge it by.
 _DEGRADED_TCP_DOWN_TIMEOUT_SEC = 15.0
+#: A disable sentinel can make Daecore release its listener between the first
+#: TCP probe and the health/pidfile ownership reads. Give that narrow race one
+#: short settle window without making a genuinely foreign port stall the CLI.
+_IDENTITY_SETTLE_TIMEOUT_SEC = 1.0
 
 
 #: Exit budget for the PROCESS after its port already went down. The port
@@ -370,6 +374,14 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
         health_owned = mcp_launcher._health_claims_daecore(health)
         pidfile_owned = mcp_launcher._pidfile_claims_daemon(host, port)
         if not health_owned and not pidfile_owned:
+            if mcp_launcher._wait_for_tcp_down(
+                host, port, _IDENTITY_SETTLE_TIMEOUT_SEC,
+            ):
+                _drop_stale_pidfile(mcp_launcher)
+                return DaemonControlResult(
+                    'absent',
+                    f'{host}:{port} went away before ownership could be verified',
+                )
             return DaemonControlResult(
                 'unowned',
                 f'a process on {host}:{port} does not identify as Daecore '
@@ -543,7 +555,7 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None, dry_run=False)
     is authoritative. Returns ``(warning, drifted)``: a missing root is a
     plain warning (nothing to mirror, ``drifted`` False); a WRITE failure sets
     ``drifted`` True — the hooks and the CLI fence in that root now disagree
-    with the registry, so the verb must report partial success. Doctor's
+    with the registry, so the verb must report detected drift. Doctor's
     workspace-registry check flags the same drift durably.
     """
     from daecore.sentinel.lifecycle import disable as sentinel_disable
@@ -565,7 +577,7 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None, dry_run=False)
             )
         else:
             sentinel_enable(scope='project', project_root=root, dry_run=dry_run)
-    except Exception as exc:  # noqa: BLE001 - surfaced as PARTIAL + doctor drift
+    except Exception as exc:  # noqa: BLE001 - surfaced as DRIFT + Doctor evidence
         return (
             f'could not update the workspace sentinel mirror at '
             f'{root / ".daecore" / "disabled"}: {exc}; hooks and CLI verbs in '
@@ -626,9 +638,10 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
             stream=sys.stdout,
         )
     # The registry flip stands (it is authoritative), but a failed mirror
-    # write leaves the root's hooks and CLI fence on the stale state — that
-    # is partial success and scripts must see a non-zero exit.
-    return exit_codes.PARTIAL if mirror_drifted else exit_codes.OK
+    # write leaves the root's hooks and CLI fence on the stale state. That is
+    # detected drift, not an operator-approved partial plan, and scripts must
+    # see the distinct non-zero exit.
+    return exit_codes.DRIFT if mirror_drifted else exit_codes.OK
 
 
 def cmd_disable(args):

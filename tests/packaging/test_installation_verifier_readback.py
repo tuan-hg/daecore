@@ -1,0 +1,210 @@
+"""Installed verification trusts machine-readable state, not exit zero."""
+import json
+from types import SimpleNamespace
+
+from installation_verifier import runner
+
+
+def test_only_a_positive_contracted_index_count_proves_publication(
+    verify_installation,
+) -> None:
+    def outcome(payload, *, returncode=0):
+        return runner.Outcome(
+            ('daecore', 'reports', 'stats', '--json'),
+            returncode,
+            json.dumps(payload),
+            '',
+            3.0,
+        )
+
+    assert verify_installation._published_index_chunks(outcome({
+        'schema_version': 1, 'ok': True, 'index': {'chunks': 2},
+    })) == 2
+    assert verify_installation._published_index_chunks(outcome({
+        'schema_version': 1, 'ok': True, 'index': {'chunks': 0},
+    })) is None
+    assert verify_installation._published_index_chunks(outcome({
+        'schema_version': 1, 'ok': True, 'index': None,
+    })) is None
+    assert verify_installation._published_index_chunks(outcome({
+        'schema_version': 1, 'ok': False, 'index': {'chunks': 2},
+    }, returncode=1)) is None
+    assert verify_installation._published_index_chunks(outcome({
+        'schema_version': 2, 'ok': True, 'index': {'chunks': 2},
+    })) is None
+
+
+def test_only_the_exact_update_provenance_refusal_allows_later_claims(
+    verify_installation,
+) -> None:
+    class Drive:
+        def __init__(self, outcome):
+            self.outcome = outcome
+            self.retained = []
+            self.rows = []
+
+        def run(self, *args, **kwargs):
+            assert args == ('update',)
+            assert kwargs == {'timeout': 600, 'accept': (2,)}
+            return self.outcome
+
+        def retain_for_diagnosis(self, outcome):
+            self.retained.append(outcome)
+
+        def record(self, name, **fields):
+            self.rows.append((name, fields))
+
+    def outcome(returncode, output):
+        return runner.Outcome(
+            ('daecore', 'update'), returncode, output, '', 3.0, accept=(2,),
+        )
+
+    exact = Drive(outcome(
+        2,
+        'this runtime was installed from file:///candidate.whl, not from a '
+        'package index; pass --source <local-tree>',
+    ))
+    assert verify_installation._exercise_update_provenance(exact) is True
+    assert exact.retained == []
+
+    unrelated_usage = Drive(outcome(2, 'invalid option; see --source in help'))
+    assert verify_installation._exercise_update_provenance(unrelated_usage) is False
+    assert unrelated_usage.retained == [unrelated_usage.outcome]
+
+    malformed = Drive(outcome(1, 'update failed after starting'))
+    assert verify_installation._exercise_update_provenance(malformed) is False
+    assert malformed.retained == [malformed.outcome]
+
+
+def test_provisioned_doctor_runs_after_the_daemon_is_ready(
+    tmp_path, monkeypatch, verify_installation,
+) -> None:
+    events = []
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+
+    class Receipt:
+        payload = {'measurements': [], 'open_claims': []}
+
+        def environment_policy(self, **_fields):
+            return None
+
+        def open_claim(self, **fields):
+            self.payload['open_claims'].append(fields)
+
+    class Drive:
+        box = SimpleNamespace(
+            workspace=workspace,
+            root=tmp_path,
+            home=tmp_path / 'home',
+            port=61999,
+        )
+        receipt = Receipt()
+
+        def run(self, *args, **_kwargs):
+            events.append(('run', args))
+            if args == ('update',):
+                return runner.Outcome(
+                    args,
+                    2,
+                    'this runtime was installed from file:///candidate.whl, '
+                    'not from a package index; pass --source <local-tree>',
+                    '',
+                    1.0,
+                    accept=(2,),
+                )
+            if args == ('reports', 'stats', '--json'):
+                return runner.Outcome(args, 0, json.dumps({
+                    'schema_version': 1,
+                    'ok': True,
+                    'index': {'chunks': 2},
+                }), '', 1.0)
+            return runner.Outcome(args, 0, 'zarvintel', '', 1.0)
+
+        def step(self, *_args, **_kwargs):
+            return None
+
+        def record(self, *_args, **_kwargs):
+            return None
+
+        def assert_names(self, *_args, **_kwargs):
+            return None
+
+        def retain_for_diagnosis(self, _outcome):
+            return None
+
+        def store_provisioned(self):
+            return True
+
+    monkeypatch.setattr(
+        verify_installation, '_exercise_custody', lambda _drive: True,
+    )
+
+    def daemon_lifecycle(_drive, _args):
+        events.append(('daemon_lifecycle',))
+        return True, True
+
+    monkeypatch.setattr(
+        verify_installation, '_exercise_daemon_lifecycle', daemon_lifecycle,
+    )
+    monkeypatch.setattr(
+        verify_installation, '_exercise_sync',
+        lambda _drive: events.append(('sync',)),
+    )
+    monkeypatch.setattr(
+        verify_installation, '_exercise_forget',
+        lambda _drive: events.append(('forget',)),
+    )
+    monkeypatch.setattr(
+        verify_installation.runner, 'free_memory_mb', lambda: 7000.0,
+    )
+    monkeypatch.setattr(
+        verify_installation.runner, 'directory_bytes', lambda _root: 0,
+    )
+
+    assert verify_installation._exercise_lifecycle(
+        Drive(), SimpleNamespace(repeats=1),
+    ) is True
+
+    daemon_index = events.index(('daemon_lifecycle',))
+    later_doctor_runs = [
+        index for index, event in enumerate(events)
+        if event[0] == 'run' and event[1][:1] == ('doctor',)
+        and index > daemon_index
+    ]
+    assert len(later_doctor_runs) == 2
+
+
+def test_an_unchanged_tree_is_measured_as_a_cache_aware_rebuild(
+    verify_installation,
+) -> None:
+    measured = []
+
+    class Receipt:
+        payload = {'measurements': [], 'open_claims': []}
+
+        def open_claim(self, **fields):
+            self.payload['open_claims'].append(fields)
+
+    class Drive:
+        receipt = Receipt()
+
+        def measure(self, name, **_kwargs):
+            measured.append(name)
+            self.receipt.payload['measurements'].append({'name': name})
+
+        def run(self, *args):
+            return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
+
+        def assert_names(self, *_args, **_kwargs):
+            return None
+
+    verify_installation._measure_envelope(
+        Drive(), SimpleNamespace(repeats=1), index_published=True,
+    )
+
+    assert 'refresh_warm_rebuild' in measured
+    assert 'refresh_noop' not in measured
+    assert 'delta_refresh' not in measured
+    opened = {row['name'] for row in Drive.receipt.payload['open_claims']}
+    assert 'measurement:delta_refresh' in opened

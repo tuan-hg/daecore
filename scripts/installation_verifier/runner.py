@@ -61,10 +61,23 @@ class Outcome:
     stdout: str
     stderr: str
     duration_ms: float
+    accept: tuple[int, ...] = (0,)
 
     @property
     def ok(self) -> bool:
         return self.returncode == 0
+
+    @property
+    def accepted(self) -> bool:
+        """Whether this exit code is the answer the drill asked for.
+
+        Some verbs answer correctly with a non-zero class: a recovery
+        preview reports DRIFT precisely because recovery is owed and it
+        declined to apply it. Reading those as degraded blames the product
+        for doing the right thing. Each drill states its own accepted codes,
+        so widening one never widens another.
+        """
+        return self.returncode in self.accept
 
     def receipt_evidence(self) -> dict[str, object]:
         """Content-free command and output evidence for the receipt."""
@@ -100,6 +113,16 @@ class Runner:
     def __init__(self, box: sandbox.Sandbox, receipt: Receipt) -> None:
         self.box = box
         self.receipt = receipt
+        # Every child that did not exit zero, kept whole. The receipt records
+        # a failure as a digest because it is meant to be publishable, which
+        # leaves an operator holding proof that something broke and no way to
+        # learn what. The transcript is the other half: a local file, written
+        # only when there is a failure to explain, that the receipt names.
+        self.failures: list[Outcome] = []
+        # Files the product itself named as the explanation for a failure.
+        # They live in the sandbox, which is removed at teardown, so the
+        # transcript is the only chance to keep what they said.
+        self.attachments: list[tuple[str, str]] = []
 
     # -- child execution ---------------------------------------------------
 
@@ -109,6 +132,8 @@ class Runner:
         *,
         timeout: float,
         cwd: Path,
+        crash_at: str | None = None,
+        accept: tuple[int, ...] = (0,),
     ) -> Outcome:
         """Run one child to completion, converting a hang into an outcome.
 
@@ -118,11 +143,24 @@ class Runner:
         exists to keep legible.
         """
         started = time.perf_counter()
+        env = sandbox.child_env(self.box)
+        if crash_at is not None:
+            # The installed package's own fault-injection seam. Killing the
+            # child at a named boundary is the only way to observe an
+            # interruption rather than the handler that runs when an exception
+            # unwinds through the same code.
+            env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
         try:
             done = subprocess.run(
                 command,
-                env=sandbox.child_env(self.box),
+                env=env,
                 cwd=str(cwd),
+                # An unattended profile must be unattended even when the run
+                # itself was started from a terminal. Inheriting stdin lets a
+                # verb that asks for typed confirmation block on the operator's
+                # console with its prompt captured and invisible, until the
+                # timeout turns a hang into something that reads like a refusal.
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding='utf-8',
@@ -137,20 +175,32 @@ class Runner:
             returncode = 124
             out = exc.stdout or ''
             err = f'timed out after {timeout}s'
-        return Outcome(
+        outcome = Outcome(
             command=command,
             returncode=returncode,
             stdout=out,
             stderr=err,
             duration_ms=(time.perf_counter() - started) * 1000.0,
+            accept=accept,
         )
+        if not outcome.accepted:
+            self.failures.append(outcome)
+        return outcome
 
-    def run(self, *args: str, timeout: float = 900.0) -> Outcome:
+    def run(
+        self,
+        *args: str,
+        timeout: float = 900.0,
+        crash_at: str | None = None,
+        accept: tuple[int, ...] = (0,),
+    ) -> Outcome:
         """Run one installed console command in the sandbox."""
         return self._launch(
             (str(self.box.daecore_exe), *args),
             timeout=timeout,
             cwd=self.box.workspace,
+            crash_at=crash_at,
+            accept=accept,
         )
 
     def step(
@@ -163,7 +213,7 @@ class Runner:
         data: dict | None = None,
     ) -> Step:
         """Record one command with its own reason for passing or failing."""
-        if outcome.ok:
+        if outcome.accepted:
             status = STATUS_PASSED
             detail = proof or 'completed'
         else:
@@ -427,9 +477,20 @@ class Runner:
     def store_provisioned(self) -> bool:
         return (self.box.home / 'projects').is_dir()
 
+    def retain_for_diagnosis(self, outcome: Outcome) -> None:
+        """Keep an acceptable exit whose content failed a stronger assertion.
+
+        ``_launch`` retains unacceptable exit codes automatically. Some public
+        commands correctly exit zero (or a drill-approved non-zero code) yet
+        return the wrong state or malformed output. Those failures need the
+        same local transcript, without duplicating outcomes already retained.
+        """
+        if outcome not in self.failures:
+            self.failures.append(outcome)
+
     def assert_names(
         self, name: str, outcome: Outcome, token: str, *, why: str
-    ) -> Step | None:
+    ) -> Step:
         """Require a command's own output to name what it was asked about.
 
         Exit zero says the command ran, not that it found anything. A recall
@@ -438,9 +499,20 @@ class Runner:
         a clean timing over an empty result. The tokens searched for are the
         invented vocabulary `workspace_seed` writes, so a hit cannot be
         coincidence and a miss cannot be explained away.
+
+        A command that did not run cannot answer the question either, and
+        returning quietly there would drop the claim from the receipt
+        entirely — leaving a reader to infer from an absent row that nobody
+        asked. It is recorded as failed, which is what it is.
         """
-        if not outcome.ok:
-            return None
+        if not outcome.accepted:
+            return self.record(
+                name,
+                status=STATUS_FAILED,
+                detail=f'{why}; the command did not answer acceptably: '
+                       f'{outcome.failure_summary()}',
+                data=outcome.receipt_evidence(),
+            )
         if token.lower() in (outcome.stdout + outcome.stderr).lower():
             return self.record(
                 name,
@@ -448,12 +520,70 @@ class Runner:
                 detail='the output contains the required synthetic marker',
                 data=outcome.receipt_evidence(),
             )
+        # Exited zero, so `_launch` kept nothing: an output that is wrong
+        # rather than absent is exactly the case a reader needs to see.
+        self.retain_for_diagnosis(outcome)
         return self.record(
             name,
             status=STATUS_FAILED,
             detail=f'{why}; {outcome.failure_summary()}',
             data=outcome.receipt_evidence(),
         )
+
+    def attach_diagnosis(self, label: str, source: Path) -> bool:
+        """Keep a file the product named as the reason for a failure.
+
+        Returns whether there was anything to keep. Unreadable is not an
+        error here: the point is to preserve an explanation when one exists,
+        not to invent a second failure when it does not.
+        """
+        try:
+            text = source.read_text(encoding='utf-8', errors='replace').strip()
+        except OSError:
+            return False
+        if not text:
+            return False
+        self.attachments.append((label, text))
+        return True
+
+    def write_failure_transcript(self, path: Path) -> str | None:
+        """Write every failing child's own words beside the receipt.
+
+        Returns the digest of what was written, or ``None`` when the run had
+        nothing to explain. The digest goes in the receipt so the transcript is
+        bound to the run that produced it; the text stays out of the receipt,
+        which has to remain publishable.
+        """
+        if not self.failures and not self.attachments:
+            return None
+        sections = []
+        for label, text in self.attachments:
+            sections.append(
+                '\n'.join(('=' * 72, f'file    : {label}', '', text, ''))
+            )
+        for outcome in self.failures:
+            sections.append(
+                '\n'.join((
+                    '=' * 72,
+                    f'command : {" ".join(outcome.command)}',
+                    f'exit    : {outcome.returncode}',
+                    f'argv    : {outcome.receipt_evidence()["argv_sha256"]}',
+                    '--- stdout ---',
+                    outcome.stdout.rstrip(),
+                    '--- stderr ---',
+                    outcome.stderr.rstrip(),
+                    '',
+                ))
+            )
+        body = (
+            'Failing children from one installed-runtime verification run.\n'
+            'Local diagnosis only: this names sandbox and interpreter paths '
+            'and is not the publishable receipt.\n\n'
+        ) + '\n'.join(sections)
+        encoded = body.encode('utf-8', errors='replace')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(encoded)
+        return hashlib.sha256(encoded).hexdigest()
 
     def measure(
         self,

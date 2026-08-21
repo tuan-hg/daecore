@@ -109,12 +109,12 @@ def test_missing_root_warns_but_registry_flag_still_applies(tmp_path, capsys):
     assert "registry flag still applies" in captured.err
 
 
-def test_mirror_write_failure_exits_partial_with_the_registry_flip_standing(
+def test_mirror_write_failure_exits_drift_with_the_registry_flip_standing(
     tmp_path, capsys, monkeypatch,
 ):
     """The registry is authoritative and the flip stands, but a failed mirror
     write leaves hooks/CLI in that root on the stale state — scripts must see
-    partial success, not exit 0."""
+    detected drift, not exit 0."""
     entry = _register(tmp_path)
 
     def _boom(**_kw):
@@ -124,7 +124,7 @@ def test_mirror_write_failure_exits_partial_with_the_registry_flip_standing(
 
     rc = cmd_disable(_args(entry.display_name))
 
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.DRIFT
     assert load_registry().get(entry.workspace_id).disabled is True
     err = capsys.readouterr().err
     assert "could not update the workspace sentinel mirror" in err

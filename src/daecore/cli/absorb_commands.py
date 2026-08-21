@@ -984,11 +984,11 @@ def _cmd_absorb(args, *, flow) -> int:
             )
     except ResidencyEscalationRequired as exc:
         # This hardware cannot host a live full index build, so the build core
-        # escalated to the exclusive offline maintenance path BEFORE loading any
-        # model. Absorb has already registered the workspace (its durable intake
-        # intent); only the index build was withheld. `daecore refresh`
-        # re-resolves residency and runs the build under maintenance
-        # automatically. Mirrors the refresh live-escalation refusal register;
+        # withheld it BEFORE loading any model. Absorb has already registered
+        # the workspace (its durable intake intent), and that stays done; only
+        # the index build was withheld. `daecore refresh` re-resolves residency
+        # and runs the build under maintenance, which stops the daemon and
+        # re-probes — so it is a real remedy even for a host-memory refusal.
         # str(exc) is the decision's neutral one-sentence reason (no raw
         # hardware telemetry, no private paths), safe to show verbatim.
         _close_config_snapshot(plan.workspace_config)
@@ -1049,7 +1049,7 @@ def _cmd_absorb(args, *, flow) -> int:
             'partial',
             detail='workspace registered; index publication remains incomplete',
         )
-        return exit_codes.PARTIAL
+        return exit_codes.DRIFT
     n_ws = stats.get('workspaces', 1)
     if stats.get('scoped'):
         detail = (

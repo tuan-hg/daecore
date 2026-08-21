@@ -55,10 +55,6 @@ class UvResolutionTests(unittest.TestCase):
 
 
 class ResolveSourceTests(unittest.TestCase):
-    def test_default_is_published_package(self):
-        with mock.patch.object(update, "read_update_state", return_value=None):
-            self.assertEqual(up.resolve_source(None), "daecore")
-
     def test_local_tree_with_pyproject_resolves_absolute(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")

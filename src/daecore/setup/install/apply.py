@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -23,8 +21,6 @@ from daecore.paths import home
 
 if TYPE_CHECKING:
     from daecore.setup.install import (
-        AcceleratorApplyOutcome,
-        AcceleratorInstallPlan,
         DriftAuditPlan,
         InstallOptions,
         PlanApplyOutcome,
@@ -151,109 +147,6 @@ def _append_audit_log(entry: dict) -> None:
         _rotate_append(log_path, json.dumps(entry) + '\n')
     except OSError:
         pass
-
-
-def _apply_accelerator_install_plan(
-    plan: AcceleratorInstallPlan,
-    opts: InstallOptions,
-) -> AcceleratorApplyOutcome:
-    """Apply the approved provider change without discarding the install DAG.
-
-    ONNX-loaded steps run later in explicit cold subprocesses. The parent keeps
-    every already-resolved setup, intake, and import object alive, so a runtime
-    provider swap cannot turn into a second install-plan resolution.
-    """
-    import daecore.setup.install as _install
-    if plan.refusal is not None:
-        return _install.AcceleratorApplyOutcome(False, detail=plan.refusal)
-    if plan.runtime_plan is None:
-        return _install.AcceleratorApplyOutcome(True)
-
-    from daecore.assurance.repair.actions.contracts import RemediationContext
-    from daecore.assurance.repair.actions.runtime import _apply_gpu_runtime_plan
-
-    if plan.notice:
-        term.step(
-            'info',
-            'Accelerator',
-            detail=plan.notice,
-            stream=sys.stdout,
-        )
-    outcome = _apply_gpu_runtime_plan(
-        RemediationContext(project_root=opts.project_root, yes=True),
-        plan.runtime_plan,
-    )
-    if outcome.status == 'noop':
-        term.step('ok', 'Accelerator', detail=outcome.detail, stream=sys.stdout)
-        return _install.AcceleratorApplyOutcome(True, detail=outcome.detail)
-    if outcome.status != 'fixed':
-        term.step(
-            'fail',
-            'Accelerator remediation did not complete',
-            detail=f'{outcome.status} -- {outcome.detail}',
-            stream=sys.stderr,
-        )
-        return _install.AcceleratorApplyOutcome(False, detail=outcome.detail)
-    term.step('ok', 'Accelerator', detail=outcome.detail, stream=sys.stdout)
-    term.step(
-        'info',
-        'Accelerator runtime changed',
-        detail='warm and refresh will run in a fresh interpreter',
-        stream=sys.stdout,
-    )
-    return _install.AcceleratorApplyOutcome(
-        True,
-        fresh_runtime_required=True,
-        detail=outcome.detail,
-    )
-
-
-def _run_step_in_fresh_runtime(
-    name: str,
-    opts: InstallOptions,
-    *,
-    expected_workspace_id: str | None = None,
-    runtime_config: RuntimeConfigPlan | None = None,
-    refresh_inputs=None,
-) -> int:
-    """Run an ONNX-loading approved node in a cold interpreter."""
-    import daecore.setup.install as _install
-    argv = [sys.executable, '-m', 'daecore']
-    if name == 'warm':
-        argv.extend(['runtime', 'warm'])
-    elif name == 'refresh':
-        argv.append('refresh')
-    else:
-        raise ValueError(f'unsupported fresh-runtime install step: {name}')
-    env = os.environ.copy()
-    if expected_workspace_id is not None:
-        env[_install._REFRESH_WORKSPACE_ID_ENV] = expected_workspace_id
-    if runtime_config is not None and runtime_config.fingerprint:
-        env[_install._INSTALL_CONFIG_FINGERPRINT_ENV] = runtime_config.fingerprint
-    if refresh_inputs is not None:
-        env['DAECORE_INSTALL_REFRESH_SNAPSHOT'] = str(
-            refresh_inputs.manifest_path
-        )
-        env['DAECORE_INSTALL_REFRESH_SNAPSHOT_SHA256'] = (
-            refresh_inputs.manifest_sha256
-        )
-    try:
-        with term.suspend_live_output(stream=sys.stdout):
-            completed = subprocess.run(
-                argv,
-                cwd=opts.project_root,
-                env=env,
-                check=False,
-            )
-    except (OSError, subprocess.SubprocessError) as exc:
-        term.step(
-            'fail',
-            f'fresh-runtime {name} failed to start',
-            detail=str(exc),
-            stream=sys.stderr,
-        )
-        return 1
-    return int(completed.returncode)
 
 
 def _apply_warm_install_plan(plan: RuntimeConfigPlan) -> int:
@@ -449,18 +342,40 @@ def _runtime_config_for_registry(runtime_config: RuntimeConfigPlan, registry):
 def _apply_refresh_install_plan(
     plan: RefreshInstallPlan | None,
     opts: InstallOptions,
-    *,
-    fresh_runtime: bool,
 ) -> int:
     """Apply the approved single-workspace refresh ceiling."""
+    effective = plan
     try:
-        return _apply_refresh_install_plan_inner(
-            plan,
-            opts,
-            fresh_runtime=fresh_runtime,
+        if (
+            plan is not None
+            and plan.frozen_inputs is not None
+            and plan.approved_source_postimages
+        ):
+            from daecore.setup.refresh_snapshot import rebase_frozen_refresh_inputs
+
+            refreshed = rebase_frozen_refresh_inputs(
+                plan.frozen_inputs,
+                approved_postimages=plan.approved_source_postimages,
+            )
+            effective = replace(
+                plan,
+                frozen_inputs=refreshed,
+                workspace_configs=tuple(refreshed.workspace_configs.items()),
+                approved_source_postimages=(),
+            )
+        return _apply_refresh_install_plan_inner(effective, opts)
+    except ValueError as exc:
+        term.step(
+            'fail',
+            'approved install source changes could not be reconciled',
+            detail=str(exc),
+            stream=sys.stderr,
         )
+        return 1
     finally:
-        _cleanup_install_refresh_inputs(plan)
+        _cleanup_install_refresh_inputs(effective)
+        if effective is not plan:
+            _cleanup_install_refresh_inputs(plan)
 
 
 def _cleanup_install_refresh_inputs(plan) -> None:
@@ -477,8 +392,6 @@ def _cleanup_install_refresh_inputs(plan) -> None:
 def _apply_refresh_install_plan_inner(
     plan: RefreshInstallPlan | None,
     opts: InstallOptions,
-    *,
-    fresh_runtime: bool,
 ) -> int:
     """Apply one plan while the wrapper owns snapshot cleanup."""
     import daecore.setup.install as _install
@@ -529,16 +442,36 @@ def _apply_refresh_install_plan_inner(
         )
         return 1
     if plan.frozen_inputs is not None:
+        from daecore.retrieval.indexer import (
+            DiscoveryInputsDriftedError,
+            _validated_build_source_plan,
+        )
         try:
             plan.frozen_inputs.validate()
-            from daecore.retrieval.indexer import _validated_build_source_plan
-
             for _workspace_id, workspace_config in plan.workspace_configs:
                 _validated_build_source_plan(workspace_config)
+        except DiscoveryInputsDriftedError as exc:
+            # The same check the build runs at its own entry, only earlier and
+            # under a message that names install. Rerunning install repeats the
+            # sequence that caused this -- the snapshot is resolved during
+            # planning, and the approved host files are written into the same
+            # workspace afterwards -- so the next action is the refresh, which
+            # resolves a fresh snapshot against a tree nothing is still writing.
+            term.step(
+                'fail',
+                'workspace sources changed after install approval',
+                detail=(
+                    f'{exc}; setup writes host files into this workspace, so the '
+                    'approved snapshot no longer describes it'
+                ),
+                stream=sys.stderr,
+            )
+            term.fix_hint('daecore refresh', stream=sys.stderr)
+            return 1
         except Exception as exc:  # noqa: BLE001 - uncertain approval inputs fail closed
             term.step(
                 'fail',
-                'refresh inputs changed after install approval',
+                'refresh inputs could not be verified against install approval',
                 detail=f'{type(exc).__name__}: {exc}; rerun install',
                 stream=sys.stderr,
             )
@@ -566,14 +499,6 @@ def _apply_refresh_install_plan_inner(
         if plan.registry is not None
         else _runtime_config_after_intake(plan.runtime_config)
     )
-    if fresh_runtime:
-        return _install._run_step_in_fresh_runtime(
-            'refresh',
-            opts,
-            expected_workspace_id=plan.workspace_id,
-            runtime_config=replace(plan.runtime_config, config=config),
-            refresh_inputs=plan.frozen_inputs,
-        )
     # Refresh/indexer internals still emit a small amount of direct stderr.
     # Suspend the stdout lifecycle rail across the inherited command so those
     # legacy diagnostics cannot write through its active row.

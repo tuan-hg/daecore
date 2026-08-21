@@ -7,6 +7,7 @@ these tests independent of a real build.
 """
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import re
@@ -57,6 +58,14 @@ def _core_metadata(version: str, name: str = 'daecore') -> bytes:
     ).encode()
 
 
+def _write_frozen_zip_member(
+    archive: zipfile.ZipFile, name: str, data: bytes,
+) -> None:
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.external_attr = 0o644 << 16
+    archive.writestr(info, data)
+
+
 def write_wheel(
     path: Path,
     *,
@@ -70,12 +79,18 @@ def write_wheel(
     dist_info = f'daecore-{version}.dist-info'
     with zipfile.ZipFile(path, 'w') as zf:
         for name, data in sorted(payload.items()):
-            zf.writestr(name, data)
-        zf.writestr(f'{dist_info}/METADATA', _core_metadata(metadata_version or version, metadata_name))
-        zf.writestr(f'{dist_info}/WHEEL', b'Wheel-Version: 1.0\n')
-        zf.writestr(f'{dist_info}/RECORD', b'daecore/__init__.py,,\n')
+            _write_frozen_zip_member(zf, name, data)
+        _write_frozen_zip_member(
+            zf,
+            f'{dist_info}/METADATA',
+            _core_metadata(metadata_version or version, metadata_name),
+        )
+        _write_frozen_zip_member(zf, f'{dist_info}/WHEEL', b'Wheel-Version: 1.0\n')
+        _write_frozen_zip_member(
+            zf, f'{dist_info}/RECORD', b'daecore/__init__.py,,\n',
+        )
         for name, data in sorted((extra_metadata or {}).items()):
-            zf.writestr(f'{dist_info}/{name}', data)
+            _write_frozen_zip_member(zf, f'{dist_info}/{name}', data)
     return path
 
 
@@ -94,11 +109,13 @@ def write_sdist(
     members['PKG-INFO'] = _core_metadata(pkg_info_version or version)
     members.update(SDIST_METADATA)
     members.update(extra or {})
-    with tarfile.open(path, 'w:gz') as tf:
+    tar_bytes = io.BytesIO()
+    with tarfile.open(fileobj=tar_bytes, mode='w') as tf:
         for name, data in sorted(members.items()):
             info = tarfile.TarInfo(f'{root}/{name}')
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
+    path.write_bytes(gzip.compress(tar_bytes.getvalue(), mtime=0))
     return path
 
 

@@ -44,7 +44,6 @@ from daecore import term
 from daecore.setup.fs_probe import write_virtualization_ack  # noqa: F401
 from daecore.setup.install.apply import (  # noqa: F401
     _append_audit_log,
-    _apply_accelerator_install_plan,
     _apply_authority_install_plan,
     _apply_doctor_install_plan,
     _apply_drift_audit_plan,
@@ -57,7 +56,6 @@ from daecore.setup.install.apply import (  # noqa: F401
     _cleanup_install_refresh_inputs,
     _drift_audit,
     _run_refresh,
-    _run_step_in_fresh_runtime,
     _runtime_config_after_intake,
     _runtime_config_for_registry,
     _safe_call,
@@ -81,6 +79,7 @@ from daecore.setup.install.native_memory import (  # noqa: F401
 )
 from daecore.setup.install.planning import (  # noqa: F401
     _approve_install_plan,
+    _approved_setup_source_postimages,
     _blocked_install_dependencies,
     _freeze_install_dependencies,
     _install_corpus_applicability,
@@ -90,7 +89,7 @@ from daecore.setup.install.planning import (  # noqa: F401
     _print_install_plan,
     _read_path_preimage,
     _refresh_install_plan_currentness,
-    _resolve_accelerator_install_plan,
+    _resolve_accelerator_notice,
     _resolve_drift_audit_plan,
     _resolve_runtime_config_plan,
     _resolve_setup_hosts,
@@ -126,8 +125,6 @@ _CMD_REFRESH_REQUIRED_ATTRS = (
     'sources',
 )
 _CMD_DOCTOR_REQUIRED_ATTRS = ('json',)
-_REFRESH_WORKSPACE_ID_ENV = 'DAECORE_REFRESH_WORKSPACE_ID'
-_INSTALL_CONFIG_FINGERPRINT_ENV = 'DAECORE_INSTALL_CONFIG_FINGERPRINT'
 
 
 @dataclass(frozen=True)
@@ -234,15 +231,6 @@ class PlanApplyOutcome:
 
 
 @dataclass(frozen=True)
-class AcceleratorApplyOutcome:
-    """Approved runtime-remediation result and cold-step execution posture."""
-
-    ok: bool
-    fresh_runtime_required: bool = False
-    detail: str = ''
-
-
-@dataclass(frozen=True)
 class NativeMemoryPlan:
     """Explicit native-memory source selection resolved before install approval."""
 
@@ -270,11 +258,18 @@ class FsInstallPlan:
 
 @dataclass(frozen=True)
 class AcceleratorInstallPlan:
-    """Read-only accelerator decision frozen into the install intent."""
+    """What install has to say about acceleration, and nothing it will do.
 
-    runtime_plan: Any | None = None
+    Install never replaces the runtime. Switching the ONNX provider rebuilds
+    the whole environment from a distribution install, which an installation
+    performed from an exact local artifact cannot reproduce and an offline one
+    cannot reach at all — so an unattended swap during install can only turn a
+    working CPU installation into no installation. ``daecore update
+    --accelerator`` and ``daecore doctor --fix`` remain the one attended owner
+    of that change; this node carries the offer that names them.
+    """
+
     notice: str | None = None
-    refusal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -287,7 +282,6 @@ class RuntimeConfigPlan:
     source_hash: str | None = None
     authority_payload: bytes | None = None
     approved_postimage_hashes: tuple[str, ...] = ()
-    fingerprint: str | None = None
     refusal: str | None = None
 
 
@@ -325,6 +319,7 @@ class RefreshInstallPlan:
     registry: Any | None = None
     workspace_configs: tuple[tuple[str, Any], ...] = ()
     frozen_inputs: Any | None = None
+    approved_source_postimages: tuple[tuple[Path, str | None], ...] = ()
     build_mode: str = 'scoped'
     action: str = 'refresh'
     detail: str = 'workspace index requires refresh'
@@ -360,11 +355,10 @@ class InstallPlan:
 
 
 _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
-    'accelerator': (),
     'filesystem': (),
     'native-memory': ('filesystem',),
     'drift-audit': ('filesystem',),
-    'warm': ('accelerator', 'filesystem'),
+    'warm': ('filesystem',),
     'setup': ('filesystem',),
     'absorb': ('filesystem',),
     'refresh': ('warm', 'absorb'),
@@ -596,37 +590,22 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         detail=f'{runtime_config.config.embedder_model}; authority validated',
     )
 
-    # Resolve the accelerator node before approval. Runtime replacement is an
-    # apply action, not a preflight write: declining the whole plan must leave
-    # the Python environment untouched. If an approved replacement lands, a
-    # fresh process resolves the remaining concrete actions from the same
-    # frozen choices and blast-radius ceilings.
+    # Probe the accelerator only where a step would actually use one. The
+    # result is an offer the approval preview carries; install itself keeps
+    # whatever runtime it is running in.
     accelerator_needed = next(
         (n for n in STEP_NAMES if n in ('warm', 'refresh') and n not in opts.skip),
         None,
     )
     accelerator_plan = (
-        _resolve_accelerator_install_plan(opts)
+        _resolve_accelerator_notice()
         if accelerator_needed is not None
         else AcceleratorInstallPlan()
     )
-    if accelerator_plan.refusal is not None:
-        flow.stage('preflight', 'Checking accelerator runtime', detail='refused')
-        term.step(
-            'fail',
-            'accelerator preflight failed',
-            detail=accelerator_plan.refusal,
-            stream=sys.stderr,
-        )
-        return 1
     flow.stage(
         'preflight',
         'Checking accelerator runtime',
-        detail=(
-            f'will install {getattr(accelerator_plan.runtime_plan, "package", "recommended runtime")}'
-            if accelerator_plan.runtime_plan is not None
-            else 'current runtime accepted'
-        ),
+        detail=accelerator_plan.notice or 'current runtime accepted',
     )
 
     if opts.interactive_host_selection:
@@ -646,6 +625,14 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         )
         return 1
     setup_hosts = setup_plan.selected_hosts if setup_plan is not None else ()
+    try:
+        setup_source_postimages = _approved_setup_source_postimages(setup_plan)
+    except ValueError as exc:
+        flow.stage('preflight', 'Checking host setup postimages', detail='refused')
+        term.step(
+            'fail', 'setup preflight failed', detail=str(exc), stream=sys.stderr,
+        )
+        return 1
 
     # Native source selection is intentionally separate from binary approval.
     # It is read-only until the whole plan below is approved.
@@ -710,10 +697,14 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         refresh_current, refresh_detail = _refresh_install_plan_currentness(
             refresh_plan,
         )
+        if refresh_current and setup_source_postimages:
+            refresh_current = False
+            refresh_detail = 'approved project host files require index reconciliation'
         refresh_plan = replace(
             refresh_plan,
             action='skip-current' if refresh_current else 'refresh',
             detail=refresh_detail,
+            approved_source_postimages=setup_source_postimages,
         )
         if refresh_plan.action == 'refresh':
             from daecore.retrieval.indexer import _workspace_refresh_requires_global
@@ -814,10 +805,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                 )
     resolved_opts = replace(opts, host=setup_hosts)
     selected_steps = tuple(name for name in STEP_NAMES if name not in opts.skip)
-    nodes: tuple[str, ...] = ()
-    if accelerator_plan.runtime_plan is not None:
-        nodes += ('accelerator',)
-    nodes += ('filesystem', 'native-memory', 'drift-audit')
+    nodes: tuple[str, ...] = ('filesystem', 'native-memory', 'drift-audit')
     nodes += tuple(
         name
         for name in selected_steps
@@ -917,22 +905,9 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         flow.finish('failed', detail='configuration authority was not provisioned')
         _cleanup_install_refresh_inputs(plan)
         return 1
+    # The notice is already on the preflight stage and in the printed plan;
+    # install applies nothing here, so a third rendering says nothing new.
     results: list[StepResult] = []
-    accelerator_outcome = _apply_accelerator_install_plan(
-        plan.accelerator,
-        plan.options,
-    )
-    if 'accelerator' in plan.nodes:
-        results.append(StepResult(
-            name='accelerator',
-            status='ok' if accelerator_outcome.ok else 'failed',
-            rc=0 if accelerator_outcome.ok else 1,
-            note=accelerator_outcome.detail,
-        ))
-    if not accelerator_outcome.ok:
-        flow.finish('failed', detail=accelerator_outcome.detail)
-        _cleanup_install_refresh_inputs(plan)
-        return 1
     fs_rc = _apply_fs_install_plan(plan.fs)
     results.append(StepResult(
         name='filesystem',
@@ -976,14 +951,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         _print_step_header(name)
         try:
             if name == 'warm':
-                if accelerator_outcome.fresh_runtime_required:
-                    rc = _run_step_in_fresh_runtime(
-                        name,
-                        approved_opts,
-                        runtime_config=plan.runtime_config,
-                    )
-                else:
-                    rc = _apply_warm_install_plan(plan.runtime_config)
+                rc = _apply_warm_install_plan(plan.runtime_config)
             elif name == 'absorb':
                 rc = _apply_workspace_intake_plan(plan.workspace_intake)
             elif name == 'setup':
@@ -992,11 +960,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                     allow_completed_uninstall=True,
                 )
             elif name == 'refresh':
-                rc = _apply_refresh_install_plan(
-                    plan.refresh,
-                    approved_opts,
-                    fresh_runtime=accelerator_outcome.fresh_runtime_required,
-                )
+                rc = _apply_refresh_install_plan(plan.refresh, approved_opts)
             elif name == 'doctor':
                 rc = _apply_doctor_install_plan(
                     approved_opts,

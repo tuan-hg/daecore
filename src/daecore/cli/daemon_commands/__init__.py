@@ -43,6 +43,7 @@ from daecore.cli.daemon_commands.key_cache import (  # noqa: F401
 from daecore.cli.daemon_commands.lifecycle import (  # noqa: F401
     _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
     _DEGRADED_TCP_DOWN_TIMEOUT_SEC,
+    _IDENTITY_SETTLE_TIMEOUT_SEC,
     _LIFECYCLE_STATUS,
     DaemonControlResult,
     _drop_stale_pidfile,

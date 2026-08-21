@@ -204,9 +204,6 @@ def test_offline_residency_routes_before_live_publication_recovery(
     registry = _registry_stub()
     monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
     monkeypatch.setattr(
-        retrieval, '_approved_install_config_matches', lambda _config: True,
-    )
-    monkeypatch.setattr(
         'daecore.workspace.registry.load_registry', lambda: registry,
     )
     monkeypatch.setattr(
@@ -324,7 +321,7 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
         connected=True,
     )
 
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.DRIFT
     assert "publication did not complete" in capsys.readouterr().err
 
 
@@ -352,7 +349,7 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
         connected=True,
     )
 
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
     assert "memory projection incomplete" in err
     assert "MemoryStoreUnavailable" in err
@@ -746,11 +743,14 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
         lambda _args: pytest.fail("execution must reuse dispatch config"),
     )
     seen = []
-    monkeypatch.setattr(
-        retrieval,
-        "_approved_install_config_matches",
-        lambda supplied: seen.append(supplied) or False,
-    )
+
+    def _observe(supplied):
+        seen.append(supplied)
+        raise RuntimeError("observed")
+
+    # The first thing execution asks the config, and the earliest point that
+    # can prove WHICH config object reached the handler.
+    monkeypatch.setattr(retrieval, "_hard_refresh_required", _observe)
     args = SimpleNamespace(
         cold=False,
         rebuild_global=False,
@@ -758,7 +758,8 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
         _daecore_resolved_config=config,
     )
 
-    assert retrieval._cmd_refresh(args, connected=True) == exit_codes.FAILED
+    with pytest.raises(RuntimeError, match="observed"):
+        retrieval._cmd_refresh(args, connected=True)
     assert seen == [config]
 
 
@@ -821,7 +822,6 @@ def _live_refresh_seam(cfg, tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
-    monkeypatch.setattr(retrieval, "_approved_install_config_matches", lambda _c: True)
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry",

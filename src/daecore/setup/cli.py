@@ -864,11 +864,14 @@ def _apply_setup_plan_locked(
             reconcile_builtin_intents(
                 source="setup",
                 source_version=_version.__version__,
-                managed_capability_ids=frozenset({"host.integrations"}),
+                managed_capability_ids=frozenset({
+                    "host.integrations",
+                    "models.acceleration",
+                }),
                 enabled_capability_ids=(
-                    frozenset({"host.integrations"})
+                    frozenset({"host.integrations", "models.acceleration"})
                     if plan.selected_hosts
-                    else frozenset()
+                    else frozenset({"models.acceleration"})
                 ),
             )
         except (OSError, ValueError, RuntimeError) as exc:

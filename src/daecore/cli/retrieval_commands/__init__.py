@@ -7,7 +7,7 @@ pre-split module is re-exported here.
 Patching through this namespace is honored for the routed collaborator
 seams -- the names the domain modules resolve back through the package at
 call time: ``_load_config``, ``_require_registered_workspace``,
-``_run_offline_rebuild``, and ``_approved_install_config_matches``.
+and ``_run_offline_rebuild``.
 ``cmd_refresh`` is honored too: it has no internal callers, so a patch
 here reaches every call-time consumer (the one module-level importer
 binds at import time, exactly as pre-split). Any other name
@@ -24,7 +24,6 @@ from daecore import envconf  # noqa: F401
 # domain modules call it back through the package at call time.
 from daecore.cli.common import _load_config  # noqa: F401
 from daecore.cli.retrieval_commands.refresh import (  # noqa: F401
-    _approved_install_config_matches,
     _cmd_refresh,
     _cmd_refresh_offline,
     _complete_interrupted_publication,

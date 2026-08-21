@@ -155,24 +155,22 @@ def test_sync_refuses_to_hide_a_hard_swap_behind_catch_up(capsys):
     assert 'daecore refresh' in rendered
 
 
-def test_bare_sync_failure_says_the_saved_policy_was_not_changed(capsys):
+@pytest.mark.parametrize(('mode', 'said', 'unsaid'), [
+    ('manual', 'native memory was not attempted', 'automatic-sync policy'),
+    ('auto', 'saved automatic-sync policy was not changed', 'was not enabled'),
+])
+def test_a_failed_sync_reports_only_what_the_operator_asked_about(capsys, mode, said, unsaid):
+    """A catch-up never mentioned the policy; a mode change is all about it."""
     with (
         _registered_workspace(),
-        patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
-            return_value=exit_codes.FAILED,
-        ),
+        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', return_value=exit_codes.FAILED),
         patch('daecore.daemon.sync_policy.write_sync_policy') as write_policy,
     ):
-        rc = cmd_sync(_args())
-
-    assert rc == exit_codes.FAILED
+        assert cmd_sync(_args(mode)) == exit_codes.FAILED
     write_policy.assert_not_called()
     rendered = capsys.readouterr().err
-    assert 'saved automatic-sync policy was not changed' in rendered
-    assert 'automatic synchronization was not enabled' not in rendered
-
-
+    assert said in rendered
+    assert unsaid not in rendered
 def test_sync_auto_persists_then_restarts_after_success():
     events = []
     with (

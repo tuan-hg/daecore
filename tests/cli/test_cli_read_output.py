@@ -38,30 +38,6 @@ def _search_args(**overrides):
     return SimpleNamespace(**values)
 
 
-def test_install_cold_child_refuses_config_fingerprint_mismatch(
-    monkeypatch,
-    capsys,
-):
-    from daecore.setup import config_guard
-
-    monkeypatch.setenv(
-        "DAECORE_INSTALL_CONFIG_FINGERPRINT",
-        "approved-fingerprint",
-    )
-    monkeypatch.setattr(
-        config_guard,
-        "runtime_config_fingerprint",
-        lambda _config: "changed-fingerprint",
-    )
-
-    assert retrieval._approved_install_config_matches(object()) is False
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "install config guard refused" in captured.err
-    assert "approved-fin" in captured.err
-    assert "changed-fing" in captured.err
-
-
 def test_search_zero_state_is_a_precondition_with_exact_refresh_fix(
     monkeypatch, tmp_path, capsys,
 ):
@@ -195,7 +171,10 @@ def test_search_auto_refresh_refuses_resource_escalation_without_a_crash(
         "build_index",
         lambda _config: (_ for _ in ()).throw(
             ResidencyEscalationRequired(
-                SimpleNamespace(reason="the rebuild requires exclusive maintenance")
+                SimpleNamespace(
+                    rule="offline-vram-exhausted",
+                    reason="the rebuild requires exclusive maintenance",
+                )
             )
         ),
     )

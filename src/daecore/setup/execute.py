@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from daecore._atomic_file import atomic_write_bytes
@@ -135,7 +135,19 @@ def apply_plans(
                 continue
             try:
                 _ensure_writable(item.target_path)
-                item.engine.apply(item.target_path, item.merge_plan)
+                # CUSTOMIZED is deliberately non-writable when an engine is
+                # called directly: the plan alone does not prove that an
+                # operator approved replacing their edits. Reaching this
+                # branch with ``skip_customized=False`` is that approval.
+                # Hand the engine an action-effective copy instead of
+                # weakening its direct-call safety boundary or claiming a
+                # write after a whole-file engine correctly did nothing.
+                approved_plan = (
+                    replace(item.merge_plan, action=MergeAction.STALE_REFRESH)
+                    if action is MergeAction.CUSTOMIZED
+                    else item.merge_plan
+                )
+                item.engine.apply(item.target_path, approved_plan)
                 report.outcomes.append(ApplyOutcome(item=item, status='written'))
             except SetupError as exc:
                 report.outcomes.append(

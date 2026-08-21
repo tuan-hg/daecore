@@ -26,8 +26,6 @@ def cmd_warm(args, *, config_override=None, connected: bool = False):
         warm_reranker,
     )
     config = config_override if config_override is not None else _pkg._load_config(args)
-    if not _pkg._approved_install_config_matches(config):
-        return exit_codes.FAILED
     embedder = config.embedder_model
     reranker = config.reranker_model
     # `cmd_setup` runs the same allow-list check that `make_embedder` /

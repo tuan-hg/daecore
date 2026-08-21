@@ -354,7 +354,7 @@ def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
 
     rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
 
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.DRIFT
     rendered = capsys.readouterr().err
     assert "publication did not complete" in rendered
     assert "Ready" not in rendered
@@ -723,12 +723,10 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
     # maintenance. Exit is FAILED (1), never a raw traceback.
     #
     # Fault model: removing the specific `except ResidencyEscalationRequired`
-    # falls through to the generic build-failure handler, which prints the
-    # generic 'indexing failed' branch instead -- the message oracle below
-    # (tailored 'exclusive maintenance' PRESENT, generic 'indexing failed'
-    # ABSENT) flips. Mutating the handler to return OK is caught by the exit
-    # oracle (rc == 1). Rolling back the registry is caught by the persisted
-    # config-side-effect assertion.
+    # falls through to the generic build-failure handler -- the message oracle
+    # below (tailored 'exclusive maintenance' PRESENT, generic 'indexing
+    # failed' ABSENT) flips. Returning OK is caught by rc == 1; rolling back
+    # the registry is caught by the persisted config-side-effect assertion.
     from daecore.inference import residency
     from daecore.inference.accelerator import MemorySnapshot
 

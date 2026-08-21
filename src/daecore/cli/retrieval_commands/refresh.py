@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from dataclasses import dataclass
@@ -357,25 +356,6 @@ def _render_refresh_preflight(
     return state
 
 
-def _approved_install_config_matches(config) -> bool:
-    """Fail closed when a cold install child resolves a different config."""
-    expected = envconf.get('DAECORE_INSTALL_CONFIG_FINGERPRINT')
-    if not expected:
-        return True
-    from daecore.setup.config_guard import runtime_config_fingerprint
-
-    actual = runtime_config_fingerprint(config)
-    if actual == expected:
-        return True
-    term.step(
-        'fail',
-        'install config guard refused changed model/source intent',
-        detail=f'expected={expected[:12]}; actual={actual[:12]}',
-        stream=sys.stderr,
-    )
-    return False
-
-
 def _render_refresh_partial_warnings(
     *,
     memory_projection_degraded: bool,
@@ -485,15 +465,6 @@ def _require_registered_workspace(args) -> int | None:
 
     root = _refresh_workspace_root(args)
     ident = identify_workspace(root)
-    expected_workspace_id = envconf.get('DAECORE_REFRESH_WORKSPACE_ID')
-    if expected_workspace_id and ident.workspace_id != expected_workspace_id:
-        term.step(
-            'fail',
-            'refresh workspace does not match the approved install target',
-            detail=f'expected={expected_workspace_id}; current={ident.workspace_id}',
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
     reg = load_registry()
     if reg is None or not reg.workspaces:
         # No registered workspace at all. `refresh` re-indexes what `absorb` (or
@@ -540,7 +511,6 @@ def _build_with_priority_wait(run_build):
     fence is up, so the lease can only be released, never re-taken. A
     zero/negative budget restores the fail-fast behavior.
     """
-    from daecore import envconf
     from daecore.storage.index_generations import GenerationLeaseHeldError
 
     budget = float(envconf.get('DAECORE_REFRESH_PRIORITY_WAIT_SEC'))
@@ -660,16 +630,11 @@ def _cmd_refresh(
         config = getattr(args, '_daecore_resolved_config', None)
         if config is None:
             config = _pkg._load_config(args)
-    if not _pkg._approved_install_config_matches(config):
-        return exit_codes.FAILED
-    snapshot_path = os.environ.get('DAECORE_INSTALL_REFRESH_SNAPSHOT')
-    approved_scoped_inputs = (
-        workspace_config_overrides is not None or bool(snapshot_path)
-    )
     # Install has already approved one exact workspace, authority revision,
-    # registry, and source snapshot. A missing first generation is expected on
-    # that path and must not widen the approved scoped build into an unrelated
-    # all-workspace cold refresh.
+    # registry, and source snapshot, and hands them here as overrides. A missing
+    # first generation is expected on that path and must not widen the approved
+    # scoped build into an unrelated all-workspace cold refresh.
+    approved_scoped_inputs = workspace_config_overrides is not None
     hard_pending = bool(
         not cold
         and not approved_scoped_inputs
@@ -703,29 +668,6 @@ def _cmd_refresh(
         gate_rc = _pkg._require_registered_workspace(args)
         if gate_rc is not None:
             return gate_rc
-    frozen_inputs = None
-    if snapshot_path and workspace_config_overrides is None:
-        expected_digest = os.environ.get(
-            'DAECORE_INSTALL_REFRESH_SNAPSHOT_SHA256',
-            '',
-        )
-        try:
-            from daecore.setup.refresh_snapshot import load_frozen_refresh_inputs
-
-            frozen_inputs = load_frozen_refresh_inputs(
-                Path(snapshot_path),
-                expected_sha256=expected_digest,
-            )
-        except Exception as exc:  # noqa: BLE001 - approved child inputs fail closed
-            term.step(
-                'fail',
-                'approved refresh inputs are unavailable',
-                detail=f'{type(exc).__name__}: {exc}',
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        workspace_config_overrides = frozen_inputs.workspace_configs
-        registry_override = frozen_inputs.registry
     if reembed_only and hard_pending:
         # Re-embedding only rewrites vectors already present in the served
         # corpus. It cannot apply an index relocation, reranker change, or
@@ -1100,11 +1042,11 @@ def _cmd_refresh(
             ok=chunk_count > 0,
             stream=sys.stdout,
         )
-    return (
-        exit_codes.PARTIAL
-        if restart_failed or memory_projection_degraded or publication_incomplete
-        else exit_codes.OK
-    )
+    if restart_failed:
+        return exit_codes.FAILED
+    if memory_projection_degraded or publication_incomplete:
+        return exit_codes.DRIFT
+    return exit_codes.OK
 
 
 def _complete_interrupted_publication(config, registry):
@@ -1131,7 +1073,7 @@ def _complete_interrupted_publication(config, registry):
             stream=sys.stderr,
         )
         term.fix_hint('daecore refresh --all', stream=sys.stderr)
-        return exit_codes.PARTIAL, note
+        return exit_codes.DRIFT, note
     note = (
         f'reconciled in {outcome.rounds} round(s) '
         f'({outcome.applied_created} created, {outcome.applied_changed} '
@@ -1155,7 +1097,9 @@ def _refuse_live_residency_escalation(exc) -> int:
     ``str(exc)`` is the residency decision's neutral one-sentence reason (no raw
     hardware telemetry, no private paths), safe to show an operator verbatim. No
     fence is entered from this live scope; a rerun re-resolves residency and
-    enters offline maintenance automatically.
+    enters offline maintenance automatically. That is a real remedy even at the
+    processor-only host-memory floor: the fence stops the daemon and re-probes,
+    so the rerun measures a host this one could not.
     """
     term.step(
         'fail',
@@ -1377,13 +1321,22 @@ def _cmd_refresh_offline(
         # (already reopened on the frozen identity above), or a cutover-phase
         # failure deferred to adjudicated recovery. Fence entry/exit has already
         # cleaned up or armed recovery, so no partial index is ever served.
+        # The exception: this scope IS the offline destination, so a
+        # host-memory floor reached here has nowhere left to escalate to and
+        # must not send the operator back around the same command.
+        from daecore.cli.common import host_memory_floor_refusal
+
+        floor = host_memory_floor_refusal(exc, subject='refresh')
+        title = floor.title if floor else 'offline refresh did not complete'
         term.step(
             'fail',
-            'offline refresh did not complete',
-            detail=str(exc),
+            title,
+            detail=floor.detail if floor else str(exc),
             stream=sys.stderr,
         )
-        term.fix_hint('daecore refresh', stream=sys.stderr)
+        term.fix_hint(
+            floor.fix if floor else 'daecore refresh', stream=sys.stderr,
+        )
         return exit_codes.FAILED
     if publication_recovery is not None:
         recovery_rc, recovery_note = publication_recovery
@@ -1436,8 +1389,6 @@ def _cmd_refresh_offline(
             ok=chunk_count > 0,
             stream=sys.stdout,
         )
-    return (
-        exit_codes.PARTIAL
-        if memory_projection_degraded or publication_incomplete
-        else exit_codes.OK
-    )
+    if memory_projection_degraded or publication_incomplete:
+        return exit_codes.DRIFT
+    return exit_codes.OK

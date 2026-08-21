@@ -16,7 +16,6 @@ from daecore.workspace.registry import (
     register_workspace,
     registry_exists,
     registry_path,
-    save_registry,
 )
 
 
@@ -27,7 +26,12 @@ def _home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _entry(pid="ws-aaa", name="repo-a", root="C:\\projects\\repo-a", **kw):
+# The entry rewrites this platform's separator to a forward slash, so a
+# hard-coded backslash would only exercise the rewrite on Windows.
+_REPO_A = os.sep.join(("C:", "projects", "repo-a"))
+
+
+def _entry(pid="ws-aaa", name="repo-a", root=_REPO_A, **kw):
     return WorkspaceEntry(workspace_id=pid, display_name=name, root_path=root, **kw)
 
 
@@ -50,7 +54,7 @@ class TestLoadSave:
         assert got.added_at == "2026-06-13T00:00:00Z"
 
     def test_windows_root_stored_forward_slashed(self):
-        register_workspace(_entry(root="C:\\projects\\repo-a"))
+        register_workspace(_entry(root=_REPO_A))
         text = registry_path().read_text(encoding="utf-8")
         assert "C:/projects/repo-a" in text
         assert "\\projects" not in text
@@ -113,7 +117,7 @@ class TestRegisterIdempotency:
 
     def test_distinct_ids_accumulate(self):
         register_workspace(_entry(pid="ws-aaa", name="a"))
-        register_workspace(_entry(pid="ws-bbb", name="b", root="C:\\p\\b"))
+        register_workspace(_entry(pid="ws-bbb", name="b", root=os.sep.join(("C:", "p", "b"))))
         loaded = load_registry()
         assert {p.workspace_id for p in loaded.workspaces} == {"ws-aaa", "ws-bbb"}
 
@@ -225,35 +229,18 @@ class TestWorkspaceForPath:
         assert reg.workspace_for_path(sibling / "docs" / "x.md") is None
 
 
-class TestSignature:
-    def test_membership_change_flips_signature(self):
-        save_registry(Registry(workspaces=(_entry(pid="ws-aaa"),)))
-        sig1 = load_registry().signature()
-        save_registry(Registry(workspaces=(
-            _entry(pid="ws-aaa"), _entry(pid="ws-bbb", root="C:\\p\\b"),
-        )))
-        sig2 = load_registry().signature()
-        assert sig1 != sig2
-
-    def test_stable_for_same_membership_any_order(self):
-        a, b = _entry(pid="ws-aaa"), _entry(pid="ws-bbb", root="C:\\p\\b")
-        s1 = Registry(workspaces=(a, b)).signature()
-        s2 = Registry(workspaces=(b, a)).signature()
-        assert s1 == s2
-
-
 class TestHelpers:
     def test_get_and_by_root(self):
         reg = Registry(workspaces=(
-            _entry(pid="ws-aaa", root="C:\\projects\\repo-a"),
+            _entry(pid="ws-aaa", root=_REPO_A),
         ))
-        assert reg.get("ws-aaa").root_path == "C:\\projects\\repo-a"
+        assert reg.get("ws-aaa").root_path == "C:/projects/repo-a"
         assert reg.get("missing") is None
         # by_root is path-normalized (case + slash insensitive).
         assert reg.by_root("c:/projects/repo-a/").workspace_id == "ws-aaa"
 
     def test_roots_returns_paths(self):
-        reg = Registry(workspaces=(_entry(root="C:\\projects\\repo-a"),))
+        reg = Registry(workspaces=(_entry(root=_REPO_A),))
         roots = reg.roots()
         assert len(roots) == 1
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import tempfile
 import threading
 import time
@@ -37,7 +38,17 @@ _LOAD_MEMO: dict = {"identity": None, "registry": None}
 
 @dataclass(frozen=True)
 class WorkspaceEntry:
-    """One absorbed workspace in the registry."""
+    """One absorbed workspace in the registry.
+
+    ``root_path`` is held in the form it is stored in: this platform's own
+    separator rendered as a forward slash. Callers build entries from native
+    paths, so normalizing here rather than at the serializer is what makes a
+    save/load round trip an identity. Without that, an entry built in memory
+    never equals the same entry read back from disk, and every guard that asks
+    "did the registry change since this plan was approved?" answers yes on a
+    registry nothing touched. Only the separator is rewritten, because where a
+    backslash is not one it is an ordinary filename character.
+    """
 
     workspace_id: str
     display_name: str
@@ -52,13 +63,31 @@ class WorkspaceEntry:
     # must not invalidate index or config identity.
     disabled: bool = False
 
+    def __post_init__(self) -> None:
+        if not self.root_path:
+            return
+        stored = str(Path(self.root_path)).replace(os.sep, '/')
+        if stored != self.root_path:
+            object.__setattr__(self, 'root_path', stored)
+
 
 @dataclass(frozen=True)
 class Registry:
-    """The set of registered workspaces + registry-format version."""
+    """The set of registered workspaces + registry-format version.
+
+    Membership is ordered by ``workspace_id`` because that is the order the
+    file is written in; a projection built in memory and the same registry
+    loaded back from disk have to be the same value for change detection to
+    mean anything.
+    """
 
     workspaces: tuple[WorkspaceEntry, ...] = ()
     registry_version: int = REGISTRY_VERSION
+
+    def __post_init__(self) -> None:
+        ordered = tuple(sorted(self.workspaces, key=lambda e: e.workspace_id))
+        if ordered != self.workspaces:
+            object.__setattr__(self, 'workspaces', ordered)
 
     def get(self, workspace_id: str) -> WorkspaceEntry | None:
         for p in self.workspaces:
@@ -131,7 +160,7 @@ class Registry:
         """
         material = "|".join(
             f"{p.workspace_id}::{_norm_path(p.root_path)}::{p.git_remote or ''}"
-            for p in sorted(self.workspaces, key=lambda e: e.workspace_id)
+            for p in self.workspaces
         )
         return hashlib.sha256(
             f"v{self.registry_version}|{material}".encode()
@@ -596,13 +625,14 @@ def _emit_registry(registry: Registry) -> str:
         f"registry_version = {int(registry.registry_version)}",
         "",
     ]
-    for p in sorted(registry.workspaces, key=lambda e: e.workspace_id):
+    # Membership order and the forward-slash root are already the entry's own
+    # canonical form, so emitting is a straight write. Re-deriving either here
+    # is what let the in-memory and on-disk values drift apart.
+    for p in registry.workspaces:
         lines.append("[[workspaces]]")
         lines.append(f"workspace_id = {_toml_str(p.workspace_id)}")
         lines.append(f"display_name = {_toml_str(p.display_name)}")
-        # Store root with forward slashes so the value is portable + needs no
-        # backslash escaping on Windows.
-        lines.append(f"root_path = {_toml_str(str(Path(p.root_path)).replace(chr(92), '/'))}")
+        lines.append(f"root_path = {_toml_str(p.root_path)}")
         if p.git_remote:
             lines.append(f"git_remote = {_toml_str(p.git_remote)}")
         if p.added_at:

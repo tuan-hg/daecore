@@ -95,6 +95,61 @@ def _install_setup_unmet_postconditions(
     return tuple(preserved), tuple(refused)
 
 
+def _approved_setup_source_postimages(
+    setup_plan: Any | None,
+) -> tuple[tuple[Path, str | None], ...]:
+    """Exact project-file results an approved setup plan may create or remove."""
+    if setup_plan is None:
+        return ()
+    from daecore.setup.merge import MergeAction
+
+    postimages: dict[str, tuple[Path, str | None]] = {}
+
+    def add(path: Path, payload: bytes | None) -> None:
+        resolved = Path(path).resolve(strict=False)
+        digest = hashlib.sha256(payload).hexdigest() if payload is not None else None
+        key = str(resolved).casefold() if sys.platform == 'win32' else str(resolved)
+        previous = postimages.get(key)
+        if previous is not None and previous[1] != digest:
+            raise ValueError(f'setup plan has conflicting postimages for {resolved}')
+        postimages[key] = (resolved, digest)
+
+    replace_customized = bool(
+        setup_plan.options.refresh_templates or setup_plan.options.force
+    )
+    for host_plan in setup_plan.host_plans:
+        if not host_plan.enabled:
+            continue
+        for item in host_plan.items:
+            action = item.merge_plan.action
+            if getattr(item, 'scope', None) != 'project':
+                continue
+            if action in {MergeAction.NOOP, MergeAction.ORPHAN_FILE_NO_MARKER}:
+                continue
+            if action is MergeAction.CUSTOMIZED and not replace_customized:
+                continue
+            payload = item.merge_plan.payload
+            if payload is None:
+                raise ValueError(
+                    f'setup write has no approved payload: {item.target_path}'
+                )
+            add(item.target_path, payload.encode('utf-8'))
+
+    migration = setup_plan.migration
+    if migration is not None:
+        for snapshot in migration.artifacts:
+            add(snapshot.path, None)
+        for scrub in (migration.settings, *migration.dispatchers):
+            if scrub.removed_count:
+                if scrub.output is None:
+                    raise ValueError(
+                        f'setup migration has no approved output: '
+                        f'{scrub.snapshot.path}'
+                    )
+                add(scrub.snapshot.path, scrub.output)
+    return tuple(postimages[key] for key in sorted(postimages))
+
+
 def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
     """Freeze install-time setup targets, payloads, relay, and migration actions."""
     if 'setup' in opts.skip:
@@ -186,11 +241,12 @@ def _print_install_plan(plan: InstallPlan) -> None:
         ('scope', plan.options.scope or 'documented host defaults'),
         (
             'accelerator',
+            # The preflight stage already showed the full notice; a table
+            # cell gets its lead sentence so one row cannot swallow the
+            # approval table.
             (
-                f'install {getattr(plan.accelerator.runtime_plan, "package", "recommended runtime")}'
-                if plan.accelerator.runtime_plan is not None
-                else 'current runtime retained'
-            ),
+                plan.accelerator.notice or 'current runtime retained'
+            ).partition('. ')[0],
         ),
         ('native memory', f'{len(selected_sources)} selected source(s)'),
         (
@@ -330,37 +386,39 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
     return orphans
 
 
-def _resolve_accelerator_install_plan(opts: InstallOptions) -> AcceleratorInstallPlan:
-    """Resolve the runtime-provider node without changing the environment."""
+def _resolve_accelerator_notice() -> AcceleratorInstallPlan:
+    """Describe the accelerator situation without changing the environment.
+
+    The notice already names the attended command that would switch provider,
+    so probing is all install needs to do. A probe that raises degrades to a
+    visible note rather than a refusal: acceleration is an offer, and no offer
+    is worth failing an otherwise valid installation over.
+    """
     import daecore.setup.install as _install
-    from daecore.inference.accelerator import (
-        accelerator_notice,
-        choose_runtime_install,
-        detect_accelerator_status,
-    )
+    from daecore.inference.accelerator import accelerator_notice
 
     try:
-        status = detect_accelerator_status()
-        notice = accelerator_notice(status)
-        runtime_plan = choose_runtime_install(status)
-    except Exception as exc:  # noqa: BLE001 - a required preflight fails closed
-        return _install.AcceleratorInstallPlan(
-            refusal=f'{type(exc).__name__}: {exc}',
+        notice = accelerator_notice()
+    except Exception as exc:  # noqa: BLE001 - advisory probe, reported not raised
+        notice = (
+            'accelerator status could not be determined '
+            f'({type(exc).__name__}: {exc}); the current runtime is unchanged'
         )
+    if notice and 'daecore update --accelerator ' in notice:
+        from daecore.daemon.update import direct_artifact_origin
 
-    if runtime_plan is not None and getattr(status, 'accelerated_providers', ()):
-        # An accelerated runtime is already serving. The remaining plan is an
-        # optional upgrade (CUDA for the default reranker on NVIDIA+DirectML),
-        # and install applies its nodes unattended (`yes=True`) — auto-swapping
-        # would uninstall a working provider and fail the whole install when
-        # CUDA libraries are absent. The switch stays a `daecore doctor --fix`
-        # opt-in; the notice above still names it.
-        runtime_plan = None
-
-    return _install.AcceleratorInstallPlan(
-        runtime_plan=runtime_plan,
-        notice=notice,
-    )
+        origin = direct_artifact_origin()
+        if origin is not None:
+            notice = notice.replace(
+                'daecore update --accelerator ',
+                'daecore update --source <local-tree> --accelerator ',
+            )
+            notice += (
+                f'; this runtime came from {origin}, so the source tree is '
+                'required to reproduce it while switching providers; otherwise '
+                'reinstall from the package index first'
+            )
+    return _install.AcceleratorInstallPlan(notice=notice)
 
 
 def _install_corpus_applicability(plan: InstallPlan) -> bool | None:
@@ -438,8 +496,6 @@ def _resolve_runtime_config_plan(
             storage.ALLOWED_RERANKER_MODELS,
             'reranker',
         )
-        from daecore.setup.config_guard import runtime_config_fingerprint
-
         return _install.RuntimeConfigPlan(
             config=config,
             source_path=source_path,
@@ -454,7 +510,6 @@ def _resolve_runtime_config_plan(
                 )
                 if value is not None
             )),
-            fingerprint=runtime_config_fingerprint(config),
         )
     except Exception as exc:  # noqa: BLE001 - config failure is a hard preflight
         return _install.RuntimeConfigPlan(

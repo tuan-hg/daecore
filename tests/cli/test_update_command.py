@@ -62,33 +62,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # external lifecycle control plane. Individual contention tests nest
         # their own decision over this successful lease seam.
         self._lifecycle_lease = mock.Mock()
-        self._lifecycle_patch = mock.patch(
-            'daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
-            return_value=SimpleNamespace(
-                lease=self._lifecycle_lease,
-                decision=None,
-            ),
-        )
-        self._lifecycle_patch.start()
-        self.addCleanup(self._lifecycle_patch.stop)
-        self._accelerator_mode_patch = mock.patch(
-            'daecore.inference.accelerator.detect_runtime_mode',
-            return_value='cpu',
-        )
-        self._accelerator_verify_patch = mock.patch(
-            'daecore.inference.accelerator.verify_runtime_provider',
-            return_value=(True, ''),
-        )
-        self._runtime_validation_patch = mock.patch(
-            'daecore.daemon.update.validate_runtime_candidate',
-        )
-        self._published_poll_patch = mock.patch(
-            'daecore.daemon.update.poll_pypi_latest',
-            return_value=update.VersionPollResult(latest_version='1.0.0'),
-        )
-        self._published_currency_patch = mock.patch.object(
-            up, '_published_code_current', return_value=True,
-        )
         launcher_status = update.SeedLauncherStatus(
             launcher_executable=None,
             seed_venv=None,
@@ -99,22 +72,39 @@ class CmdUpdateFlowTests(unittest.TestCase):
             current=False,
             detail='no launcher in unit test',
         )
-        self._launcher_inspect_patch = mock.patch(
-            'daecore.daemon.update.inspect_seed_launcher',
-            return_value=launcher_status,
-        )
-        self._accelerator_mode_patch.start()
-        self._accelerator_verify_patch.start()
-        self._runtime_validation_patch.start()
-        self._published_poll_patch.start()
-        self._published_currency_patch.start()
-        self._launcher_inspect_patch.start()
-        self.addCleanup(self._accelerator_mode_patch.stop)
-        self.addCleanup(self._accelerator_verify_patch.stop)
-        self.addCleanup(self._runtime_validation_patch.stop)
-        self.addCleanup(self._published_poll_patch.stop)
-        self.addCleanup(self._published_currency_patch.stop)
-        self.addCleanup(self._launcher_inspect_patch.stop)
+        for patcher in (
+            # Hermetic to the operator's external lifecycle control plane;
+            # contention tests nest their own decision over this lease seam.
+            mock.patch(
+                'daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
+                return_value=SimpleNamespace(
+                    lease=self._lifecycle_lease, decision=None,
+                ),
+            ),
+            mock.patch(
+                'daecore.inference.accelerator.detect_runtime_mode',
+                return_value='cpu',
+            ),
+            mock.patch(
+                'daecore.inference.accelerator.verify_runtime_provider',
+                return_value=(True, ''),
+            ),
+            mock.patch('daecore.daemon.update.validate_runtime_candidate'),
+            mock.patch(
+                'daecore.daemon.update.poll_pypi_latest',
+                return_value=update.VersionPollResult(latest_version='1.0.0'),
+            ),
+            mock.patch.object(up, '_published_code_current', return_value=True),
+            mock.patch(
+                'daecore.daemon.update.inspect_seed_launcher',
+                return_value=launcher_status,
+            ),
+            # A published-runtime flow is reachable only when an index resolved
+            # this runtime; the test interpreter has no daecore distribution.
+            mock.patch.object(update, 'direct_artifact_origin', return_value=None),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _args(self, **kw):
         base = {'source': None, 'check': False, 'full': False}
@@ -1307,6 +1297,10 @@ class GlobalOnlyTemplateStalenessTests(unittest.TestCase):
         # toml, so stale host files are refreshed in global-only installs.
         # Reuse CmdUpdateFlowTests._run_full with workspace=False.
         helper = CmdUpdateFlowTests()
+        # Registered first: a setUp that fails midway has already started
+        # global patches, and they must be stopped even then.
+        self.addCleanup(helper.doCleanups)
+        helper.setUp()  # borrowed whole: its fixtures declare this flow's state
         rc, calls, _, _ = helper._run_full(workspace=False)
         self.assertEqual(rc, 0)
         self.assertTrue(

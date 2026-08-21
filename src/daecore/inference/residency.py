@@ -126,6 +126,12 @@ _MODE_RAM_NEED_MB = {
     ResidencyMode.OFFLINE_REQUIRED: 0.0,
 }
 
+# The processor-only floor. Read after the offline fence has stopped the
+# daemon and re-probed, it is final; read from a live build it only means
+# the fence is worth entering, because the daemon's own working set is
+# host RAM this measurement still counted as taken.
+HOST_MEMORY_FLOOR_RULE = "cpu-host-memory-insufficient"
+
 # Neutral, number-free, path-free operator sentences. Kept free of raw telemetry
 # so ResidencyEscalationRequired can surface str(decision.reason) directly.
 _REASONS = {
@@ -140,14 +146,14 @@ _REASONS = {
     "offline-vram-exhausted": "Free accelerator memory is too low to hold a model, so this build requires the offline maintenance path.",
     "ram-escalation-sequential": "Host memory is too low to stage both models, so the build steps down to loading them sequentially.",
     "ram-escalation-cpu-classifier": "Host memory is too low for the selected residency, so the classifier steps down to the processor.",
-    "ram-escalation-offline": "Host memory is too low for the selected residency, so this build requires the offline maintenance path.",
+    "ram-escalation-offline": "Host memory is below what the smallest live residency for this build needs.",
     "ram-pressure-delta-floor": "Host memory is below the working estimate for every residency the incremental build may use, so it proceeds with the classifier on the processor despite memory pressure.",
     "override-coresident": "Operator override forces coresident residency, which may exceed available memory.",
     "override-sequential": "Operator override forces sequential residency, which may exceed available memory.",
     "override-cpu": "Operator override forces the classifier onto the processor.",
     "override-offline": "Operator override forces the offline maintenance path.",
     "cpu-sequential-fit": "Host memory can run the processor-only embedder and classifier sequentially.",
-    "cpu-host-memory-insufficient": "Host memory cannot safely run the processor-only build, so the build is deferred.",
+    "cpu-host-memory-insufficient": "Host memory is below what a processor-only build needs.",
     "cpu-host-memory-pressure-delta-floor": "Host memory is below the processor-only working estimate, so the incremental build proceeds under explicit memory pressure.",
 }
 
@@ -159,6 +165,20 @@ _RAM_ESCALATION_RULE = {
     ResidencyMode.SEQUENTIAL: "ram-escalation-sequential",
     ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER: "ram-escalation-cpu-classifier",
     ResidencyMode.OFFLINE_REQUIRED: "ram-escalation-offline",
+}
+
+# The two rules that floor a build on host RAM alone. Either way the
+# smallest rung the build may use does not fit beside the reserve, so
+# the only live remedy is entering the offline fence (which re-probes
+# with the daemon stopped) and the only in-fence remedy is freeing host
+# memory. Keyed to the need the missing amount is measured against: the
+# processor-only embedder for a CPU-target build, the smallest live
+# rung for an accelerator-target one.
+HOST_MEMORY_FLOOR_NEED_MB: dict[str, float] = {
+    HOST_MEMORY_FLOOR_RULE: CPU_EMBEDDER_WORKING_MB,
+    _RAM_ESCALATION_RULE[ResidencyMode.OFFLINE_REQUIRED]: _MODE_RAM_NEED_MB[
+        ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
+    ],
 }
 
 _OVERRIDE_MODE = {
@@ -236,6 +256,27 @@ class ResidencyEscalationRequired(RuntimeError):
     def __init__(self, decision: ResidencyDecision) -> None:
         self.decision = decision
         super().__init__(decision.reason)
+
+
+def host_memory_shortfall_mb(decision: ResidencyDecision) -> float | None:
+    """Host memory the floored build still needs, else ``None``.
+
+    Only the host-RAM floors report a shortfall, and it means different
+    things either side of the offline fence. Read inside the fence the daemon
+    has already been stopped and memory re-probed, so the floor is final and
+    the number says what would have to change before any rerun helps. Read
+    from a live build it is not final at all — entering the fence frees the
+    daemon's own working set — and there the same rule only means the fence is
+    worth entering. ``None`` when host memory went unmeasured: a shortfall
+    nobody can quantify is not a number to put in front of anyone.
+    """
+    need = HOST_MEMORY_FLOOR_NEED_MB.get(decision.rule)
+    if need is None:
+        return None
+    available = decision.ram_available_mb
+    if available is None:
+        return None
+    return max(0.0, need + decision.ram_reserve_mb - available)
 
 
 def _quantize_down(free_mb: float) -> float:
@@ -384,7 +425,7 @@ def decide(
         else:
             mode, rule = (
                 ResidencyMode.OFFLINE_REQUIRED,
-                "cpu-host-memory-insufficient",
+                HOST_MEMORY_FLOOR_RULE,
             )
         return _decision(
             mode=mode,
@@ -560,6 +601,8 @@ __all__ = [
     "ResidencyDecision",
     "ResidencyProfile",
     "ResidencyEscalationRequired",
+    "HOST_MEMORY_FLOOR_RULE",
+    "host_memory_shortfall_mb",
     "decide",
     "resolve_reserves",
     "load_residency_profile",

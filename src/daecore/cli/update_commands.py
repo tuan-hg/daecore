@@ -72,11 +72,17 @@ def resolve_source(source: str | None) -> str:
     """Resolve an explicit local tree, its recorded predecessor, or PyPI.
 
     The state record lets a local-only / pipx-installed-from-path daecore run a
-    bare `daecore update` without re-passing --source. Without it, a bare update
-    resolves to the published name `daecore`, which is on no registry, and fails
-    with a confusing resolver error. ``--source`` is intentionally local-only;
-    published version pins and rollback belong to neither this flag nor this
-    command."""
+    bare `daecore update` without re-passing --source. ``--source`` is
+    intentionally local-only; published version pins and rollback belong to
+    neither this flag nor this command.
+
+    The registry is not the fallthrough. A runtime installed from an exact
+    local artifact — a custody-verified wheel, an editable checkout — has no
+    recorded source tree either, and resolving it to the published name would
+    silently replace the exact artifact under test with whatever a registry
+    serves. The published path therefore requires positive evidence that an
+    index resolved this installation; without it the update refuses and names
+    the source the operator must supply."""
     if not source:
         from daecore.daemon import update
         try:
@@ -96,6 +102,14 @@ def resolve_source(source: str | None) -> str:
             raise ValueError(
                 f'recorded local update source is unavailable: {recorded}; '
                 'pass --source <local-tree>'
+            )
+        origin = update.direct_artifact_origin()
+        if origin is not None:
+            raise ValueError(
+                f'this runtime was installed from {origin}, not from a package '
+                'index, so an update cannot resolve a published replacement for '
+                'it; pass --source <local-tree> to update from a source tree, '
+                'or reinstall from the index first'
             )
         return 'daecore'
     src = Path(source).resolve()
@@ -881,7 +895,12 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     try:
         plan = build_plan(args)
     except ValueError as e:
-        term.step('fail', 'invalid update source', detail=str(e), stream=sys.stderr)
+        term.step(
+            'fail',
+            'update source could not be resolved',
+            detail=str(e),
+            stream=sys.stderr,
+        )
         term.fix_hint('daecore update --help', stream=sys.stderr)
         term.summary('update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE

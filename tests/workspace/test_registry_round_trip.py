@@ -1,0 +1,131 @@
+"""Saving a registry and loading it back has to produce the same value."""
+import os
+
+import pytest
+
+from daecore.workspace.registry import (  # noqa: F401
+    Registry,
+    WorkspaceEntry,
+    load_registry,
+    registry_path,
+    save_registry,
+)
+
+
+def _entry(pid="ws-aaa", name="repo-a", root=None, **kw):
+    return WorkspaceEntry(
+        workspace_id=pid,
+        display_name=name,
+        root_path=root or os.sep.join(("C:", "projects", "repo-a")),
+        **kw,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    return tmp_path
+
+
+def test_a_saved_registry_loads_back_as_the_same_value(tmp_path, monkeypatch):
+    """The whole point of a typed registry: the round trip is an identity.
+
+    Every install and intake guard asks whether the registry changed since a
+    plan was approved by comparing an in-memory projection against a fresh
+    load. When the two forms disagree about anything — the slash a Windows
+    path is spelled with, the order membership is written in — that comparison
+    reports a change on a registry nobody touched, and `daecore install`
+    refuses its own refresh step on a first install.
+    """
+    from daecore.workspace.registry import Registry, WorkspaceEntry, save_registry
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    projected = Registry(
+        workspaces=(
+            WorkspaceEntry(
+                workspace_id='ws-zulu',
+                display_name='zulu',
+                root_path=r'C:\projects\zulu',
+                added_at='2026-08-20T00:00:00Z',
+            ),
+            WorkspaceEntry(
+                workspace_id='ws-alpha',
+                display_name='alpha',
+                root_path='/srv/alpha',
+                added_at='2026-08-20T00:00:01Z',
+            ),
+        ),
+    )
+
+    save_registry(projected)
+
+    assert load_registry() == projected
+
+
+@pytest.mark.skipif(
+    os.sep != '/', reason='backslash is a filename character only on POSIX',
+)
+def test_a_posix_backslash_filename_survives_the_round_trip(
+    tmp_path, monkeypatch,
+):
+    # Where a backslash is not a separator it is an ordinary filename
+    # character; rewriting it (as the emitter once did) corrupts the
+    # path, and TOML escaping it round-trips exactly.
+    from daecore.workspace.registry import Registry, load_registry, save_registry
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    odd = _entry(root='/srv/odd\\name')
+    assert odd.root_path == '/srv/odd\\name'
+
+    save_registry(Registry(workspaces=(odd,)))
+
+    assert load_registry().workspaces[0].root_path == '/srv/odd\\name'
+
+
+def test_a_native_root_is_held_in_the_form_it_is_stored_in(tmp_path, monkeypatch):
+    """Whatever this platform calls a separator is stored as a slash."""
+    import os
+
+    from daecore.workspace.registry import WorkspaceEntry
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    entry = WorkspaceEntry(
+        workspace_id='ws',
+        display_name='ws',
+        root_path=os.sep.join(('C:', 'projects', 'ws')),
+    )
+
+    assert entry.root_path == 'C:/projects/ws'
+
+
+def test_a_root_path_is_never_invented_for_an_entry_that_has_none():
+    """An empty root must stay empty, not become the working directory.
+
+    ``Path('')`` normalizes to ``'.'``, so running an empty value through path
+    normalization would hand every consumer a real directory the operator never
+    named -- whichever one the process happens to be sitting in.
+    """
+    from daecore.workspace.registry import WorkspaceEntry
+
+    entry = WorkspaceEntry(
+        workspace_id='ws-empty', display_name='empty', root_path='',
+    )
+
+    assert entry.root_path == ''
+
+
+class TestSignature:
+    def test_membership_change_flips_signature(self):
+        save_registry(Registry(workspaces=(_entry(pid="ws-aaa"),)))
+        sig1 = load_registry().signature()
+        save_registry(Registry(workspaces=(
+            _entry(pid="ws-aaa"), _entry(pid="ws-bbb", root=os.sep.join(("C:", "p", "b"))),
+        )))
+        sig2 = load_registry().signature()
+        assert sig1 != sig2
+
+    def test_stable_for_same_membership_any_order(self):
+        a, b = _entry(pid="ws-aaa"), _entry(pid="ws-bbb", root=os.sep.join(("C:", "p", "b")))
+        s1 = Registry(workspaces=(a, b)).signature()
+        s2 = Registry(workspaces=(b, a)).signature()
+        assert s1 == s2

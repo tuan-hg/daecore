@@ -700,7 +700,7 @@ def test_refresh_reports_partial_when_memory_projection_is_incomplete(
         )
     )
 
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.DRIFT
     assert "memory projection incomplete" in capsys.readouterr().err
 
 
@@ -804,7 +804,7 @@ def test_refresh_all_is_non_success_when_the_publication_cannot_be_completed(
     )
 
     assert rc != exit_codes.OK
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
     assert "interrupted publication not completed" in err
     assert "could not be captured" in err
@@ -911,7 +911,7 @@ def test_refresh_reports_non_success_when_publication_did_not_complete(
         )
     )
 
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.DRIFT
     err = capsys.readouterr().err
     assert "publication did not complete" in err
     assert "post-flip" in err
@@ -1302,7 +1302,7 @@ def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, c
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
     from daecore.cli import exit_codes
 
-    assert rc == exit_codes.PARTIAL
+    assert rc == exit_codes.FAILED
 
     out = capsys.readouterr().out
     assert "automatic restart failed" in out

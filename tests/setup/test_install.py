@@ -189,12 +189,6 @@ class OrchestratorTests:
             return True, 0
 
         monkeypatch.setattr(install, '_approve_install_plan', approve_and_race)
-        monkeypatch.setattr(
-            install,
-            '_apply_accelerator_install_plan',
-            lambda *_args, **_kwargs: applied.append('accelerator')
-            or install.AcceleratorApplyOutcome(True),
-        )
         opts = install.InstallOptions(
             skip=frozenset({'warm', 'absorb', 'refresh', 'doctor'}),
             yes=True,
@@ -1567,12 +1561,6 @@ class InstallPlanApprovalTests:
             '_approve_install_plan',
             approve_then_change_config,
         )
-        monkeypatch.setattr(
-            install,
-            '_apply_accelerator_install_plan',
-            lambda *_args: applied.append('accelerator')
-            or install.AcceleratorApplyOutcome(True),
-        )
         opts = install.InstallOptions(
             skip=frozenset({'setup', 'absorb', 'refresh', 'doctor'}),
             yes=True,
@@ -1628,8 +1616,8 @@ class InstallPlanApprovalTests:
         monkeypatch.setattr(install, '_detect_and_report_memory_store', lambda **_kw: None)
         monkeypatch.setattr(
             install,
-            '_resolve_accelerator_install_plan',
-            lambda _opts: install.AcceleratorInstallPlan(),
+            '_resolve_accelerator_notice',
+            lambda: install.AcceleratorInstallPlan(),
         )
         monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (None, None))
         monkeypatch.setattr(
@@ -1676,7 +1664,13 @@ class InstallPlanApprovalTests:
     def test_refresh_apply_rejects_post_approval_source_change_before_build(
         self, tmp_path, monkeypatch, capsys,
     ):
-        """Apply preflight and final publication share the same frozen plan."""
+        """Approved inputs that moved must not reach the index build.
+
+        The build revalidates the same evidence at its own entry, so letting
+        this through only trades a message that names install for one that
+        does not. Rerunning install repeats the sequence that caused it, so
+        the next action offered is the refresh instead.
+        """
         from daecore.setup import install
         from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
         from daecore.workspace.identity import identify_workspace
@@ -1744,11 +1738,13 @@ class InstallPlanApprovalTests:
         rc = install._apply_refresh_install_plan(
             plan,
             self._opts(tmp_path, yes=True),
-            fresh_runtime=False,
         )
 
         assert rc == 1
-        assert 'refresh inputs changed after install approval' in capsys.readouterr().err
+        rendered = capsys.readouterr().err
+        assert 'workspace sources changed after install approval' in rendered
+        assert 'fix: daecore refresh' in rendered
+        assert 'rerun install' not in rendered
         assert not frozen.root.exists()
 
     def test_frozen_refresh_bundle_detects_config_and_private_copy_tampering(
@@ -2000,7 +1996,7 @@ class InstallPlanApprovalTests:
 
 
 class AcceleratorPreflightTests:
-    """`daecore install` refuses or repairs CPU-only refresh on GPU hosts."""
+    """`daecore install` reports acceleration; only an attended verb changes it."""
 
     def _opts(self, project: Path, *, yes: bool) -> object:
         from daecore.setup import install
@@ -2015,127 +2011,65 @@ class AcceleratorPreflightTests:
             allow_editable_runtime=False,
         )
 
-    def _patch_cpu_only_gpu(self, monkeypatch) -> object:
+    _OFFER = 'GPU hardware detected; run daecore update --accelerator dml'
+
+    def _patch_cpu_only_gpu(self, monkeypatch) -> None:
+        """A GPU host whose serving runtime is still CPU-only."""
         from daecore.inference import accelerator
 
-        plan = object()
-        monkeypatch.setattr(accelerator, 'detect_accelerator_status', lambda: object())
-        monkeypatch.setattr(accelerator, 'accelerator_notice', lambda _status: 'cpu-only gpu')
-        monkeypatch.setattr(accelerator, 'choose_runtime_install', lambda _status: plan)
         monkeypatch.setattr(
-            accelerator,
-            'format_runtime_install_hint',
-            lambda _plan, *, python_executable=None: 'install gpu runtime',
+            accelerator, 'accelerator_notice', lambda: self._OFFER,
         )
-        return plan
 
-    def test_accelerator_resolution_runs_on_a_clean_project_without_config(
+    def test_accelerator_probe_offers_without_touching_the_environment(
         self, tmp_path, monkeypatch,
     ):
+        from daecore.daemon import update
         from daecore.setup import install
 
-        runtime_plan = self._patch_cpu_only_gpu(monkeypatch)
+        self._patch_cpu_only_gpu(monkeypatch)
+        monkeypatch.setattr(update, 'direct_artifact_origin', lambda: None)
 
-        resolved = install._resolve_accelerator_install_plan(
-            self._opts(tmp_path, yes=True),
-        )
+        resolved = install._resolve_accelerator_notice()
 
+        assert resolved.notice == self._OFFER
         assert not (tmp_path / 'daecore.toml').exists()
-        assert resolved.runtime_plan is runtime_plan
-        assert resolved.refusal is None
 
-    def test_approved_accelerator_change_keeps_parent_plan_and_marks_cold_steps(
-        self, tmp_path, monkeypatch, capsys,
+    def test_local_artifact_accelerator_offer_names_the_required_source(
+        self, monkeypatch,
     ):
-        from daecore.assurance.repair.actions import runtime as runtime_actions
-        from daecore.assurance.repair.actions.contracts import RemediationOutcome
+        from daecore.daemon import update
         from daecore.setup import install
 
-        contexts = []
-        runtime_plan = object()
-
-        def fake_apply(ctx, plan):
-            contexts.append((ctx, plan))
-            return RemediationOutcome(
-                status='fixed',
-                detail='installed onnxruntime-directml',
-            )
-
-        monkeypatch.setattr(runtime_actions, '_apply_gpu_runtime_plan', fake_apply)
-        outcome = install._apply_accelerator_install_plan(
-            install.AcceleratorInstallPlan(
-                runtime_plan=runtime_plan,
-                notice='cpu-only gpu',
-            ),
-            self._opts(tmp_path, yes=True),
-        )
-
-        assert outcome.ok is True
-        assert outcome.fresh_runtime_required is True
-        assert contexts and contexts[0][0].yes is True
-        assert contexts[0][1] is runtime_plan
-        assert 'fresh interpreter' in capsys.readouterr().out
-
-    def test_no_accelerator_change_keeps_steps_in_process(self, tmp_path):
-        from daecore.setup import install
-
-        outcome = install._apply_accelerator_install_plan(
-            install.AcceleratorInstallPlan(),
-            self._opts(tmp_path, yes=True),
-        )
-
-        assert outcome == install.AcceleratorApplyOutcome(True)
-
-    @pytest.mark.parametrize(
-        ('name', 'tail'),
-        [
-            ('warm', ['runtime', 'warm']),
-            ('refresh', ['refresh']),
-        ],
-    )
-    def test_cold_step_uses_explicit_fresh_runtime_command(
-        self, tmp_path, monkeypatch, name, tail,
-    ):
-        from daecore.setup import install
-
-        calls = []
+        self._patch_cpu_only_gpu(monkeypatch)
         monkeypatch.setattr(
-            install.subprocess,
-            'run',
-            lambda argv, **kwargs: calls.append((argv, kwargs))
-            or type('Completed', (), {'returncode': 0})(),
+            update,
+            'direct_artifact_origin',
+            lambda: 'file:///C:/dist/daecore-0.2.0-py3-none-any.whl',
         )
 
-        refresh_inputs = (
-            SimpleNamespace(
-                manifest_path=tmp_path / 'approved-refresh.json',
-                manifest_sha256='approved-refresh-sha256',
-            )
-            if name == 'refresh'
-            else None
-        )
+        notice = install._resolve_accelerator_notice().notice
 
-        assert install._run_step_in_fresh_runtime(
-            name,
-            self._opts(tmp_path, yes=True),
-            runtime_config=install.RuntimeConfigPlan(
-                fingerprint='approved-config-fingerprint',
-            ),
-            refresh_inputs=refresh_inputs,
-        ) == 0
-        assert calls[0][0][:3] == [sys.executable, '-m', 'daecore']
-        assert calls[0][0][-len(tail):] == tail
-        assert calls[0][1]['cwd'] == tmp_path
-        assert calls[0][1]['env']['DAECORE_INSTALL_CONFIG_FINGERPRINT'] == (
-            'approved-config-fingerprint'
-        )
-        if name == 'refresh':
-            assert calls[0][1]['env']['DAECORE_INSTALL_REFRESH_SNAPSHOT'] == str(
-                refresh_inputs.manifest_path
-            )
-            assert calls[0][1]['env'][
-                'DAECORE_INSTALL_REFRESH_SNAPSHOT_SHA256'
-            ] == 'approved-refresh-sha256'
+        assert notice is not None
+        assert 'daecore update --source <local-tree> --accelerator dml' in notice
+        assert 'reinstall from the package index' in notice
+
+    def test_accelerator_probe_failure_is_reported_not_fatal(
+        self, tmp_path, monkeypatch,
+    ):
+        """A broken probe must not cost the operator a working installation."""
+        from daecore.inference import accelerator
+        from daecore.setup import install
+
+        def explode():
+            raise RuntimeError('onnxruntime is not importable')
+
+        monkeypatch.setattr(accelerator, 'accelerator_notice', explode)
+
+        resolved = install._resolve_accelerator_notice()
+
+        assert 'could not be determined' in resolved.notice
+        assert 'onnxruntime is not importable' in resolved.notice
 
     def test_warm_and_doctor_receive_the_exact_frozen_config_object(
         self, tmp_path, monkeypatch,
@@ -2256,7 +2190,6 @@ class AcceleratorPreflightTests:
         assert install._apply_refresh_install_plan(
             plan,
             self._opts(tmp_path, yes=True),
-            fresh_runtime=False,
         ) == 0
         assert seen == [{
             'expected_workspace_id': workspace_id,
@@ -2303,7 +2236,6 @@ class AcceleratorPreflightTests:
         assert install._apply_refresh_install_plan(
             plan,
             self._opts(tmp_path, yes=True),
-            fresh_runtime=False,
         ) == 0
         assert 'already current' in capsys.readouterr().out
 
@@ -2345,7 +2277,6 @@ class AcceleratorPreflightTests:
         assert install._apply_refresh_install_plan(
             plan,
             self._opts(tmp_path, yes=True),
-            fresh_runtime=False,
         ) == 1
         assert 'changed after install approval' in capsys.readouterr().err
 
@@ -2686,7 +2617,6 @@ class AcceleratorPreflightTests:
         assert install._apply_refresh_install_plan(
             plan,
             self._opts(tmp_path, yes=True),
-            fresh_runtime=False,
         ) == 0
         assert seen[0].registry_signature == 'after-intake'
         assert frozen.registry_signature == 'before-intake'
@@ -2743,91 +2673,19 @@ class AcceleratorPreflightTests:
         assert rc == 1
         assert applied == []
 
-    def test_accelerator_apply_follows_whole_plan_approval(
-        self, tmp_path, monkeypatch,
+    def test_a_gpu_offer_never_replaces_the_runtime(
+        self, tmp_path, monkeypatch, capsys,
     ):
+        """The one place install could swap a provider, and does not.
+
+        Replacing the runtime rebuilds the environment from a distribution
+        install. An installation performed from an exact local artifact cannot
+        reproduce that, and an offline one cannot reach a registry at all, so
+        an unattended swap here can only turn a working CPU installation into
+        no installation. Install states the offer and runs every step in the
+        interpreter it was started in.
+        """
         from daecore.assurance.repair.actions import runtime as runtime_actions
-        from daecore.assurance.repair.actions.contracts import RemediationOutcome
-        from daecore.setup import install
-
-        (tmp_path / 'daecore.toml').write_text(
-            '[[sources]]\nname = "docs"\npath = "."\nglob = "*.md"\n',
-            encoding='utf-8',
-        )
-        self._patch_cpu_only_gpu(monkeypatch)
-        monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (None, None))
-        monkeypatch.setattr(
-            install,
-            '_resolve_native_memory_plan',
-            lambda _opts: install.NativeMemoryPlan(),
-        )
-        monkeypatch.setattr(
-            install,
-            '_resolve_drift_audit_plan',
-            lambda _root: install.DriftAuditPlan(),
-        )
-        monkeypatch.setattr(
-            install,
-            '_resolve_workspace_intake_plan',
-            lambda _opts: install.WorkspaceIntakePlan(
-                'not-indexable', tmp_path, 'test workspace',
-            ),
-        )
-        order: list[str] = []
-        monkeypatch.setattr(
-            install,
-            '_approve_install_plan',
-            lambda _plan: order.append('approval') or (True, 0),
-        )
-        monkeypatch.setattr(
-            runtime_actions,
-            '_apply_gpu_runtime_plan',
-            lambda _ctx, _plan: order.append('accelerator')
-            or RemediationOutcome(
-                status='fixed',
-                detail='installed onnxruntime-directml',
-            ),
-        )
-        monkeypatch.setattr(
-            install,
-            '_run_step_in_fresh_runtime',
-            lambda name, _opts, **_kwargs: order.append(f'cold:{name}') or 0,
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_refresh_install_plan',
-            lambda _plan, _opts, *, fresh_runtime: (
-                order.append('cold:refresh' if fresh_runtime else 'refresh') or 0
-            ),
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_workspace_intake_plan',
-            lambda _plan, _opts=None: 0,
-        )
-        monkeypatch.setattr(
-            install,
-            '_verify_install_readiness',
-            lambda _opts, _results, **_kwargs: install.InstallReadiness(
-                'ready', True, 0, 'verified',
-            ),
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_doctor_install_plan',
-            lambda _opts, _config: 0,
-        )
-
-        rc = install.run_install(self._opts(tmp_path, yes=True))
-
-        assert rc == 0
-        assert order[:2] == ['approval', 'accelerator']
-        assert order.count('cold:warm') == 1
-        assert order.count('cold:refresh') == 1
-
-    def test_runtime_change_colds_only_onnx_steps_without_replanning_install(
-        self, tmp_path, monkeypatch,
-    ):
         from daecore.setup import install
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
@@ -2837,19 +2695,14 @@ class AcceleratorPreflightTests:
             '[[sources]]\nname = "docs"\npath = "."\nglob = "*.md"\n',
             encoding='utf-8',
         )
+        self._patch_cpu_only_gpu(monkeypatch)
+        replaced: list[object] = []
+        monkeypatch.setattr(
+            runtime_actions,
+            '_apply_gpu_runtime_plan',
+            lambda *_args, **_kwargs: replaced.append('promotion'),
+        )
         fired: list[str] = []
-        monkeypatch.setattr(
-            install,
-            '_resolve_accelerator_install_plan',
-            lambda _opts: install.AcceleratorInstallPlan(runtime_plan=object()),
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_accelerator_install_plan',
-            lambda _plan, _opts: install.AcceleratorApplyOutcome(
-                True, fresh_runtime_required=True,
-            ),
-        )
         monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (None, None))
         monkeypatch.setattr(
             install,
@@ -2870,20 +2723,18 @@ class AcceleratorPreflightTests:
         )
         monkeypatch.setattr(
             install,
+            '_apply_warm_install_plan',
+            lambda _config: fired.append('warm') or 0,
+        )
+        monkeypatch.setattr(
+            install,
             '_apply_workspace_intake_plan',
             lambda _plan, _opts=None: fired.append('absorb') or 0,
         )
         monkeypatch.setattr(
             install,
-            '_run_step_in_fresh_runtime',
-            lambda name, _opts, **_kwargs: fired.append(f'cold:{name}') or 0,
-        )
-        monkeypatch.setattr(
-            install,
             '_apply_refresh_install_plan',
-            lambda _plan, _opts, *, fresh_runtime: (
-                fired.append('cold:refresh' if fresh_runtime else 'refresh') or 0
-            ),
+            lambda _plan, _opts: fired.append('refresh') or 0,
         )
         monkeypatch.setattr(
             install,
@@ -2901,9 +2752,18 @@ class AcceleratorPreflightTests:
         rc = install.run_install(self._opts(tmp_path, yes=True))
 
         assert rc == 0
-        assert fired == ['cold:warm', 'absorb', 'cold:refresh', 'doctor']
+        assert replaced == []
+        assert fired == ['warm', 'absorb', 'refresh', 'doctor']
+        # Provenance changes the exact next action (bare update for an
+        # index-resolved runtime, --source for a direct artifact); this test
+        # owns only the invariant that install renders the offer and performs
+        # no replacement. The adjacent tests pin both concrete wordings.
+        rendered = capsys.readouterr().out
+        assert 'GPU hardware detected' in rendered
+        assert 'daecore update' in rendered
+        assert 'accelerator' not in install._INSTALL_NODE_DEPENDENCIES
 
-    def test_runtime_change_colds_refresh_but_partial_skip_blocks_doctor(
+    def test_a_requested_skip_reports_partial_and_blocks_doctor(
         self, tmp_path, monkeypatch,
     ):
         from daecore.setup import install
@@ -2916,18 +2776,6 @@ class AcceleratorPreflightTests:
             encoding='utf-8',
         )
         fired: list[str] = []
-        monkeypatch.setattr(
-            install,
-            '_resolve_accelerator_install_plan',
-            lambda _opts: install.AcceleratorInstallPlan(runtime_plan=object()),
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_accelerator_install_plan',
-            lambda _plan, _opts: install.AcceleratorApplyOutcome(
-                True, fresh_runtime_required=True,
-            ),
-        )
         monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (None, None))
         monkeypatch.setattr(
             install,
@@ -2953,15 +2801,8 @@ class AcceleratorPreflightTests:
         )
         monkeypatch.setattr(
             install,
-            '_run_step_in_fresh_runtime',
-            lambda name, _opts, **_kwargs: fired.append(f'cold:{name}') or 0,
-        )
-        monkeypatch.setattr(
-            install,
             '_apply_refresh_install_plan',
-            lambda _plan, _opts, *, fresh_runtime: (
-                fired.append('cold:refresh' if fresh_runtime else 'refresh') or 0
-            ),
+            lambda _plan, _opts: fired.append('refresh') or 0,
         )
         monkeypatch.setattr(
             install,
@@ -2988,7 +2829,7 @@ class AcceleratorPreflightTests:
         rc = install.run_install(opts)
 
         assert rc == 4
-        assert fired == ['absorb', 'cold:refresh']
+        assert fired == ['absorb', 'refresh']
 
 
 class InstallDependencyGraphTests:
@@ -3039,6 +2880,7 @@ class InstallDependencyGraphTests:
             selected_hosts=('codex',),
             write_count=1,
             options=SimpleNamespace(refresh_templates=False, force=False),
+            migration=None,
             host_plans=(SimpleNamespace(
                 host='codex',
                 enabled=True,
@@ -3059,7 +2901,7 @@ class InstallDependencyGraphTests:
             )
         monkeypatch.setattr(install, '_detect_and_report_memory_store', lambda **_kw: None)
         monkeypatch.setattr(install, '_resolve_runtime_config_plan', lambda *_args: runtime_config)
-        monkeypatch.setattr(install, '_resolve_accelerator_install_plan', lambda _opts: install.AcceleratorInstallPlan())
+        monkeypatch.setattr(install, '_resolve_accelerator_notice', lambda: install.AcceleratorInstallPlan())
         monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (setup_plan, None))
         monkeypatch.setattr(install, '_resolve_native_memory_plan', lambda _opts: install.NativeMemoryPlan())
         monkeypatch.setattr(install, '_resolve_drift_audit_plan', lambda _root: install.DriftAuditPlan())
@@ -3079,11 +2921,6 @@ class InstallDependencyGraphTests:
         monkeypatch.setattr(install, '_approve_install_plan', approve)
         monkeypatch.setattr(install, '_validate_runtime_config_plan', lambda _plan: None)
         monkeypatch.setattr('daecore.setup.cli.validate_setup_plan', lambda _plan: None)
-        monkeypatch.setattr(
-            install,
-            '_apply_accelerator_install_plan',
-            lambda *_args: install.AcceleratorApplyOutcome(True),
-        )
         monkeypatch.setattr(install, '_apply_fs_install_plan', lambda _plan: None)
         monkeypatch.setattr(
             install,

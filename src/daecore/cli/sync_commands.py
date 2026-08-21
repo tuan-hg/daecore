@@ -13,6 +13,9 @@ from daecore.cli import exit_codes
 class _SyncFailure:
     source: str
     action: str
+    # What is true of the rest of the installation, when the stage that
+    # failed knows it better than the source name alone can say.
+    state: str | None = None
 
 
 def _child_args(args, **updates) -> argparse.Namespace:
@@ -58,7 +61,16 @@ def _catch_up(args) -> _SyncFailure | None:
         format='markdown',
     )
     if cmd_memory_sync_native(native_args) != exit_codes.OK:
-        return _SyncFailure('native memory', 'daecore memory sync-native')
+        return _SyncFailure(
+            'native memory',
+            'daecore memory sync-native',
+            state=(
+                'the corpus is reconciled; native memory is not'
+                if has_corpus
+                else 'no workspace is registered, so there was no corpus '
+                     'to reconcile; native memory is not'
+            ),
+        )
     return None
 
 
@@ -77,11 +89,32 @@ def _restart(args) -> int:
     return cmd_restart(args)
 
 
-def _render_failure(failure: _SyncFailure) -> int:
+# What is true about the rest of the installation once one stage has failed.
+# `_catch_up` runs configuration, then corpus, then native memory, so where
+# it stopped decides what did and did not land. Native memory is absent
+# here on purpose: whether a corpus stage even ran depends on the registry,
+# so that failure carries its own state.
+_FAILURE_STATE = {
+    'configuration': 'nothing was reconciled and no state changed',
+    'corpus': 'the corpus was not reconciled, and native memory was not attempted',
+}
+
+
+def _render_failure(failure: _SyncFailure, *, mode: str) -> int:
+    # A failed `--auto` also owes the operator the policy fact, because the
+    # request was to change it. A plain catch-up never asked, and answering a
+    # failed reconciliation with news about a policy the operator did not
+    # mention reads as an unrelated problem. (`--off` writes its policy and
+    # returns before the catch-up, so it never arrives here.)
+    detail = failure.state or _FAILURE_STATE.get(
+        failure.source, 'the installation was left partly reconciled',
+    )
+    if mode == 'auto':
+        detail = f'{detail}; the saved automatic-sync policy was not changed'
     term.step(
         'fail',
         f'{failure.source} did not synchronize',
-        detail='the saved automatic-sync policy was not changed',
+        detail=detail,
         stream=sys.stderr,
     )
     term.fix_hint(failure.action, stream=sys.stderr)
@@ -288,7 +321,7 @@ def cmd_sync(args) -> int:
 
     failure = _catch_up(args)
     if failure is not None:
-        return _render_failure(failure)
+        return _render_failure(failure, mode=mode)
 
     if mode == 'auto':
         try:

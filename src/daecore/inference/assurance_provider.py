@@ -27,6 +27,7 @@ class ModelInventory:
     valid_policy: bool
     identity_digest: str
     work_bytes: int
+    reranker_applicable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,21 @@ def _resolve_onnx_graph(anchor: Path | None) -> Path | None:
     return candidates[0] if candidates else None
 
 
+def _reranker_is_applicable(model_id: str, providers: tuple[str, ...]) -> bool:
+    """Whether this runtime can serve a registered reranker realization."""
+    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+
+    spec = RERANK_BUNDLE_SPECS.get(model_id)
+    if spec is None:
+        return True
+    available = set(providers)
+    return any(
+        realization.required_provider is None
+        or realization.required_provider in available
+        for realization in (spec, *spec.serving_realizations)
+    )
+
+
 def _model_graphs(config: Any, inventory: ModelInventory) -> tuple[tuple[str, Path | None], ...]:
     from daecore.inference.classifier import _resolve_model_dir
     from daecore.inference.model_registry import staged_embed_onnx_path
@@ -73,15 +89,14 @@ def _model_graphs(config: Any, inventory: ModelInventory) -> tuple[tuple[str, Pa
         if reranker.startswith("daecore/")
         else _existing_cache_anchor(reranker)
     )
-    graphs: list[tuple[str, Path | None]] = [
-        (
-            "embedder",
-            _resolve_onnx_graph(
-                staged_embed_onnx_path(embedder) or _existing_cache_anchor(embedder)
-            ),
+    graphs: list[tuple[str, Path | None]] = [(
+        "embedder",
+        _resolve_onnx_graph(
+            staged_embed_onnx_path(embedder) or _existing_cache_anchor(embedder)
         ),
-        ("reranker", _resolve_onnx_graph(reranker_anchor)),
-    ]
+    )]
+    if inventory.reranker_applicable:
+        graphs.append(("reranker", _resolve_onnx_graph(reranker_anchor)))
     if inventory.classifier_ready:
         graphs.append(("classifier", _resolve_onnx_graph(_resolve_model_dir())))
     return tuple(graphs)
@@ -185,8 +200,23 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         and storage.model_is_allowed(reranker, storage.ALLOWED_RERANKER_MODELS)
     )
     embedder_ready = valid_policy and _embedder_present(embedder)
+    try:
+        from daecore.inference.accelerator import detect_accelerator_status
+
+        status = detect_accelerator_status()
+        reranker_applicable = (
+            True
+            if status.import_error
+            else _reranker_is_applicable(reranker, tuple(status.providers))
+        )
+    except Exception:  # provider applicability must fail closed when unknown
+        reranker_applicable = True
     reranker_dir = _lora_bundle_dir("reranker") if reranker.startswith("daecore/") else None
-    reranker_ready = valid_policy and _reranker_present(reranker, reranker_dir)
+    reranker_ready = (
+        valid_policy
+        and reranker_applicable
+        and _reranker_present(reranker, reranker_dir)
+    )
 
     classifier_dir = _resolve_model_dir()
     classifier_ready = bool(
@@ -230,6 +260,7 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         },
         "reranker": {
             "id": reranker,
+            "applicable": reranker_applicable,
             "ready": reranker_ready,
             "anchor": anchor_identities["reranker"],
         },
@@ -241,14 +272,16 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
         },
         "valid_policy": valid_policy,
     }
+    required = 1 + int(reranker_applicable)
     ready = int(embedder_ready) + int(reranker_ready)
     return ModelInventory(
         configured_models=3,
-        required_models=2,
+        required_models=required,
         required_ready_models=ready,
         ready_models=ready + int(classifier_ready),
         artifact_ready_models=ready + int(classifier_ready),
         classifier_ready=classifier_ready,
+        reranker_applicable=reranker_applicable,
         valid_policy=valid_policy,
         identity_digest=digest_identity(material),
         work_bytes=max(1, work_bytes),
@@ -294,6 +327,7 @@ class ModelInferenceProvider:
             "failed_model_probes": execution.failed_models,
             "probed_models": execution.probed_models,
             "required_ready_models": inventory.required_ready_models,
+            "reranker_applicable": int(inventory.reranker_applicable),
             "ready_models": inventory.ready_models,
         }
         if execution.failed_models:
@@ -308,6 +342,12 @@ class ModelInferenceProvider:
                 "classifier_model_unavailable",
                 counts,
             )
+        if not inventory.reranker_applicable:
+            return self._result(
+                ObservationVerdict.WARN,
+                "reranker_provider_unavailable",
+                counts,
+            )
         return self._result(
             ObservationVerdict.PASS,
             "model_inference_verified",
@@ -319,6 +359,7 @@ class ModelInferenceProvider:
             "artifact_ready_models": inventory.artifact_ready_models,
             "configured_models": inventory.configured_models,
             "required_ready_models": inventory.required_ready_models,
+            "reranker_applicable": int(inventory.reranker_applicable),
             "ready_models": inventory.ready_models,
         }
         if not inventory.valid_policy:
@@ -327,6 +368,12 @@ class ModelInferenceProvider:
             return self._result(ObservationVerdict.FAIL, "required_model_missing", counts)
         if not inventory.classifier_ready:
             return self._result(ObservationVerdict.WARN, "classifier_model_unavailable", counts)
+        if not inventory.reranker_applicable:
+            return self._result(
+                ObservationVerdict.WARN,
+                "reranker_provider_unavailable",
+                counts,
+            )
         return self._result(ObservationVerdict.PASS, "model_inventory_verified", counts)
 
     def deep_estimate(self, health: HealthContract) -> DeepEstimate:

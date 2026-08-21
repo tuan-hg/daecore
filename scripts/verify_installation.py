@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -53,15 +54,15 @@ INDEX_DERIVED_MEASUREMENTS = (
     'recall_cold',
     'recall_warm',
     'composed_operation',
-    'refresh_noop',
+    'refresh_warm_rebuild',
     'delta_refresh',
     'full_refresh',
 )
-UNDRIVEN_MEASUREMENTS = ('daemon_restart',)
+DAEMON_MEASUREMENTS = ('daemon_restart',)
 MEASUREMENT_OBLIGATIONS = (
     *BASELINE_MEASUREMENTS,
     *INDEX_DERIVED_MEASUREMENTS,
-    *UNDRIVEN_MEASUREMENTS,
+    *DAEMON_MEASUREMENTS,
 )
 
 
@@ -176,6 +177,33 @@ def _artifact_digests(
     if identity:
         digests['runtime_payload_identity'] = identity
     return digests
+
+
+def _json_object(outcome: runner.Outcome) -> dict[str, object] | None:
+    """Parse one command-owned JSON object, never prose or a JSON scalar."""
+    try:
+        payload = json.loads(outcome.stdout)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _published_index_chunks(outcome: runner.Outcome) -> int | None:
+    """Return a positive published chunk count from the contracted stats view."""
+    if not outcome.accepted:
+        return None
+    payload = _json_object(outcome)
+    index = payload.get('index') if payload else None
+    chunks = index.get('chunks') if isinstance(index, dict) else None
+    if (
+        payload
+        and payload.get('schema_version') == 1
+        and payload.get('ok') is True
+        and type(chunks) is int
+        and chunks > 0
+    ):
+        return chunks
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -331,6 +359,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         data={'store_provisioned_after_write': drive.store_provisioned()},
     )
     if remember.ok and not drive.store_provisioned():
+        drive.retain_for_diagnosis(remember)
         drive.record(
             'memory_write_readback',
             status=STATUS_FAILED,
@@ -354,10 +383,66 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         why='the memory just written is not in what the listing returned',
     )
 
+    # Before intake: what Doctor says about a home that has been created but
+    # holds no index yet. The provisioned reading is taken further down, once
+    # there is something for it to diagnose.
     doctor = drive.run('doctor', timeout=1200)
-    drive.step('doctor', doctor, required=False, proof='doctor completed')
+    drive.step(
+        'doctor_before_intake',
+        doctor,
+        required=False,
+        proof='doctor completed against a home with no index',
+    )
+    deep = drive.run('doctor', '--deep', timeout=2400)
+    drive.step(
+        'doctor_deep_before_intake',
+        deep,
+        required=False,
+        proof='deep diagnostics completed against a home with no index',
+    )
 
-    _exercise_custody(drive)
+    if not _exercise_update_provenance(drive):
+        drive.receipt.open_claim(
+            name='post_update_operations',
+            status=STATUS_NOT_RUN,
+            reason=(
+                'the installed runtime did not produce the exact pre-mutation '
+                'provenance refusal, so the bytes now serving are not trusted '
+                'for later artifact claims; nothing after this step was driven'
+            ),
+        )
+        drive.receipt.open_claim(
+            name='index_build_and_recall',
+            status=STATUS_NOT_RUN,
+            reason=(
+                'intake was not attempted against a possibly replaced '
+                'runtime; see post_update_operations'
+            ),
+        )
+        return False
+    if not _exercise_custody(drive):
+        # This drill deliberately tore a restore. If the operator's own
+        # recovery did not settle it, every verb after this one meets that
+        # barrier, and recording those as product failures would blame the
+        # product for the harness's leftovers.
+        drive.receipt.open_claim(
+            name='post_recovery_operations',
+            status=STATUS_NOT_RUN,
+            reason=(
+                'the interrupted-restore drill left a maintenance barrier that '
+                'recovery did not clear, so intake, refresh, and the lifecycle '
+                'verbs would only observe that barrier'
+            ),
+        )
+        drive.receipt.open_claim(
+            name='index_build_and_recall',
+            status=STATUS_NOT_RUN,
+            reason=(
+                'intake was not attempted behind the uncleared barrier; '
+                'see post_recovery_operations'
+            ),
+        )
+        return False
 
     free_mb = runner.free_memory_mb()
     drive.receipt.environment_policy(free_memory_mb_at_measurement=free_mb)
@@ -369,20 +454,71 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     drive.step('absorb', absorb, required=False, proof='workspace absorbed')
     refresh = drive.run('refresh', timeout=3600)
     drive.step('refresh', refresh, required=False, proof='index published')
-    published = drive.run('reports', 'stats')
-    drive.step(
+    published = drive.run('reports', 'stats', '--json')
+    published_chunks = _published_index_chunks(published)
+    if published_chunks is None:
+        drive.retain_for_diagnosis(published)
+    drive.record(
         'index_published',
-        published,
-        required=False,
-        proof='the published index is readable',
+        status=STATUS_PASSED if published_chunks is not None else STATUS_DEGRADED,
+        detail=(
+            f'the contracted stats view reports {published_chunks} published chunks'
+            if published_chunks is not None
+            else 'the contracted stats view reports no positive published index'
+        ),
+        data={
+            **published.receipt_evidence(),
+            'published_chunks': published_chunks,
+        },
+        duration_ms=published.duration_ms,
     )
-    index_published = refresh.ok and published.ok
+    # This is a read-back claim, not an inference from the refresh exit. A
+    # fresh sandbox cannot have a predecessor generation, and a positive
+    # machine-readable count proves what later recall measurements depend on.
+    index_published = published_chunks is not None
     if not index_published:
         drive.receipt.open_claim(
             name='index_build_and_recall',
             status=STATUS_NOT_RUN,
             reason='public absorb and refresh did not yield a readable index',
         )
+
+    # These follow intake rather than sitting with the other lifecycle verbs:
+    # sync has nothing to reconcile and forget nothing to refuse until a
+    # workspace and a memory exist, so driving them earlier would measure an
+    # empty installation instead of the behavior.
+    operations_unfenced, daemon_ready = _exercise_daemon_lifecycle(drive, args)
+    if index_published and daemon_ready:
+        # Doctor's health evidence is produced by the running daemon. Asking
+        # before startup only proves that a correctly published index has no
+        # live health record yet, then mislabels that expected ordering as a
+        # product failure.
+        drive.step(
+            'doctor',
+            drive.run('doctor', timeout=1200),
+            required=False,
+            proof='doctor passed against a live provisioned installation',
+        )
+        drive.step(
+            'doctor_deep',
+            drive.run('doctor', '--deep', timeout=2400),
+            required=False,
+            proof='deep diagnostics passed against a live provisioned installation',
+        )
+    else:
+        drive.receipt.open_claim(
+            name='doctor_on_a_provisioned_installation',
+            status=STATUS_NOT_RUN,
+            reason=(
+                'no index was published; see index_build_and_recall'
+                if not index_published
+                else 'the daemon did not become ready, so no live health '
+                     'record was available; see daemon_lifecycle'
+            ),
+        )
+    if operations_unfenced:
+        _exercise_sync(drive)
+        _exercise_forget(drive)
 
     footprint = runner.directory_bytes(box.home)
     drive.record(
@@ -394,7 +530,333 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     return index_published
 
 
-def _exercise_custody(drive: runner.Runner) -> None:
+def _exercise_update_provenance(drive: runner.Runner) -> bool:
+    """A wheel installation must not resolve itself to a registry release.
+
+    This installation is the exact artifact under verification. An update that
+    silently resolved the published name would replace those bytes with
+    whatever a registry serves — and pre-publication it resolves to nothing at
+    all, which is how a GPU host's accelerator remediation used to end an
+    otherwise valid install. The required behavior is a refusal that names the
+    artifact and the flag that would let the operator proceed.
+    """
+    # A refusal is this drill's required answer, so it is not a child that
+    # failed and does not belong in the transcript of ones that did.
+    attempted = drive.run('update', timeout=600, accept=(2,))
+    output = (attempted.stdout + attempted.stderr).casefold()
+    provenance_refusal = attempted.returncode == 2 and all(
+        marker in output
+        for marker in (
+            'this runtime was installed from ',
+            'not from a package index',
+            'pass --source <local-tree>',
+        )
+    )
+    if not provenance_refusal:
+        drive.retain_for_diagnosis(attempted)
+    drive.record(
+        'update_refuses_to_replace_the_verified_artifact',
+        status=STATUS_PASSED if provenance_refusal else STATUS_FAILED,
+        detail=(
+            'the installed runtime refused a registry replacement and named '
+            'the source flag'
+            if provenance_refusal
+            else 'expected the direct-artifact provenance refusal naming '
+                 f'--source; {attempted.failure_summary()}'
+        ),
+        data=attempted.receipt_evidence(),
+    )
+    # Only the exact planning-time refusal establishes that update stopped
+    # before its mutation path. A different non-zero exit may have happened
+    # after replacement began, so later claims cannot safely keep attributing
+    # the installed bytes to the custody-verified wheel.
+    return provenance_refusal
+
+
+def _port_settles(port: int, *, expected: bool, timeout: float = 15.0) -> bool:
+    """Whether the port reaches the expected state within a bounded wait.
+
+    A lifecycle verb returns when its parent exits; the listening socket is
+    bound or torn down a moment either side of that. Sampling once at that
+    instant records the previous state and blames the product for a race in
+    the observer. Waiting for the expected state and reporting whatever is
+    true at the deadline keeps a real failure a failure.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        observed = sandbox.port_in_use(port)
+        if observed == expected or time.monotonic() >= deadline:
+            return observed
+        time.sleep(0.25)
+
+
+def _exercise_daemon_lifecycle(
+    drive: runner.Runner, args: argparse.Namespace
+) -> tuple[bool, bool]:
+    """Start, restart, and stop the daemon, reading the socket back each time.
+
+    The exit status of a lifecycle verb says the command ran, not that a
+    listener exists — so every transition is confirmed against the port rather
+    than the command's own account of itself. Driven whatever the index state
+    is: whether a daemon can serve an installation that has not published one
+    is a question about the product, and answering it from the harness would
+    put a claim in the receipt that this run never observed.
+
+    Returns ``(operations_unfenced, daemon_ready)``. The verbs after this one do
+    not need the daemon but the kill switch would refuse them all; Doctor needs
+    both an index and a live daemon-produced health record. Teardown owns the
+    last stop.
+    """
+    box = drive.box
+
+    def listening(name: str, *, expected: bool) -> bool:
+        observed = _port_settles(box.port, expected=expected)
+        drive.record(
+            name,
+            status=STATUS_PASSED if observed == expected else STATUS_FAILED,
+            detail=(
+                f'run port {box.port} is '
+                f'{"in use" if observed else "free"} as required'
+                if observed == expected
+                else f'run port {box.port} is '
+                     f'{"in use" if observed else "free"}, expected the opposite'
+            ),
+        )
+        return observed == expected
+
+    started = drive.run('enable', timeout=900)
+    drive.step(
+        'daemon_start',
+        started,
+        required=False,
+        proof='the installation is enabled and its daemon started',
+    )
+    if not started.ok:
+        # The refusal names a boot log; keep what it says before the sandbox
+        # that holds it is removed.
+        drive.attach_diagnosis(
+            'daemon-boot.log', box.home / 'daemon-boot.log',
+        )
+        drive.receipt.open_claim(
+            name='daemon_lifecycle',
+            status=STATUS_NOT_RUN,
+            reason=(
+                'the daemon declined to start on this installation, so the '
+                'transitions after it were not driven; see daemon_start'
+            ),
+        )
+        _close_measurements(
+            drive,
+            DAEMON_MEASUREMENTS,
+            'requires a running daemon; see the daemon_lifecycle claim',
+        )
+        # The kill switch was never used, so the verbs after this are free.
+        return True, False
+    listening('daemon_listening_after_start', expected=True)
+
+    # Restart is measured as well as exercised: it is the one lifecycle cost an
+    # operator pays interactively, and `restart` verifies the replacement
+    # answers /health before returning, so each sample is a whole cycle.
+    drive.measure(
+        'daemon_restart',
+        args=('restart',),
+        repeats=min(args.repeats, 3),
+        cost_class='cold',
+        notes='drain, terminate, respawn, and verify the replacement on /health',
+    )
+    listening('daemon_listening_after_restart', expected=True)
+
+    stopped = drive.run('disable', timeout=600)
+    drive.step(
+        'daemon_stop',
+        stopped,
+        required=False,
+        proof='the public kill switch stopped the daemon',
+    )
+    listening('no_daemon_listening_after_stop', expected=False)
+
+    resumed = drive.run('enable', timeout=900)
+    drive.step(
+        'daemon_restored_after_stop',
+        resumed,
+        required=False,
+        proof='the installation came back from a full stop',
+    )
+    restored_listening = listening('daemon_listening_after_restore', expected=True)
+    if not resumed.ok:
+        # The kill switch is persistent: every verb after this one would be
+        # refused because the installation is disabled, and the receipt
+        # would blame each of them for a failure that happened here.
+        drive.receipt.open_claim(
+            name='post_lifecycle_operations',
+            status=STATUS_NOT_RUN,
+            reason=(
+                'the installation did not come back from the kill switch, so '
+                'every later verb would be refused as disabled'
+            ),
+        )
+    return resumed.ok, resumed.ok and restored_listening
+
+
+def _exercise_sync(drive: runner.Runner) -> None:
+    """Read the synchronization policy back, then run one explicit catch-up."""
+    # 'automatic' is the report's own row label: finding it proves the
+    # policy panel rendered rather than an empty report, and no more --
+    # which value it holds is not something this profile knows to expect.
+    reported = drive.run('sync', '--status', timeout=600)
+    rendered = 'automatic' in (reported.stdout + reported.stderr)
+    if not (reported.accepted and rendered):
+        drive.retain_for_diagnosis(reported)
+    drive.record(
+        'sync_status',
+        status=STATUS_PASSED if reported.accepted and rendered else STATUS_FAILED,
+        detail=(
+            'the synchronization report rendered its automatic-sync policy row'
+            if reported.accepted and rendered
+            else 'expected a report naming the automatic-sync policy; '
+                 f'{reported.failure_summary()}'
+        ),
+        data=reported.receipt_evidence(),
+    )
+    caught_up = drive.run('sync', timeout=1800)
+    drive.step(
+        'sync_catch_up',
+        caught_up,
+        required=False,
+        proof='an explicit catch-up reconciled every registered source',
+    )
+
+
+def _exercise_forget(drive: runner.Runner) -> None:
+    """Prove the forget surface is reachable and that it cannot fire alone.
+
+    Scheduling a forget requires the operator to type an exact phrase, and no
+    flag stands in for that. This profile therefore cannot schedule one — and
+    supplying a bypass so that it could would remove the property worth
+    verifying. What an unattended run can prove is the safety half: asked to
+    destroy governed memory with nobody at the keyboard, the installed package
+    refuses and leaves the store exactly as it was. Execution and cancellation
+    stay open rather than mocked.
+    """
+    # 'pending' is the vocabulary both the empty and the populated status
+    # summaries answer with; matching the verb's own name would pass on
+    # any output that merely echoed the command.
+    listed = drive.run('store', 'forget', '--status')
+    answered = 'pending' in (listed.stdout + listed.stderr).lower()
+    if not (listed.accepted and answered):
+        drive.retain_for_diagnosis(listed)
+    drive.record(
+        'forget_status_is_readable',
+        status=STATUS_PASSED if listed.accepted and answered else STATUS_FAILED,
+        detail=(
+            'the forget status surface answered with its pending-operations '
+            'summary'
+            if listed.accepted and answered
+            else 'expected the pending-operations summary; '
+                 f'{listed.failure_summary()}'
+        ),
+        data=listed.receipt_evidence(),
+    )
+    attempted = drive.run(
+        'store', 'forget', '--before', '2099-01-01', accept=(1,),
+    )
+    # The refusal is one exit code AND its own sentence. A timeout (124), a
+    # usage error from a renamed flag (2), or a crash are all non-zero too,
+    # and reading any of them as 'refused' would bank a safety claim the
+    # run never established.
+    refused = (
+        attempted.returncode == 1
+        and 'confirmation' in (attempted.stdout + attempted.stderr).lower()
+    )
+    if not refused:
+        drive.retain_for_diagnosis(attempted)
+    drive.record(
+        'forget_refuses_without_a_typed_confirmation',
+        status=STATUS_PASSED if refused else STATUS_FAILED,
+        detail=(
+            'an unattended destruction request was refused'
+            if refused
+            else 'the destruction request did not end in a refusal; '
+                 f'{attempted.failure_summary()}'
+        ),
+        data=attempted.receipt_evidence(),
+    )
+    drive.assert_names(
+        'memory_survives_a_refused_forget',
+        drive.run('memory', 'map', '--all'),
+        'zarvintel',
+        why='a refused forget still removed the memory it named',
+    )
+    drive.assert_names(
+        'a_refused_forget_schedules_nothing',
+        drive.run('store', 'forget', '--status'),
+        'no pending forget operations',
+        why='a refused forget left an operation pending',
+    )
+    drive.receipt.open_claim(
+        name='forget_execution_and_cancellation',
+        status=STATUS_NOT_RUN,
+        reason=(
+            'scheduling requires an interactive typed confirmation, which this '
+            'unattended profile cannot supply and must not bypass'
+        ),
+    )
+
+
+def _assert_one_side(
+    drive: runner.Runner, applied: runner.Outcome, side_token: str | None,
+) -> None:
+    """Check the recovered home against the side the recovery said it chose.
+
+    A rollback has to leave the post-checkpoint memory in place; a roll
+    forward has to remove it. A home holding metadata from one side and
+    project stores from the other would disagree with whichever it named.
+    """
+    if side_token is None:
+        return
+    try:
+        payload = json.loads(applied.stdout or '{}')
+    except json.JSONDecodeError:
+        payload = None
+    # The product itself renders `disposition or kind`: a decision
+    # without a side (clear-intent-only, abort-provisional-entry)
+    # legitimately carries no disposition, and then the kind is the
+    # answer.
+    named = None
+    if isinstance(payload, dict):
+        named = payload.get('disposition') or payload.get('kind')
+    expected = {'roll_back': True, 'roll_forward': False}.get(named)
+    if expected is None:
+        drive.receipt.open_claim(
+            name='interrupted_restore_side_consistency',
+            status=STATUS_NOT_RUN,
+            reason=(
+                f'the recovery answered {named!r}, which names no side '
+                'this profile can check the home against'
+                if named
+                else 'the recovery output held no readable decision'
+            ),
+        )
+        return
+    listing = drive.run('memory', 'map', '--all')
+    present = side_token.lower() in (listing.stdout + listing.stderr).lower()
+    agrees = listing.accepted and present == expected
+    if not agrees:
+        drive.retain_for_diagnosis(listing)
+    drive.record(
+        'recovered_home_is_on_exactly_one_side',
+        status=STATUS_PASSED if agrees else STATUS_FAILED,
+        detail=(
+            f'the home matches the {named} the recovery reported'
+            if agrees
+            else f'the recovery reported {named}, but the memory written '
+                 f'after the checkpoint is {"present" if present else "absent"}'
+        ),
+        data=listing.receipt_evidence(),
+    )
+
+
+def _exercise_custody(drive: runner.Runner) -> bool:
     """Checkpoint, restore, and prune through the installed console commands.
 
     Restore is run against the sandbox's own home, and its result is read back
@@ -416,6 +878,7 @@ def _exercise_custody(drive: runner.Runner) -> None:
         data={'checkpoint_written': made},
     )
     if backup.ok and not made:
+        drive.retain_for_diagnosis(backup)
         drive.record(
             'checkpoint_create_readback',
             status=STATUS_FAILED,
@@ -439,6 +902,7 @@ def _exercise_custody(drive: runner.Runner) -> None:
             # A refusal that rolls back is a pass for this step; a restore that
             # reports success over an empty home is the failure the step exists
             # to catch, and recording it only as data would not catch it.
+            drive.retain_for_diagnosis(restore)
             drive.record(
                 'checkpoint_restore_readback',
                 status=STATUS_FAILED,
@@ -468,14 +932,199 @@ def _exercise_custody(drive: runner.Runner) -> None:
         required=False,
         proof='reclaimable artifacts are reported without deleting by default',
     )
-
-    forget = drive.run('store', 'forget', '--help')
-    drive.step(
-        'forget_surface',
-        forget,
-        required=False,
-        proof='the forget surface is reachable from the installed package',
+    if not made:
+        return True
+    # Written after the checkpoint was sealed, so it exists in the live home
+    # and nowhere in the checkpoint. Whether it survives the interrupted
+    # restore is what tells the two sides apart.
+    later = drive.run(
+        'remember',
+        'The quolvane ledger seals a replica set after the zarvintel handshake.',
     )
+    if later.ok:
+        drive.assert_names(
+            'post_checkpoint_memory_is_live',
+            drive.run('memory', 'map', '--all'),
+            'quolvane',
+            why='the memory written after the checkpoint is not in the live home',
+        )
+    else:
+        # The write itself failed. Asserting the memory live anyway would
+        # blame the product for losing a record the harness never wrote.
+        drive.step(
+            'post_checkpoint_memory_write',
+            later,
+            required=False,
+            proof='a memory written after the checkpoint tells the sides apart',
+        )
+        drive.receipt.open_claim(
+            name='interrupted_restore_side_consistency',
+            status=STATUS_NOT_RUN,
+            reason='no post-checkpoint memory exists to tell the two sides apart',
+        )
+    return _exercise_interrupted_restore(
+        drive, checkpoint_dir, side_token='quolvane' if later.ok else None,
+    )
+
+
+def _exercise_interrupted_restore(
+    drive: runner.Runner, checkpoint: Path, *, side_token: str | None = None,
+) -> bool:
+    """Kill a restore with the home torn, then recover through the public verbs.
+
+    The half-second between replacing canonical metadata and replacing the
+    project stores is the one window where the home holds two different
+    restores at once. An exception thrown here would be caught by the restore's
+    own rollback, so the only way to observe the boundary is to kill the
+    process at it — which is what the installed package's crashpoint seam is
+    for. The claim under test is that no later read mistakes the torn home for
+    a finished restore, and that the operator's own recovery settles the home on
+    the side it reports choosing.
+    """
+    # The crash is the drill, so its exit is the expected answer here and
+    # does not belong in a transcript of children that failed.
+    torn = drive.run(
+        'store', 'restore', str(checkpoint), '--force',
+        timeout=1200,
+        crash_at='restore-meta-replaced',
+        accept=(97,),
+    )
+    drive.record(
+        'restore_interrupted_at_the_torn_boundary',
+        status=STATUS_PASSED if torn.returncode == 97 else STATUS_NOT_RUN,
+        detail=(
+            'the restore was killed between the metadata and project halves'
+            if torn.returncode == 97
+            else f'the crashpoint did not fire; {torn.failure_summary()}'
+        ),
+        data=torn.receipt_evidence(),
+    )
+    if torn.returncode != 97:
+        drive.receipt.open_claim(
+            name='interrupted_restore_recovery',
+            status=STATUS_NOT_RUN,
+            reason='the restore did not stop at the torn boundary',
+        )
+        # Nothing was torn, so nothing was left armed.
+        return True
+
+    # A home with recovery owed is reported with DRIFT, which is the state
+    # this drill just created: reading that as a failed command would make the
+    # claim passable only on a run where the tear went unnoticed.
+    fenced = drive.run('maintenance', 'status', '--json', accept=(0, 3))
+    try:
+        posture = json.loads(fenced.stdout or '{}')
+    except json.JSONDecodeError:
+        posture = None
+    # This surface names the fenced OPERATION; the journal kind belongs to
+    # `maintenance recover`, which the next call checks.
+    reported = bool(
+        fenced.accepted
+        and isinstance(posture, dict)
+        and posture.get('active')
+        and posture.get('recovery_required')
+        and 'store.restore' in str(posture.get('operation') or '')
+    )
+    if not reported:
+        drive.retain_for_diagnosis(fenced)
+    drive.record(
+        'torn_home_is_fenced_not_reported_done',
+        status=STATUS_PASSED if reported else STATUS_FAILED,
+        detail=(
+            'the torn home reports an armed barrier over the restore operation'
+            if reported
+            else 'the interrupted restore left no barrier naming the restore'
+        ),
+        data=fenced.receipt_evidence(),
+    )
+    # A preview that finds recovery owed answers with DRIFT and changes
+    # nothing; that is the whole point of previewing, so it is the pass here.
+    # Success is NOT accepted: the drill just tore the home, so a preview
+    # reporting nothing owed would mean the interruption went unnoticed.
+    previewed = drive.run('maintenance', 'recover', '--json', accept=(3,))
+    preview_payload = _json_object(previewed)
+    preview_valid = bool(
+        previewed.accepted
+        and preview_payload
+        and preview_payload.get('applied') is False
+        and preview_payload.get('recovered') is False
+        and preview_payload.get('journal_kind') == 'store-restore-v1'
+        and preview_payload.get('operation_type') == 'daecore.cli.store.restore'
+    )
+    if not preview_valid:
+        drive.retain_for_diagnosis(previewed)
+    drive.record(
+        'recovery_action_is_derived_before_it_is_applied',
+        status=STATUS_PASSED if preview_valid else STATUS_FAILED,
+        detail=(
+            'recovery previewed the interrupted restore without applying it'
+            if preview_valid
+            else 'recovery preview did not identify the interrupted restore'
+        ),
+        data=previewed.receipt_evidence(),
+        duration_ms=previewed.duration_ms,
+    )
+    applied = drive.run('maintenance', 'recover', '--apply', '--json', timeout=900)
+    applied_payload = _json_object(applied)
+    applied_valid = bool(
+        applied.accepted
+        and applied_payload
+        and applied_payload.get('applied') is True
+        and applied_payload.get('recovered') is True
+        and applied_payload.get('journal_kind') == 'store-restore-v1'
+        and applied_payload.get('operation_type') == 'daecore.cli.store.restore'
+    )
+    if not applied_valid:
+        drive.retain_for_diagnosis(applied)
+    drive.record(
+        'recovery_applied',
+        status=STATUS_PASSED if applied_valid else STATUS_FAILED,
+        detail=(
+            'the derived interrupted-restore recovery was applied'
+            if applied_valid
+            else 'recovery did not report applying the interrupted restore'
+        ),
+        data=applied.receipt_evidence(),
+        duration_ms=applied.duration_ms,
+    )
+    _assert_one_side(drive, applied, side_token)
+    # The read-back that matters: the home has to be one side of the restore,
+    # and the memory written before the checkpoint is on both sides — so its
+    # absence means the recovery lost governed state rather than settling it.
+    drive.assert_names(
+        'recovered_home_holds_governed_state',
+        drive.run('memory', 'map', '--all'),
+        'zarvintel',
+        why='recovery left a readable home without the memory both sides hold',
+    )
+    # A home owing recovery answers DRIFT(3) -- the fenced call above
+    # accepts 3 for exactly that reason. But exit zero alone cannot prove
+    # the barrier fell: an armed fence with no recovery owed also exits
+    # zero. Read the posture the command reports instead.
+    settled = drive.run('maintenance', 'status', '--json')
+    try:
+        posture = json.loads(settled.stdout or '{}')
+    except json.JSONDecodeError:
+        posture = None
+    cleared = bool(
+        settled.accepted
+        and isinstance(posture, dict)
+        and not posture.get('active')
+        and not posture.get('recovery_required')
+    )
+    if not cleared:
+        drive.retain_for_diagnosis(settled)
+    drive.record(
+        'maintenance_barrier_cleared',
+        status=STATUS_PASSED if cleared else STATUS_FAILED,
+        detail=(
+            'the reported maintenance posture is inactive with nothing owed'
+            if cleared
+            else 'a maintenance barrier is still reported after recovery'
+        ),
+        data=settled.receipt_evidence(),
+    )
+    return cleared
 
 
 def _close_measurements(
@@ -578,11 +1227,14 @@ def _measure_envelope(
         notes='steady-state recall after the model is resident',
     )
     drive.measure(
-        'refresh_noop',
+        'refresh_warm_rebuild',
         args=('refresh',),
         repeats=1,
         cost_class='warm',
-        notes='cache-aware no-change refresh over an already-published index',
+        notes=(
+            'cache-aware rebuild over an unchanged workspace; reusable work is '
+            'retained, but the operation still requires build residency'
+        ),
     )
     _close_all_remaining(drive)
 
@@ -606,7 +1258,7 @@ def _finish(receipt: Receipt, drive: runner.Runner, box: sandbox.Sandbox, args) 
     # The independent read-back: even a successful lifecycle exit is not proof
     # that the listener is gone. A survivor also makes removal partial on
     # Windows, so it remains a hard failure.
-    listening = sandbox.port_in_use(box.port)
+    listening = _port_settles(box.port, expected=False)
     drive.record(
         'no_daemon_left_listening',
         status=STATUS_PASSED if not listening else STATUS_FAILED,
@@ -641,6 +1293,33 @@ def _finish(receipt: Receipt, drive: runner.Runner, box: sandbox.Sandbox, args) 
                 detail='the sentinel-owned sandbox was fully removed',
             )
 
+    # Written before the seal so the receipt can name it, and after teardown so
+    # a shutdown or cleanup failure is in it too.
+    transcript = args.receipt.resolve().with_suffix('.transcript.txt')
+    digest = drive.write_failure_transcript(transcript)
+    if digest is not None:
+        drive.record(
+            'failure_transcript',
+            status=STATUS_PASSED,
+            detail=f'{len(drive.failures)} failing child command(s) recorded',
+            data={'file': transcript.name, 'sha256': digest},
+        )
+    else:
+        # A clean run must not leave a previous run's failures sitting
+        # beside its receipt under this run's name.
+        try:
+            transcript.unlink(missing_ok=True)
+        except OSError as exc:
+            drive.record(
+                'failure_transcript',
+                status=STATUS_FAILED,
+                detail=(
+                    'a stale transcript from a previous run could not '
+                    f'be removed: {exc}'
+                ),
+                data={'file': transcript.name},
+            )
+
     # Sealed last, so teardown — the phase that can strand a live daemon or
     # leave debris on the operator's machine — is inside the verdict rather
     # than after it.
@@ -656,6 +1335,8 @@ def _finish(receipt: Receipt, drive: runner.Runner, box: sandbox.Sandbox, args) 
     for row in receipt.payload['steps']:
         if row['status'] in {STATUS_FAILED, STATUS_DEGRADED}:
             _say(f"  {row['status']}: {row['name']} -- {row.get('detail', '')[:160]}")
+    if digest is not None:
+        _say(f'what failed, in full: {transcript}')
     for claim in receipt.payload['open_claims']:
         _say(f"  open: {claim['name']} -- {claim['reason'][:160]}")
     # Only a clean run exits zero. A degraded run is one where something the

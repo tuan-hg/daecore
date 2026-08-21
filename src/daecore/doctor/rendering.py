@@ -170,6 +170,10 @@ _REASON_MESSAGES = {
     "repair_engine_not_ready": "Registered repairs are not ready to run safely.",
     "repair_execution_active": "A repair is already changing the diagnostic subject.",
     "required_model_missing": "A required model is missing or incomplete.",
+    "reranker_provider_unavailable": (
+        "The registered reranker cannot run with the installed ONNX provider; "
+        "search is using fusion-only ranking."
+    ),
     "required_capability_disabled": "A required Daecore feature is disabled.",
     "retrieval_generation_inconsistent": "The active retrieval generation is internally inconsistent.",
     "retrieval_generation_missing": "No active retrieval generation is available.",

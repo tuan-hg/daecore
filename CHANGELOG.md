@@ -6,6 +6,22 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: installed lifecycle and recovery verification closes false-success
+  paths (2026-08-20).** First install now preserves its approved source preview
+  while re-freezing only the exact project files that host setup wrote, so its
+  own `AGENTS.md`/host integration changes no longer invalidate the index build
+  and unrelated concurrent edits still fail closed. Local-artifact updates no
+  longer fall through to a registry replacement, install never changes the
+  ONNX provider unattended, checkpoint inspection cannot dirty the sealed
+  checkpoint, and daemon shutdown tolerates the narrow listener-release race
+  without ever terminating an unidentified process. CLI results now distinguish
+  detected drift from required-stage failure, and the installed verifier proves
+  positive index state, recovery identity, and content read-back instead of
+  treating a successful process exit as completion. Setup now records the
+  shipped acceleration default alongside host-integration intent, and Doctor
+  reports a registered reranker with no supported local provider as an honest
+  fusion-only degradation instead of a missing-required-model failure.
+
 - **Added: installed-release verification and independent CI evidence
   (2026-08-20).** A state-isolated verifier binds the exact wheel and source
   archive named by the release-custody manifest, proves the installed package

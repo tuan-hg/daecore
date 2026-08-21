@@ -5,6 +5,8 @@ import json
 import os
 import shutil
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,46 @@ def _copy_declared_file(source: Path, target: Path, expected_sha256: str) -> Non
         raise CheckpointError(f"checkpoint copy changed while staging: {source.name}")
 
 
+_READ_COPY_DIR = ".checkpoint-source"
+
+
+@contextmanager
+def _readable_copy(
+    checkpoint: Path, entry: dict[str, Any], scratch: Path,
+) -> Iterator[Path]:
+    """Lend one declared checkpoint database as a scratch copy, then drop it.
+
+    Opening a SQLCipher database creates ``-wal`` and ``-shm`` beside it, so
+    reading a checkpoint where it lies adds files its own sealed manifest does
+    not declare. The next restore compares that manifest against the directory
+    and refuses the checkpoint as altered — meaning one restore that failed for
+    any reason at all, low memory included, would leave the operator with a
+    checkpoint that can never be restored again. Reading a checkpoint has to
+    leave it byte-identical, so the read happens on a copy.
+    """
+    target = scratch / Path(entry["path"])
+    _copy_declared_file(
+        checkpoint / entry["path"], target, entry["ciphertext_sha256"]
+    )
+    try:
+        yield target
+    finally:
+        # One extra copy on disk at a time. Holding every copy until the end
+        # would make a restore need twice the checkpoint's size in free space
+        # at peak, which on a large store is the difference between restoring
+        # and running out of room. The sidecars are this read's own journal
+        # files, which is why they were kept off the checkpoint to begin with.
+        try:
+            target.unlink(missing_ok=True)
+            for sidecar in target.parent.glob(f'{target.name}-*'):
+                sidecar.unlink(missing_ok=True)
+        except OSError:
+            # A scanner still holding a copy this restore has already read is
+            # not a restore failure, and must not replace whatever the caller
+            # was raising. The stage's own cleanup reclaims the directory.
+            pass
+
+
 def _prepare_stage(
     checkpoint: Path,
     stage: Path,
@@ -64,13 +106,18 @@ def _prepare_stage(
     if (meta["included"] or projects) and master_key is None:
         raise CheckpointError("a master key is required to restore canonical state")
 
+    # Inside the stage, so a crash between here and publication leaves the
+    # copies with the rest of the staged artifacts for the same cleanup to
+    # reclaim; `_publish_stage` moves named children only and never this one.
+    read_copies = stage / _READ_COPY_DIR
     if meta["included"]:
         assert master_key is not None
-        backup_encrypted_store(
-            checkpoint / meta["path"],
-            stage / "meta.enc",
-            derive_meta_key(master_key),
-        )
+        with _readable_copy(checkpoint, meta, read_copies) as source:
+            backup_encrypted_store(
+                source,
+                stage / "meta.enc",
+                derive_meta_key(master_key),
+            )
 
     from daecore.security.keys import derive_project_key
 
@@ -78,11 +125,13 @@ def _prepare_stage(
     staged_projects.mkdir()
     for project in projects:
         assert master_key is not None
-        backup_encrypted_store(
-            checkpoint / project["path"],
-            staged_projects / project["id"] / "store.enc",
-            derive_project_key(master_key, project["id"]),
-        )
+        with _readable_copy(checkpoint, project, read_copies) as source:
+            backup_encrypted_store(
+                source,
+                staged_projects / project["id"] / "store.enc",
+                derive_project_key(master_key, project["id"]),
+            )
+    shutil.rmtree(read_copies, ignore_errors=True)
 
     for envelope in manifest["key_envelopes"]:
         _copy_declared_file(

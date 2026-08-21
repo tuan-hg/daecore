@@ -302,6 +302,54 @@ def _state_mapping(state: UpdateState) -> dict[str, object]:
     }
 
 
+def direct_artifact_origin(dist_name: str = 'daecore') -> str | None:
+    """Name the exact artifact this distribution came from, or ``None`` when a
+    package index resolved it.
+
+    PEP 610 has the installer record ``direct_url.json`` for a distribution
+    installed from a path, archive, or direct URL and omit it for one an index
+    resolved. Its absence is therefore the only positive evidence that a
+    registry update would replace like with like — and absence has to be
+    established directly, because ``read_text`` reports a file it could not
+    open exactly as it reports one that is not there. Anything short of proven
+    absence is named as a direct artifact: an update that cannot prove index
+    provenance must not assume it.
+    """
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    try:
+        dist = distribution(dist_name)
+        recorded = dist.read_text('direct_url.json')
+    except (PackageNotFoundError, OSError):
+        return 'a source with no installed distribution metadata'
+    if not recorded:
+        metadata_dir = getattr(dist, '_path', None)
+        if metadata_dir is None:
+            return 'a source whose provenance cannot be read'
+        # Absence is proven by listing the metadata directory, not by an
+        # `.exists()` probe: that probe answers False for a directory it
+        # cannot traverse, which would read a locked-down local install
+        # as an index one. A listing that fails proves nothing about
+        # absence, and refuses.
+        try:
+            recorded_names = {
+                entry.name for entry in Path(metadata_dir).iterdir()
+            }
+        except OSError:
+            return 'a source whose provenance cannot be read'
+        if 'direct_url.json' in recorded_names:
+            return 'a local artifact whose recorded origin will not open'
+        return None
+    try:
+        payload = json.loads(recorded)
+    except json.JSONDecodeError:
+        payload = None
+    # Valid JSON that is not an object parses cleanly and has no `url`;
+    # reading it as one would raise out of a refusal path.
+    url = payload.get('url') if isinstance(payload, dict) else None
+    return url if isinstance(url, str) and url else 'an unnamed local artifact'
+
+
 def read_update_state(path: Path | None = None) -> UpdateState | None:
     target = path or update_state_path()
     try:

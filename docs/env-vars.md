@@ -129,8 +129,6 @@ applies.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_INSTALL_CONFIG_FINGERPRINT` | str | `''` | Restrict an install-spawned cold warm/refresh process to the exact approved model and source configuration (process plumbing, not an operator knob) |
-| `DAECORE_REFRESH_WORKSPACE_ID` | str | `''` | Restrict an install-spawned cold refresh to its approved workspace id (process plumbing, not an operator knob) |
 | `DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME` | bool | `False` | Allow setup to render MCP host configs from an editable/source runtime |
 
 ## ui
