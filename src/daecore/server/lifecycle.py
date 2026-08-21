@@ -370,6 +370,11 @@ def _get_model():
         register_embed_model(cfg.embedder_model, wait=False)
     except ModelStagingInProgress:
         raise
+    except TimeoutError:
+        # The bundle may be ready, but serving it without a published owner
+        # lets the collector remove it. Refuse this attempt quickly instead of
+        # re-entering the waiting construction path under the tool deadline.
+        raise
     except Exception:  # noqa: BLE001 — staging errors resurface in construction
         pass
     # Construction takes the dedicated build lock, NEVER the singleton lock:

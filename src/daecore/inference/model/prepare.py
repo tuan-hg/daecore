@@ -3,9 +3,9 @@
 One operation prepares the three configured model roles, and every surface
 that needs prepared models — the ``daecore models prepare`` command, install,
 update, and Doctor repair — calls these functions rather than owning a
-private staging path. (The daemon is not among them: it recovers the
-embedder and reranker on first use through the staging layer directly, and
-the classifier is acquired only through these preparation surfaces.)
+private staging path. The daemon is not a preparation owner: its first-use
+loaders use the staging layer directly and add the exact bundle they select to
+the runtime lease.
 
 Preparation is an on-disk concern: bytes are delivered through the shared
 managed-artifact layer, verified against exact registered manifests, and
@@ -236,15 +236,15 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
     if prepared.state == PREPARE_FAILED:
         return prepared
 
-    # A successful/supported-degraded preparation is the one place that can
-    # truthfully bind this runtime to exact bundle manifests.  The same owner
-    # then performs bounded collection; a cache-maintenance fault never turns
-    # servable model bytes into a failed model outcome.
+    # Preparation publishes one complete runtime snapshot before it collects.
+    # Successful live loaders also add their selected bundle, so a later
+    # provider change cannot leave daemon ownership frozen at this snapshot.
     from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
 
     by_role = {row.role: row for row in outcomes}
-    bundles = []
-    try:
+
+    def _publish_ownership() -> None:
+        bundles = []
         if by_role['embedder'].state == PREPARE_READY:
             from daecore.inference.model.registry import embed_bundle
 
@@ -278,8 +278,24 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
                 outcome.state == PREPARE_DEGRADED for outcome in outcomes
             ),
         )
+
+    try:
+        _publish_ownership()
+    except Exception as exc:  # noqa: BLE001 - ownership must affect the verdict
+        outcomes.append(RolePrepareOutcome(
+            'model ownership',
+            PREPARE_DEGRADED,
+            f'model ownership was not recorded ({exc}); cache collection skipped',
+        ))
+        return PrepareResult(
+            tuple(outcomes),
+            cache=CacheCollectionReport(
+                blockers=('model ownership was not recorded; collection skipped',),
+            ),
+        )
+    try:
         cache = collect_model_cache()
-    except Exception as exc:  # noqa: BLE001 - cache hygiene is advisory
+    except Exception as exc:  # noqa: BLE001 - collection remains advisory
         cache = CacheCollectionReport(
             errors=(f'{type(exc).__name__}: {exc}',),
         )

@@ -116,7 +116,7 @@ def test_degraded_lease_write_preserves_prior_valid_bundles(
     }
 
 
-def test_degraded_prepare_never_replaces_an_invalid_prior_lease(
+def test_degraded_prepare_replaces_an_invalid_prior_lease(
     model_home, tmp_path,
 ) -> None:
     runtime = tmp_path / "runtime"
@@ -125,10 +125,9 @@ def test_degraded_prepare_never_replaces_an_invalid_prior_lease(
     target.parent.mkdir(parents=True)
     target.write_text("{torn", encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="invalid prior model runtime lease"):
-        record_runtime_lease((), runtime_path=runtime, preserve_existing=True)
+    record_runtime_lease((), runtime_path=runtime, preserve_existing=True)
 
-    assert target.read_text(encoding="utf-8") == "{torn"
+    assert cache_mod._parse_lease(target) == (runtime.resolve(), ())
 
 
 def test_prepare_marks_a_supported_degradation_as_lease_preserving(

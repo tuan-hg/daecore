@@ -33,7 +33,7 @@ def config():
     )
 
 
-def test_prepare_models_reports_full_readiness(model_home, config, monkeypatch):
+def test_prepare_models_reports_full_readiness(model_home, config, monkeypatch, prepared_model_ownership):
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
@@ -59,7 +59,7 @@ def test_embedder_failure_fails_the_run_and_stops(model_home, config, monkeypatc
 
 
 def test_provider_unavailable_reranker_is_supported_degradation(
-    model_home, config, monkeypatch,
+    model_home, config, monkeypatch, prepared_model_ownership,
 ):
     from daecore.inference.lora_reranker import RerankerProviderUnavailable
 
@@ -94,7 +94,7 @@ def test_other_reranker_failure_is_a_failure_not_a_degradation(
 
 
 def test_classifier_failure_degrades_but_names_its_cause(
-    model_home, config, monkeypatch,
+    model_home, config, monkeypatch, prepared_model_ownership,
 ):
     def boom():
         raise RuntimeError('checksum mismatch on model.onnx')
@@ -300,7 +300,7 @@ def test_prepare_embedder_rejects_a_wrong_dimension(model_home, monkeypatch):
 
 
 def test_prepare_models_preserves_legacy_assets_for_offline_rollback(
-    model_home, config, monkeypatch,
+    model_home, config, monkeypatch, prepared_model_ownership,
 ):
     legacy = model_home / 'models' / 'staged' / 'legacy-model'
     legacy.mkdir(parents=True)

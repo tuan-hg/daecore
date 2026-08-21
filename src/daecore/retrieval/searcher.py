@@ -729,6 +729,7 @@ class SemanticSearcher:
             self._reranker = make_reranker(
                 providers=rerank_providers(),
                 model_id=self._effective_reranker_model(),
+                wait=False,
             )
             self._reranker_warmed = False
             self._reranker_failed_at = None

@@ -60,14 +60,14 @@ class ResolutionPrecedenceTests(unittest.TestCase):
         staged_dir = self.tmp / 'staged-bundle'
         _fake_onnx_bundle(staged_dir)
         with mock.patch.object(C, '_classifier_bundle_dir', return_value=staged_dir), \
-                mock.patch.object(C, 'classifier_bundle_ready', return_value=True):
+                mock.patch.object(C, 'classifier_bundle_ready', return_value=True), \
+                mock.patch('daecore.inference.model.cache.record_runtime_bundle') as own:
             clf = C.load_default()
         self.assertIsInstance(clf, C.FacetClassifier)
         self.assertEqual(clf.model_dir, staged_dir)
-        # The managed bundle serves under its stable stamp tag, never the
-        # revision-addressed directory name (stamps written before the layout
-        # change must keep reading as the same classifier).
+        # The stable tag does not inherit the revision-addressed directory name.
         self.assertEqual(clf._version_tag, C._CLASSIFIER_BUNDLE_TAG)
+        own.assert_called_once_with(C.CLASSIFIER_BUNDLE.managed_bundle())
 
     def test_unresolved_architecture_is_unavailable_and_loads_fail_soft(self):
         incomplete = self.tmp / 'incomplete'

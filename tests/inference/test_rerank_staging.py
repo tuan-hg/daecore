@@ -234,12 +234,12 @@ class SingleCopyStagingTests(unittest.TestCase):
         download.assert_not_called()
 
 
+@mock.patch("daecore.inference.model.cache.record_runtime_bundle", lambda _bundle, **_kw: None)
 class MakeRerankerArchitectureAwareTests(unittest.TestCase):
     """The exact registered bundle carries the serving contract."""
 
     def _captured_kwargs(self, model_id):
         captured = {}
-
         class _FakeReranker:
             def __init__(self, onnx_dir=None, providers=None, **kw):
                 captured["kwargs"] = kw
@@ -251,7 +251,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         with mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
              mock.patch.object(
                  L, "_stage_rerank_bundle",
-                 side_effect=lambda spec: Path("C:/staged-reranker"),
+                 side_effect=lambda spec, **_kwargs: Path("C:/staged-reranker"),
              ):
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
             L.make_reranker(providers=providers, model_id=model_id)
@@ -300,7 +300,7 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
             def __init__(self, **_kwargs):
                 self.session = _Session()
 
-        def _stage(_spec):
+        def _stage(_spec, **_kwargs):
             events.append("stage")
             return Path("C:/staged-reranker")
 

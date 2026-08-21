@@ -178,7 +178,7 @@ def test_missing_rollback_lease_blocks_complete_bundle_collection(
     report = collect_model_cache(now=10_000.0, grace_seconds=1.0)
     assert report.deleted_bundles == 0
     assert obsolete.dir().exists()
-    assert any("no valid model lease" in reason for reason in report.blockers)
+    assert any("older rollback runtime remains protected" in reason for reason in report.blockers)
 
 
 def test_existing_runtime_in_a_shared_model_home_protects_its_bundle(
@@ -216,17 +216,17 @@ def test_lease_is_collected_only_after_its_runtime_is_gone_and_grace_passes(
     record_runtime_lease((), runtime_path=current_runtime)
     retired_lease = record_runtime_lease((), runtime_path=retired_runtime)
     retired_runtime.rmdir()
-    _age_tree(retired_lease, 1_000.0)
     monkeypatch.setattr(
         "daecore.inference.model.cache._protected_runtime_paths",
         lambda: (current_runtime.resolve(),),
     )
 
-    report = collect_model_cache(now=10_000.0, grace_seconds=1.0)
+    first = collect_model_cache(now=10_000.0, grace_seconds=1.0)
+    assert first.deleted_leases == 0 and retired_lease.exists()
+    report = collect_model_cache(now=10_002.0, grace_seconds=1.0)
     assert report.deleted_leases == 1
     assert report.lease_bytes_removed > 0
     assert not retired_lease.exists()
-
 
 def test_unreadable_runtime_pointer_state_blocks_collection(
     model_home, monkeypatch,

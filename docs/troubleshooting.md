@@ -86,17 +86,24 @@ artifact manifests.
 run `daecore models prepare`. Official model changes arrive with a Daecore
 update and retain the previous runtime's exact bundles for rollback.
 
-### `models status` says cache collection is paused by a lease
+### `models status` says cache collection is constrained
 
 **Cause:** collection cannot prove that an installed runtime has stopped using
 one or more bundles. Missing, unreadable, malformed, or manifest-inconsistent
 lease evidence fails safe; Daecore keeps the bytes instead of risking an
 offline rollback or another installation sharing `DAECORE_MODELS_HOME`.
 
-**Fix:** run `daecore models prepare` through every runtime sharing that model
-home. This repairs each runtime's own lease. If an invalid lease path remains,
-remove it only after confirming that its runtime has been uninstalled; the
-exact path is shown by `models status` and in its JSON `collection_blockers`.
+**Fix:** run `daecore models prepare` from each current runtime sharing that
+model home. The command replaces an invalid lease with the exact bundles it can
+prove now. An older rollback runtime may predate ownership records; in that
+case collection stays safely constrained until the rollback runtime is
+replaced. Do not delete a lease merely to recover disk space. The exact reason
+and path appear in `models status` and its JSON `collection_blockers`.
+
+When a previously leased runtime disappears, Daecore records that observation
+and keeps protecting its bundles. The lease is removed only if a later cleanup
+still finds the runtime absent after seven days; returning in between resets
+the absence window.
 
 ## Refresh / indexing
 

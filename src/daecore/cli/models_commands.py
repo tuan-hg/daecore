@@ -131,10 +131,11 @@ def cmd_models_status(args) -> int:
                 stream=sys.stdout,
             )
         return exit_codes.FAILED
-    actionable = bool(cache.blockers) or any(
+    preparation_owed = any(
         not record.ready and record.state != 'not-applicable'
         for record in records
     )
+    actionable = bool(cache.blockers) or preparation_owed
     if as_json:
         machine.emit_success(
             {
@@ -158,12 +159,12 @@ def cmd_models_status(args) -> int:
     if cache.eligible_bundle_bytes:
         cache_detail += f' · {_fmt_bytes(cache.eligible_bundle_bytes)} eligible'
     if cache.blockers:
-        cache_detail += ' · collection paused'
+        cache_detail += ' · collection constrained'
     term.step('info', 'cache', detail=cache_detail, stream=sys.stdout)
     for blocker in cache.blockers[:3]:
         term.step(
             'warn',
-            'cache collection paused',
+            'cache collection constrained',
             detail=blocker,
             stream=sys.stdout,
         )
@@ -174,7 +175,7 @@ def cmd_models_status(args) -> int:
             detail=f'{len(cache.blockers) - 3} more; use --json for the complete list',
             stream=sys.stdout,
         )
-    if actionable:
+    if preparation_owed:
         term.fix_hint('daecore models prepare', stream=sys.stdout)
     return exit_codes.DRIFT if actionable else exit_codes.OK
 
@@ -241,9 +242,11 @@ def _tracked_bundle(role: str, config):
 
         realization = selected_reranker_realization(str(config.reranker_model))
         return realization.managed_bundle() if realization is not None else None
-    from daecore.inference.classifier import CLASSIFIER_BUNDLE
+    if role == 'classifier':
+        from daecore.inference.classifier import CLASSIFIER_BUNDLE
 
-    return CLASSIFIER_BUNDLE.managed_bundle()
+        return CLASSIFIER_BUNDLE.managed_bundle()
+    return None
 
 
 def _render_observer(config):

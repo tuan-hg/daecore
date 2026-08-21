@@ -36,6 +36,7 @@ from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import home, models_home
 
 _LEASE_SCHEMA = "daecore.model-runtime-lease.v1"
+_ABSENCE_SCHEMA = "daecore.model-runtime-absence.v1"
 _BUNDLE_SCHEMA = "daecore.model-bundle.v2"
 _CACHE_LOCK_TIMEOUT = 60.0
 _CACHE_LOCK_POLL = 0.05
@@ -148,12 +149,13 @@ def _cache_lock_path() -> Path:
 
 
 @contextlib.contextmanager
-def _cache_guard():
+def _cache_guard(*, timeout: float | None = None):
+    wait = _CACHE_LOCK_TIMEOUT if timeout is None else max(0.0, float(timeout))
     timeout_message = f"model cache lock timed out: {_cache_lock_path()}"
     with retry_exclusive(
         _cache_lock_path(),
         _CACHE_THREAD_LOCK,
-        timeout=_CACHE_LOCK_TIMEOUT,
+        timeout=wait,
         poll=_CACHE_LOCK_POLL,
         contention_message="model cache maintenance is already running",
         timeout_message=timeout_message,
@@ -199,6 +201,39 @@ def _runtime_key(path: Path) -> str:
 
 def _lease_path(runtime_path: Path) -> Path:
     return models_home() / "leases" / f"{_runtime_key(runtime_path)}.json"
+
+
+def _absence_path(lease_path: Path) -> Path:
+    return Path(lease_path).with_suffix(".absent")
+
+
+def _read_absence(path: Path, runtime_path: Path) -> float:
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    material = _verify_self_seal(payload)
+    if material is None or set(material) != {
+        "schema", "runtime_path", "first_observed_absent",
+    }:
+        raise ValueError("invalid model-runtime absence record")
+    observed = material.get("first_observed_absent")
+    if (
+        material.get("schema") != _ABSENCE_SCHEMA
+        or material.get("runtime_path") != str(runtime_path.resolve())
+        or isinstance(observed, bool)
+        or not isinstance(observed, int | float)
+        or not math.isfinite(float(observed))
+    ):
+        raise ValueError("invalid model-runtime absence record")
+    return float(observed)
+
+
+def _write_absence(path: Path, runtime_path: Path, observed_at: float) -> None:
+    payload = _self_seal({
+        "schema": _ABSENCE_SCHEMA,
+        "runtime_path": str(runtime_path.resolve()),
+        "first_observed_absent": float(observed_at),
+    })
+    if not atomic_write_bytes(path, _canonical_bytes(payload)):
+        raise RuntimeError(f"could not publish model-runtime absence record: {path}")
 
 
 def _children(path: Path) -> tuple[Path, ...]:
@@ -485,7 +520,10 @@ def _protection_state() -> tuple[set[Path], tuple[str, ...]]:
         lease = _read_lease(runtime_path)
         if lease is None:
             blockers.append(
-                f"runtime {runtime_path} has no valid model lease; run models prepare through that runtime"
+                f"runtime {runtime_path} has no valid model lease; collection stays "
+                "paused. Run `daecore models prepare` if this is the active "
+                "runtime; an older rollback runtime remains protected until it "
+                "is replaced"
             )
             continue
         for bundle_path, manifest in lease:
@@ -524,8 +562,9 @@ def _protection_state() -> tuple[set[Path], tuple[str, ...]]:
                 f"leased runtime path could not be inspected: {runtime_path}"
             )
             continue
-        if posture is False:
-            continue
+        # A valid lease remains ownership proof during a transiently absent
+        # runtime. Collection records the first absence separately and removes
+        # the lease only after absence itself survives the grace period.
         for bundle_path, manifest in lease:
             record = _bundle_record(bundle_path)
             if record is None or record.manifest_sha256.lower() != manifest:
@@ -542,6 +581,7 @@ def record_runtime_lease(
     *,
     runtime_path: Path | str | None = None,
     preserve_existing: bool = False,
+    lock_timeout: float | None = None,
 ) -> Path:
     """Atomically bind this runtime to exact, already-ready bundle manifests.
 
@@ -554,35 +594,30 @@ def record_runtime_lease(
     from daecore.inference.model.assets import bundle_ready
 
     subject = _runtime_path(runtime_path)
-    rows_by_path: dict[str, str] = {}
-    for bundle in bundles:
-        if not bundle_ready(bundle):
-            raise RuntimeError(f"cannot lease an unverified model bundle: {bundle.dir()}")
-        record = _bundle_record(bundle.dir())
-        if record is None:
-            raise RuntimeError(
-                f"cannot lease a model bundle without current ownership metadata: {bundle.dir()}"
-            )
-        relative = _managed_relative(record.path)
-        rows_by_path[relative] = record.manifest_sha256
+    requested = tuple(bundles)
     target = _lease_path(subject)
-    with _cache_guard():
-        if preserve_existing:
-            existing = _read_lease(subject)
-            try:
-                target.stat()
-                prior_exists = True
-            except FileNotFoundError:
-                prior_exists = False
-            except OSError as exc:
+    with _cache_guard(timeout=lock_timeout):
+        # Readiness and ownership metadata are proved while holding the same
+        # guard that serializes collection. A collector cannot delete a bundle
+        # in the gap between proof and publication.
+        rows_by_path: dict[str, str] = {}
+        for bundle in requested:
+            if not bundle_ready(bundle):
                 raise RuntimeError(
-                    f"could not inspect the prior model runtime lease: {target}"
-                ) from exc
-            if prior_exists and existing is None:
-                raise RuntimeError(
-                    f"refusing to replace an invalid prior model runtime lease "
-                    f"during degraded preparation: {target}"
+                    f"cannot lease an unverified model bundle: {bundle.dir()}"
                 )
+            record = _bundle_record(bundle.dir())
+            if record is None:
+                raise RuntimeError(
+                    "cannot lease a model bundle without current ownership "
+                    f"metadata: {bundle.dir()}"
+                )
+            rows_by_path[_managed_relative(record.path)] = record.manifest_sha256
+        existing = _read_lease(subject)
+        if preserve_existing:
+            # An invalid prior record contains no trustworthy ownership to
+            # preserve. Replace it with the exact ready set proved above so a
+            # degraded CPU-only host has a real repair path.
             if existing is not None:
                 for bundle_path, manifest in existing:
                     record = _bundle_record(bundle_path)
@@ -603,9 +638,43 @@ def record_runtime_lease(
             }
         )
         target.parent.mkdir(parents=True, exist_ok=True)
+        absence = _absence_path(target)
+        try:
+            absence.unlink(missing_ok=True)
+        except OSError as exc:
+            raise RuntimeError(
+                f"could not clear stale model-runtime absence record: {absence}"
+            ) from exc
+        if existing is not None and {
+            _managed_relative(path): manifest for path, manifest in existing
+        } == rows_by_path:
+            return target
         if not atomic_write_bytes(target, _canonical_bytes(payload)):
             raise RuntimeError(f"could not publish model runtime lease: {target}")
     return target
+
+
+def record_runtime_bundle(
+    bundle,
+    *,
+    runtime_path: Path | str | None = None,
+    wait: bool = True,
+) -> Path:
+    """Add one successfully staged/loaded bundle to this runtime's lease.
+
+    The update is additive and runs only after the bundle's stage lock has
+    released. This keeps the lock order cache -> stage everywhere while making
+    the runtime that can actually serve the bytes publish their ownership.
+    Deadline-bound serving callers use ``wait=False`` and degrade quickly when
+    maintenance briefly owns the cache guard.
+    """
+
+    return record_runtime_lease(
+        (bundle,),
+        runtime_path=runtime_path,
+        preserve_existing=True,
+        lock_timeout=None if wait else 0.0,
+    )
 
 
 def _tree_size(path: Path) -> int:
@@ -654,20 +723,25 @@ def _inode_key(path: Path) -> tuple[object, ...]:
 
 
 def _inventory(now: float, grace: float) -> CacheInventory:
-    from daecore.inference.model.blob_store import iter_blob_paths
+    from daecore.inference.model.blob_store import (
+        iter_blob_paths,
+        iter_blob_residue_paths,
+    )
 
-    protected, blockers = _protection_state()
+    protected, ownership_blockers = _protection_state()
+    bundle_dirs = _bundle_dirs()
+    blockers = (*ownership_blockers, *_bundle_metadata_notices(bundle_dirs))
     records: list[BundleRecord] = []
     partial = 0
     logical = 0
     unique: dict[tuple[object, ...], int] = {}
     eligible = 0
-    for path in _bundle_dirs():
+    for path in bundle_dirs:
         record = _bundle_record(path)
         if record is None:
             partial += 1
             if (
-                not blockers
+                not ownership_blockers
                 and _owned_partial_bundle(path)
                 and _old_enough(path, now, grace)
             ):
@@ -679,11 +753,18 @@ def _inventory(now: float, grace: float) -> CacheInventory:
         for item in record.artifacts:
             target = record.path.joinpath(*PurePosixPath(item.path).parts)
             unique.setdefault(_inode_key(target), item.bytes)
-        if not blockers and path.resolve() not in protected and _old_enough(path, now, grace):
+        if (
+            not ownership_blockers
+            and path.resolve() not in protected
+            and _old_enough(path, now, grace)
+        ):
             eligible += size
     staging = sum(_tree_size(path) for path, _dest in _staging_dirs())
     blob_bytes = 0
     for path in iter_blob_paths():
+        with contextlib.suppress(OSError):
+            blob_bytes += path.stat().st_size
+    for path, _digest in iter_blob_residue_paths():
         with contextlib.suppress(OSError):
             blob_bytes += path.stat().st_size
     unique_bytes = sum(unique.values())
@@ -697,7 +778,7 @@ def _inventory(now: float, grace: float) -> CacheInventory:
         blob_bytes=blob_bytes,
         staging_bytes=staging,
         eligible_bundle_bytes=eligible,
-        blockers=blockers,
+        blockers=tuple(dict.fromkeys(blockers)),
     )
 
 
@@ -726,9 +807,10 @@ def _safe_tree_remove(path: Path, *, allowed_root: Path) -> int:
     try:
         shutil.rmtree(temporary)
     except Exception:
-        if temporary.exists() and not target.exists():
-            with contextlib.suppress(OSError):
-                temporary.rename(target)
+        # A recursive delete can fail after removing only part of the tree.
+        # Never restore that remnant at the serving path: its sentinel might
+        # have survived even though a required artifact did not. The hidden
+        # rename-first residue is retried by the ordinary GC-residue sweep.
         raise
     return size
 
@@ -782,6 +864,111 @@ def _append_audit(kind: str, path: Path, size: int, reason: str) -> None:
             os.fsync(handle.fileno())
 
 
+def _bundle_metadata_notices(paths: list[Path]) -> tuple[str, ...]:
+    notices: list[str] = []
+    for path in paths:
+        if _bundle_record(path) is not None:
+            continue
+        if _owned_partial_bundle(path):
+            notices.append(
+                f"model bundle is incomplete and retained for repair: {path}"
+            )
+        else:
+            notices.append(
+                "model bundle metadata is missing or unreadable; the directory "
+                f"is retained: {path}"
+            )
+    return tuple(notices)
+
+
+def _reconcile_absent_leases(
+    lease_files: tuple[Path, ...],
+    *,
+    now: float,
+    grace: float,
+) -> tuple[int, int, int, tuple[str, ...], tuple[str, ...]]:
+    """Age runtime absence itself before removing its ownership proof."""
+
+    deleted = removed_bytes = skipped = 0
+    blockers: list[str] = []
+    errors: list[str] = []
+    lease_root = models_home() / "leases"
+    for lease_path in lease_files:
+        parsed = _parse_lease(lease_path)
+        if parsed is None:
+            continue
+        runtime_path, _lease = parsed
+        posture = _runtime_path_posture(runtime_path)
+        absence = _absence_path(lease_path)
+        if posture is True:
+            try:
+                absence.stat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                skipped += 1
+                message = (
+                    f"could not inspect stale runtime-absence evidence {absence}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                blockers.append(message)
+                errors.append(message)
+                continue
+            try:
+                _safe_file_remove(absence, allowed_root=lease_root)
+            except Exception as exc:  # noqa: BLE001 - stale evidence must block
+                skipped += 1
+                message = (
+                    f"could not clear stale runtime-absence evidence {absence}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                blockers.append(message)
+                errors.append(message)
+            continue
+        if posture is None:
+            continue
+        try:
+            first_absent = _read_absence(absence, runtime_path)
+        except FileNotFoundError:
+            try:
+                _write_absence(absence, runtime_path, now)
+            except Exception as exc:  # noqa: BLE001 - no clock means no deletion
+                skipped += 1
+                message = (
+                    f"could not record absent runtime {runtime_path}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                blockers.append(message)
+                errors.append(message)
+            continue
+        except (OSError, ValueError) as exc:
+            skipped += 1
+            message = (
+                f"runtime-absence evidence is invalid or unreadable: {absence} "
+                f"({type(exc).__name__}: {exc})"
+            )
+            blockers.append(message)
+            errors.append(message)
+            continue
+        if now - first_absent < grace:
+            continue
+        try:
+            _safe_file_remove(absence, allowed_root=lease_root)
+            size = _safe_file_remove(lease_path, allowed_root=lease_root)
+            deleted += 1
+            removed_bytes += size
+            _append_audit(
+                "model_runtime_lease",
+                lease_path,
+                size,
+                "runtime remained absent for the full grace period",
+            )
+        except Exception as exc:  # noqa: BLE001 - retain and continue
+            skipped += 1
+            errors.append(f"{lease_path}: {type(exc).__name__}: {exc}")
+    return deleted, removed_bytes, skipped, tuple(blockers), tuple(errors)
+
+
 def collect_model_cache(
     *,
     now: float | None = None,
@@ -801,8 +988,10 @@ def collect_model_cache(
     )
     from daecore.inference.model.blob_store import (
         blob_guard,
+        blob_path,
         blob_receipt_path,
         iter_blob_paths,
+        iter_blob_residue_paths,
     )
 
     if read_only_model_home():
@@ -810,44 +999,42 @@ def collect_model_cache(
     current_time = time.time() if now is None else now
     deleted_bundles = deleted_staging = deleted_blobs = deleted_leases = skipped = 0
     bundle_bytes = staging_bytes = blob_bytes = lease_bytes = 0
+    report_blockers: list[str] = []
     errors: list[str] = []
+
+    # Lease publication and complete-bundle removal share this guard. Prove
+    # ownership once, then delete under that same snapshot; no lease can land
+    # in the middle. Staging scratch and pooled blobs have their own locks and
+    # are deliberately handled after releasing the global guard.
     with _cache_guard():
         try:
             lease_files = _lease_files()
             gc_dirs = _gc_dirs()
             bundle_dirs = _bundle_dirs()
-            staging_dirs = _staging_dirs()
         except ModelCacheScanError as exc:
             message = str(exc)
             return CacheCollectionReport(
                 blockers=(message,),
                 errors=(message,),
             )
-        protected, blockers = _protection_state()
-        for lease_path in lease_files:
-            parsed = _parse_lease(lease_path)
-            if parsed is None:
-                continue
-            runtime_path, _lease = parsed
-            if _runtime_path_posture(runtime_path) is not False:
-                continue
-            if not _old_enough(lease_path, current_time, grace_seconds):
-                continue
-            try:
-                removed = _safe_file_remove(
-                    lease_path, allowed_root=models_home() / "leases"
-                )
-                deleted_leases += 1
-                lease_bytes += removed
-                _append_audit(
-                    "model_runtime_lease",
-                    lease_path,
-                    removed,
-                    "leased runtime path no longer exists after grace",
-                )
-            except Exception as exc:  # noqa: BLE001 - retain and continue
-                skipped += 1
-                errors.append(f"{lease_path}: {type(exc).__name__}: {exc}")
+        (
+            lease_deleted,
+            lease_removed,
+            lease_skipped,
+            absence_blockers,
+            absence_errors,
+        ) = _reconcile_absent_leases(
+            lease_files,
+            now=current_time,
+            grace=grace_seconds,
+        )
+        deleted_leases += lease_deleted
+        lease_bytes += lease_removed
+        skipped += lease_skipped
+        report_blockers.extend(absence_blockers)
+        errors.extend(absence_errors)
+        protected, ownership_blockers = _protection_state()
+        report_blockers.extend(ownership_blockers)
         for residue in gc_dirs:
             if not _old_enough(residue, current_time, grace_seconds):
                 continue
@@ -866,7 +1053,7 @@ def collect_model_cache(
             except Exception as exc:  # noqa: BLE001
                 skipped += 1
                 errors.append(f"{residue}: {type(exc).__name__}: {exc}")
-        if not blockers:
+        if not ownership_blockers and not absence_blockers:
             for path in bundle_dirs:
                 record = _bundle_record(path)
                 if path.resolve() in protected:
@@ -877,13 +1064,6 @@ def collect_model_cache(
                     continue
                 try:
                     with model_stage_lock(path, wait=False):
-                        # A lease may have landed since the first scan; lease
-                        # publication shares the cache lock, so this is the
-                        # final authoritative reference snapshot.
-                        protected_now, blockers_now = _protection_state()
-                        if blockers_now or path.resolve() in protected_now:
-                            skipped += 1
-                            continue
                         removed = _safe_tree_remove(
                             path, allowed_root=models_home() / "managed"
                         )
@@ -901,107 +1081,123 @@ def collect_model_cache(
                     skipped += 1
                     errors.append(f"{path}: {type(exc).__name__}: {exc}")
 
-            for staging, destination in staging_dirs:
-                if not _old_enough(staging, current_time, grace_seconds):
-                    continue
-                try:
-                    with model_stage_lock(destination, wait=False):
-                        if not _old_enough(staging, current_time, grace_seconds):
-                            skipped += 1
-                            continue
-                        removed = _safe_tree_remove(
-                            staging, allowed_root=models_home() / "managed"
-                        )
-                    deleted_staging += 1
-                    staging_bytes += removed
-                    _append_audit(
-                        "model_staging",
-                        staging,
-                        removed,
-                        "inactive resumable transfer exceeded grace",
-                    )
-                except ModelStageBusy:
-                    skipped += 1
-                except Exception as exc:  # noqa: BLE001 - retain and continue
-                    skipped += 1
-                    errors.append(f"{staging}: {type(exc).__name__}: {exc}")
-
-        # Blobs are safe to remove only when every surviving complete bundle
-        # has collector-readable v2 metadata. Acquire all candidate digest
-        # lock stripes first, then re-scan bundle references ONCE: staging
-        # must take the same stripe before a new sentinel can reference a
-        # pooled blob, so the single scan is race-safe without O(blobs ×
-        # bundles) I/O. One acquisition per prefix matters because the
-        # in-process stripe locks are intentionally non-reentrant.
+    try:
+        staging_dirs = _staging_dirs()
+    except ModelCacheScanError as exc:
+        errors.append(str(exc))
+        staging_dirs = []
+    for staging, destination in staging_dirs:
+        if not _old_enough(staging, current_time, grace_seconds):
+            continue
         try:
-            surviving = [_bundle_record(path) for path in _bundle_dirs()]
-        except ModelCacheScanError as exc:
-            errors.append(str(exc))
-            surviving = [None]
-        unknown = any(record is None for record in surviving)
-        if not unknown:
-            referenced = {
-                artifact.sha256
-                for record in surviving
-                if record is not None
-                for artifact in record.artifacts
-            }
-            try:
-                candidates = [
-                    path for path in iter_blob_paths() if path.name not in referenced
-                ]
-            except OSError as exc:
-                errors.append(f"model blob store could not be read: {exc}")
-                candidates = []
-            by_stripe: dict[str, list[Path]] = {}
-            for path in candidates:
-                by_stripe.setdefault(path.name[:2], []).append(path)
-            with contextlib.ExitStack() as locks:
-                locked: list[Path] = []
-                for stripe in sorted(by_stripe):
-                    paths = by_stripe[stripe]
-                    try:
-                        locks.enter_context(blob_guard(paths[0].name))
-                        locked.extend(paths)
-                    except Exception as exc:  # noqa: BLE001 - one busy blob is skipped
-                        skipped += len(paths)
-                        errors.append(
-                            f"blob lock stripe {stripe}: "
-                            f"{type(exc).__name__}: {exc}"
-                        )
-                try:
-                    live_records = [_bundle_record(path) for path in _bundle_dirs()]
-                except ModelCacheScanError as exc:
-                    errors.append(str(exc))
-                    live_records = [None]
-                live_unknown = any(record is None for record in live_records)
-                live = {
-                    artifact.sha256
-                    for record in live_records
-                    if record is not None
-                    for artifact in record.artifacts
-                }
-                if not live_unknown:
-                    for path in locked:
-                        digest = path.name
-                        if digest in live:
+            with model_stage_lock(destination, wait=False):
+                if not _old_enough(staging, current_time, grace_seconds):
+                    skipped += 1
+                    continue
+                removed = _safe_tree_remove(
+                    staging, allowed_root=models_home() / "managed"
+                )
+            deleted_staging += 1
+            staging_bytes += removed
+            _append_audit(
+                "model_staging",
+                staging,
+                removed,
+                "inactive resumable transfer exceeded grace",
+            )
+        except ModelStageBusy:
+            skipped += 1
+        except Exception as exc:  # noqa: BLE001 - retain and continue
+            skipped += 1
+            errors.append(f"{staging}: {type(exc).__name__}: {exc}")
+
+    # Complete bundle directories own their bytes independently through hard
+    # links. Therefore an incomplete or future-format directory can constrain
+    # its own removal without disabling the whole shared pool: unlinking the
+    # pool name never removes a bundle's inode. A single reference scan is
+    # enough, and each stripe is held only while its own candidates are handled.
+    referenced: set[str] = set()
+    try:
+        remaining_dirs = _bundle_dirs()
+        report_blockers.extend(_bundle_metadata_notices(remaining_dirs))
+        surviving = [
+            record
+            for path in remaining_dirs
+            if (record := _bundle_record(path)) is not None
+        ]
+        referenced = {
+            artifact.sha256
+            for record in surviving
+            for artifact in record.artifacts
+        }
+        candidates = [
+            ("blob", path, path.name)
+            for path in iter_blob_paths()
+            if path.name not in referenced
+        ]
+        candidates.extend(
+            ("residue", path, digest)
+            for path, digest in iter_blob_residue_paths()
+            if _old_enough(path, current_time, grace_seconds)
+        )
+    except (ModelCacheScanError, OSError) as exc:
+        message = f"model blob store could not be read: {exc}"
+        report_blockers.append(message)
+        errors.append(message)
+        candidates = []
+    by_stripe: dict[str, list[tuple[str, Path, str]]] = {}
+    for candidate in candidates:
+        by_stripe.setdefault(candidate[2][:2], []).append(candidate)
+    for stripe in sorted(by_stripe):
+        rows = by_stripe[stripe]
+        try:
+            with blob_guard(rows[0][2]):
+                for kind, path, digest in rows:
+                    if kind == "blob" and digest in referenced:
+                        skipped += 1
+                        continue
+                    if kind == "residue":
+                        if not _old_enough(path, current_time, grace_seconds):
                             skipped += 1
                             continue
-                        try:
-                            size = path.stat().st_size
-                            path.unlink()
+                        if path.name == f"{digest}.verified.json":
+                            try:
+                                blob_path(digest).stat()
+                            except FileNotFoundError:
+                                pass
+                            except OSError:
+                                skipped += 1
+                                continue
+                            else:
+                                skipped += 1
+                                continue
+                    try:
+                        size = path.stat().st_size
+                        path.unlink()
+                        if kind == "blob":
                             blob_receipt_path(digest).unlink(missing_ok=True)
-                            deleted_blobs += 1
-                            blob_bytes += size
-                            _append_audit(
-                                "model_blob",
-                                path,
-                                size,
-                                "no surviving managed bundle references this digest",
-                            )
-                        except Exception as exc:  # noqa: BLE001 - retain and continue
-                            skipped += 1
-                            errors.append(f"{path}: {type(exc).__name__}: {exc}")
+                        deleted_blobs += 1
+                        blob_bytes += size
+                        _append_audit(
+                            "model_blob" if kind == "blob" else "model_blob_residue",
+                            path,
+                            size,
+                            (
+                                "no surviving managed bundle references this digest"
+                                if kind == "blob"
+                                else "interrupted blob publication exceeded grace"
+                            ),
+                        )
+                    except FileNotFoundError:
+                        continue
+                    except Exception as exc:  # noqa: BLE001 - retain and continue
+                        skipped += 1
+                        errors.append(f"{path}: {type(exc).__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - one busy stripe is skipped
+            skipped += len(rows)
+            errors.append(
+                f"blob lock stripe {stripe}: {type(exc).__name__}: {exc}"
+            )
 
     return CacheCollectionReport(
         deleted_bundles=deleted_bundles,
@@ -1013,7 +1209,7 @@ def collect_model_cache(
         staging_bytes_removed=staging_bytes,
         blob_bytes_removed=blob_bytes,
         lease_bytes_removed=lease_bytes,
-        blockers=blockers,
+        blockers=tuple(dict.fromkeys(report_blockers)),
         errors=tuple(errors),
     )
 
@@ -1024,5 +1220,6 @@ __all__ = [
     "MODEL_CACHE_GRACE_SECONDS",
     "collect_model_cache",
     "inspect_model_cache",
+    "record_runtime_bundle",
     "record_runtime_lease",
 ]

@@ -832,7 +832,7 @@ def _verify_reranker_tokenizer_identity(spec: RerankBundleSpec, dest: Path) -> N
             )
 
 
-def _stage_rerank_bundle(spec: RerankBundleSpec) -> Path:
+def _stage_rerank_bundle(spec: RerankBundleSpec, *, wait: bool = True) -> Path:
     """Deliver this realization's registered artifacts through the shared
     managed layer: pinned immutable revision, exact per-file verification,
     cross-process locking, resumable staging, sentinel-last publication.
@@ -844,6 +844,7 @@ def _stage_rerank_bundle(spec: RerankBundleSpec) -> Path:
     paths whose progress rendering the caller owns."""
     return stage_managed_bundle(
         spec.managed_bundle(),
+        wait=wait,
         quiet=True,
         verify_extra=lambda dest: _verify_reranker_tokenizer_identity(spec, dest),
         label=f"reranker {spec.bundle_id}",
@@ -872,6 +873,8 @@ def _construct_registered(
     model_id: str,
     spec: RerankBundleSpec,
     providers,
+    *,
+    wait: bool = True,
 ) -> LoraOnnxReranker:
     """Stage and construct one registered serving realization.
 
@@ -910,7 +913,13 @@ def _construct_registered(
         # Session construction below remains the authoritative failure surface.
         from daecore.inference.providers import _ensure_cuda_ready
         _ensure_cuda_ready(["CUDAExecutionProvider"])
-    onnx_dir = _stage_rerank_bundle(spec)
+    onnx_dir = _stage_rerank_bundle(spec, wait=wait)
+    # Claim immediately after staging releases its lock. If collection wins
+    # this race, the claim fails before session construction; if the claim
+    # wins, the graph stays protected throughout construction and serving.
+    from daecore.inference.model.cache import record_runtime_bundle
+
+    record_runtime_bundle(spec.managed_bundle(), wait=wait)
     result = LoraOnnxReranker(
         onnx_dir=onnx_dir,
         providers=providers,
@@ -939,8 +948,18 @@ def _construct_registered(
     return result
 
 
-def make_reranker(providers=None, model_id: str | None = None):
-    """Construct the release-fixed reranker realization for ``providers``."""
+def make_reranker(
+    providers=None,
+    model_id: str | None = None,
+    *,
+    wait: bool = True,
+):
+    """Construct the release-fixed reranker realization for ``providers``.
+
+    Deadline-bound serving callers pass ``wait=False`` so another process's
+    first download becomes a fast fusion-only retry instead of a blocked tool
+    call. Preparation and build callers retain the waiting default.
+    """
     t_total = _time.perf_counter()
     _emit_init('entry')
     from daecore import storage
@@ -965,7 +984,7 @@ def make_reranker(providers=None, model_id: str | None = None):
     # The registered default is one selected release-fixed profile. It never
     # enters the custom adaptive-routing path or accepts an unpinned CPU graph.
     t = _time.perf_counter()
-    result = _construct_registered(effective, bundle_spec, providers)
+    result = _construct_registered(effective, bundle_spec, providers, wait=wait)
     _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
     _emit_init('total', (_time.perf_counter() - t_total) * 1000)
     return result

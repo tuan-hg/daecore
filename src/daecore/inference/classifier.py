@@ -1434,9 +1434,13 @@ def load_default(
     model_dir = _resolve_model_dir()
     if model_dir is None:  # pragma: no cover - available() already gated this
         return None
-    return FacetClassifier(
+    from daecore.inference.model.cache import record_runtime_bundle
+
+    record_runtime_bundle(CLASSIFIER_BUNDLE.managed_bundle())
+    classifier = FacetClassifier(
         str(model_dir), providers=providers, version_tag=_CLASSIFIER_BUNDLE_TAG
     )
+    return classifier
 
 
 __all__ = [

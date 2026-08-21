@@ -138,8 +138,9 @@ daecore search "how to handle webhook signatures"
 
 `daecore models prepare` exits `4` — not failure — when it completes with a
 documented degradation, for example on a machine without a supported reranker
-accelerator; treat `4` as success-with-fallback in scripts that chain these
-verbs.
+accelerator or when model ownership could not be recorded safely; treat `4` as
+success-with-fallback in scripts that chain these verbs. In the ownership case,
+cache collection is skipped until a later successful preparation repairs it.
 
 Normal edits are synchronized automatically. Run bare `daecore sync` for a
 complete catch-up of every enabled registered workspace and consented native

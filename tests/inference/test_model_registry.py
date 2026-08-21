@@ -477,11 +477,11 @@ class RegisterRoutingTests(unittest.TestCase):
 
     def test_spec_model_registers_and_returns_staged_path(self):
         with mock.patch.object(mr, "_register_custom") as reg, \
-             mock.patch.object(mr, "_stage_model", return_value=Path("X")) as stg:
+             mock.patch.object(mr, "_stage_model", return_value=Path("X")) as stg, \
+            mock.patch("daecore.inference.model.cache.record_runtime_bundle") as own:
             out = mr.register_embed_model(GTE)
-            reg.assert_called_once()
-            stg.assert_called_once()
-            self.assertEqual(out, str(Path("X")))
+            self.assertEqual((out, reg.call_count, stg.call_count), (str(Path("X")), 1, 1))
+            own.assert_called_once_with(mr.embed_bundle(GTE), wait=True)
 
 
 class RegisterCustomTests(unittest.TestCase):

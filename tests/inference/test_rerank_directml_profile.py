@@ -221,9 +221,9 @@ def test_registered_constructor_passes_the_directml_provider_chain_policy(
     monkeypatch.setattr(
         reranker,
         "_stage_rerank_bundle",
-        lambda _spec: tmp_path,
+        lambda _spec, **_kwargs: tmp_path,
     )
-
+    monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda _b, **_k: None)
     reranker._construct_registered(
         storage.DEFAULT_RERANKER_MODEL,
         _directml_spec(),

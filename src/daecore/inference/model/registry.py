@@ -402,4 +402,14 @@ def register_embed_model(model_id: str, *, wait: bool = True) -> str:
             f"embedder model {model_id!r} is not registered by this Daecore release"
         )
     _register_custom(spec)
-    return str(_stage_model(spec, wait=wait))
+    staged = _stage_model(spec, wait=wait)
+    bundle = embed_bundle(model_id)
+    if bundle is None:  # pragma: no cover - the spec lookup above proved it
+        raise RuntimeError(f"registered embedder has no managed bundle: {model_id}")
+    # Claim only after `_stage_model` has released the stage lock. The cache
+    # collector takes cache -> stage, so publishing from inside staging would
+    # invert the lock order.
+    from daecore.inference.model.cache import record_runtime_bundle
+
+    record_runtime_bundle(bundle, wait=wait)
+    return str(staged)

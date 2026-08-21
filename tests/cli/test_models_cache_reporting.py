@@ -59,8 +59,8 @@ def test_status_renders_cache_blockers_even_when_nothing_is_eligible(capsys):
 
     out = capsys.readouterr().out
     assert rc == exit_codes.DRIFT
-    assert "collection paused" in out
-    assert "bad.json" in out
+    assert "collection constrained" in out
+    assert "bad.json" in out and "fix: daecore models prepare" not in out
 
 
 def test_unreadable_cache_does_not_erase_the_human_role_report(capsys):

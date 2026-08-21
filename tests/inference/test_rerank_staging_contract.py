@@ -153,9 +153,9 @@ def test_make_reranker_stamps_contract_and_realization_identity(
     monkeypatch.setattr(
         reranker,
         "_stage_rerank_bundle",
-        lambda _spec: tmp_path,
+        lambda _spec, **_kwargs: tmp_path,
     )
-
+    monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda _b, **_k: None)
     result = reranker.make_reranker(
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
         model_id="daecore/gte-reranker-modernbert",

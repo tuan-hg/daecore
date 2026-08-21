@@ -664,9 +664,11 @@ def model_stage_in_progress(dest: Path) -> bool:
     past (see ``model_stage_lock``). A stager creates the sibling only after
     taking the lock and re-proving what to fetch, so a probe can read "not
     staging" for the length of that under-lock re-verification — a snapshot
-    miss on a state in motion, never a false positive."""
+    miss on a state in motion, never a false positive. A configured read-only
+    home also answers false: this runtime cannot own a stage, and an unwritable
+    lock file must not read as a stage that runs forever."""
 
-    if not bundle_staging_dir(dest).exists():
+    if read_only_model_home() or not bundle_staging_dir(dest).exists():
         return False
     local = _thread_lock(dest)
     if not local.acquire(blocking=False):

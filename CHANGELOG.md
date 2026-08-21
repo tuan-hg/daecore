@@ -6,6 +6,19 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: serving runtimes now own their model-cache protection
+  (2026-08-21).** The embedder, selected reranker realization, and classifier
+  add their verified bundle to the invoking runtime's lease after staging,
+  outside the stage lock. A lease-publication failure now produces a partial
+  preparation result and skips collection instead of being hidden as advisory
+  cleanup. Runtime disappearance starts a separate durable seven-day absence
+  clock; one failed path check can no longer erase ownership. Collection also
+  keeps the global cache lock out of blob cleanup, refuses to queue live recall
+  behind another process's reranker download, accounts for interrupted blob
+  publication residue, reports incomplete bundle metadata without disabling
+  safe hard-link cleanup, and never restores a partly deleted bundle to its
+  serving path.
+
 - **Removed: parser rule induction and its unused metadata plane
   (2026-08-21).** The frequency miner, `.daecore/induced-rules.json`
   sidecar, manual rule application, `[induce]` configuration, optional parser

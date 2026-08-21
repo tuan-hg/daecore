@@ -321,7 +321,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
-| `daecore models prepare` | Download, verify, and execute one probe of each release model; publish runtime leases and safely collect stale unreferenced bundles |
+| `daecore models prepare` | Download, verify, and execute one probe of each release model; publish runtime ownership and safely collect stale unreferenced bundles. Successful live model loaders add the exact bundle they selected to the same ownership record. |
 | `daecore models status [--json]` | Read-only, offline per-role and cache report: identity, revision, realization, location, readiness, unique bytes, and hard-link reuse |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |

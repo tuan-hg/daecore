@@ -17,6 +17,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import threading
 import uuid
 from collections.abc import Iterator
@@ -31,6 +32,11 @@ from daecore.paths import models_home
 _BLOB_RECEIPT_SCHEMA = "daecore.model-blob-verified.v2"
 _BLOB_LOCK_TIMEOUT = 60.0
 _BLOB_LOCK_POLL = 0.05
+_LINK_RESIDUE_RE = re.compile(r"^\.([0-9a-f]{64})\.link-[0-9a-f]{32}$")
+_ATOMIC_RESIDUE_RE = re.compile(
+    r"^\.([0-9a-f]{64})\.verified\.json\.[^.]+\.tmp$"
+)
+_RECEIPT_RE = re.compile(r"^([0-9a-f]{64})\.verified\.json$")
 
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
 _THREAD_LOCKS_GUARD = threading.Lock()
@@ -186,7 +192,7 @@ def remember_verified_artifact(
     # that proof could bind ``sha256`` to replacement bytes that arrived in
     # the gap between verification and pool adoption.
     before = file_stamp(source)
-    if before != verified_stamp or before[2] != size:
+    if before is None or before != verified_stamp or before[2] != size:
         return False
     try:
         with blob_guard(digest):
@@ -268,20 +274,65 @@ def _same_file(first: Path, second: Path) -> bool:
         return False
 
 
-def iter_blob_paths() -> Iterator[Path]:
+def _blob_prefixes() -> Iterator[Path]:
     root = blob_root()
     if not root.is_dir():
         return
+    resolved_root = root.resolve()
     for prefix in sorted(root.iterdir()):
-        if not prefix.is_dir() or len(prefix.name) != 2:
+        if not prefix.is_dir() or prefix.is_symlink() or len(prefix.name) != 2:
             continue
+        try:
+            resolved = prefix.resolve()
+            resolved.relative_to(resolved_root)
+        except (OSError, ValueError):
+            continue
+        if resolved.parent == resolved_root:
+            yield prefix
+
+
+def iter_blob_paths() -> Iterator[Path]:
+    for prefix in _blob_prefixes():
         for path in sorted(prefix.iterdir()):
-            if path.is_file() and len(path.name) == 64:
+            if (
+                path.is_file()
+                and not path.is_symlink()
+                and len(path.name) == 64
+                and path.name.startswith(prefix.name)
+            ):
                 try:
                     _digest(path.name)
                 except ValueError:
                     continue
                 yield path
+
+
+def iter_blob_residue_paths() -> Iterator[tuple[Path, str]]:
+    """Yield pool-side crash residue with the digest whose stripe owns it.
+
+    A hard-killed publication can strand a hidden hard link or an atomic-write
+    temporary. A receipt whose payload disappeared in a prior interrupted
+    collection is residue too. Exact names keep unrelated operator files out
+    of the collector.
+    """
+
+    for prefix in _blob_prefixes():
+        for path in sorted(prefix.iterdir()):
+            if not path.is_file() or path.is_symlink():
+                continue
+            match = _LINK_RESIDUE_RE.fullmatch(path.name)
+            if match is None:
+                match = _ATOMIC_RESIDUE_RE.fullmatch(path.name)
+            if match is not None and match.group(1).startswith(prefix.name):
+                yield path, match.group(1)
+                continue
+            receipt = _RECEIPT_RE.fullmatch(path.name)
+            if (
+                receipt is not None
+                and receipt.group(1).startswith(prefix.name)
+                and not blob_path(receipt.group(1)).is_file()
+            ):
+                yield path, receipt.group(1)
 
 
 __all__ = [
@@ -291,6 +342,7 @@ __all__ = [
     "blob_receipt_path",
     "blob_root",
     "iter_blob_paths",
+    "iter_blob_residue_paths",
     "materialize_verified_blob",
     "remember_verified_artifact",
 ]

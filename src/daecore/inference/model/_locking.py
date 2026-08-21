@@ -29,10 +29,11 @@ def retry_exclusive(
     swallowed by a contextmanager that then attempts to yield twice.
     """
 
-    if not thread_lock.acquire(timeout=timeout):
+    deadline = time.monotonic() + timeout
+    remaining = max(0.0, deadline - time.monotonic())
+    if not thread_lock.acquire(timeout=remaining):
         raise TimeoutError(timeout_message)
     stack = contextlib.ExitStack()
-    deadline = time.monotonic() + timeout
     try:
         while True:
             try:
@@ -46,9 +47,10 @@ def retry_exclusive(
             except LockHeldError:
                 stack.close()
                 stack = contextlib.ExitStack()
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise TimeoutError(timeout_message) from None
-                time.sleep(poll)
+                time.sleep(min(poll, remaining))
         try:
             yield handle
         finally:

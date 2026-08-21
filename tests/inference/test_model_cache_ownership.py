@@ -1,0 +1,411 @@
+"""Runtime ownership and bounded cleanup for managed model bytes."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore._exclusive_lock import LockHeldError
+from daecore.inference.model import _locking, blob_store
+from daecore.inference.model import assets as assets_mod
+from daecore.inference.model import cache as cache_mod
+from daecore.inference.model import prepare as prepare_mod
+from daecore.inference.model.assets import ArtifactFile, ManagedBundle, stage_managed_bundle
+from daecore.inference.model.blob_store import blob_path
+from daecore.inference.model.cache import (
+    collect_model_cache,
+    inspect_model_cache,
+    record_runtime_bundle,
+    record_runtime_lease,
+)
+
+_REV_A = "a" * 40
+_REV_B = "b" * 40
+
+
+@pytest.fixture
+def model_home(monkeypatch, tmp_path):
+    root = tmp_path / "home"
+    monkeypatch.setenv("DAECORE_HOME", str(root))
+    monkeypatch.delenv("DAECORE_MODELS_HOME", raising=False)
+    monkeypatch.delenv("DAECORE_MODELS_READ_ONLY", raising=False)
+    return root / "models"
+
+
+def _bundle(name: str, revision: str, content: bytes) -> ManagedBundle:
+    return ManagedBundle(
+        bundle=name,
+        hf_repo="example/repo",
+        revision=revision,
+        artifacts=(ArtifactFile(
+            "model.onnx",
+            "model.onnx",
+            hashlib.sha256(content).hexdigest(),
+            len(content),
+        ),),
+    )
+
+
+def _download(content: bytes):
+    def download(_repo, filename, *, local_dir=None, **_kwargs):
+        target = Path(local_dir) / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        return str(target)
+
+    return download
+
+
+def _age(path: Path, when: float) -> None:
+    for root, dirs, files in os.walk(path):
+        for name in (*dirs, *files):
+            os.utime(Path(root) / name, (when, when))
+    os.utime(path, (when, when))
+
+
+def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    first = _bundle("embedder", _REV_A, b"embedder")
+    second = _bundle("reranker", _REV_B, b"reranker")
+    for bundle, content in ((first, b"embedder"), (second, b"reranker")):
+        monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(content))
+        stage_managed_bundle(bundle, quiet=True)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    record_runtime_lease((first,), runtime_path=runtime)
+    real_ready = assets_mod.bundle_ready
+
+    def guarded_ready(bundle):
+        assert cache_mod._CACHE_THREAD_LOCK.locked()
+        return real_ready(bundle)
+
+    monkeypatch.setattr(assets_mod, "bundle_ready", guarded_ready)
+    record_runtime_bundle(second, runtime_path=runtime)
+
+    parsed = cache_mod._parse_lease(cache_mod._lease_path(runtime.resolve()))
+    assert parsed is not None
+    assert {path for path, _manifest in parsed[1]} == {
+        first.dir().resolve(), second.dir().resolve(),
+    }
+
+
+def test_an_unchanged_claim_needs_no_lease_rewrite(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    bundle = _bundle("embedder", _REV_A, b"embedder")
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"embedder"))
+    stage_managed_bundle(bundle, quiet=True)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    lease = record_runtime_lease((bundle,), runtime_path=runtime)
+    before = lease.read_bytes()
+    monkeypatch.setattr(
+        cache_mod,
+        "atomic_write_bytes",
+        lambda *_args: pytest.fail("an unchanged claim must stay read-only"),
+    )
+
+    assert record_runtime_bundle(bundle, runtime_path=runtime) == lease
+    assert lease.read_bytes() == before
+
+
+def test_deadline_bound_claim_refuses_a_busy_cache_guard_without_waiting(
+    model_home,
+) -> None:
+    bundle = _bundle("embedder", _REV_A, b"embedder")
+    cache_mod._CACHE_THREAD_LOCK.acquire()
+    try:
+        with pytest.raises(TimeoutError, match="model cache lock timed out"):
+            record_runtime_bundle(bundle, wait=False)
+    finally:
+        cache_mod._CACHE_THREAD_LOCK.release()
+
+
+def test_reranker_claims_the_selected_realization_after_staging(
+    monkeypatch, tmp_path,
+) -> None:
+    from daecore.inference import lora_reranker as reranker
+
+    class _Session:
+        @staticmethod
+        def get_providers():
+            return ["DmlExecutionProvider", "CPUExecutionProvider"]
+
+    class _Reranker:
+        def __init__(self, **_kwargs):
+            self.session = _Session()
+
+    owned = []
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.24.4"))
+    monkeypatch.setattr(reranker, "LoraOnnxReranker", _Reranker)
+    monkeypatch.setattr(reranker, "_stage_rerank_bundle", lambda _spec, **_kw: tmp_path)
+    monkeypatch.setattr(
+        cache_mod, "record_runtime_bundle", lambda bundle, **_kw: owned.append(bundle),
+    )
+
+    reranker.make_reranker(
+        providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+        model_id="daecore/gte-reranker-modernbert",
+    )
+
+    primary = reranker.RERANK_BUNDLE_SPECS["daecore/gte-reranker-modernbert"]
+    assert owned == [primary.serving_realizations[0].managed_bundle()]
+
+
+def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
+    model_home, monkeypatch,
+) -> None:
+    config = SimpleNamespace(
+        embedder_model="Alibaba-NLP/gte-modernbert-base",
+        reranker_model="daecore/gte-reranker-modernbert",
+    )
+    monkeypatch.setattr(prepare_mod, "prepare_embedder", lambda _model: None)
+    monkeypatch.setattr(prepare_mod, "prepare_reranker", lambda _model: None)
+    monkeypatch.setattr(prepare_mod, "prepare_classifier", lambda: None)
+    monkeypatch.setattr(
+        cache_mod,
+        "record_runtime_lease",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    monkeypatch.setattr(
+        cache_mod,
+        "collect_model_cache",
+        lambda: pytest.fail("collection must not run without ownership proof"),
+    )
+
+    result = prepare_mod.prepare_models(config)
+
+    assert result.state == prepare_mod.PREPARE_DEGRADED
+    assert result.roles[-1].role == "model ownership"
+    assert "disk full" in result.roles[-1].detail
+    assert result.cache is not None and result.cache.blockers
+
+
+def test_runtime_return_clears_the_old_absence_window(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    current = tmp_path / "current"
+    other = tmp_path / "other"
+    current.mkdir()
+    other.mkdir()
+    record_runtime_lease((), runtime_path=current)
+    lease = record_runtime_lease((), runtime_path=other)
+    monkeypatch.setattr(
+        cache_mod, "_protected_runtime_paths", lambda: (current.resolve(),),
+    )
+    other.rmdir()
+    assert collect_model_cache(now=100.0, grace_seconds=10.0).deleted_leases == 0
+    absence = cache_mod._absence_path(lease)
+    assert absence.is_file()
+
+    other.mkdir()
+    collect_model_cache(now=200.0, grace_seconds=10.0)
+    assert not absence.exists()
+    other.rmdir()
+    assert collect_model_cache(now=300.0, grace_seconds=10.0).deleted_leases == 0
+    assert lease.is_file()
+    assert collect_model_cache(now=311.0, grace_seconds=10.0).deleted_leases == 1
+
+
+def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    bundle = _bundle("shared", _REV_A, b"shared")
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
+    stage_managed_bundle(bundle, quiet=True)
+    current = tmp_path / "current"
+    other = tmp_path / "other"
+    current.mkdir()
+    other.mkdir()
+    record_runtime_lease((), runtime_path=current)
+    record_runtime_lease((bundle,), runtime_path=other)
+    _age(bundle.dir(), 1_000.0)
+    monkeypatch.setattr(
+        cache_mod, "_protected_runtime_paths", lambda: (current.resolve(),),
+    )
+    other.rmdir()
+
+    first = collect_model_cache(now=10_000.0, grace_seconds=10.0)
+    assert first.deleted_bundles == 0 and bundle.dir().is_dir()
+    second = collect_model_cache(now=10_011.0, grace_seconds=10.0)
+    assert second.deleted_leases == 1 and second.deleted_bundles == 1
+    assert not bundle.dir().exists()
+
+
+def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    bundle = _bundle("shared", _REV_A, b"shared")
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
+    stage_managed_bundle(bundle, quiet=True)
+    current = tmp_path / "current"
+    other = tmp_path / "other"
+    current.mkdir()
+    other.mkdir()
+    record_runtime_lease((), runtime_path=current)
+    lease = record_runtime_lease((bundle,), runtime_path=other)
+    _age(bundle.dir(), 1_000.0)
+    cache_mod._absence_path(lease).write_text("{torn", encoding="utf-8")
+    monkeypatch.setattr(
+        cache_mod, "_protected_runtime_paths", lambda: (current.resolve(),),
+    )
+    other.rmdir()
+
+    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+
+    assert lease.is_file() and bundle.dir().is_dir()
+    assert any("absence evidence is invalid" in blocker for blocker in report.blockers)
+
+
+def test_unknown_bundle_is_reported_without_disabling_safe_blob_cleanup(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    unknown = model_home / "managed" / "future" / f"{_REV_A[:12]}-{'1' * 12}"
+    unknown.mkdir(parents=True)
+    (unknown / "opaque-model-file").write_bytes(b"owned by the directory")
+    digest = hashlib.sha256(b"unreferenced").hexdigest()
+    pooled = blob_path(digest)
+    pooled.parent.mkdir(parents=True)
+    pooled.write_bytes(b"unreferenced")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    record_runtime_lease((), runtime_path=runtime)
+    monkeypatch.setattr(
+        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
+    )
+
+    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+
+    assert unknown.is_dir()
+    assert report.deleted_blobs == 1
+    assert not pooled.exists()
+    assert any(str(unknown) in blocker for blocker in report.blockers)
+
+
+def test_pool_crash_residue_is_counted_and_collected(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    digest = hashlib.sha256(b"orphaned-hard-link").hexdigest()
+    residue = blob_path(digest).with_name(f".{digest}.link-{'1' * 32}")
+    residue.parent.mkdir(parents=True)
+    residue.write_bytes(b"orphaned-hard-link")
+    os.utime(residue, (1_000.0, 1_000.0))
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    record_runtime_lease((), runtime_path=runtime)
+    monkeypatch.setattr(
+        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
+    )
+
+    assert inspect_model_cache().blob_bytes >= residue.stat().st_size
+    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+
+    assert report.deleted_blobs == 1
+    assert report.blob_bytes_removed == len(b"orphaned-hard-link")
+    assert not residue.exists()
+
+
+def test_blob_collection_does_not_hold_the_global_cache_guard(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    digest = hashlib.sha256(b"unreferenced").hexdigest()
+    pooled = blob_path(digest)
+    pooled.parent.mkdir(parents=True)
+    pooled.write_bytes(b"unreferenced")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    record_runtime_lease((), runtime_path=runtime)
+    monkeypatch.setattr(
+        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
+    )
+
+    @contextlib.contextmanager
+    def guard(_digest):
+        assert not cache_mod._CACHE_THREAD_LOCK.locked()
+        yield None
+
+    monkeypatch.setattr(blob_store, "blob_guard", guard)
+    assert collect_model_cache(now=10_000.0, grace_seconds=0).deleted_blobs == 1
+
+
+def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
+    model_home, monkeypatch, tmp_path,
+) -> None:
+    bundle = _bundle("obsolete", _REV_A, b"payload")
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
+    stage_managed_bundle(bundle, quiet=True)
+    _age(bundle.dir(), 1_000.0)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    record_runtime_lease((), runtime_path=runtime)
+    monkeypatch.setattr(
+        cache_mod, "_protected_runtime_paths", lambda: (runtime.resolve(),),
+    )
+
+    def partial_failure(path):
+        next(Path(path).rglob("model.onnx")).unlink()
+        raise OSError("interrupted recursive delete")
+
+    real_rmtree = cache_mod.shutil.rmtree
+    monkeypatch.setattr(cache_mod.shutil, "rmtree", partial_failure)
+    report = collect_model_cache(now=10_000.0, grace_seconds=0)
+
+    assert not bundle.dir().exists()
+    residues = list(bundle.dir().parent.glob(f".{bundle.dir().name}.gc-*"))
+    assert residues
+    assert any("interrupted recursive delete" in error for error in report.errors)
+    monkeypatch.setattr(cache_mod.shutil, "rmtree", real_rmtree)
+    _age(residues[0], 1_000.0)
+    repaired = collect_model_cache(now=10_000.0, grace_seconds=0)
+    assert repaired.deleted_staging == 1 and not residues[0].exists()
+
+
+def test_retry_exclusive_uses_one_total_timeout_budget(monkeypatch, tmp_path) -> None:
+    clock = [0.0]
+
+    class _ThreadLock:
+        def acquire(self, *, timeout):
+            assert timeout == pytest.approx(10.0)
+            clock[0] = 6.0
+            return True
+
+        def release(self):
+            pass
+
+    @contextlib.contextmanager
+    def held(*_args, **_kwargs):
+        raise LockHeldError("held")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(_locking.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(_locking.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    monkeypatch.setattr(_locking, "acquire_exclusive", held)
+
+    with pytest.raises(TimeoutError):
+        with _locking.retry_exclusive(
+            tmp_path / "lock", _ThreadLock(), timeout=10.0, poll=3.0,
+            contention_message="held", timeout_message="timed out",
+        ):
+            pass
+    assert clock[0] == pytest.approx(10.0)
+
+
+def test_read_only_model_home_never_reports_an_unprovable_active_stage(
+    model_home, monkeypatch,
+) -> None:
+    destination = model_home / "managed" / "role" / f"{_REV_A[:12]}-{'1' * 12}"
+    assets_mod.bundle_staging_dir(destination).mkdir(parents=True)
+    monkeypatch.setenv("DAECORE_MODELS_READ_ONLY", "1")
+    monkeypatch.setattr(
+        assets_mod,
+        "exclusive_lock_held",
+        lambda _path: pytest.fail("read-only status must not probe a writable lock"),
+    )
+
+    assert assets_mod.model_stage_in_progress(destination) is False
