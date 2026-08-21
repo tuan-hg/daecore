@@ -16,7 +16,6 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
         "facet_contract_version": 1,
         "embedding_contract_version": 1,
         "projection_contract_version": 1,
-        "parser_artifacts": (),
         "passage_counter_sha256": "9" * 64,
         "passage_total_tokens": 1024,
         "embedder_model": "model",

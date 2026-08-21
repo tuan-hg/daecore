@@ -44,8 +44,8 @@ def _classifier_identity() -> str | None:
 
     The classifier is the third model in the stack, so it reports a model
     identity like the embedder and reranker rather than only a yes/no. The
-    answer comes from the classifier module, which owns the override-vs-staged
-    precedence — re-deriving that rule here would agree only by coincidence.
+    answer comes from the classifier module, which owns the managed bundle's
+    exact stamp identity — re-deriving that rule here would be duplicate policy.
     """
     from daecore.inference import classifier
 

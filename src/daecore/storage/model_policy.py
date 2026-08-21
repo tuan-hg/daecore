@@ -1,10 +1,11 @@
-"""Embedder and reranker model identity plus the vetted-model allow-list.
+"""Release-fixed embedder and reranker identities.
 
-Single source of truth for which embedding and reranker models the runtime
-resolves, the embedding dimension each embedder produces, and which model
-ids may be fetched without the explicit arbitrary-model opt-in.
+Daecore evaluates and ships one exact model per production role.  Operator
+configuration may choose execution posture (for example CPU versus an
+available accelerator), but it cannot substitute weights, model ids, or local
+bundles.  Official model changes therefore arrive as versioned Daecore
+releases with new immutable manifests and an ordinary rollback target.
 """
-from daecore import envconf
 
 # Single source of truth for the embedder.
 #
@@ -12,28 +13,14 @@ from daecore import envconf
 # any local bundle: `Alibaba-NLP/gte-modernbert-base` (768-dim, Apache-2.0,
 # prefix-free CLS encoder; registered + staged by `inference.model.registry`).
 #
-# To opt-in to a custom LoRA fine-tune produced outside the shipped CLI, set
-# `[embedder] model = "daecore/<your-bundle-name>"` in the configuration
-# authority. The bundle must be present at the `[embedder].lora_dir` path.
-# Any model id starting with `daecore/`
-# routes through `lora_embedder.LoraOnnxEmbedder`; everything else through
-# fastembed. Corpus-facing consumers resolve the CONFIGURED model from
-# `Config.embedder_model`; this constant is the packaged default for
-# config-free surfaces (the retired env overrides no longer participate).
 DEFAULT_EMBED_MODEL = 'Alibaba-NLP/gte-modernbert-base'
 EMBED_MODEL = DEFAULT_EMBED_MODEL
 
 
-# The default (gte-modernbert-base) and the bge-base family are 768d. bge-large
-# variants are 1024d. bge-small is 384d. Keep this map in sync with the embedder
-# specs in ``inference.model.registry`` (drift-guarded by its tests).
+# The map remains explicit because stored index geometry reads this value, but
+# the supported production set is intentionally a singleton.
 _DIM_BY_MODEL_PREFIX = {
     'Alibaba-NLP/gte-modernbert-base': 768,
-    'daecore/bge-base-': 768,
-    'BAAI/bge-base-': 768,
-    'BAAI/bge-large-': 1024,
-    'BAAI/bge-small-': 384,
-    'mixedbread-ai/mxbai-embed-large': 1024,
 }
 
 
@@ -47,7 +34,9 @@ def infer_embed_dim(model: str) -> int:
     for prefix, dim in _DIM_BY_MODEL_PREFIX.items():
         if model.startswith(prefix):
             return dim
-    # Conservative fallback — fastembed will surface the real dim once loaded.
+    # Internal evaluation fixtures may carry a synthetic identity while
+    # exercising index mechanics. Production loading is separately locked by
+    # ``_check_model_allowed``; this geometry helper grants no model access.
     return 768
 
 
@@ -59,65 +48,33 @@ EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix
 # Default ships the gte-reranker-modernbert base (FP16 ONNX, torch-free),
 # staged on first use from a pinned, checksum-verified HF revision and served
 # on CUDA or DirectML. Search retains fused order when no supported accelerator
-# is available. A fine-tuned
-# bundle hot-swaps in via `[reranker].lora_dir` (or a `daecore/<name>` id)
-# with no code change.
-#
-# Override with your own reranker by setting `[reranker] model =
-# "daecore/<your-bundle-name>"` in the configuration authority. The bundle
-# must live at the `[reranker].lora_dir` path. `daecore/`-prefixed ids route
-# through `LoraOnnxReranker`; everything
-# else through `fastembed.TextCrossEncoder`.
+# is available.
 DEFAULT_RERANKER_MODEL = 'daecore/gte-reranker-modernbert'
 RERANKER_MODEL = DEFAULT_RERANKER_MODEL
 
-# Vetted-by-default model id allow-list. Anything outside this list
-# requires `DAECORE_ALLOW_ARBITRARY_MODELS=1`. A typo'd or typo-squatted
-# HF repo id would otherwise silently download a malicious ONNX bundle
-# and run it. `daecore/*` ids are always allowed because they route
-# through `LoraOnnxEmbedder` / `LoraOnnxReranker`: either a local
-# `[embedder].lora_dir`/`[reranker].lora_dir` bundle, or an off-the-shelf
-# bundle staged on first use from a pinned, checksum-verified HF revision
-# (see lora_reranker).
+# The names are kept for callers that share one validation seam.  They are not
+# a user-extensible allow-list: each contains exactly the release-fixed role.
 ALLOWED_EMBEDDER_MODELS = frozenset({
-    'Alibaba-NLP/gte-modernbert-base',
-    'BAAI/bge-base-en-v1.5',
-    'BAAI/bge-large-en-v1.5',
-    'BAAI/bge-small-en-v1.5',
-    'mixedbread-ai/mxbai-embed-large-v1',
+    DEFAULT_EMBED_MODEL,
 })
-# Keep this to the intersection of "FastEmbed TextCrossEncoder can load it"
-# and "license is safe as a default-allow-listed remote download." Notably:
-# - `BAAI/bge-reranker-v2-m3` is Apache-2.0 but not FastEmbed-supported yet.
-# - `jinaai/jina-reranker-v2-base-multilingual` is FastEmbed-supported but
-#   CC-BY-NC-4.0, so users must opt in with DAECORE_ALLOW_ARBITRARY_MODELS=1.
 ALLOWED_RERANKER_MODELS = frozenset({
-    'Xenova/ms-marco-MiniLM-L-6-v2',
-    'Xenova/ms-marco-MiniLM-L-12-v2',
-    'BAAI/bge-reranker-base',
-    'jinaai/jina-reranker-v1-tiny-en',
-    'jinaai/jina-reranker-v1-turbo-en',
+    DEFAULT_RERANKER_MODEL,
 })
 
 
 def model_is_allowed(model_id: str, allowed: frozenset[str]) -> bool:
-    """Return the runtime allow-list verdict for one configured model id."""
-    return bool(envconf.get('DAECORE_ALLOW_ARBITRARY_MODELS')) or (
-        model_id.startswith('daecore/') or model_id in allowed
-    )
+    """Return whether ``model_id`` is the exact release-fixed role."""
+    return model_id in allowed
 
 
 def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
-    """Enforce the model allow-list. Raises ValueError on violation.
-
-    Bypassed entirely when `DAECORE_ALLOW_ARBITRARY_MODELS=1`. Local
-    `daecore/*` ids are always allowed (they don't hit a remote registry).
-    """
+    """Enforce the release-fixed role. Raises ``ValueError`` on mismatch."""
     if model_is_allowed(model_id, allowed):
         return
+    expected = sorted(str(value) for value in allowed)
+    named = repr(expected[0]) if len(expected) == 1 else repr(expected)
     raise ValueError(
-        f"{kind} model {model_id!r} is not in the vetted allow-list. "
-        f"Allowed: {sorted(allowed)}. To opt out (e.g. for a private "
-        f"or freshly-released model), set DAECORE_ALLOW_ARBITRARY_MODELS=1 "
-        f"— this disables the typo-squat / supply-chain guard."
+        f"{kind} model {model_id!r} is not the Daecore release model "
+        f"({named}). Model weights are release-managed and "
+        "cannot be replaced through configuration or environment variables."
     )

@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tempfile
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
@@ -120,28 +119,6 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def induction_artifacts_from_configs(
-    configs: Iterable[object],
-) -> tuple[ArtifactDigest, ...]:
-    """Bind each workspace's generated parser rules, including absence."""
-    from daecore.parsers.induced_rules import SIDECAR_PATH
-
-    absent = hashlib.sha256(b"daecore:induced-rules:absent").hexdigest()
-    artifacts = []
-    for config in configs:
-        workspace_id = str(getattr(config, "workspace_id", "") or "")
-        if not workspace_id:
-            raise ValueError("resolved build config has no workspace id")
-        path = Path(config.repo_root) / SIDECAR_PATH
-        artifacts.append(
-            ArtifactDigest(
-                name=f"{workspace_id}/{SIDECAR_PATH}",
-                sha256=_file_sha256(path) if path.is_file() else absent,
-            )
-        )
-    return tuple(sorted(artifacts))
-
-
 def _bundle_artifacts(root: Path) -> tuple[ArtifactDigest, ...]:
     """Digest the MODEL files under a bundle directory.
 
@@ -187,12 +164,6 @@ def _embedder_artifact_sets(
 
 def resolve_staged_embedder_bundle(model_id: str) -> Path | None:
     """Return an already-qualified bundle without downloading or migrating it."""
-
-    if model_id.startswith("daecore/"):
-        from daecore.config.loader import installation_lora_dir
-
-        configured = installation_lora_dir('embedder')
-        return Path(configured) if configured else None
     from daecore.inference.model.assets import bundle_ready
     from daecore.inference.model.registry import embed_bundle
 
@@ -204,12 +175,10 @@ def resolve_staged_embedder_bundle(model_id: str) -> Path | None:
 
 def stage_embedder_bundle(model_id: str) -> Path | None:
     """Stage registered artifacts without constructing an inference session."""
-    if model_id.startswith("daecore/"):
-        return resolve_staged_embedder_bundle(model_id)
     from daecore.inference.model.registry import register_embed_model
 
     staged = register_embed_model(model_id)
-    return Path(staged) if staged is not None else None
+    return Path(staged)
 
 
 def stage_passage_tokenizer(
@@ -224,19 +193,9 @@ def stage_passage_tokenizer(
         if not tokenizer.is_file():
             raise ValueError(f"embedder bundle has no tokenizer.json: {embedder_bundle_path}")
         return tokenizer
-    if model_id.startswith("daecore/"):
-        raise ValueError("a local embedder requires a staged tokenizer for token-true chunking")
-    from fastembed import TextEmbedding
-
-    description = TextEmbedding._get_model_description(model_id)
-    cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or str(
-        Path(tempfile.gettempdir()) / "fastembed_cache"
+    raise ValueError(
+        f"release embedder {model_id!r} requires its verified managed bundle"
     )
-    bundle = TextEmbedding.download_model(description, cache_dir=cache_dir)
-    tokenizer = Path(bundle) / "tokenizer.json"
-    if not tokenizer.is_file():
-        raise ValueError(f"staged embedder has no tokenizer.json: {bundle}")
-    return tokenizer
 
 
 def _tokenizer_file_stamp(path: Path) -> tuple[int, int, int, int, int]:
@@ -398,7 +357,6 @@ def semantic_contract_for_build(
     classifier,
     encrypted_index: bool,
     embedder_bundle_path: str | Path | None = None,
-    parser_artifacts: Iterable[ArtifactDigest] = (),
     passage_counter_sha256: str,
     passage_total_tokens: int,
 ) -> BuildSemanticContract:
@@ -440,7 +398,6 @@ def semantic_contract_for_build(
         facet_contract_version=FACET_CONTRACT_VERSION,
         embedding_contract_version=EMBEDDING_CONTRACT_VERSION,
         projection_contract_version=PROJECTION_CONTRACT_VERSION,
-        parser_artifacts=tuple(sorted(parser_artifacts)),
         passage_counter_sha256=passage_counter_sha256,
         passage_total_tokens=passage_total_tokens,
         embedder_model=model_id,
@@ -459,7 +416,6 @@ def semantic_contract_for_build(
 __all__ = [
     "BuildIdentityError",
     "embedding_semantic_sha256_for_config",
-    "induction_artifacts_from_configs",
     "passage_geometry_for_config",
     "resolve_staged_embedder_bundle",
     "resolved_config_sha256_from_configs",

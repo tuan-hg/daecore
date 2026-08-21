@@ -86,26 +86,11 @@ def test_global_ignore_edit_touches_every_workspace() -> None:
     edited = BASE.replace('["node_modules/"]', '["node_modules/", "dist/"]')
     change = classify_change(_doc(BASE), _doc(edited), _registry('ws-alpha', 'ws-beta'))
     assert set(change.changed_workspaces) == {'ws-alpha', 'ws-beta'}
-
-
-def test_induce_edit_is_a_global_corpus_change() -> None:
-    edited = BASE + '\n[induce]\nenabled = true\n'
-    change = classify_change(_doc(BASE), _doc(edited), _registry('ws-alpha', 'ws-beta'))
     assert change.global_corpus_change is True
-    assert change.semantic_noop is False
 
 
 def test_explicit_defaults_are_a_semantic_noop() -> None:
     edited = BASE + '''
-[induce]
-enabled = false
-confidence_threshold = 0.2
-min_corpus_size = 10
-reinduce_on_index = false
-
-[embedder]
-model = "Alibaba-NLP/gte-modernbert-base"
-
 [fusion]
 mode = "rrf"
 alpha = 0.6
@@ -117,15 +102,8 @@ rrf_k = 60
     assert change.semantic_noop is True
 
 
-@pytest.mark.parametrize('table_body', [
-    '[index]\npath = "other-index.db"',
-    '[embedder]\nmodel = "daecore/other"',
-    '[embedder]\nlora_dir = "models/embedder-lora"',
-    '[reranker]\nmodel = "daecore/other-reranker"',
-    '[reranker]\nlora_dir = "models/reranker-lora"',
-])
-def test_geometry_edit_stages_refresh_not_rebuild(table_body: str) -> None:
-    edited = BASE + '\n' + table_body + '\n'
+def test_index_geometry_edit_stages_refresh_not_rebuild() -> None:
+    edited = BASE + '\n[index]\npath = "other-index.db"\n'
     change = classify_change(_doc(BASE), _doc(edited), _registry('ws-alpha', 'ws-beta'))
     assert change.staged_refresh is True
     assert change.changed_workspaces == ()
@@ -170,7 +148,7 @@ def test_new_stanza_counts_as_changed_workspace() -> None:
 
 def test_every_global_authority_table_has_a_response_class() -> None:
     assert GLOBAL_TABLE_NAMES == {
-        'index', 'embedder', 'reranker', 'induce', 'setup',
+        'index', 'setup',
         'daemon', 'update', 'mcp', 'live_reindex', 'fusion', 'retrieval',
         'salience', 'recall', 'memory', 'maintenance',
     }

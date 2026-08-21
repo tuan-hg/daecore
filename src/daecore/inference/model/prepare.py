@@ -18,9 +18,9 @@ from __future__ import annotations
 import contextlib
 import math
 from dataclasses import dataclass
-from pathlib import Path
 
 from daecore.inference.model.assets import quiet_hub_download
+from daecore.inference.model.cache import CacheCollectionReport
 
 PREPARE_READY = "ready"
 PREPARE_DEGRADED = "degraded"
@@ -50,6 +50,7 @@ class PrepareResult:
     """
 
     roles: tuple[RolePrepareOutcome, ...]
+    cache: CacheCollectionReport | None = None
 
     @property
     def state(self) -> str:
@@ -95,27 +96,18 @@ def _probe_reranker(instance, *, batch_size: int | None = None) -> None:
 
 
 def prepare_embedder(model_id: str) -> None:
-    """Deliver the configured embedder's bytes and prove they load and serve.
-
-    ``daecore/``-prefixed ids construct the LoRA embedder from its
-    bring-your-own directory; registered ids stage through the managed layer
-    and then construct the exact fastembed serving shape. Raises on any
-    failure — the embedder is required."""
+    """Deliver the release embedder's bytes and prove they load and serve."""
     quiet_hub_download()
-    if model_id.startswith('daecore/'):
-        from daecore.inference.lora_embedder import LORA_EMBED_DIM, LoraOnnxEmbedder
-        _probe_embedder(LoraOnnxEmbedder(), expected_dim=LORA_EMBED_DIM)
-        return
-
     from fastembed import TextEmbedding
 
     from daecore.inference.model.registry import get_embed_spec, register_embed_model
     specific_path = register_embed_model(model_id)
-    kwargs = {'specific_model_path': specific_path} if specific_path else {}
     spec = get_embed_spec(model_id)
+    if spec is None:  # defense in depth; register_embed_model already refuses
+        raise ValueError(f'unregistered Daecore embedder: {model_id!r}')
     _probe_embedder(
-        TextEmbedding(model_id, **kwargs),
-        expected_dim=spec.dim if spec is not None else None,
+        TextEmbedding(model_id, specific_model_path=specific_path),
+        expected_dim=spec.dim,
     )
 
 
@@ -129,22 +121,15 @@ def prepare_reranker(model_id: str) -> None:
     no supported provider exists — the caller treats that as the documented
     fusion-only degradation, not a failure."""
     quiet_hub_download()
-    if model_id.startswith('daecore/'):
-        from daecore.inference.lora_reranker import make_reranker
-        from daecore.inference.providers import rerank_providers
-        # Probe the session shape the searcher actually serves from. Omitting
-        # providers builds a CPU session (LoraOnnxReranker defaults to CPU),
-        # so the GPU-first session the searcher constructs would still pay its
-        # full cold-start cost on the first live query.
-        instance = make_reranker(
-            model_id=model_id,
-            providers=rerank_providers(),
-        )
-        _probe_reranker(instance)
-        return
-
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
-    _probe_reranker(TextCrossEncoder(model_id))
+    from daecore.inference.lora_reranker import make_reranker
+    from daecore.inference.providers import rerank_providers
+    # Probe the session shape the searcher actually serves from. Omitting
+    # providers builds a CPU session, not the release provider realization.
+    instance = make_reranker(
+        model_id=model_id,
+        providers=rerank_providers(),
+    )
+    _probe_reranker(instance)
 
 
 def prepare_classifier() -> None:
@@ -153,32 +138,10 @@ def prepare_classifier() -> None:
     Raises on staging or probe failure; the CALLER decides whether that is a
     failure or the documented deterministic-stamping degradation — this
     function never swallows the evidence."""
-    from daecore import envconf
     from daecore.inference.assurance_provider import _probe_onnx_graph
-    from daecore.inference.classifier import (
-        _ensure_classifier_staged,
-        available,
-    )
+    from daecore.inference.classifier import _ensure_classifier_staged
 
     quiet_hub_download()
-    override = envconf.get('DAECORE_CLASSIFIER_DIR')
-    if override:
-        # Bring-your-own bundle: nothing to download; prove it resolves, and
-        # when it is ONNX-shaped run the same functional probe the managed
-        # bundle gets. A torch-checkpoint bundle has no graph to probe, so
-        # resolution (architecture + dependencies) is the honest maximum.
-        if not available():
-            raise RuntimeError(
-                'configured DAECORE_CLASSIFIER_DIR does not resolve to a '
-                'servable classifier bundle'
-            )
-        onnx_graph = Path(str(override)) / 'model.onnx'
-        if onnx_graph.is_file() and not _probe_onnx_graph(onnx_graph):
-            raise RuntimeError(
-                'classifier functional probe failed for the configured '
-                'DAECORE_CLASSIFIER_DIR bundle'
-            )
-        return
     staged = _ensure_classifier_staged()
     if not _probe_onnx_graph(staged / 'model.onnx'):
         raise RuntimeError('classifier functional probe failed')
@@ -194,7 +157,7 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
 
     THE preparation orchestration: ``daecore models prepare``, install,
     update, and Doctor repair all run their roles through this function, so
-    the same fault yields the same on-disk state everywhere. The allow-list
+    the same fault yields the same on-disk state everywhere. The release-model
     refusal raises ``ValueError`` before any network use — callers surface it
     as a failure with the offending id. Per-role outcomes never collapse into
     a blanket success: a failed embedder fails the run and stops it (nothing
@@ -269,7 +232,58 @@ def prepare_models(config, *, observe=None) -> PrepareResult:
             f'staging failed ({exc}); facet stamping degraded',
         ),
     )
-    return PrepareResult(tuple(outcomes))
+    prepared = PrepareResult(tuple(outcomes))
+    if prepared.state == PREPARE_FAILED:
+        return prepared
+
+    # A successful/supported-degraded preparation is the one place that can
+    # truthfully bind this runtime to exact bundle manifests.  The same owner
+    # then performs bounded collection; a cache-maintenance fault never turns
+    # servable model bytes into a failed model outcome.
+    from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
+
+    by_role = {row.role: row for row in outcomes}
+    bundles = []
+    try:
+        if by_role['embedder'].state == PREPARE_READY:
+            from daecore.inference.model.registry import embed_bundle
+
+            bundle = embed_bundle(embedder)
+            if bundle is not None:
+                bundles.append(bundle)
+        # The provider selected by this short-lived process need not be the
+        # realization an already-running daemon has loaded. Lease every ready
+        # realization registered for this release so a transient provider
+        # change cannot make the collector delete currently served bytes.
+        from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+        from daecore.inference.model.assets import bundle_ready
+
+        spec = RERANK_BUNDLE_SPECS.get(reranker)
+        if spec is not None:
+            for candidate in (spec, *spec.serving_realizations):
+                bundle = candidate.managed_bundle()
+                if bundle_ready(bundle):
+                    bundles.append(bundle)
+        from daecore.inference.classifier import CLASSIFIER_BUNDLE
+
+        classifier_bundle = CLASSIFIER_BUNDLE.managed_bundle()
+        if (
+            by_role['classifier'].state == PREPARE_READY
+            or bundle_ready(classifier_bundle)
+        ):
+            bundles.append(classifier_bundle)
+        record_runtime_lease(
+            bundles,
+            preserve_existing=any(
+                outcome.state == PREPARE_DEGRADED for outcome in outcomes
+            ),
+        )
+        cache = collect_model_cache()
+    except Exception as exc:  # noqa: BLE001 - cache hygiene is advisory
+        cache = CacheCollectionReport(
+            errors=(f'{type(exc).__name__}: {exc}',),
+        )
+    return PrepareResult(tuple(outcomes), cache=cache)
 
 
 __all__ = [

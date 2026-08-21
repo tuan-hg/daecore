@@ -76,16 +76,27 @@ The automatic fixer verifies a replacement runtime in a fresh interpreter. If
 verification fails, the previous CPU or accelerated runtime remains active and
 untouched.
 
-### `daecore models prepare` fails: `ERROR: model 'foo/bar' is not in the allow-list`
+### Configuration fails because `[embedder]` or `[reranker]` selects a model
 
-**Cause:** allow-list of permitted embedder/reranker model names rejected
-your config.
+**Cause:** model selection is release-managed. Daecore's embedder, reranker,
+and classifier are evaluated as one product stack and bound to immutable
+artifact manifests.
 
-**Fix:** either pick a model from the allow-list (default
-`Alibaba-NLP/gte-modernbert-base` for embedder, `daecore/gte-reranker-modernbert`
-for reranker) or set `DAECORE_ALLOW_ARBITRARY_MODELS=1` if you trust the
-source. Local LoRA bundles (any `daecore/<name>` model id) are always
-allowed and don't need the env override.
+**Fix:** remove `[embedder]`, `[reranker]`, and any `lora_dir` settings, then
+run `daecore models prepare`. Official model changes arrive with a Daecore
+update and retain the previous runtime's exact bundles for rollback.
+
+### `models status` says cache collection is paused by a lease
+
+**Cause:** collection cannot prove that an installed runtime has stopped using
+one or more bundles. Missing, unreadable, malformed, or manifest-inconsistent
+lease evidence fails safe; Daecore keeps the bytes instead of risking an
+offline rollback or another installation sharing `DAECORE_MODELS_HOME`.
+
+**Fix:** run `daecore models prepare` through every runtime sharing that model
+home. This repairs each runtime's own lease. If an invalid lease path remains,
+remove it only after confirming that its runtime has been uninstalled; the
+exact path is shown by `models status` and in its JSON `collection_blockers`.
 
 ## Refresh / indexing
 
@@ -132,7 +143,7 @@ to an authoritative workspace/native-source recovery.
 The daemon separately polls `~/.daecore/daecore.toml` once per second and acts
 after two stable observations. A workspace-policy edit normally queues its
 cache-aware generation build within one to two seconds. Global ignore or
-induction changes queue one all-workspace cached build. Invalid authority bytes
+global-ignore changes queue one all-workspace cached build. Invalid authority bytes
 leave the current generation readable and pause corpus synchronization only;
 fixing and saving the file resumes automatically. Native and mirrored-memory
 work is not part of that pause, and Daecore never applies mirror lifecycle
@@ -312,8 +323,8 @@ per retry window.
 **Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a supported
 NVIDIA host. `daecore models prepare` verifies the staged artifact with a real
 maximum-shape inference, and `daecore models status` reports which realization
-is selected. If the warning names an allow-list failure, check the model in
-`[reranker]` inside `~/.daecore/daecore.toml`. Daecore retries automatically
+is selected. Model identities come from the Daecore release and cannot be
+overridden in `~/.daecore/daecore.toml`. Daecore retries automatically
 after the reported interval; fusion-only results remain available meanwhile.
 
 ## Schema / index lifecycle

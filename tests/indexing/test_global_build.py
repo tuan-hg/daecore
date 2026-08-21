@@ -972,41 +972,6 @@ def test_scoped_refresh_preserves_an_interrupted_global_candidate(tmp_path):
     assert candidate.read_bytes() == before
 
 
-def test_global_build_refuses_semantic_artifact_drift_before_publication(tmp_path):
-    repo = tmp_path / "repo"
-    _make_workspace(
-        repo,
-        doc_name="knowledge.md",
-        body="# Knowledge\n\nFrozen parser semantics must survive through publication.\n",
-    )
-    register_workspace(_entry("ws-artifact", repo, "repo"))
-    _sync_stanzas()
-    cfg = load_config(repo_root=repo)
-    sidecar = repo / ".daecore" / "induced-rules.json"
-
-    def mutate_semantic_artifact(_target):
-        sidecar.parent.mkdir(parents=True, exist_ok=True)
-        sidecar.write_text('{"rules": []}\n', encoding="utf-8")
-
-    from daecore.retrieval.build.identity import BuildIdentityError
-
-    with mock.patch.dict(os.environ), mock.patch.object(
-        indexer,
-        "make_embedder",
-        return_value=_FakeEmbedder(),
-    ):
-        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        with pytest.raises(BuildIdentityError, match="semantic inputs changed"):
-            indexer.build_global_index(
-                cfg,
-                load_registry(),
-                precommit_validator=mutate_semantic_artifact,
-            )
-
-    assert read_pointer(cfg.index_path) is None
-    assert generation_path(cfg.index_path, 1).exists()
-
-
 def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     # DAECORE_ALLOW_EMPTY_REBUILD=1 lets a 0-chunk rebuild swap in over a
     # populated index (explicit operator opt-out).

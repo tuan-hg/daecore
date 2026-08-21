@@ -66,8 +66,8 @@ class GetTests(unittest.TestCase):
             self.assertAlmostEqual(envconf.get('DAECORE_RERANK_FUNCWORD_THRESHOLD'), 0.7)
 
     def test_empty_string_falls_through_to_default(self):
-        with mock.patch.dict(os.environ, {'DAECORE_BUNDLE_REGISTRY_OWNER': ''}, clear=False):
-            self.assertEqual(envconf.get('DAECORE_BUNDLE_REGISTRY_OWNER'), 'tuan-hg')
+        with mock.patch.dict(os.environ, {'DAECORE_RERANK_KEYWORD_MODE': ''}, clear=False):
+            self.assertEqual(envconf.get('DAECORE_RERANK_KEYWORD_MODE'), 'cap')
 
     def test_unregistered_name_raises_key_error(self):
         with self.assertRaises(KeyError):

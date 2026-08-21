@@ -48,21 +48,20 @@ def _make_cfg(
 
 
 class DefaultConfigTests:
-    """Default config (all flags off) — scheduler must not start."""
+    """Daily cleanup remains active when optional work is off."""
 
-    def test_all_flags_off_returns_none(self, monkeypatch, tmp_path):
+    def test_default_cleanup_starts_when_optional_tasks_are_off(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
-        cfg = _make_cfg()
-        result = daemon_commands._start_scheduler(config=cfg)
-        assert result is None
+        result = daemon_commands._start_scheduler(config=_make_cfg())
+        assert result is not None
+        assert result.last_run('artifact_prune') is not None
 
-    def test_no_state_file_written_when_none(self, monkeypatch, tmp_path):
+    def test_default_cleanup_records_scheduler_state(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
-        cfg = _make_cfg()
-        daemon_commands._start_scheduler(config=cfg)
-        assert not (tmp_path / 'scheduler_state.json').exists()
+        daemon_commands._start_scheduler(config=_make_cfg())
+        assert (tmp_path / 'scheduler_state.json').is_file()
 
 
 def test_maintenance_store_fs_refusal_logs_full_reason(
@@ -209,12 +208,13 @@ class NoMaintenanceAttributeTests:
     """A minimal config object defaults maintenance work to off."""
 
     def test_config_without_maintenance_attr_still_works(self, monkeypatch, tmp_path):
-        """A missing maintenance section is a clean all-off state."""
+        """A missing maintenance section still runs mandatory cache hygiene."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
         cfg = SimpleNamespace()
         result = daemon_commands._start_scheduler(config=cfg)
-        assert result is None
+        assert result is not None
+        assert result.last_run('artifact_prune') is not None
 
 
 class ArtifactPruneSchedulerTests:

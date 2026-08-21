@@ -23,6 +23,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.cli import exit_codes  # noqa: E402
+from daecore.inference.model.cache import CacheCollectionReport  # noqa: E402
 from daecore.inference.model.status import RoleStatus  # noqa: E402
 
 _CONFIG = SimpleNamespace(
@@ -58,13 +59,6 @@ def _not_applicable(role: str, model: str) -> RoleStatus:
     )
 
 
-def _custom(role: str, model: str, *, present: bool = True) -> RoleStatus:
-    return RoleStatus(
-        role=role, model_id=model, posture='custom', ready=present,
-        state='present' if present else 'missing', location='C:/byo',
-    )
-
-
 def _status_patches(stack, records):
     stack.enter_context(patch(
         'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
@@ -72,6 +66,18 @@ def _status_patches(stack, records):
     stack.enter_context(patch(
         'daecore.inference.model.status.model_role_statuses',
         return_value=tuple(records),
+    ))
+    cache = SimpleNamespace(
+        managed_bundles=3, unique_bundle_bytes=300,
+        hardlink_savings_bytes=100, staging_bytes=0,
+        eligible_bundle_bytes=0, blockers=(),
+        as_dict=lambda: {
+            'managed_bundles': 3, 'unique_bundle_bytes': 300,
+            'hardlink_savings_bytes': 100,
+        },
+    )
+    stack.enter_context(patch(
+        'daecore.inference.model.cache.inspect_model_cache', return_value=cache,
     ))
 
 
@@ -90,6 +96,13 @@ def _prepare_patches(stack):
     ))
     classifier = stack.enter_context(patch(
         'daecore.inference.model.prepare.prepare_classifier',
+    ))
+    stack.enter_context(patch(
+        'daecore.inference.model.cache.record_runtime_lease', return_value=Path('lease'),
+    ))
+    stack.enter_context(patch(
+        'daecore.inference.model.cache.collect_model_cache',
+        return_value=CacheCollectionReport(),
     ))
     return embedder, reranker, classifier
 
@@ -110,29 +123,13 @@ def test_status_json_uses_the_contracted_envelope(capsys):
     assert rc == exit_codes.DRIFT
     payload = json.loads(captured.out)
     assert payload['ok'] is True
-    assert payload['schema_version'] == 1
+    assert payload['schema_version'] == 2
     roles = {row['role']: row for row in payload['roles']}
     assert roles['embedder']['state'] == 'verified'
     assert roles['embedder']['revision'] == 'a' * 40
     assert roles['reranker']['applicable'] is False
     assert roles['classifier']['expected_download_bytes'] == 150_000_000
-
-
-def test_status_human_output_never_calls_custom_bundles_verified(capsys):
-    from daecore.cli.models_commands import cmd_models_status
-    records = (
-        _custom('embedder', 'daecore/bge-base-lora'),
-        _verified('reranker', _CONFIG.reranker_model),
-        _missing('classifier', 'daecore/classifier'),
-    )
-    with ExitStack() as stack:
-        _status_patches(stack, records)
-        rc = cmd_models_status(argparse.Namespace(json=False))
-    out = capsys.readouterr().out
-    assert rc == exit_codes.DRIFT
-    assert 'unverified' in out          # the custom bundle row says so
-    assert 'verified at' in out         # the managed verified row says so
-    assert 'fix: daecore models prepare' in out  # the missing classifier
+    assert payload['cache']['hardlink_savings_bytes'] == 100
 
 
 def test_status_renders_an_unservable_custom_bundle_as_incomplete(capsys):
@@ -304,7 +301,7 @@ def test_classifier_staging_failure_is_warn_and_degraded_exit(capsys):
     assert captured.err == ''
 
 
-def test_disallowed_model_refuses_before_any_work(capsys):
+def test_release_model_mismatch_refuses_before_any_work(capsys):
     from daecore.cli.models_commands import cmd_models_prepare
     with ExitStack() as stack:
         stack.enter_context(patch(
@@ -312,7 +309,7 @@ def test_disallowed_model_refuses_before_any_work(capsys):
         ))
         stack.enter_context(patch(
             'daecore.storage._check_model_allowed',
-            side_effect=ValueError("model 'evil/x' is not in the allow-list"),
+            side_effect=ValueError("model 'evil/x' is not the release model"),
         ))
         embedder = stack.enter_context(patch(
             'daecore.inference.model.prepare.prepare_embedder',
@@ -321,7 +318,7 @@ def test_disallowed_model_refuses_before_any_work(capsys):
     out = capsys.readouterr().out
     assert rc == exit_codes.FAILED
     embedder.assert_not_called()
-    assert 'model not allowed' in out
+    assert 'model identity mismatch' in out
     assert 'fix: daecore reports stats' in out
 
 

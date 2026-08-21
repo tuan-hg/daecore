@@ -663,7 +663,7 @@ def _automatic_corpus_config(config: Config, registry) -> Config | None:
     """Resolve the latest corpus plane while preserving staged runtime planes.
 
     The daemon singleton is intentionally process-stable.  Automatic policy
-    builds still need the newest induction/policy signature, but must never
+    builds still need the newest corpus-policy signature, but must never
     adopt a hard geometry edit or unrelated process settings.  Synthetic test
     configs carry no authority identity and retain their supplied behavior.
     """
@@ -813,8 +813,8 @@ def _rebuild_workspace_for_policy_change(scope: str) -> bool:
 def _rebuild_all_for_config_change() -> bool:
     """One cache-aware full-generation build after a global policy change.
 
-    A save touching the global ignore layer, ``[induce]``, or several
-    workspace stanzas obsoletes every workspace's corpus at once: one
+    A save touching the global ignore layer or several workspace stanzas
+    obsoletes every workspace's corpus at once: one
     generation build with a single atomic pointer flip replaces N scoped
     rebuilds and keeps the published index a consistent revision. Serving
     continues on the prior generation throughout; the routing config map is

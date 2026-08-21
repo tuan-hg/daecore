@@ -755,11 +755,6 @@ def _cmd_reclassify_locked(
             classifier = cc.load_default()
             if classifier is None:
                 t.stop('fail', detail='unavailable')
-                term.step(
-                    'info', 'classifier override',
-                    detail='set DAECORE_CLASSIFIER_DIR',
-                    stream=sys.stdout,
-                )
                 term.fix_hint('daecore models prepare', stream=sys.stdout)
                 if flow is not None and finish_flow:
                     flow.finish('failed', detail='classifier unavailable; nothing changed')

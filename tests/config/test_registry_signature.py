@@ -67,51 +67,6 @@ def test_stanza_policy_edit_changes_signature(_isolate_config_env):
     assert before != after, "a stanza [[sources]] edit must invalidate the fold"
 
 
-def test_global_induce_edit_changes_signature(_isolate_config_env):
-    home = _isolate_config_env
-    ws = home / "ws_root"
-    _make_root(ws)
-    _register("ws-a", ws)
-    write_authority(home, workspace_ids=("ws-a",))
-    before = _sig(home)
-
-    write_authority(
-        home,
-        workspace_ids=("ws-a",),
-        top_level="[induce]\nenabled = true\nconfidence_threshold = 0.9",
-    )
-    after = _sig(home)
-    assert before != after, "[induce] rewrites chunk metadata — must invalidate"
-
-
-def test_explicit_induce_defaults_are_an_identity_noop(_isolate_config_env):
-    """Raw TOML spelling must not disagree with semantic change detection."""
-    home = _isolate_config_env
-    ws = home / "ws_root"
-    _make_root(ws)
-    _register("ws-a", ws)
-    write_authority(home, workspace_ids=("ws-a",))
-    before = _sig(home)
-
-    write_authority(
-        home,
-        workspace_ids=("ws-a",),
-        top_level=(
-            "[induce]\n"
-            "enabled = false\n"
-            "confidence_threshold = 0.20\n"
-            "min_corpus_size = 10\n"
-            "reinduce_on_index = false\n"
-            "[induce.classifier]\n"
-            "enabled = false\n"
-            "bundle_path = '.daecore/lora-p5a'\n"
-            "score_threshold = 0.30"
-        ),
-    )
-
-    assert _sig(home) == before
-
-
 def test_global_ignore_edit_changes_signature(_isolate_config_env):
     home = _isolate_config_env
     ws = home / "ws_root"

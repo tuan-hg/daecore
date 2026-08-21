@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +10,6 @@ from daecore.auto_init.walker import DiscoveryContentSnapshotStore
 from daecore.retrieval.build import identity as build_identity
 from daecore.retrieval.build.identity import (
     BuildIdentityError,
-    induction_artifacts_from_configs,
     select_build_classifier,
     semantic_contract_for_build,
     source_revision_from_configs,
@@ -108,68 +106,6 @@ def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> N
     assert first.embedder_artifacts[0].name == "model.onnx"
     assert first.tokenizer_artifacts[0].name == "tokenizer.json"
     assert first.sha256 != second.sha256
-
-
-def test_semantic_contract_binds_workspace_induction_sidecars(tmp_path: Path) -> None:
-    bundle = tmp_path / "embedder"
-    bundle.mkdir()
-    (bundle / "model.onnx").write_bytes(b"model")
-    repo = tmp_path / "repo"
-    sidecar = repo / ".daecore" / "induced-rules.json"
-    sidecar.parent.mkdir(parents=True)
-    sidecar.write_bytes(b'{"version":1}')
-    workspace = SimpleNamespace(workspace_id="ws-a", repo_root=repo)
-    config = SimpleNamespace(
-        embedder_model="Alibaba-NLP/gte-modernbert-base",
-    )
-
-    first = semantic_contract_for_build(
-        config,
-        resolved_config_sha256="0" * 64,
-        classifier=None,
-        encrypted_index=True,
-        passage_counter_sha256="9" * 64,
-        passage_total_tokens=1024,
-        embedder_bundle_path=bundle,
-        parser_artifacts=induction_artifacts_from_configs([workspace]),
-    )
-    sidecar.write_bytes(b'{"version":2}')
-    second = semantic_contract_for_build(
-        config,
-        resolved_config_sha256="0" * 64,
-        classifier=None,
-        encrypted_index=True,
-        passage_counter_sha256="9" * 64,
-        passage_total_tokens=1024,
-        embedder_bundle_path=bundle,
-        parser_artifacts=induction_artifacts_from_configs([workspace]),
-    )
-
-    assert first.parser_artifacts != second.parser_artifacts
-    assert first.sha256 != second.sha256
-
-
-def test_config_signature_ignores_metadata_only_sidecar_touch(tmp_path: Path) -> None:
-    from daecore.config import Config, FusionConfig
-
-    sidecar = tmp_path / ".daecore" / "induced-rules.json"
-    sidecar.parent.mkdir()
-    sidecar.write_bytes(b'{"version":1}')
-    config = Config(
-        repo_root=tmp_path,
-        config_path=None,
-        index_path=tmp_path / "index.db",
-        embedder_model="native-test-model",
-        reranker_model="native-test-reranker",
-        fusion=FusionConfig(),
-        sources=(),
-    )
-
-    before = config.index_signature(full=True)
-    stat = sidecar.stat()
-    os.utime(sidecar, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
-
-    assert config.index_signature(full=True) == before
 
 
 def test_semantic_contract_does_not_hash_arbitrary_source_files(

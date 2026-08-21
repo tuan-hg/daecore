@@ -8,12 +8,12 @@ import pytest
 from daecore import storage
 from daecore.retrieval import indexer
 from tests._helpers.chunk_geometry import character_geometry
+from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 from tests.indexing.test_indexer_delta import (
     _WSID,
     BODY_A,
     _make_config,
     _seeded_index,
-    _stub_embedder,
 )
 
 

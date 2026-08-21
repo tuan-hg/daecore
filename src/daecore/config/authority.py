@@ -44,8 +44,6 @@ STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery'})
 _NUMBER = (int, float)
 _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
     'index': {'path': str},
-    'embedder': {'model': str, 'lora_dir': str},
-    'reranker': {'model': str, 'lora_dir': str},
     'fusion': {'mode': str, 'alpha': _NUMBER, 'rrf_k': int},
     'retrieval': {
         'spatial_bias': {
@@ -75,17 +73,6 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
         # Retained only so the loader can emit its precise retired-key error.
         'enabled': bool,
     },
-    'induce': {
-        'enabled': bool,
-        'confidence_threshold': _NUMBER,
-        'min_corpus_size': int,
-        'reinduce_on_index': bool,
-        'classifier': {
-            'enabled': bool,
-            'bundle_path': str,
-            'score_threshold': _NUMBER,
-        },
-    },
     'daemon': {'idle_timeout_sec': int},
     'update': {
         'auto_reconcile': bool,
@@ -97,6 +84,7 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
     'memory': {'near_dup_dedup': bool, 'near_dup_threshold': _NUMBER},
     'maintenance': {
         'synthesis_enabled': bool,
+        'artifact_prune_enabled': bool,
         'interval_sec': int,
         # Retained only so the loader can emit its precise retired-key error.
         'decay_enabled': bool,
@@ -110,6 +98,22 @@ GLOBAL_TABLE_NAMES = frozenset(_GLOBAL_TABLE_SCHEMA)
 _TOP_LEVEL_KEYS = frozenset(
     {'schema_version', 'workspace', 'ignore', *_GLOBAL_TABLE_SCHEMA}
 )
+
+_RETIRED_TOP_LEVEL_TABLES = {
+    'embedder': (
+        '[embedder] is retired: Daecore ships one release-fixed embedder; '
+        'remove the table'
+    ),
+    'reranker': (
+        '[reranker] is retired: Daecore ships one release-fixed reranker; '
+        'remove the table'
+    ),
+    'induce': (
+        '[induce] is retired: structural parsing and parser provenance are '
+        'deterministic, and the former rule-mining metadata had no retrieval '
+        'consumer; remove the table'
+    ),
+}
 
 
 class AuthorityConfigError(ConfigError):
@@ -336,6 +340,12 @@ def parse_authority_document(
             '[workspace."ws-<id>"] stanzas',
         )
 
+    retired = sorted(set(data).intersection(_RETIRED_TOP_LEVEL_TABLES))
+    if retired:
+        raise _fail(
+            source,
+            '; '.join(_RETIRED_TOP_LEVEL_TABLES[name] for name in retired),
+        )
     unknown_top = sorted(set(data) - _TOP_LEVEL_KEYS)
     if unknown_top:
         raise _fail(
@@ -441,7 +451,9 @@ def load_authority_document(path: Path | None = None) -> AuthorityDocument:
     return parse_authority_document(payload, source=target)
 
 
-POLICY_HASH_SCHEMA = 'daecore.workspace-policy.v1'
+POLICY_HASH_SCHEMA = 'daecore.workspace-policy.v2'
+GLOBAL_CORPUS_POLICY_SCHEMA = 'daecore.global-corpus-policy.v2'
+GEOMETRY_IDENTITY_SCHEMA = 'daecore.authority-geometry.v2'
 
 
 @dataclass(frozen=True)
@@ -494,9 +506,10 @@ def _source_policy_payload(source: SourceConfig) -> dict:
 
 def _global_corpus_policy_payload(doc: AuthorityDocument) -> dict:
     """Normalized installation-wide settings that change persisted corpus."""
-    from daecore.config.loader import _parse_induce
-
-    return {'induce': asdict(_parse_induce(doc.raw.get('induce') or {}))}
+    return {
+        'schema': GLOBAL_CORPUS_POLICY_SCHEMA,
+        'global_ignore': list(effective_global_ignore_patterns(doc)),
+    }
 
 
 def resolve_workspace_policy(
@@ -576,15 +589,15 @@ def geometry_identity(
     index_path: Path | str,
     embedder_model: str,
     reranker_model: str,
-    embedder_lora_dir: Path | str | None = None,
-    reranker_lora_dir: Path | str | None = None,
 ) -> str:
     """Canonical identity of the authority settings that require refresh.
 
     This small value is persisted in every published generation.  Comparing
     the live authority against what the served generation actually carries is
     the sole hard-refresh decision; a daemon boot stamp cannot prove that an
-    index was rebuilt.
+    index was rebuilt. The v2 schema deliberately drops retired model-selector
+    fields rather than carrying compatibility slots; an older generation must
+    pass through the governed refresh path once.
     """
     def canonical_path(value: Path | str | None) -> str | None:
         if value is None:
@@ -592,11 +605,10 @@ def geometry_identity(
         return os.path.normcase(os.path.abspath(os.fspath(value)))
 
     return _identity({
+        'schema': GEOMETRY_IDENTITY_SCHEMA,
         'index_path': canonical_path(index_path),
         'embedder_model': str(embedder_model),
         'reranker_model': str(reranker_model),
-        'embedder_lora_dir': canonical_path(embedder_lora_dir),
-        'reranker_lora_dir': canonical_path(reranker_lora_dir),
     })
 
 
@@ -647,10 +659,8 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
             index_path=cfg.index_path,
             embedder_model=cfg.embedder_model,
             reranker_model=cfg.reranker_model,
-            embedder_lora_dir=cfg.embedder_lora_dir,
-            reranker_lora_dir=cfg.reranker_lora_dir,
         ),
-        'global_corpus': _identity(asdict(cfg.induce)),
+        'global_corpus': _identity(_global_corpus_policy_payload(doc)),
         'process_stable': _identity(process_stable),
         'setup': setup_identity(setup),
     }

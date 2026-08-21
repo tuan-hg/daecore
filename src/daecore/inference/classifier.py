@@ -38,13 +38,11 @@ uses the recall-leaning τ table; sub-threshold facets stay on the shelf
 (present in posteriors, absent from the stamped set) and are admitted only by
 expansion or explicit ask.
 
-Resolution is layered. The fine-tuned bundle ships from a PUBLIC Hugging Face
+The release classifier ships from a public Hugging Face
 repo and is delivered through the shared managed-artifact layer
 (`model.assets.stage_managed_bundle`) — the same pinned-revision, exact-manifest
-staging the embedder and reranker use. `load_default()` then RESOLVES — never
-downloads — the model directory in precedence order: an explicit
-`DAECORE_CLASSIFIER_DIR` env override wins; else the managed bundle directory
-when it verifies; else None. When nothing resolves, or the matching engine's
+staging the embedder and reranker use. `load_default()` resolves — never
+downloads — only that managed bundle directory. When it is absent, or the engine's
 dependencies fail to import, `load_default()` returns None and callers degrade
 to deterministic stamping — fail-soft, never fail-broken. So a fresh install
 with the bundle staged serves a working classifier with no env var set, and a
@@ -59,7 +57,6 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from daecore import envconf
 from daecore.inference._locked_session import LockedSession
 from daecore.inference.model.assets import (
     ArtifactFile,
@@ -908,10 +905,9 @@ class FacetClassifier:
         if backend not in (None, 'onnx', 'torch'):
             raise ValueError(f'unknown backend {backend!r}')
         self.model_dir = Path(model_dir)
-        # Stable stamp prefix for bundles whose directory name is not a model
-        # identity (the managed layout encodes revision + manifest in the
-        # directory name). Defaults to the directory name for bring-your-own
-        # bundles, preserving their existing stamp shape.
+        # Stable stamp prefix for explicit evaluation artifacts whose
+        # directory name is not their model identity. Production always
+        # supplies the release bundle tag below.
         self._version_tag = version_tag
         contract = _resolve_artifact_architecture(self.model_dir)
         self._architecture = (
@@ -1354,32 +1350,19 @@ class FacetClassifier:
 def _resolve_model_dir() -> Path | None:
     """Resolve the classifier model directory WITHOUT any network download.
 
-    Precedence:
-      1. `DAECORE_CLASSIFIER_DIR` env override (must be an
-         existing directory) — wins, preserving the bring-your-own-bundle
-         contract.
-      2. the managed bundle dir, but only when `classifier_bundle_ready` — a
-         fresh install that prepared its models lands here with no env var set.
-      3. None — degrade to deterministic/observation stamping (unchanged).
+    The managed bundle is the only production source. When it is absent,
+    callers degrade to deterministic/observation stamping.
 
     This stays cheap + offline-safe: it never calls `_ensure_classifier_staged`
     (which would download). Staging happens in `daecore models prepare` (and
     the install/update/daemon paths that share it); resolution happens here."""
-    override = envconf.get('DAECORE_CLASSIFIER_DIR')
-    if override:
-        path = Path(str(override))
-        return path if path.is_dir() else None
     if classifier_bundle_ready():
         return _classifier_bundle_dir()
     return None
 
 
 def available() -> bool:
-    """True when a model directory RESOLVES (env override or staged bundle) and
-    the matching engine's dependencies import. The ONNX bundle needs only
-    onnxruntime + tokenizers (present with the base install); unexported
-    checkpoints need torch + transformers. Cheap enough for doctor/status paths
-    — never downloads."""
+    """True when the managed ONNX bundle and its dependencies resolve."""
     model_dir = _resolve_model_dir()
     if model_dir is None:
         return False
@@ -1389,42 +1372,26 @@ def available() -> bool:
         return False
     if contract is None:
         return False
-    if _detect_backend(model_dir) == 'onnx':
-        try:
-            import onnxruntime  # noqa: F401
-            import tokenizers  # noqa: F401
-        except ImportError:
-            return False
-        return True
     try:
-        import torch  # noqa: F401
-        import transformers  # noqa: F401
+        import onnxruntime  # noqa: F401
+        import tokenizers  # noqa: F401
     except ImportError:
         return False
-    return True
+    return _detect_backend(model_dir) == 'onnx'
 
 
 def resolved_model_identity() -> str | None:
-    """Display identity of the bundle that WOULD load, or None if none would.
+    """Display identity of the release bundle that would load, if available.
 
-    Reporting surfaces (`reports stats`, doctor) need to name the classifier the
-    way they name the embedder and reranker. They must not re-derive the
-    override-vs-staged precedence from the environment: this module owns that
-    rule, and a caller that reimplements it would keep agreeing only by
-    coincidence — a later change here (say, an invalid override falling back to
-    the staged bundle) would leave the operator reading a model that is not the
-    one loading.
-
-    A bring-your-own bundle has no published id, so its directory IS its
-    identity. Cheap and offline, like `available()`: never downloads.
+    Reporting surfaces use this owner rather than reconstructing the stamp
+    identity from filenames. Cheap and offline, like ``available()``: never
+    downloads.
     """
     if not available():
         return None
     model_dir = _resolve_model_dir()
     if model_dir is None:  # pragma: no cover - available() already gated this
         return None
-    if model_dir != _classifier_bundle_dir():
-        return f'{model_dir} (custom bundle)'
     # Report the version the staged classifier actually stamps. The declared
     # classifier_version applies only when classifier-metadata.json ships in
     # the bundle; otherwise loading falls through to <tag>@<weights-hash>,
@@ -1453,8 +1420,8 @@ def resolved_model_identity() -> str | None:
 def load_default(
     providers: list[str] | None = None,
 ) -> FacetClassifier | None:
-    """The resolved classifier, or None when unavailable (no env override AND no
-    staged bundle, or missing inference dependencies). Callers treat None as
+    """The resolved classifier, or None when its managed bundle or dependencies
+    are unavailable. Callers treat None as
     'stamp deterministically only' — the degraded mode is the pre-classifier
     behavior, never an error. Resolution is offline: staging the bundle is a
     preparation-time concern, never paid on the load path.
@@ -1467,12 +1434,9 @@ def load_default(
     model_dir = _resolve_model_dir()
     if model_dir is None:  # pragma: no cover - available() already gated this
         return None
-    version_tag = (
-        _CLASSIFIER_BUNDLE_TAG
-        if model_dir == _classifier_bundle_dir()
-        else None
+    return FacetClassifier(
+        str(model_dir), providers=providers, version_tag=_CLASSIFIER_BUNDLE_TAG
     )
-    return FacetClassifier(str(model_dir), providers=providers, version_tag=version_tag)
 
 
 __all__ = [

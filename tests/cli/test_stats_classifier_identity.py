@@ -2,12 +2,11 @@
 
 Split from `test_stats_capability.py`. The classifier used to report only a
 yes/no while the embedder and reranker named themselves. Its identity is
-owned by `classifier` (override-vs-staged precedence); the reporting layer
+owned by `classifier` (bundle stamp and artifact identity); the reporting layer
 must ask, not re-derive."""
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 
@@ -22,8 +21,7 @@ def _isolate_home(tmp_path, monkeypatch):
 
 
 def test_classifier_reports_a_model_identity_like_its_two_siblings(monkeypatch, tmp_path):
-    """A bring-your-own bundle has no published id, so its path is the
-    identity; the managed bundle names its id plus the stamped version."""
+    """The managed bundle names its release id plus the stamped version."""
     weights = b'onnx-weights-fixture'
     spec = cc.ClassifierBundleSpec(
         bundle_id='daecore/classifier', hf_repo='org/clf', revision='d' * 40,
@@ -50,10 +48,6 @@ def test_classifier_reports_a_model_identity_like_its_two_siblings(monkeypatch, 
     ).version
     assert stamped in identity
 
-    monkeypatch.setattr(cc, '_resolve_model_dir', lambda: Path('/byo/bundle'))
-    assert 'byo' in reports._classifier_identity()
-    assert 'custom bundle' in reports._classifier_identity()
-
     # Unavailable is None, not a fabricated id — the panels render their own
     # "not staged" wording so an absent classifier never reads as installed.
     monkeypatch.setattr(cc, 'available', lambda: False)
@@ -61,8 +55,7 @@ def test_classifier_reports_a_model_identity_like_its_two_siblings(monkeypatch, 
 
 
 def test_classifier_identity_defers_to_the_module_that_owns_resolution(monkeypatch):
-    # `classifier` owns override-vs-staged precedence. Asserted behaviourally:
-    # the owner's answer is substituted for one no environment could produce;
-    # a surface that re-derived the rule would answer from the environment.
+    # The owner's answer is substituted for one no filename reconstruction
+    # could produce; the reporting layer must not duplicate stamp policy.
     monkeypatch.setattr(cc, 'resolved_model_identity', lambda: 'owner-decided')
     assert reports._classifier_identity() == 'owner-decided'

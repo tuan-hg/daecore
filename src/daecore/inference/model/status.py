@@ -6,18 +6,13 @@ the assurance inventory provider, and Doctor's repair probes consume these
 records instead of re-deriving posture rules. ``reports stats`` deliberately
 uses its cheaper serving-identity view and does not hash every bundle.
 
-Everything here is offline and mutation-free: managed bundles are verified
-against their exact registered manifests through the shared managed-artifact
-layer; custom (bring-your-own) directories and fastembed-native cache
-locations are probed for presence only and are never called "verified" —
-there is no registered manifest to verify them against.
+Everything here is offline and mutation-free. Every role is release-managed
+and verifies against its exact registered artifact manifest; there is no
+custom-directory or ambient fastembed-cache posture.
 """
 from __future__ import annotations
 
-import os
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 
 from daecore.inference.model.assets import (
     BundleStatus,
@@ -28,20 +23,14 @@ from daecore.inference.model.assets import (
 )
 
 POSTURE_MANAGED = "managed"
-POSTURE_CUSTOM = "custom"
-POSTURE_NATIVE = "native"
 
 
 @dataclass(frozen=True, slots=True)
 class RoleStatus:
     """One configured role's model identity, posture, and on-disk evidence.
 
-    ``ready`` means: a managed bundle verified against its exact registered
-    manifest, or a custom/native bundle whose anchor file is present. The
-    ``state`` for managed roles is the shared layer's exact verdict
-    (``verified``/``staging``/``unstable``/``incomplete``/``corrupt``/
-    ``missing``); custom and native roles report ``present``/``missing``
-    because presence is all that can honestly be claimed for unmanaged bytes.
+    ``ready`` means the managed bundle verified against its exact registered
+    manifest. ``state`` is the shared layer's exact verdict.
     """
 
     role: str
@@ -63,76 +52,6 @@ class RoleStatus:
     missing: tuple[str, ...] = ()
     corrupt: tuple[str, ...] = ()
     detail: str = ""
-
-
-def model_cache_candidates(name: str) -> list[Path]:
-    """Candidate on-disk locations for a Hugging Face / fastembed model bundle.
-
-    Presence heuristic for UNMANAGED (fastembed-native) ids only — managed
-    roles are verified against their registered manifests and never consult
-    this. Existence of any one candidate means the model is available locally
-    and a re-download is unnecessary.
-    """
-    name_dash = name.replace('/', '--')
-    name_path = name.replace('/', os.sep)
-    hub_override = os.environ.get('HF_HUB_CACHE')
-    hf_home = os.environ.get('HF_HOME')
-    if hub_override:
-        hub_cache = Path(hub_override).expanduser()
-    elif hf_home:
-        hub_cache = Path(hf_home).expanduser() / 'hub'
-    else:
-        xdg_cache = os.environ.get('XDG_CACHE_HOME')
-        cache_root = (
-            Path(xdg_cache).expanduser()
-            if xdg_cache
-            else Path.home() / '.cache'
-        )
-        hub_cache = cache_root / 'huggingface' / 'hub'
-    fastembed_env = os.environ.get('FASTEMBED_CACHE_PATH')
-    fastembed_cache = (
-        Path(fastembed_env).expanduser()
-        if fastembed_env
-        else Path(tempfile.gettempdir()) / 'fastembed_cache'
-    )
-    leaf = name.rsplit('/', 1)[-1]
-    return [
-        hub_cache / f'models--{name_dash}',
-        hub_cache.parent / 'fastembed_cache' / name_path,
-        hub_cache.parent / name_path,
-        fastembed_cache / f'models--{name_dash}',
-        fastembed_cache / name_path,
-        fastembed_cache / f'fast-{leaf}',
-    ]
-
-
-def _custom_embedder_dir() -> Path | None:
-    """Resolve the bring-your-own embedder directory with the SAME rules the
-    loader uses, so presence checks can never disagree with what the runtime
-    will actually open. (The reranker resolves its custom directory through
-    ``installation_lora_dir`` / ``_bundle_dir_for_model_id`` in
-    :func:`reranker_status` — there is deliberately no generic per-role
-    resolver here for a future caller to mistake for one.)"""
-    try:
-        from daecore.inference.lora_embedder import _resolve_default_onnx_dir
-
-        return Path(_resolve_default_onnx_dir())
-    except Exception:  # noqa: BLE001 — an unresolvable bundle is simply "not present"
-        return None
-
-
-def _custom_dir_present(directory: Path | None) -> bool:
-    """Whether an unmanaged ONNX role has the minimum loadable shape.
-
-    Presence is still not verification, but tokenizer-only directories cannot
-    be called ready when every loader also requires an ONNX graph.
-    """
-    if not directory:
-        return False
-    root = Path(directory)
-    return (root / 'tokenizer.json').is_file() and any(
-        (root / name).is_file() for name in ('model_int8.onnx', 'model.onnx')
-    )
 
 
 def _managed_fields(bundle: ManagedBundle, status: BundleStatus) -> dict:
@@ -168,34 +87,16 @@ def embedder_status(config) -> RoleStatus:
     from daecore.inference.model.registry import embed_bundle
 
     model_id = str(config.embedder_model)
-    if model_id.startswith("daecore/"):
-        directory = _custom_embedder_dir()
-        present = _custom_dir_present(directory)
-        return RoleStatus(
-            role="embedder",
-            model_id=model_id,
-            posture=POSTURE_CUSTOM,
-            ready=present,
-            state="present" if present else "missing",
-            location=str(directory) if directory else None,
-        )
     bundle = embed_bundle(model_id)
-    if bundle is not None:
+    if bundle is None:
         return RoleStatus(
-            role="embedder",
-            model_id=model_id,
-            **_managed_fields(bundle, managed_bundle_status(bundle)),
+            role="embedder", model_id=model_id, posture=POSTURE_MANAGED,
+            ready=False, state="unknown", detail="release model is not registered",
         )
-    anchor = next(
-        (path for path in model_cache_candidates(model_id) if path.exists()), None
-    )
     return RoleStatus(
         role="embedder",
         model_id=model_id,
-        posture=POSTURE_NATIVE,
-        ready=anchor is not None,
-        state="present" if anchor is not None else "missing",
-        location=str(anchor) if anchor is not None else None,
+        **_managed_fields(bundle, managed_bundle_status(bundle)),
     )
 
 
@@ -258,140 +159,51 @@ def selected_reranker_realization(model_id: str):
 
 def reranker_status(config) -> RoleStatus:
     """Posture and readiness of the configured reranker."""
-    from daecore.config.loader import installation_lora_dir
-    from daecore.inference.lora_reranker import (
-        RERANK_BUNDLE_SPECS,
-        _bundle_dir_for_model_id,
-    )
+    from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
 
     model_id = str(config.reranker_model)
-    if model_id.startswith("daecore/"):
-        explicit = installation_lora_dir("reranker")
-        if explicit:
-            directory = Path(explicit)
-            present = _custom_dir_present(directory)
-            return RoleStatus(
-                role="reranker",
-                model_id=model_id,
-                posture=POSTURE_CUSTOM,
-                ready=present,
-                state="present" if present else "missing",
-                location=str(directory),
-            )
-        spec = RERANK_BUNDLE_SPECS.get(model_id)
-        if spec is not None:
-            applicable = reranker_applicable(model_id)
-            realization = selected_reranker_realization(model_id)
-            if realization is None:
-                if applicable:
-                    # Applicability failed closed but no realization could be
-                    # selected: the provider chain could not be inspected.
-                    # "not-applicable" here would excuse a role that is still
-                    # required — report the unknown honestly instead.
-                    return RoleStatus(
-                        role="reranker",
-                        model_id=model_id,
-                        posture=POSTURE_MANAGED,
-                        ready=False,
-                        state="unknown",
-                        applicable=True,
-                        hf_repo=spec.hf_repo,
-                        revision=spec.revision,
-                        detail=(
-                            "provider state could not be inspected; "
-                            "the reranker is still required"
-                        ),
-                    )
-                return RoleStatus(
-                    role="reranker",
-                    model_id=model_id,
-                    posture=POSTURE_MANAGED,
-                    ready=False,
-                    state="not-applicable",
-                    applicable=False,
-                    hf_repo=spec.hf_repo,
-                    revision=spec.revision,
-                    detail="no supported accelerator; search serves fusion order",
-                )
-            try:
-                bundle = realization.managed_bundle()
-            except ValueError as exc:
-                # A registered realization without an artifact manifest is a
-                # registration inconsistency; status reports it, never raises
-                # out of the assurance provider or the CLI.
-                return RoleStatus(
-                    role="reranker",
-                    model_id=model_id,
-                    posture=POSTURE_MANAGED,
-                    ready=False,
-                    state="unknown",
-                    applicable=applicable,
-                    hf_repo=spec.hf_repo,
-                    revision=spec.revision,
-                    realization=realization.realization,
-                    detail=f"registered realization is unusable: {exc}",
-                )
-            fields = _managed_fields(bundle, managed_bundle_status(bundle))
-            fields["applicable"] = applicable
-            fields["realization"] = realization.realization
-            return RoleStatus(role="reranker", model_id=model_id, **fields)
-        directory = _bundle_dir_for_model_id(model_id)
-        present = _custom_dir_present(directory)
+    spec = RERANK_BUNDLE_SPECS.get(model_id)
+    if spec is None:
         return RoleStatus(
-            role="reranker",
-            model_id=model_id,
-            posture=POSTURE_CUSTOM,
-            ready=present,
-            state="present" if present else "missing",
-            location=str(directory),
+            role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
+            ready=False, state="unknown", detail="release model is not registered",
         )
-    anchor = next(
-        (path for path in model_cache_candidates(model_id) if path.exists()), None
-    )
-    return RoleStatus(
-        role="reranker",
-        model_id=model_id,
-        posture=POSTURE_NATIVE,
-        ready=anchor is not None,
-        state="present" if anchor is not None else "missing",
-        location=str(anchor) if anchor is not None else None,
-    )
+    applicable = reranker_applicable(model_id)
+    realization = selected_reranker_realization(model_id)
+    if realization is None:
+        if applicable:
+            return RoleStatus(
+                role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
+                ready=False, state="unknown", applicable=True,
+                hf_repo=spec.hf_repo, revision=spec.revision,
+                detail="provider state could not be inspected; the reranker is still required",
+            )
+        return RoleStatus(
+            role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
+            ready=False, state="not-applicable", applicable=False,
+            hf_repo=spec.hf_repo, revision=spec.revision,
+            detail="no supported accelerator; search serves fusion order",
+        )
+    try:
+        bundle = realization.managed_bundle()
+    except ValueError as exc:
+        return RoleStatus(
+            role="reranker", model_id=model_id, posture=POSTURE_MANAGED,
+            ready=False, state="unknown", applicable=applicable,
+            hf_repo=spec.hf_repo, revision=spec.revision,
+            realization=realization.realization,
+            detail=f"registered realization is unusable: {exc}",
+        )
+    fields = _managed_fields(bundle, managed_bundle_status(bundle))
+    fields["applicable"] = applicable
+    fields["realization"] = realization.realization
+    return RoleStatus(role="reranker", model_id=model_id, **fields)
 
 
 def classifier_status() -> RoleStatus:
     """Posture and readiness of the classifier bundle."""
-    from daecore import envconf
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
 
-    override = envconf.get("DAECORE_CLASSIFIER_DIR")
-    if override:
-        from daecore.inference.classifier import available
-
-        directory = Path(str(override))
-        # `available()` resolves through the same override precedence the
-        # write path stamps with, so the status can never call a directory
-        # ready while every stamp silently degrades to deterministic mode.
-        servable = directory.is_dir() and available()
-        if servable:
-            state = "present"
-        elif directory.is_dir():
-            state = "incomplete"
-        else:
-            state = "missing"
-        return RoleStatus(
-            role="classifier",
-            model_id=CLASSIFIER_BUNDLE.bundle_id,
-            posture=POSTURE_CUSTOM,
-            ready=servable,
-            state=state,
-            location=str(directory),
-            detail=(
-                ""
-                if servable or state == "missing"
-                else "does not resolve to a servable classifier bundle; "
-                "facet stamping degrades to deterministic mode"
-            ),
-        )
     bundle = CLASSIFIER_BUNDLE.managed_bundle()
     return RoleStatus(
         role="classifier",
@@ -439,13 +251,10 @@ def models_staging_in_progress() -> bool:
 
 
 __all__ = [
-    "POSTURE_CUSTOM",
     "POSTURE_MANAGED",
-    "POSTURE_NATIVE",
     "RoleStatus",
     "classifier_status",
     "embedder_status",
-    "model_cache_candidates",
     "model_role_statuses",
     "models_staging_in_progress",
     "reranker_applicable",

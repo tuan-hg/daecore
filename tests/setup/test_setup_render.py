@@ -84,8 +84,7 @@ def test_claude_mcp_command_uses_installed_console_script(monkeypatch, tmp_path)
     )
     assert env["DAECORE_MCP_RATE_LIMIT_PER_MIN"] == "180"
     assert "DAECORE_EMBED_MODEL" not in env, (
-        "MCP host env must not shadow daecore.toml's [embedder].model; "
-        "env wins over toml and would rebuild shared indexes under the wrong model"
+        "MCP host env must not introduce a retired model selector"
     )
     assert "DAECORE_RERANKER" not in env
     assert "DAECORE_LORA_ONNX_DIR" not in env

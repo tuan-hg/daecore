@@ -6,6 +6,52 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: parser rule induction and its unused metadata plane
+  (2026-08-21).** The frequency miner, `.daecore/induced-rules.json`
+  sidecar, manual rule application, `[induce]` configuration, optional parser
+  span classifier, and parser-artifact build-contract field are gone. They
+  attached arbitrary metadata that no search, ranking, filtering, or delivery
+  path consumed. The sole parser still records its structural `ShapeVerdict`
+  directly in `metadata.parser_trace`, and the release facet classifier still
+  stamps canonical semantic units after parsing; neither may change chunk
+  membership. Parser, workspace-policy, and global-corpus identity contracts
+  are versioned forward rather than carrying compatibility fields; an existing
+  installation performs one governed rebuild under the new contract.
+
+- **Hardened: release-fixed model stack with content reuse and rollback-safe
+  collection (2026-08-21).** The embedder, reranker, and classifier are now
+  fixed by the Daecore release; model selection through `[embedder]`,
+  `[reranker]`, `lora_dir`, the
+  classifier-directory override, arbitrary-model/bundle escape hatches, the
+  dormant custom embedder/bundle distributor, adaptive custom reranker, and
+  optional fourth span-classifier path are retired. Official model changes
+  arrive as immutable manifest updates with ordinary runtime rollback rather
+  than operator-selected weights. Managed artifacts now hard-link identical
+  installed bytes through `models/blobs/sha256`, avoiding both a network
+  request and a second disk copy when files recur across roles or revisions.
+  Publication carries exact per-file hash proofs through atomic replacement,
+  reducing a fresh untransformed artifact from two full reads to one. Each
+  prepared runtime atomically leases its exact bundle manifests; even a table
+  that repeats the release model ID is rejected rather than retained as
+  compatibility residue. The daily collector and `models prepare` retain
+  every still-existing runtime sharing a relocated model store and every ready
+  reranker realization the runtime may already be serving. A degraded
+  preparation preserves its prior valid lease instead of dropping a bundle a
+  running process may still serve. Collection blocks on ambiguous lease or
+  directory evidence, skips active stages, ages resumable transfers for seven
+  days, removes unreferenced bundle/blob data with audit records, and degrades
+  cleanly on filesystems without hard-link support. POSIX hard-link publication
+  no longer invalidates its own proof through `ctime`; caller hash proofs bind
+  pool adoption to the same file identity, one lock is acquired per stripe,
+  and failed receipt writes never falsify byte verification. Resolved path
+  aliases, malformed-lease diagnostics, and permission failures are handled
+  explicitly. `[maintenance] artifact_prune_enabled` is normal policy for both
+  daemon and refresh hygiene, with the environment switch retained as the
+  wider emergency stop.
+  `models status`
+  JSON schema 2 adds unique payload bytes, hard-link savings, staging bytes,
+  collection eligibility, and lease blockers.
+
 - **Changed: one managed delivery layer for the embedder, reranker, and
   classifier bundles (2026-08-20).** All three roles now deliver through one
   shared managed-artifact layer: pinned immutable Hugging Face revisions,
@@ -18,8 +64,8 @@ Notable changes to Daecore are recorded here. The format follows
   realizations coexist instead of overwriting each other, two runtimes can pin
   different revisions, and rollback serves the retained older bundle offline.
   The source-checkout repository-models fallback is removed: source and
-  installed runtimes share the same per-user cache, with `DAECORE_MODELS_HOME`
-  and the `lora_dir`/`DAECORE_CLASSIFIER_DIR` overrides unchanged.
+  installed runtimes share the same per-user cache; `DAECORE_MODELS_HOME`
+  remains a storage-location override, not a model selector.
   `huggingface-hub` 1.x is now supported and is what a fresh install resolves
   to, so downloads use the hub's Xet-backed transfer path on supported
   platforms; the window stays open below 1.0 because the `training` extra's
@@ -27,18 +73,18 @@ Notable changes to Daecore are recorded here. The format follows
   bundles into the new layout on the first preparation (roughly 750 MB–1.3 GB
   depending on the reranker realization): the old flat
   locations are not adopted, because they carry no per-file manifests to
-  verify against. Legacy copies are preserved so a retained older runtime can
-  still roll back and serve offline; cleanup waits for a future runtime-aware
-  garbage collector that can prove no rollback target needs them.
+  verify against. Legacy copies are preserved for the immediately retained
+  older runtime; runtime leases now let the bounded collector remove revisions
+  no still-installed runtime needs.
 
 - **Added: `daecore models prepare` and `daecore models status`
   (2026-08-20).** `models prepare` downloads, verifies, and functionally
-  probes the configured model bundles, reporting full readiness (exit 0),
+  probes the release model bundles, reporting full readiness (exit 0),
   documented degradation such as fusion-only search or deterministic stamping
   (exit 4), or failure (exit 1) — never a success shape over a failed
   component. `models status` is read-only and offline, with a versioned
-  `--json` form; it reports each role's identity, pinned revision or
-  custom/unmanaged posture, selected reranker realization, cache location,
+  `--json` form; it reports each role's identity, pinned revision, selected
+  reranker realization, cache location,
   expected bytes, and exact readiness, saying "verified" only after hashing
   the registered artifacts. Install runs the shared preparation directly as
   its `models` step (`--skip models` replaces `--skip warm`), update prepares
@@ -53,8 +99,9 @@ Notable changes to Daecore are recorded here. The format follows
   successor. The persistent `warm-state.json` skip marker, the per-role
   in-process staging locks, the pid-scoped download scratch directories, and
   the heuristic cache-location detection for managed bundles are retired with
-  it — readiness now means exact verified bytes. The new runtime ignores the
-  legacy marker and paths but preserves their bytes for offline rollback.
+  it — readiness now means exact verified bytes. The new runtime has no reader
+  or upgrader for the retired marker and paths; it leaves their bytes untouched
+  so only the retained old runtime can use them for offline rollback.
   In-memory model loading remains the daemon's
   background job; a preparation run never claims the daemon is warm.
 

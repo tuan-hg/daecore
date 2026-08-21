@@ -1,7 +1,6 @@
 """Per-branch characterization of the current-schema serving matrix."""
 from __future__ import annotations
 
-import os
 import sqlite3
 import unittest
 
@@ -238,16 +237,6 @@ class CheckVersionDriftTests(unittest.TestCase):
         r = self._report()
         self.assertEqual(r.kind, 'embedder-model')
         self.assertEqual((r.dense_usable, r.bm25_usable), (False, True))
-
-    def test_embedder_model_mismatch_bypassed_by_env(self):
-        self._build(embedder_model='other-model')
-        os.environ['DAECORE_ALLOW_EMBEDDER_MISMATCH'] = '1'
-        try:
-            r = self._report()
-        finally:
-            del os.environ['DAECORE_ALLOW_EMBEDDER_MISMATCH']
-        self.assertTrue(r.is_ok)
-
 
 if __name__ == '__main__':
     unittest.main()

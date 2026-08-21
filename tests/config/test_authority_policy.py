@@ -129,8 +129,8 @@ def test_policy_hash_ignores_comments_and_formatting() -> None:
     assert _doc(BASE).content_sha256 != _doc(commented).content_sha256
 
 
-def test_policy_hash_includes_installation_corpus_settings() -> None:
-    edited = _doc(BASE + '\n[induce]\nenabled = true\n')
+def test_policy_hash_includes_the_global_ignore_layer() -> None:
+    edited = _doc(BASE.replace('"build/"]', '"build/", "dist/"]'))
     assert workspace_policy_hash(_doc(BASE), 'ws-alpha') != workspace_policy_hash(
         edited, 'ws-alpha'
     )

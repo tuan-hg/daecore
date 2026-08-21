@@ -90,67 +90,11 @@ class LoadConfigTests(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             load_test_config(f)
 
-    def test_induce_defaults_when_section_missing(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        cfg = load_test_config(f)
-        # Defaults must come from `InduceConfig()` — pinning literal
-        # values here would force a doc/test edit every time the
-        # dataclass default moves (e.g. 2026-05-13 dirty-corpus measure
-        # dropped the floor 0.70 → 0.20).
-        defaults = config.InduceConfig()
-        self.assertFalse(cfg.induce.enabled)
-        self.assertEqual(
-            cfg.induce.confidence_threshold, defaults.confidence_threshold,
-        )
-        self.assertEqual(cfg.induce.min_corpus_size, defaults.min_corpus_size)
-        self.assertFalse(cfg.induce.reinduce_on_index)
-
-    def test_induce_section_overrides(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[induce]\n'
-            'enabled = true\n'
-            'confidence_threshold = 0.85\n'
-            'min_corpus_size = 5\n'
-            'reinduce_on_index = true\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        cfg = load_test_config(f)
-        self.assertTrue(cfg.induce.enabled)
-        self.assertEqual(cfg.induce.confidence_threshold, 0.85)
-        self.assertEqual(cfg.induce.min_corpus_size, 5)
-        self.assertTrue(cfg.induce.reinduce_on_index)
-
-    def test_induce_threshold_out_of_range_raises(self):
-        for bad in (1.5, -0.1):
-            f = self._write(
-                'schema_version = 1\n'
-                f'[induce]\nconfidence_threshold = {bad}\n'
-                '[[sources]]\nname = "x"\npath = "x"\n'
-            )
-            with self.subTest(threshold=bad):
-                with self.assertRaises(config.ConfigError):
-                    load_test_config(f)
-
-    def test_induce_min_corpus_zero_raises(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[induce]\nmin_corpus_size = 0\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        with self.assertRaises(config.ConfigError):
-            load_test_config(f)
-
     def test_retired_model_env_overrides_are_inert(self):
         # DAECORE_EMBED_MODEL / DAECORE_RERANKER retired with the selector
-        # sweep: the configured values are the only model authority.
+        # sweep: the release manifests are the only model authority.
         f = self._write(
             'schema_version = 1\n'
-            '[embedder]\nmodel = "from-toml-embedder"\n'
-            '[reranker]\nmodel = "from-toml-reranker"\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         os.environ['DAECORE_EMBED_MODEL'] = 'env-embedder'
@@ -160,8 +104,8 @@ class LoadConfigTests(unittest.TestCase):
         finally:
             os.environ.pop('DAECORE_EMBED_MODEL', None)
             os.environ.pop('DAECORE_RERANKER', None)
-        self.assertEqual(cfg.embedder_model, 'from-toml-embedder')
-        self.assertEqual(cfg.reranker_model, 'from-toml-reranker')
+        self.assertEqual(cfg.embedder_model, config.DEFAULT_EMBED_MODEL)
+        self.assertEqual(cfg.reranker_model, config.DEFAULT_RERANKER_MODEL)
 
     def test_explicit_repo_root_resolves_relative_index_path(self):
         f = self._write(
@@ -196,23 +140,6 @@ class LoadConfigTests(unittest.TestCase):
             self.assertEqual(cfg.sources, ())
             self.assertIn('node_modules/', cfg.ignore_patterns)
             self.assertIsNone(cfg.config_path)
-
-    # `cfg.embedder_model` / `cfg.reranker_model` must reflect the TOML
-    # at runtime. A prior regression silently ignored the TOML when the
-    # env var was unset because code paths only read `DAECORE_EMBED_MODEL`.
-    # Fix threaded config through `make_embedder` / `make_reranker` /
-    # `SemanticSearcher`. Test the reading half here; the threading half
-    # is covered by smoke runs.
-    def test_toml_model_honored_when_env_unset(self):
-        f = self._write(
-            'schema_version = 1\n'
-            '[embedder]\nmodel = "BAAI/bge-base-en-v1.5"\n'
-            '[reranker]\nmodel = "jinaai/jina-reranker-v1-turbo-en"\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-        )
-        cfg = load_test_config(f)
-        self.assertEqual(cfg.embedder_model, 'BAAI/bge-base-en-v1.5')
-        self.assertEqual(cfg.reranker_model, 'jinaai/jina-reranker-v1-turbo-en')
 
     def test_live_reindex_section_parses(self):
         # [live_reindex] owns debounce windows, not the installation switch.
@@ -383,8 +310,8 @@ class IndexSignatureTests(unittest.TestCase):
     """Config-aware staleness via `Config.index_signature()`.
 
     Without this signature, mtime-only stale checks miss config changes:
-    swapping the embedder, adding a source, or changing `parser_options`
-    leaves the index
+    changing a release model manifest, adding a source, or changing
+    `parser_options` leaves the index
     "fresh" by mtime even though every chunk was now wrong. Fixed by
     hashing index-affecting fields into daecore_meta.config_hash.
 
@@ -395,8 +322,6 @@ class IndexSignatureTests(unittest.TestCase):
     def _build(self, repo_root: str | None = None, **overrides):
         toml = (
             'schema_version = 1\n'
-            f'[embedder]\nmodel = "{overrides.get("embedder", "BAAI/bge-base-en-v1.5")}"\n'
-            f'[reranker]\nmodel = "{overrides.get("reranker", "jinaai/jina-reranker-v1-turbo-en")}"\n'
             f'[fusion]\nmode = "{overrides.get("fusion_mode", "rrf")}"\n'
             f'[[sources]]\nname = "{overrides.get("source_name", "docs")}"\n'
             f'path = "{overrides.get("source_path", "docs")}"\n'
@@ -418,21 +343,10 @@ class IndexSignatureTests(unittest.TestCase):
         b = self._build()
         self.assertEqual(a.index_signature(), b.index_signature())
 
-    def test_signature_changes_when_embedder_changes(self):
-        a = self._build()
-        b = self._build(embedder='daecore/custom-lora')
-        self.assertNotEqual(a.index_signature(), b.index_signature())
-
     def test_signature_changes_when_source_path_changes(self):
         a = self._build()
         b = self._build(source_path='different-docs')
         self.assertNotEqual(a.index_signature(), b.index_signature())
-
-    def test_signature_unchanged_when_reranker_changes(self):
-        # Reranker is query-time only — swapping it doesn't invalidate the index.
-        a = self._build()
-        b = self._build(reranker='BAAI/bge-reranker-base')
-        self.assertEqual(a.index_signature(), b.index_signature())
 
     def test_signature_unchanged_when_fusion_mode_changes(self):
         # Fusion is query-time only.
@@ -449,165 +363,6 @@ class IndexSignatureTests(unittest.TestCase):
             a = self._build(repo_root=t1)
             b = self._build(repo_root=t2)
             self.assertNotEqual(a.index_signature(), b.index_signature())
-
-
-class IndexSignatureInduceTests(unittest.TestCase):
-    """`[induce]` / `[induce.classifier]` / sidecar changes invalidate the index.
-
-    Those settings drive what fields/spans get persisted into chunks. If
-    they aren't hashed, a DB built under `induce.enabled = false` would
-    keep being served as "fresh" after the user flips induction on,
-    serving chunks with no `induced_spans` while the new code path
-    expects them.
-    """
-
-    def _build_with_induce(
-        self,
-        *,
-        repo_root: str,
-        induce_block: str = '',
-    ) -> 'config.Config':
-        toml = (
-            'schema_version = 1\n'
-            '[[sources]]\nname = "docs"\npath = "docs"\n'
-        ) + induce_block
-        fd, fname = tempfile.mkstemp(suffix='.toml')
-        os.close(fd)
-        Path(fname).write_text(toml, encoding='utf-8')
-        try:
-            return load_test_config(fname, repo_root=repo_root)
-        finally:
-            Path(fname).unlink(missing_ok=True)
-
-    def test_signature_changes_when_induce_enabled_flips(self):
-        with tempfile.TemporaryDirectory() as t:
-            off = self._build_with_induce(repo_root=t)
-            on = self._build_with_induce(
-                repo_root=t,
-                induce_block='[induce]\nenabled = true\n',
-            )
-            self.assertNotEqual(off.index_signature(), on.index_signature())
-
-    def test_signature_changes_when_induce_threshold_changes(self):
-        with tempfile.TemporaryDirectory() as t:
-            a = self._build_with_induce(
-                repo_root=t,
-                induce_block='[induce]\nconfidence_threshold = 0.2\n',
-            )
-            b = self._build_with_induce(
-                repo_root=t,
-                induce_block='[induce]\nconfidence_threshold = 0.8\n',
-            )
-            self.assertNotEqual(a.index_signature(), b.index_signature())
-
-    def test_signature_changes_when_classifier_bundle_path_changes(self):
-        with tempfile.TemporaryDirectory() as t:
-            a = self._build_with_induce(
-                repo_root=t,
-                induce_block=(
-                    '[induce.classifier]\nenabled = true\n'
-                    'bundle_path = ".daecore/lora-p5a"\n'
-                ),
-            )
-            b = self._build_with_induce(
-                repo_root=t,
-                induce_block=(
-                    '[induce.classifier]\nenabled = true\n'
-                    'bundle_path = ".daecore/lora-p5b"\n'
-                ),
-            )
-            self.assertNotEqual(a.index_signature(), b.index_signature())
-
-    def test_signature_changes_when_classifier_score_threshold_changes(self):
-        with tempfile.TemporaryDirectory() as t:
-            a = self._build_with_induce(
-                repo_root=t,
-                induce_block=(
-                    '[induce.classifier]\nenabled = true\nscore_threshold = 0.2\n'
-                ),
-            )
-            b = self._build_with_induce(
-                repo_root=t,
-                induce_block=(
-                    '[induce.classifier]\nenabled = true\nscore_threshold = 0.7\n'
-                ),
-            )
-            self.assertNotEqual(a.index_signature(), b.index_signature())
-
-    def test_signature_changes_when_sidecar_appears(self):
-        # Re-mining new induced rules into `.daecore/induced-rules.json`
-        # alters persisted chunk metadata on the next index pass; the
-        # signature MUST observe sidecar identity so the DB rebuilds.
-        # Snapshot the signature BEFORE the sidecar exists — index_signature()
-        # stats the filesystem on every call, so a deferred comparison would
-        # see the sidecar from both sides.
-        with tempfile.TemporaryDirectory() as t:
-            tdp = Path(t)
-            absent_sig = self._build_with_induce(repo_root=t).index_signature()
-            (tdp / '.daecore').mkdir()
-            sidecar = tdp / '.daecore' / 'induced-rules.json'
-            sidecar.write_text('{"version":1,"rules":[]}', encoding='utf-8')
-            present_sig = self._build_with_induce(repo_root=t).index_signature()
-            self.assertNotEqual(absent_sig, present_sig)
-
-    def test_loader_fallbacks_match_dataclass_defaults(self):
-        # `[induce]` and `[induce.classifier]` defaults MUST be sourced
-        # from the dataclass, not literal numbers in the loader. A user
-        # writing `[induce]\nenabled = true` (no threshold) should get
-        # the SAME threshold as a user who omits `[induce]` entirely.
-        with tempfile.TemporaryDirectory() as t:
-            omit = self._build_with_induce(repo_root=t)
-            empty_block = self._build_with_induce(
-                repo_root=t, induce_block='[induce]\n[induce.classifier]\n',
-            )
-            self.assertEqual(
-                omit.induce.confidence_threshold,
-                empty_block.induce.confidence_threshold,
-                'loader fallback diverged from InduceConfig default',
-            )
-            self.assertEqual(
-                omit.induce.min_corpus_size,
-                empty_block.induce.min_corpus_size,
-            )
-            self.assertEqual(
-                omit.induce.reinduce_on_index,
-                empty_block.induce.reinduce_on_index,
-            )
-            self.assertEqual(
-                omit.induce.classifier.score_threshold,
-                empty_block.induce.classifier.score_threshold,
-                'loader fallback diverged from InduceClassifierConfig default',
-            )
-            self.assertEqual(
-                omit.induce.classifier.bundle_path,
-                empty_block.induce.classifier.bundle_path,
-            )
-            self.assertEqual(
-                omit.induce.classifier.enabled,
-                empty_block.induce.classifier.enabled,
-            )
-
-    def test_signature_changes_when_sidecar_content_replaced(self):
-        # A re-mine that produces a new sidecar by writing fresh JSON
-        # bumps mtime even on coarse-grained filesystems; verify the
-        # signature picks that up. Same eager-snapshot rule as above.
-        import time
-        with tempfile.TemporaryDirectory() as t:
-            tdp = Path(t)
-            (tdp / '.daecore').mkdir()
-            sidecar = tdp / '.daecore' / 'induced-rules.json'
-            sidecar.write_text('{"version":1,"rules":[]}', encoding='utf-8')
-            a_sig = self._build_with_induce(repo_root=t).index_signature()
-            # Sleep a hair longer than typical NTFS mtime granularity so
-            # a fresh write is guaranteed to land in a later tick.
-            time.sleep(0.05)
-            sidecar.write_text(
-                '{"version":1,"rules":[{"name":"x","applies_to_shape":"any",'
-                '"pattern":"^x:","field":"x","extract":"$0","confidence":0.9}]}',
-                encoding='utf-8',
-            )
-            b_sig = self._build_with_induce(repo_root=t).index_signature()
-            self.assertNotEqual(a_sig, b_sig)
 
 
 class DefaultIndexPathTests(unittest.TestCase):

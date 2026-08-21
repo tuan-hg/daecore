@@ -207,67 +207,6 @@ class McpConfig:
 
 
 @dataclass(frozen=True)
-class InduceClassifierConfig:
-    """`[induce.classifier]` table — LoRA span-classifier opt-in.
-
-    OFF by default. When enabled and a trained bundle exists at
-    `bundle_path`, the universal parser runs the classifier over chunks
-    where regex induction didn't extract a field, emitting prose spans
-    (cause / fix / rationale / decision / outcome / code_ref / data_metric)
-    into `chunk['metadata']['induced_spans']`.
-
-      enabled          Master switch (default False).
-      bundle_path      Path to the LoRA bundle directory. Relative paths
-                       resolve from repo_root. Default `.daecore/lora-p5a/`.
-      score_threshold  Baseline mean-token-prob floor for `code_ref`.
-                       `span_classifier.apply()` promotes this scalar to
-                       a per-label dict (saturating labels stricter,
-                       rare labels more permissive). Default 0.30 is
-                       the eval-validated baseline that hit 85% precision
-                       / 89% coverage on synthetic-dirty-corpus-v1.
-                       Pass higher (e.g. 0.40) for stricter precision.
-    """
-    enabled: bool = False
-    bundle_path: str = '.daecore/lora-p5a'
-    score_threshold: float = 0.30
-
-
-@dataclass(frozen=True)
-class InduceConfig:
-    """`[induce]` table — controls the auto-induction pass.
-
-    Auto-induction exposes four user-facing knobs here. Per-chunk provenance is
-    structural and runs unconditionally on every chunk.
-
-      enabled               Master switch. False → no induction pass ever runs;
-                            sidecar (if present) is still applied at read time.
-      confidence_threshold  Min `evidence_count / evidence_total` for a
-                            candidate to promote. Default 0.20 (lowered
-                            from 0.70 after dirty-corpus measurement).
-      min_corpus_size       Min chunks-per-shape before any rule is mined.
-                            Below the floor, the shape is skipped entirely.
-      reinduce_on_index     When True, every index pass re-checks the corpus
-                            signature and re-induces on drift. When False, the
-                            existing on-disk sidecar is trusted and no
-                            re-induction runs automatically (flip this to True,
-                            or remove the sidecar, to force a fresh pass).
-      classifier            LoRA span classifier opt-in; see
-                            InduceClassifierConfig.
-    """
-    enabled: bool = False
-    # 0.20 default (lowered from 0.70 after dirty-corpus-v1 measurement
-    # 2026-05-13): heterogeneous corpora with mixed record schemas only
-    # have ~30-40% per-field frequency. 0.70 calibration assumed all-one-
-    # schema corpora and dropped coverage to 0% on realistic team archives.
-    # 0.20 trades some false-positive risk for usable out-of-box behavior;
-    # parser_trace records every rule firing for audit.
-    confidence_threshold: float = 0.20
-    min_corpus_size: int = 10
-    reinduce_on_index: bool = False
-    classifier: InduceClassifierConfig = field(default_factory=InduceClassifierConfig)
-
-
-@dataclass(frozen=True)
 class SalienceConfig:
     """`[salience]` table — efferent firing-engine knobs.
 
@@ -352,18 +291,23 @@ class CrossWorkspaceConfig:
 class MaintenanceConfig:
     """`[maintenance]` table — autonomous daemon maintenance tasks.
 
-    DEFAULT-OFF so a clean install changes nothing.
+    Generative synthesis is default-off. Bounded artifact hygiene is
+    default-on and may be disabled explicitly from the configuration
+    authority; the environment switch remains an emergency override.
 
-      synthesis_enabled    Arm the periodic ``synthesize_coactivations`` pass
-                           (default False).
-      interval_sec         How often each enabled task fires, in seconds.
-                           Default 86400 (daily). Must be >= 1.
+      synthesis_enabled       Arm periodic ``synthesize_coactivations``
+                              (default False).
+      artifact_prune_enabled  Run daily recovery-artifact and managed-model
+                              cache collection (default True).
+      interval_sec            How often each enabled task fires, in seconds.
+                              Default 86400 (daily). Must be >= 1.
 
     There is no decay sweep: owned-memory attention is derived from typed
     lifecycle events and exact deadlines, so nothing periodically rewrites
     lifecycle state and no sweep can hide or delete a memory.
     """
     synthesis_enabled: bool = False
+    artifact_prune_enabled: bool = True
     interval_sec: int = 86400
 
 
@@ -479,14 +423,11 @@ class Config:
     reranker_model: str
     fusion: FusionConfig
     sources: tuple[SourceConfig, ...]
-    embedder_lora_dir: Path | None = None
-    reranker_lora_dir: Path | None = None
     # `[discovery]` table -- two-lane hybrid admission kill switch. Defaulted
     # so existing callers that construct `Config(...)` without it (tests,
     # hand-built sub-configs) keep working unchanged.
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
-    induce: InduceConfig = field(default_factory=InduceConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     update: UpdateConfig = field(default_factory=UpdateConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
@@ -513,9 +454,9 @@ class Config:
     is_global: bool = False
     workspace_id: str | None = None
     registry_signature: str | None = None
-    # Identity of the installation authority's hard-refresh plane
-    # ([index], [embedder], [reranker]).  Published generations persist this
-    # exact value so refresh/status compare against served reality, not merely
+    # Identity of the installation authority's hard-refresh plane. The index
+    # location is operator-controlled; model geometry comes from the release.
+    # Published generations persist this exact value so refresh/status compare against served reality, not merely
     # the daemon's boot state.  None is reserved for synthetic/legacy Config
     # objects that were not resolved from the schema-v2 authority.
     authority_geometry_hash: str | None = None
@@ -560,8 +501,8 @@ class Config:
     def index_signature(self, *, full: bool = False) -> str:
         """Stable hash of the config fields that affect the index *contents*.
 
-        Mtime-only stale checks miss config changes — swapping the
-        embedder, adding a source, or changing a `parser_options` dict
+        Mtime-only stale checks miss changes — changing the release model
+        identity, adding a source, or changing a `parser_options` dict
         leaves the index "fresh" by mtime even though every chunk is
         now wrong. The indexer writes this signature to
         `daecore_meta.config_hash`; `_index_is_stale` reads it back and
@@ -596,33 +537,15 @@ class Config:
         `DENSE_SEQUENCE_BUDGET` 512->1024) would read the index as fresh and
         permanently mix 512- and 1024-truncated vectors on the deep tail.
 
-        Included: `[induce]` and `[induce.classifier]` knobs that drive
-        what fields/spans get persisted into chunks. Toggling induction,
-        changing the confidence threshold, swapping the classifier
-        bundle, or changing the score threshold all alter persisted
-        chunk metadata; if those weren't hashed, an existing DB would
-        be served as "fresh" while every chunk carries the old labels.
-        Sidecar identity is content-addressed so re-mining new rules
-        invalidates the index while a metadata-only file touch does not.
-
-        Behavior note: `embedder_model` is the *resolved*
-        (configured-then-default) value. Switching `[embedder].model`
-        WILL flip the signature and force a rebuild on next access. This
-        is intentional — query embeddings produced by a different model
-        than the stored vectors give garbage retrieval, so the cache MUST
-        invalidate when the model changes.
+        Behavior note: `embedder_model` is the release-resolved value. A
+        Daecore upgrade that changes it flips the signature and forces a
+        rebuild. Query embeddings from a different model than the stored
+        vectors would produce invalid retrieval, so this identity remains
+        explicit even though operators cannot configure it.
         """
         import hashlib as _hashlib
         import json as _json
-        # The generated sidecar is small and semantic. Hashing its bytes keeps
-        # freshness and resumability stable across metadata-only file touches.
-        sidecar_fp: str | None = None
-        if self.repo_root is not None:
-            try:
-                sidecar = self.repo_root / '.daecore' / 'induced-rules.json'
-                sidecar_fp = _hashlib.sha256(sidecar.read_bytes()).hexdigest()
-            except (OSError, FileNotFoundError):
-                sidecar_fp = None
+
         from daecore.inference.model.registry import embed_model_fingerprint
 
         reranker_geometry = _reranker_passage_geometry_identity(self.reranker_model)
@@ -668,18 +591,6 @@ class Config:
                 }
                 for s in self.sources
             ],
-            'induce': {
-                'enabled': self.induce.enabled,
-                'confidence_threshold': self.induce.confidence_threshold,
-                'min_corpus_size': self.induce.min_corpus_size,
-                'reinduce_on_index': self.induce.reinduce_on_index,
-                'classifier': {
-                    'enabled': self.induce.classifier.enabled,
-                    'bundle_path': self.induce.classifier.bundle_path,
-                    'score_threshold': self.induce.classifier.score_threshold,
-                },
-            },
-            'sidecar': sidecar_fp,
         }
         canonical = _json.dumps(payload, sort_keys=True, separators=(',', ':'))
         digest = _hashlib.sha256(canonical.encode('utf-8')).hexdigest()

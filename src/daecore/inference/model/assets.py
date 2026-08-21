@@ -40,6 +40,8 @@ from daecore._exclusive_lock import (
     acquire_exclusive,
     exclusive_lock_held,
 )
+from daecore.inference.model._file_identity import FileStamp
+from daecore.inference.model._file_identity import file_stamp as _artifact_stamp
 from daecore.paths import models_home
 
 
@@ -172,15 +174,56 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _verified_artifact_stamp(
+    path: Path,
+    *,
+    expected_bytes: int,
+    expected_sha256: str,
+) -> FileStamp | None:
+    """Hash one stable file and return the exact identity that was proved.
+
+    A size/hash pass followed by a separate stat can accidentally carry the
+    proof onto bytes replaced in the gap.  Sampling the full identity before
+    and after the stream closes that race for every cooperative writer and
+    for ordinary filesystem replacement.  A changing file is simply not
+    verified and will be retried through the normal staging path.
+    """
+
+    before = _artifact_stamp(path)
+    if before is None or before[2] != expected_bytes:
+        return None
+    try:
+        digest = file_sha256(path)
+    except OSError:
+        return None
+    after = _artifact_stamp(path)
+    if after != before or digest != expected_sha256:
+        return None
+    return after
+
+
+def _proofs_unchanged(
+    root: Path,
+    artifacts: Iterable[ArtifactFile],
+    proofs: dict[str, FileStamp],
+) -> bool:
+    material = _validated_artifacts(artifacts)
+    if set(proofs) != {item.local_path for item in material}:
+        return False
+    return all(
+        proofs[item.local_path] == _artifact_stamp(artifact_path(root, item.local_path))
+        and proofs[item.local_path][2] == item.local_bytes
+        for item in material
+    )
+
+
 def artifact_verified(root: Path, item: ArtifactFile) -> bool:
     """Exact per-file verification: registered byte count AND streamed digest."""
-    path = artifact_path(root, item.local_path)
-    try:
-        if path.stat().st_size != item.local_bytes:
-            return False
-        return file_sha256(path) == item.local_sha256
-    except OSError:
-        return False
+    return _verified_artifact_stamp(
+        artifact_path(root, item.local_path),
+        expected_bytes=item.local_bytes,
+        expected_sha256=item.local_sha256,
+    ) is not None
 
 
 def verify_artifacts(root: Path, files: Iterable[ArtifactFile]) -> bool:
@@ -215,7 +258,7 @@ def missing_and_corrupt(
 # === Managed bundle identity and layout ===
 
 BUNDLE_SENTINEL = ".daecore-bundle.json"
-_BUNDLE_SENTINEL_SCHEMA = "daecore.model-bundle.v1"
+_BUNDLE_SENTINEL_SCHEMA = "daecore.model-bundle.v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,6 +321,18 @@ class ManagedBundle:
             "hf_repo": self.hf_repo,
             "revision": self.revision,
             "manifest_sha256": self.manifest_sha256,
+            # The collector must be able to prove which immutable blobs a
+            # retained runtime bundle references without importing that
+            # runtime's Python package.  This is the installed identity (the
+            # bytes actually served), not merely the upstream download.
+            "artifacts": [
+                {
+                    "path": item.local_path,
+                    "sha256": item.local_sha256,
+                    "bytes": item.local_bytes,
+                }
+                for item in sorted(self.artifacts, key=lambda row: row.local_path)
+            ],
         }
 
 
@@ -305,17 +360,28 @@ def write_bundle_sentinel(bundle: ManagedBundle) -> None:
         )
 
 
-def _sentinel_ok(bundle: ManagedBundle) -> bool:
+_SENTINEL_CURRENT = "current"
+_SENTINEL_ABSENT = "absent"
+_SENTINEL_INVALID = "invalid"
+
+
+def _sentinel_state(bundle: ManagedBundle) -> str:
+    """Classify the one current bundle sentinel used by every runtime path."""
+
     sentinel = bundle.dir() / BUNDLE_SENTINEL
     try:
         recorded = json.loads(sentinel.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _SENTINEL_ABSENT
     except (OSError, ValueError):
-        return False
-    return recorded == bundle.sentinel_payload()
+        return _SENTINEL_INVALID
+    if recorded == bundle.sentinel_payload():
+        return _SENTINEL_CURRENT
+    return _SENTINEL_INVALID
 
 
-# Verified caches, both keyed on the exact file-identity stamp (dev/ino/size/
-# mtime_ns/ctime_ns per file plus the manifest identity). The in-process memo
+# Verified caches, both keyed on the stable file-identity stamp (dev/ino/size/
+# mtime_ns per file plus the manifest identity). The in-process memo
 # spares a long-lived process from re-streaming digests every probe; the
 # persisted stamp beside the sentinel spares a FRESH process the same ~600 MB
 # stream when nothing about the files changed since a full hash last passed.
@@ -333,11 +399,10 @@ def _bundle_stamp(bundle: ManagedBundle) -> tuple[object, ...] | None:
     rows: list[tuple[object, ...]] = [("manifest", bundle.manifest_sha256)]
     try:
         for name in (BUNDLE_SENTINEL, *(item.local_path for item in bundle.artifacts)):
-            stat = artifact_path(root, name).stat()
-            rows.append(
-                (name, stat.st_dev, stat.st_ino, stat.st_size,
-                 stat.st_mtime_ns, stat.st_ctime_ns)
-            )
+            stamp = _artifact_stamp(artifact_path(root, name))
+            if stamp is None:
+                return None
+            rows.append((name, *stamp))
     except OSError:
         return None
     return tuple(rows)
@@ -362,7 +427,7 @@ def _memo_verified(bundle: ManagedBundle, stamp: tuple[object, ...] | None) -> N
 def _stamp_payload(stamp: tuple[object, ...]) -> bytes:
     return json.dumps(
         {
-            "schema": "daecore.model-bundle-verified.v1",
+            "schema": "daecore.model-bundle-verified.v2",
             "stamp": [list(row) for row in stamp],
         },
         ensure_ascii=False,
@@ -401,7 +466,7 @@ def _verify_bundle_now(
     bundle: ManagedBundle, stamp: tuple[object, ...] | None
 ) -> bool:
     """Full exact verification; a pass records ``stamp`` in both caches."""
-    if not _sentinel_ok(bundle):
+    if _sentinel_state(bundle) != _SENTINEL_CURRENT:
         return False
     if not verify_artifacts(bundle.dir(), bundle.artifacts):
         return False
@@ -421,6 +486,8 @@ def _bundle_hash_verified(bundle: ManagedBundle) -> bool:
     check uses this to decide what to fetch after the stamp-aware fast path
     declined, so it must re-prove the bytes rather than trust a prior
     process's record."""
+    if _sentinel_state(bundle) != _SENTINEL_CURRENT:
+        return False
     stamp = _bundle_stamp(bundle)
     return _memo_hit(bundle, stamp) or _verify_bundle_now(bundle, stamp)
 
@@ -478,7 +545,7 @@ def managed_bundle_status(bundle: ManagedBundle) -> BundleStatus:
     if _memo_hit(bundle, before):
         return BundleStatus("verified", (), ())
     missing, corrupt = missing_and_corrupt(root, bundle.artifacts)
-    if not missing and not corrupt and _sentinel_ok(bundle):
+    if not missing and not corrupt and _sentinel_state(bundle) == _SENTINEL_CURRENT:
         after = _bundle_stamp(bundle)
         if before is not None and after == before:
             _memo_verified(bundle, before)
@@ -809,9 +876,12 @@ def stage_managed_bundle(
     # stamp cannot vouch for falls into the locked path below, whose
     # double-check re-proves the bytes by hash before deciding what to fetch;
     # digest-exact evidence on demand stays with `models status`.
-    if bundle_ready(bundle):  # fast path, no lock and no cleanup side effect
+    if _sentinel_state(bundle) == _SENTINEL_CURRENT and bundle_ready(bundle):
+        # Current-format fast path, no lock and no cleanup side effect.
         return dest
     if read_only_model_home():
+        if bundle_ready(bundle):
+            return dest
         raise RuntimeError(
             f"{name} bundle is missing or incomplete in read-only model home: {dest}"
         )
@@ -819,12 +889,7 @@ def stage_managed_bundle(
         if _bundle_hash_verified(bundle):  # double-checked under the lock
             cleanup_bundle_staging(dest)
             return dest
-        try:
-            from huggingface_hub import hf_hub_download
-        except ImportError as exc:  # pragma: no cover - fastembed dependency
-            raise RuntimeError(
-                "huggingface_hub is required to stage managed model bundles"
-            ) from exc
+        hf_hub_download = None
         if quiet:
             # Scoped silence: the reranker/classifier stages must not plant
             # the sticky progress opt-out that the interactive policy reads
@@ -837,12 +902,58 @@ def stage_managed_bundle(
         dest.mkdir(parents=True, exist_ok=True)
         staging = bundle_staging_dir(dest)
         staging.mkdir(parents=True, exist_ok=True)
+        from daecore.inference.model.blob_store import (
+            materialize_verified_blob,
+            remember_verified_artifact,
+        )
+
+        # Every entry is an exact byte proof plus the stat identity observed
+        # immediately after publication.  Revalidating these identities at
+        # the end removes the former whole-bundle second hash: a 600 MB graph
+        # is streamed once on first install, not once as a download and again
+        # as ceremony after the same bytes were atomically published.
+        proofs: dict[str, FileStamp] = {}
         import warnings
         with progress, warnings.catch_warnings():
             warnings.simplefilter("ignore")
             for item in bundle.artifacts:
-                if artifact_verified(dest, item):
+                target = artifact_path(dest, item.local_path)
+                stamp = _verified_artifact_stamp(
+                    target,
+                    expected_bytes=item.local_bytes,
+                    expected_sha256=item.local_sha256,
+                )
+                if stamp is not None:
+                    proofs[item.local_path] = stamp
+                    # Older managed bundles predate the shared pool.  Adopt
+                    # their already-proven bytes lazily instead of requiring
+                    # a migration pass over gigabytes of model data.
+                    remember_verified_artifact(
+                        target,
+                        item.local_sha256,
+                        item.local_bytes,
+                        stamp,
+                    )
                     continue
+                if materialize_verified_blob(
+                    item.local_sha256, item.local_bytes, target
+                ):
+                    stamp = _artifact_stamp(target)
+                    if stamp is None:
+                        raise RuntimeError(
+                            f"staging {name}: shared artifact disappeared: "
+                            f"{item.local_path}"
+                        )
+                    proofs[item.local_path] = stamp
+                    continue
+                if hf_hub_download is None:
+                    try:
+                        from huggingface_hub import hf_hub_download as _download
+                    except ImportError as exc:  # pragma: no cover - base dependency
+                        raise RuntimeError(
+                            "huggingface_hub is required to stage managed model bundles"
+                        ) from exc
+                    hf_hub_download = _download
                 fetched = Path(hf_hub_download(
                     bundle.hf_repo,
                     item.source_path,
@@ -850,15 +961,8 @@ def stage_managed_bundle(
                     local_dir=str(staging),
                 ))
                 prepared = fetched
+                published = False
                 try:
-                    if (
-                        fetched.stat().st_size != item.download_bytes
-                        or file_sha256(fetched) != item.source_sha256
-                    ):
-                        raise RuntimeError(
-                            f"staging {name}: downloaded bytes do not match the "
-                            f"registered source identity of {item.source_path}"
-                        )
                     if transform is not None and item.installed_sha256 is not None:
                         # Transform a COPY, never the hub-tracked download:
                         # the hub's local-dir metadata describes the pristine
@@ -867,41 +971,61 @@ def stage_managed_bundle(
                         # would resurface on the next run as a false
                         # source-identity failure. Artifacts without a
                         # registered installed identity are never transformed:
-                        # their published bytes must equal the source bytes
-                        # just verified, so no byte-changing transform could
-                        # ever pass — and skipping the call also skips a
-                        # redundant full re-hash of an unchanged file.
+                        # their published bytes must equal the source identity,
+                        # which is verified once from the final serving path.
+                        # Skipping the transform also skips a redundant full
+                        # re-hash of an unchanged file.
+                        source_proof = _verified_artifact_stamp(
+                            fetched,
+                            expected_bytes=item.download_bytes,
+                            expected_sha256=item.source_sha256,
+                        )
+                        if source_proof is None:
+                            raise RuntimeError(
+                                f"staging {name}: downloaded bytes do not match the "
+                                f"registered source identity of {item.source_path}"
+                            )
                         prepared = fetched.with_name(
                             fetched.name + ".daecore-prepared"
                         )
                         shutil.copyfile(fetched, prepared)
                         transform(item, prepared)
-                        if (
-                            prepared.stat().st_size != item.local_bytes
-                            or file_sha256(prepared) != item.local_sha256
-                        ):
-                            raise RuntimeError(
-                                f"staging {name}: prepared bytes do not match "
-                                "the registered installed identity of "
-                                f"{item.local_path}"
-                            )
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    # Publish first, then stream the bytes from their serving
+                    # path.  This keeps the one-read fast path while binding
+                    # the hash proof to the exact inode the bundle exposes.
+                    _replace_with_retry(prepared, target)
+                    published = True
+                    stamp = _verified_artifact_stamp(
+                        target,
+                        expected_bytes=item.local_bytes,
+                        expected_sha256=item.local_sha256,
+                    )
+                    if stamp is None:
+                        raise RuntimeError(
+                            f"staging {name}: published bytes do not match the "
+                            f"registered installed identity of {item.local_path}"
+                        )
+                    proofs[item.local_path] = stamp
+                    remember_verified_artifact(
+                        target,
+                        item.local_sha256,
+                        item.local_bytes,
+                        stamp,
+                    )
                 except Exception:
-                    # A wrong-byte file must not poison the next attempt's
-                    # skip/resume probes; hub metadata alone re-downloads it.
+                    # Wrong published bytes cannot remain eligible for a
+                    # later per-artifact skip. Hub metadata will restore a
+                    # moved/deleted source on the next attempt.
+                    if published:
+                        target.unlink(missing_ok=True)
                     if prepared != fetched:
                         prepared.unlink(missing_ok=True)
                     fetched.unlink(missing_ok=True)
                     raise
-                target = artifact_path(dest, item.local_path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                # Retried: a concurrent verification reader holding the
-                # published file open makes a bare os.replace fail with
-                # PermissionError on Windows.
-                _replace_with_retry(prepared, target)
-        if not verify_artifacts(dest, bundle.artifacts):
+        if not _proofs_unchanged(dest, bundle.artifacts, proofs):
             raise RuntimeError(
-                f"staging {name}: staged files do not match the registered "
-                "artifact manifest"
+                f"staging {name}: staged files changed during publication"
             )
         if verify_extra is not None:
             try:
@@ -919,12 +1043,26 @@ def stage_managed_bundle(
                     f"extra registration check failed ({exc}); this is a "
                     "model registration inconsistency, not a transfer fault"
                 ) from exc
+        if not _proofs_unchanged(dest, bundle.artifacts, proofs):
+            raise RuntimeError(
+                f"staging {name}: staged files changed during final verification"
+            )
         write_bundle_sentinel(bundle)
-        # Deliberately NOT memoized or stamped here: the verification hashes
-        # ran before the sentinel write, so no stamp taken now describes bytes
-        # this process actually hashed. The first readiness probe re-hashes
-        # the just-written (page-cached) files once and records both caches
-        # under a stamp it validated.
+        # The artifacts are still the exact stat identities proven above and
+        # the sentinel is deterministic bytes just written atomically.  This
+        # coherent final stamp can therefore be memoized without another
+        # payload hash; any later metadata drift invalidates it normally.
+        final_stamp = _bundle_stamp(bundle)
+        if (
+            final_stamp is None
+            or _sentinel_state(bundle) != _SENTINEL_CURRENT
+            or not _proofs_unchanged(dest, bundle.artifacts, proofs)
+        ):
+            raise RuntimeError(
+                f"staging {name}: bundle changed while publishing readiness"
+            )
+        _memo_verified(bundle, final_stamp)
+        _persist_verified_stamp(bundle, final_stamp)
         cleanup_bundle_staging(dest)
     return dest
 

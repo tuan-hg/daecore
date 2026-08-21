@@ -851,7 +851,7 @@ def _resolve_workspace_config(
 
     doc = authority_doc if authority_doc is not None else _cached_authority_document()
     policy = resolve_workspace_policy(doc, entry.workspace_id)
-    # Installation-wide tables ([induce], [embedder], ...) come from the
+    # Installation-wide tables ([embedder], [maintenance], ...) come from the
     # authority document, not from any per-workspace file. Registry-stanza
     # bijection is the top-level load's gate; this resolve needs only the
     # one stanza `resolve_workspace_policy` just enforced.
@@ -952,9 +952,6 @@ def _resolve_workspace_config(
         repo_root=root,
         embedder_model=embedder_model,
         is_global=False,
-        # The installation-wide induction plane governs every workspace's
-        # persisted chunk metadata uniformly.
-        induce=installation.induce,
         ignore_patterns=policy.ignore_patterns,
         policy_hash=policy.policy_hash,
     )

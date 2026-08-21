@@ -90,10 +90,10 @@ _PRESENTATIONS = {
         "Stable backups preserve the previous managed files for recovery.",
     ),
     "models.prepare": RepairPresentation(
-        "Prepare the configured model bundles",
-        "Download, verify, and functionally probe the configured model artifacts.",
+        "Prepare the release model bundles",
+        "Download, verify, and functionally probe the release model artifacts.",
         (
-            "Validate the allow-listed model identities.",
+            "Validate the release-fixed model identities.",
             "Download and verify only the missing registered artifacts.",
             "Run one minimal inference probe per prepared role.",
         ),
@@ -410,7 +410,7 @@ def _models_finding(invocation: RepairInvocation):
             _check_classifier_cache(config),
         ),
         ok_name="models",
-        ok_detail="configured model bundles verified",
+        ok_detail="release model bundles verified",
     )
 
 

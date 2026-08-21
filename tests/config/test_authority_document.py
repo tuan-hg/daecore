@@ -216,8 +216,6 @@ def test_unknown_top_level_key_is_rejected() -> None:
     ('body', 'field'),
     [
         ('[index]\npath = 7\n', 'index.path'),
-        ('[embedder]\nmodel = 7\n', 'embedder.model'),
-        ('[embedder]\nlora_dir = false\n', 'embedder.lora_dir'),
         ('[fusion]\nalpha = "0.6"\n', 'fusion.alpha'),
         ('[fusion]\nrrf_k = true\n', 'fusion.rrf_k'),
         ('[live_reindex]\nquiet_window_ms = "500"\n', 'live_reindex.quiet_window_ms'),
@@ -309,16 +307,13 @@ def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:
         validate_authority_document(doc, _registry())
 
 
-def test_workspace_policy_validation_normalizes_runtime_config_errors() -> None:
-    doc = parse_authority_document(
-        b'schema_version = 2\n'
-        b'[induce]\nconfidence_threshold = 2.0\n'
-        b'[workspace."ws-alpha"]\n',
-        source=Path('daecore.toml'),
-    )
-
-    with pytest.raises(AuthorityConfigError, match='confidence_threshold'):
-        validate_authority_document(doc, _registry('ws-alpha'))
+@pytest.mark.parametrize('table', ('embedder', 'reranker', 'induce'))
+def test_removed_tables_get_precise_authority_errors(table: str) -> None:
+    with pytest.raises(AuthorityConfigError, match=rf'\[{table}\] is retired'):
+        parse_authority_document(
+            f'schema_version = 2\n[{table}]\nenabled = true\n'.encode(),
+            source=Path('daecore.toml'),
+        )
 
 
 def test_global_ignore_rejects_empty_pattern() -> None:

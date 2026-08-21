@@ -28,7 +28,6 @@ from daecore.parsers import (
     ExtractionOutcome,
     ParseDisposition,
     builtin,
-    induced_rules,
     register,
     register_outcome,
     resolve_source_path,
@@ -68,9 +67,9 @@ SAFE_SUPERSET_SHAPE: Shape = 'sections'
 class ShapeVerdict:
     """Confidence-bearing, operator-reviewable result of shape detection.
 
-    `shape` is the verbatim argmax (including `unknown`) — dispatch reads it
-    exactly where it read the bare `Shape` before, and `induced_rules` keys
-    `base_shape` on it. The remaining fields are provenance that rides in
+    `shape` is the verbatim argmax (including `unknown`) and dispatch reads it
+    exactly where it read the bare `Shape` before. The remaining fields are
+    structural provenance that rides in
     `metadata.parser_trace` (parity-safe: never embedded / FTS / BM25-scored).
 
     `score`/`margin`/`runner_up` carry the weighted-scorer numerics for markdown
@@ -404,21 +403,24 @@ def parse_auto_outcome(
             },
         )
 
-    # Induced-rule application layer: read `.daecore/induced-rules.json` and enrich
-    # chunks with rule-extracted fields + `parser_trace` provenance. Parity
-    # is preserved by construction when the sidecar is missing — the loader
-    # returns an empty LoadedRules and `apply` adds only parser_trace, which
-    # downstream storage ignores unless it explicitly reads the key. The
-    # detection verdict rides in the same parser_trace (parity-safe).
-    loaded = induced_rules.load_sidecar(repo_root)
-    induced_rules.apply(
-        chunks,
-        loaded,
-        base_shape=shape,
-        source_name=source_name,
-        parser_name='auto',
-        verdict=verdict,
-    )
+    # Structural provenance is owned directly by the sole parser. It is not an
+    # enrichment plugin: shape identity feeds deterministic facet stamping,
+    # while score/evidence make uncertain dispatch inspectable. The trace is
+    # never embedded, FTS-indexed, or BM25-scored.
+    for chunk in chunks:
+        metadata = chunk.get('metadata')
+        if not isinstance(metadata, dict):
+            metadata = {}
+        metadata['parser_trace'] = {
+            'parser': 'auto',
+            'base_shape': shape,
+            'band': verdict.band,
+            'score': verdict.score,
+            'margin': verdict.margin,
+            'runner_up': verdict.runner_up,
+            'evidence': list(verdict.evidence),
+        }
+        chunk['metadata'] = metadata
     return ParseOutcome(
         chunks=chunks,
         verdict=verdict,

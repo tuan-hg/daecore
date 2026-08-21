@@ -36,14 +36,13 @@ class ConfigApplicationStatus:
 def project_corpus_plane(running_config, requested_config):
     """Adopt current corpus authority without hot-reloading runtime planes.
 
-    Automatic builds may apply induction, ignore, and registry-policy changes
+    Automatic builds may apply ignore and registry-policy changes
     while the daemon keeps its process-stable model and service settings.  This
     is the sole projection for that boundary; callers decide separately whether
     a hard geometry change requires staging instead of a build.
     """
     return replace(
         running_config,
-        induce=requested_config.induce,
         ignore_patterns=requested_config.ignore_patterns,
         registry_signature=requested_config.registry_signature,
     )

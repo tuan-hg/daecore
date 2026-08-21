@@ -19,8 +19,6 @@ import pytest
 from daecore.config.authority import AuthorityConfigError, AuthorityMissingError
 from daecore.config.loader import (
     _compute_registry_signature,
-    _pin_daemon_config,
-    installation_lora_dir,
     load_config,
 )
 from daecore.config.schema import Config, ConfigError, FusionConfig
@@ -53,66 +51,22 @@ def test_bare_load_reads_the_authority_file(_isolate_config_env) -> None:
     assert cfg.is_global is True
 
 
-def test_lora_bundle_paths_are_hard_geometry_and_home_relative(
-    _isolate_config_env,
-) -> None:
+@pytest.mark.parametrize(
+    'table',
+    (
+        '[embedder]\nlora_dir = "models/embedder"',
+        '[reranker]\nlora_dir = "models/reranker"',
+        '[embedder]\nmodel = "someone/else"',
+        '[reranker]\nmodel = "someone/else"',
+        '[embedder]\nmodel = "Alibaba-NLP/gte-modernbert-base"',
+        '[reranker]\nmodel = "daecore/gte-reranker-modernbert"',
+    ),
+)
+def test_model_selection_is_release_managed(_isolate_config_env, table) -> None:
     home = _isolate_config_env
-    write_authority(home)
-    baseline = load_config()
-    write_authority(
-        home,
-        top_level=(
-            '[embedder]\n'
-            'lora_dir = "models/embedder"\n'
-            '[reranker]\n'
-            'lora_dir = "models/reranker"'
-        ),
-    )
-
-    configured = load_config()
-
-    assert configured.embedder_lora_dir == home / 'models' / 'embedder'
-    assert configured.reranker_lora_dir == home / 'models' / 'reranker'
-    assert installation_lora_dir('embedder') == home / 'models' / 'embedder'
-    assert installation_lora_dir('reranker') == home / 'models' / 'reranker'
-    assert configured.authority_geometry_hash != baseline.authority_geometry_hash
-    assert configured.registry_signature != baseline.registry_signature
-
-
-def test_daemon_lora_resolution_uses_the_boot_pinned_config(
-    _isolate_config_env,
-) -> None:
-    home = _isolate_config_env
-    write_authority(
-        home,
-        top_level=(
-            '[embedder]\n'
-            'lora_dir = "models/boot-embedder"\n'
-            '[reranker]\n'
-            'lora_dir = "models/boot-reranker"'
-        ),
-    )
-    boot_config = load_config()
-    _pin_daemon_config(boot_config)
-    try:
-        write_authority(
-            home,
-            top_level=(
-                '[embedder]\n'
-                'lora_dir = "models/staged-embedder"\n'
-                '[reranker]\n'
-                'lora_dir = "models/staged-reranker"'
-            ),
-        )
-
-        assert installation_lora_dir('embedder') == (
-            home / 'models' / 'boot-embedder'
-        )
-        assert installation_lora_dir('reranker') == (
-            home / 'models' / 'boot-reranker'
-        )
-    finally:
-        _pin_daemon_config(None)
+    write_authority(home, top_level=table)
+    with pytest.raises(ConfigError, match='is retired'):
+        load_config()
 
 
 def test_workspace_authority_cache_is_scoped_to_the_home_path(

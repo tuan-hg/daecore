@@ -9,9 +9,7 @@ import pytest
 
 from daecore.inference.model.assets import ArtifactFile, stage_managed_bundle
 from daecore.inference.model.status import (
-    POSTURE_CUSTOM,
     POSTURE_MANAGED,
-    POSTURE_NATIVE,
     classifier_status,
     embedder_status,
     model_role_statuses,
@@ -27,7 +25,6 @@ _DEFAULT_RERANKER = 'daecore/gte-reranker-modernbert'
 def model_home(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
-    monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
     monkeypatch.delenv('DAECORE_MODELS_READ_ONLY', raising=False)
     monkeypatch.delenv('HF_HOME', raising=False)
     monkeypatch.delenv('HF_HUB_CACHE', raising=False)
@@ -119,41 +116,6 @@ def test_managed_embedder_reports_exact_states(model_home, config, monkeypatch) 
     (bundle.dir() / 'tokenizer.json').write_bytes(b'toX')
     record = embedder_status(config)
     assert record.state == 'corrupt' and record.corrupt == ('tokenizer.json',)
-
-
-def test_custom_embedder_reports_presence_never_verification(
-    model_home, config, monkeypatch, tmp_path,
-) -> None:
-    config.embedder_model = 'daecore/bge-base-lora'
-    custom = tmp_path / 'byo'
-    monkeypatch.setattr(
-        'daecore.config.loader.installation_lora_dir',
-        lambda kind: str(custom) if kind == 'embedder' else None,
-    )
-    record = embedder_status(config)
-    assert record.posture == POSTURE_CUSTOM and not record.ready
-    custom.mkdir()
-    (custom / 'tokenizer.json').write_text('{}', encoding='utf-8')
-    assert not embedder_status(config).ready, 'a tokenizer alone cannot load'
-    (custom / 'model.onnx').write_bytes(b'graph')
-    record = embedder_status(config)
-    assert record.ready and record.state == 'present'
-    assert record.state != 'verified'
-
-
-def test_native_embedder_uses_the_cache_heuristic(model_home, config, monkeypatch, tmp_path) -> None:
-    config.embedder_model = 'BAAI/bge-base-en-v1.5'
-    cache = tmp_path / 'fe-cache'
-    monkeypatch.setenv('FASTEMBED_CACHE_PATH', str(cache))
-    # Hermetic against the developer's real HF cache: the heuristic probes
-    # the hub root first, and a machine that happens to hold this model
-    # there would otherwise flip the not-ready assertion.
-    monkeypatch.setenv('HF_HOME', str(tmp_path / 'hf-home'))
-    record = embedder_status(config)
-    assert record.posture == POSTURE_NATIVE and not record.ready
-    (cache / 'models--BAAI--bge-base-en-v1.5').mkdir(parents=True)
-    record = embedder_status(config)
-    assert record.ready and record.state == 'present'
 
 
 def test_reranker_without_a_supported_accelerator_is_not_applicable(
@@ -304,43 +266,6 @@ def test_reranker_applicability_follows_the_serving_chain(
     record = reranker_status(config)
     assert not record.applicable
     assert record.state == 'not-applicable'
-
-
-def test_custom_reranker_dir_wins_over_the_managed_spec(
-    model_home, config, monkeypatch, tmp_path,
-) -> None:
-    custom = tmp_path / 'byo-reranker'
-    custom.mkdir()
-    (custom / 'tokenizer.json').write_text('{}', encoding='utf-8')
-    assert not reranker_status(config).ready, 'a tokenizer alone cannot load'
-    (custom / 'model_int8.onnx').write_bytes(b'graph')
-    monkeypatch.setattr(
-        'daecore.config.loader.installation_lora_dir',
-        lambda kind: str(custom) if kind == 'reranker' else None,
-    )
-    record = reranker_status(config)
-    assert record.posture == POSTURE_CUSTOM and record.ready
-    assert record.realization is None
-
-
-def test_classifier_env_override_is_custom_posture(model_home, monkeypatch, tmp_path) -> None:
-    override = tmp_path / 'clf'
-    monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(override))
-    record = classifier_status()
-    assert record.posture == POSTURE_CUSTOM and not record.ready
-    assert record.state == 'missing'
-    # An existing-but-unloadable dir is INCOMPLETE, never present/ready:
-    # bare directory existence would report ready while every stamp silently
-    # degraded to deterministic mode.
-    override.mkdir()
-    monkeypatch.setattr('daecore.inference.classifier.available', lambda: False)
-    record = classifier_status()
-    assert not record.ready and record.state == 'incomplete'
-    assert 'servable' in record.detail
-    # Ready only when the loader itself would serve from the override.
-    monkeypatch.setattr('daecore.inference.classifier.available', lambda: True)
-    record = classifier_status()
-    assert record.ready and record.state == 'present'
 
 
 def test_classifier_defaults_to_the_managed_bundle(model_home) -> None:

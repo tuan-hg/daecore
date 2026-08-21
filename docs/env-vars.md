@@ -16,7 +16,7 @@ applies.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_ARTIFACT_PRUNE_DISABLED` | bool | `False` | Disable the daily artifact-hygiene prune scheduler task |
+| `DAECORE_ARTIFACT_PRUNE_DISABLED` | bool | `False` | Emergency override that disables the daily artifact-hygiene task; normal policy is `[maintenance] artifact_prune_enabled` |
 | `DAECORE_CLI` | Path | _(unset)_ | Absolute path to the venv `daecore` console script. Rendered into the MCP host env so the native-free relay (which imports no daecore and cannot resolve the venv interpreter) can cold-start the daemon via `daecore serve` without importing the package |
 | `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
@@ -77,13 +77,6 @@ applies.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_ADAPTIVE_TOPK` | str | `on` | Adaptive retrieval expansion: on \| off |
-| `DAECORE_ALLOW_ARBITRARY_BUNDLES` | bool | `False` | Disable bundle namespace allow-list (UNSAFE) |
-| `DAECORE_ALLOW_ARBITRARY_MODELS` | bool | `False` | Allow non-fastembed, non-LoRA model IDs |
-| `DAECORE_ALLOW_EMBEDDER_MISMATCH` | bool | `False` | Allow embedder mismatch vs index signature |
-| `DAECORE_BUNDLE_CACHE` | Path | _(unset)_ | Override bundle download cache dir |
-| `DAECORE_BUNDLE_REGISTRY_OWNER` | str | `tuan-hg` | GitHub namespace for bundle distribution |
-| `DAECORE_BUNDLE_REGISTRY_REPO` | str | `daecore` | GitHub repo name for bundle distribution |
-| `DAECORE_CLASSIFIER_DIR` | Path | _(unset)_ | Classifier model directory (opt-in). When unset or missing, facet stamping is deterministic-only (frontmatter/override seeds) and free-form remember() stamps observation |
 | `DAECORE_DENSE_EXACT_MAX_ROWS` | int | `50000` | Largest corpus the dense lane will scan exactly when a caller asks for a pool wider than sqlite-vec's 4096 KNN cap (0 = no bound; negative or invalid values read as this default, never as no-bound). The scan is linear in corpus size (~13us/row) and one query can run up to 4 scans (2 query variants x 2 lanes), so the default bounds worst-case dense time to ~2.6s; past it the lane truncates to the cap and reports a dense_pool_truncated degradation instead of stalling every recall |
 | `DAECORE_DISABLE_RERANKER` | bool | `False` | Hard-disable reranker entirely |
 | `DAECORE_DML_EMBED_BATCH` | int | `0` | Max embed batch on DirectML, where the gte-modernbert seq-512 attention (batch x seq x seq) OOMs a small GPU with no recovery — a DML OOM kills the session, so this caps to AVOID the OOM, never retries it. 0 (default) = auto: derive the cap from detected VRAM (8GB-class -> 16, the measured-safe max where batch 24 already spills ~7x slower; larger GPUs scale up conservatively). >0 = pin the cap explicitly (per-machine tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA ignore it. |
@@ -97,13 +90,10 @@ applies.
 | `DAECORE_RECALL_LOCAL_BOOST` | float | `0.5` | Additive rank-pseudo-score boost applied to active-workspace (local) rows under the "global" cross-workspace posture, in normalized rank space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local row by half the full rank span. Conservative entry value; eval-tuned. 0 disables the boost (pure relevance). |
 | `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh waits for an automatic build to yield the generation lifecycle. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the daemon defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
 | `DAECORE_RERANK_CAP` | int | `0` | Cross-encoder score-depth override (eval / escape hatch), clamped to the hard 50-pair production ceiling. Positive values lower the depth; 0 (default) selects the ceiling. No value can exceed 50 |
-| `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `10` | Seconds a custom adaptive reranker caches its GPU/CPU route decision |
 | `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.2` | Function-word ratio at/above which a query classifies as question-shape; 0.20 sits between keyword extracts (~6%) and full questions (~30%) measured on internal keyword vs question query samples |
-| `DAECORE_RERANK_GPU_THRESHOLD` | int | `85` | GPU utilization percentage that sends custom adaptive rerankers to CPU; 0 disables adaptive routing |
 | `DAECORE_RERANK_KEYWORD_CAP` | int | `10` | Max keyword-shape rerank docs, clamped to the hard 50-pair ceiling (0 selects the ceiling); evaluated operating point |
 | `DAECORE_RERANK_KEYWORD_MODE` | str | `cap` | Keyword-shape rerank gate: skip \| cap \| off; cap preserves the rerank lane keyword MRR lift while bounding fused-order disruption |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
-| `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `60` | Seconds a custom adaptive reranker remains on CPU after GPU saturation |
 | `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. A forced mode is honored verbatim and may overcommit available memory. |
 | `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probe for the residency decision: auto (default; probe VRAM/RAM) \| off (kill switch — force an all-unknown snapshot, no GPU/psutil probe). |
 | `DAECORE_USE_GPU` | str | `''` | Provider override: "" (auto) \| cuda \| dml \| directml \| cpu \| off |
@@ -137,4 +127,3 @@ applies.
 |---|---|---|---|
 | `DAECORE_BANNER` | bool | `True` | Show CLI banner on subcommand boot |
 | `DAECORE_BANNER_STYLE` | str | `minimal` | Banner style: minimal \| classic \| none |
-

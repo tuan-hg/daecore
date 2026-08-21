@@ -5,9 +5,9 @@ Properties pinned here:
   * Retired model environment overrides remain inert.
   * index_signature determinism — identical config inputs always hash to
     the same signature.
-  * index_signature sensitivity — a field that affects index *contents*
-    (embedder model) flips the signature; a query-time-only field
-    (reranker model) does not.
+  * model selection stays release-managed; and
+  * index_signature sensitivity — source policy changes flip the signature,
+    while query-time fusion changes do not.
 """
 from __future__ import annotations
 
@@ -51,33 +51,35 @@ class EmbedderPrecedenceTests(unittest.TestCase):
         os.environ.pop('DAECORE_EMBED_MODEL', None)
 
     @_PROFILE
-    @given(env_model=_MODEL_NAME, toml_model=_MODEL_NAME)
-    def test_retired_env_override_is_inert(self, env_model: str, toml_model: str) -> None:
+    @given(env_model=_MODEL_NAME)
+    def test_retired_env_override_is_inert(self, env_model: str) -> None:
         path = _write(
             self._root,
-            f'schema_version=1\n[embedder]\nmodel="{toml_model}"\n'
+            'schema_version=1\n'
             '[[sources]]\nname="a"\npath="x"\n',
         )
         os.environ['DAECORE_EMBED_MODEL'] = env_model
         try:
             config = load_config(config_path=path, repo_root=self._root)
-            # The retired env override never wins: the configured value is
-            # the only model authority.
-            self.assertEqual(config.embedder_model, toml_model)
+            self.assertEqual(config.embedder_model, DEFAULT_EMBED_MODEL)
         finally:
             os.environ.pop('DAECORE_EMBED_MODEL', None)
 
     @_PROFILE
     @given(toml_model=_MODEL_NAME)
-    def test_toml_used_when_env_absent(self, toml_model: str) -> None:
+    def test_toml_model_selection_is_refused(self, toml_model: str) -> None:
         os.environ.pop('DAECORE_EMBED_MODEL', None)
         path = _write(
             self._root,
             f'schema_version=1\n[embedder]\nmodel="{toml_model}"\n'
             '[[sources]]\nname="a"\npath="x"\n',
         )
-        config = load_config(config_path=path, repo_root=self._root)
-        self.assertEqual(config.embedder_model, toml_model)
+        if toml_model == DEFAULT_EMBED_MODEL:
+            loaded = load_config(config_path=path, repo_root=self._root)
+            self.assertEqual(loaded.embedder_model, DEFAULT_EMBED_MODEL)
+        else:
+            with self.assertRaisesRegex(ValueError, 'release-fixed'):
+                load_config(config_path=path, repo_root=self._root)
 
     def test_default_used_when_neither_set(self) -> None:
         os.environ.pop('DAECORE_EMBED_MODEL', None)
@@ -98,24 +100,22 @@ class IndexSignatureTests(unittest.TestCase):
         return load_config(config_path=_write(self._root, toml_text), repo_root=self._root)
 
     @_PROFILE
-    @given(embed=_MODEL_NAME)
-    def test_signature_is_deterministic(self, embed: str) -> None:
+    @given(source_path=_MODEL_NAME)
+    def test_signature_is_deterministic(self, source_path: str) -> None:
         toml = (
-            f'schema_version=1\n[embedder]\nmodel="{embed}"\n'
-            '[[sources]]\nname="a"\npath="x"\n'
+            'schema_version=1\n'
+            f'[[sources]]\nname="a"\npath="{source_path}"\n'
         )
         self.assertEqual(self._load(toml).index_signature(), self._load(toml).index_signature())
 
-    def test_embedder_change_flips_signature(self) -> None:
-        base = 'schema_version=1\n[embedder]\nmodel="model-a"\n[[sources]]\nname="a"\npath="x"\n'
-        other = 'schema_version=1\n[embedder]\nmodel="model-b"\n[[sources]]\nname="a"\npath="x"\n'
+    def test_source_change_flips_signature(self) -> None:
+        base = 'schema_version=1\n[[sources]]\nname="a"\npath="x"\n'
+        other = 'schema_version=1\n[[sources]]\nname="a"\npath="y"\n'
         self.assertNotEqual(self._load(base).index_signature(), self._load(other).index_signature())
 
-    def test_reranker_change_does_not_affect_signature(self) -> None:
-        # Reranker is query-time only; it must be excluded from the
-        # index-contents signature so swapping it doesn't force a rebuild.
-        base = 'schema_version=1\n[reranker]\nmodel="rr-a"\n[[sources]]\nname="a"\npath="x"\n'
-        other = 'schema_version=1\n[reranker]\nmodel="rr-b"\n[[sources]]\nname="a"\npath="x"\n'
+    def test_fusion_change_does_not_affect_signature(self) -> None:
+        base = 'schema_version=1\n[fusion]\nmode="rrf"\n[[sources]]\nname="a"\npath="x"\n'
+        other = 'schema_version=1\n[fusion]\nmode="tm2c2"\n[[sources]]\nname="a"\npath="x"\n'
         self.assertEqual(self._load(base).index_signature(), self._load(other).index_signature())
 
 

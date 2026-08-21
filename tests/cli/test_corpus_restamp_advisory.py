@@ -16,9 +16,6 @@ from daecore.inference.model import assets as ma
 @pytest.fixture(autouse=True)
 def _isolate_home(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    # The probe honors the bring-your-own-bundle override first; a developer
-    # machine with one set must not leak into these tests.
-    monkeypatch.delenv('DAECORE_CLASSIFIER_DIR', raising=False)
 
 
 # --- the pure predicate ----------------------------------------------------
@@ -100,23 +97,5 @@ def test_bundle_probe_reads_the_shared_verification(tmp_path, monkeypatch):
             (dest / name).write_bytes(data)
         assert rc._classifier_bundle_staged() is False  # no sentinel yet
         ma.write_bundle_sentinel(spec.managed_bundle())
-        assert rc._classifier_bundle_staged() is True
-    download.assert_not_called()
-
-
-def test_bundle_probe_honors_the_env_override_dir(tmp_path, monkeypatch):
-    """`DAECORE_CLASSIFIER_DIR` is what the write path stamps with
-    (`_resolve_model_dir` honors it FIRST), so the probe must see the same
-    classifier — a staged-dir-only probe left the restamp advisory silent on
-    the one install shape where it matters."""
-    override = tmp_path / 'my-clf'
-    override.mkdir()
-    monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(override))
-    # No staged bundle anywhere on disk.
-    monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: tmp_path / 'absent')
-    monkeypatch.setattr(cc, '_resolve_artifact_architecture', lambda _d: object())
-    monkeypatch.setattr(cc, '_detect_backend', lambda _d: 'onnx')
-
-    with mock.patch('huggingface_hub.hf_hub_download') as download:
         assert rc._classifier_bundle_staged() is True
     download.assert_not_called()

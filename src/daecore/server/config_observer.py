@@ -13,7 +13,7 @@ save-response contract:
 - semantic no-op → recovery-copy refresh plus one audit receipt;
 - one workspace's corpus policy → that workspace's cache-aware generation
   rebuild;
-- the global ignore layer, ``[induce]``, or several workspaces → one full
+- the global ignore layer or several workspaces → one full
   cache-aware generation build with atomic publication;
 - geometry / process-stable / ``[setup.*]`` keys → staged for the explicit
   verb that owns them (``refresh`` / restart / ``setup``), surfaced by

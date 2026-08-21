@@ -5,9 +5,8 @@ referenced model IDs that do not exist in any shipped bundle. A user
 running `daecore setup` with no overrides ended up with a config that
 failed at first recall when LoraOnnxEmbedder raised on missing tokenizer.
 
-Defaults now match the fastembed-cached models the wheel actually ships.
-LoRA models remain opt-in through the installation authority (see
-``daecore.inference.lora_embedder.LORA_MODEL_ID`` for the opt-in target).
+Defaults now match the exact managed models the release registers. Model
+selection is not an operator configuration surface.
 """
 from __future__ import annotations
 

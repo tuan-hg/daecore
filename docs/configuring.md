@@ -130,9 +130,6 @@ The authority accepts these top-level tables:
 | Table | Supported keys | Application owner |
 |---|---|---|
 | `[index]` | `path` | `daecore refresh` |
-| `[embedder]` | `model`, `lora_dir` | `daecore refresh` |
-| `[reranker]` | `model`, `lora_dir` | `daecore refresh` |
-| `[induce]` | `enabled`, `confidence_threshold`, `min_corpus_size`, `reinduce_on_index`; nested classifier settings | automatic corpus rebuild |
 | `[fusion]` | `mode`, `alpha`, `rrf_k` | daemon restart |
 | `[retrieval.spatial_bias]` | `alpha`, `beta`, `gamma`, `delta`, `epsilon`, `zeta` | daemon restart |
 | `[salience]` | salience thresholds, budgets, and cooldowns | daemon restart |
@@ -142,12 +139,15 @@ The authority accepts these top-level tables:
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
 | `[recall.cross_workspace]` | `default` (`active`, `all`, or `global`) | daemon restart |
 | `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
-| `[maintenance]` | `synthesis_enabled`, `interval_sec` | daemon restart |
+| `[maintenance]` | `synthesis_enabled`, `artifact_prune_enabled`, `interval_sec` | daemon restart |
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
-`live_reindex.enabled`, `update.auto`, and `maintenance.decay_enabled` are
-retired and rejected. Automatic synchronization is controlled
+`[embedder]`, `[reranker]`, `[induce]`, `live_reindex.enabled`, `update.auto`, and
+`maintenance.decay_enabled` are retired and rejected. The three model roles
+are fixed by each Daecore release; model/provider artifacts cannot be
+substituted through configuration, even by repeating the release model ID.
+Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
 Owned-memory lifecycle is derived from delivery, reaffirmation, and
 explicit assessment against a dormancy deadline, so there is no decay
@@ -171,8 +171,8 @@ torn in-place writes do not apply.
 |---|---|
 | Comment, formatting, or explicit-default-only change | No rebuild; recovery copy and audit receipt update. |
 | One workspace's sources, ignore, or discovery policy | Automatic cache-aware rebuild of that workspace. |
-| Global ignore, `[induce]`, or several workspace policies | One cache-aware all-workspace generation build. |
-| Index path, embedder, reranker, or LoRA directory | Staged until plain `daecore refresh`. Refresh automatically selects the required all-workspace cold build. |
+| Global ignore or several workspace policies | One cache-aware all-workspace generation build. |
+| Index path | Staged until plain `daecore refresh`. Refresh automatically selects the required all-workspace cold build. |
 | Process-stable table | Staged until `daecore restart` when the daemon is running. |
 | `[setup.*]` | Staged until `daecore setup`. |
 

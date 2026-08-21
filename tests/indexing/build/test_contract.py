@@ -14,7 +14,6 @@ from tests._helpers.build_contract import make_build_semantic_contract
 
 def _semantic_contract() -> BuildSemanticContract:
     return make_build_semantic_contract(
-        parser_artifacts=(ArtifactDigest("induced-rules.json", "1" * 64),),
         embedder_model="Alibaba-NLP/gte-modernbert-base",
         embedder_dim=768,
         embedder_max_seq=1024,
@@ -44,10 +43,6 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
         replace(contract, facet_contract_version=2),
         replace(contract, embedding_contract_version=2),
         replace(contract, projection_contract_version=2),
-        replace(
-            contract,
-            parser_artifacts=(ArtifactDigest("induced-rules.json", "6" * 64),),
-        ),
         replace(contract, embedder_model="other/model"),
         replace(contract, embedder_dim=384),
         replace(contract, embedder_max_seq=512),

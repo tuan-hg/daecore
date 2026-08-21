@@ -101,7 +101,6 @@ def test_workspace_window_reports_typed_zero_chunk_outcome(
     with caplog.at_level(logging.WARNING, logger="daecore.retrieval.indexer"):
         windows = list(build_source.iter_workspace_chunk_windows(
             config,
-            enrich=False,
             max_groups=10,
             on_parsed=lambda *args: parsed.append(args),
         ))
@@ -127,7 +126,6 @@ def test_workspace_window_includes_configured_auto_sources(tmp_path) -> None:
 
     windows = list(build_source.iter_workspace_chunk_windows(
         config,
-        enrich=False,
         max_groups=10,
         on_parsed=lambda *args: parsed.append(args),
     ))

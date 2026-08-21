@@ -1,10 +1,6 @@
 """Frozen, bounded source parsing for candidate generation builds."""
 from __future__ import annotations
 
-import hashlib
-import json
-from datetime import UTC, datetime
-
 from daecore.parsers import expand_paths
 
 
@@ -56,7 +52,6 @@ def count_planned_source_files(config, *, source_plan=None) -> int:
 def iter_workspace_chunk_windows(
     config,
     *,
-    enrich: bool,
     max_groups: int,
     projector=None,
     geometry=None,
@@ -84,8 +79,6 @@ def iter_workspace_chunk_windows(
                 chunks, outcome = ix._parse_source_path(
                     source, path, config.repo_root,
                 )
-                if enrich:
-                    chunks = ix._enrich_chunks_after_parse(config, chunks, full_corpus=False)
                 if on_parsed is not None:
                     on_parsed(source, path, outcome, chunks)
                 if geometry is not None:
@@ -101,80 +94,9 @@ def iter_workspace_chunk_windows(
                 if on_completed is not None:
                     on_completed(source, path, outcome, chunks)
 
-
-def run_incremental_induction(
-    config,
-    *,
-    max_groups: int,
-) -> bool:
-    """Regenerate an induction sidecar from bounded parsing windows."""
-    if not config.induce.enabled or not config.induce.reinduce_on_index:
-        return False
-    from daecore.parsers import induced_rules, inducer
-    from daecore.retrieval import indexer as ix
-
-    snapshot_store = getattr(config, "discovery_content_snapshot_store", None)
-    if snapshot_store is None:
-        raise ValueError("induction requires an admission-frozen source snapshot")
-    signature_rows = [
-        (
-            str(source.name),
-            str(fingerprint.rel_path).replace("\\", "/"),
-            str(fingerprint.sha256),
-        )
-        for source in config.sources
-        for fingerprint in snapshot_store.source_inventory_for(source.name)
-    ]
-    signature_payload = json.dumps(
-        sorted(signature_rows),
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    signature = "sha256:" + hashlib.sha256(
-        signature_payload.encode("utf-8")
-    ).hexdigest()
-    needed, _reason = inducer.should_reinduce(
-        config.repo_root, current_signature=signature
-    )
-    if not needed:
-        return False
-    accumulator = inducer.InductionAccumulator(
-        config=inducer.InductionConfig(
-            confidence_threshold=config.induce.confidence_threshold,
-            min_corpus_size=config.induce.min_corpus_size,
-        )
-    )
-    saw_shape = False
-    for window in iter_workspace_chunk_windows(
-        config,
-        enrich=False,
-        max_groups=max_groups,
-    ):
-        for shape, chunks in ix._group_chunks_by_shape(window).items():
-            saw_shape = True
-            accumulator.add(shape, chunks)
-    if not saw_shape:
-        # Legacy named-parser chunks carry no parser_trace. Re-induction has
-        # no evidence in that posture, so preserve the last promoted sidecar
-        # instead of replacing it with an empty rule set.
-        return False
-    promoted, rejected = accumulator.finish()
-    inducer.emit_sidecar(
-        config.repo_root,
-        promoted=promoted,
-        rejected=rejected,
-        corpus_signature=signature,
-        induced_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        config=accumulator.config,
-    )
-    induced_rules._clear_cache()
-    return True
-
-
 __all__ = [
     "count_planned_source_files",
     "iter_workspace_chunk_windows",
     "logical_windows",
     "plan_workspace_source_files",
-    "run_incremental_induction",
 ]

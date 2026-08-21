@@ -9,7 +9,6 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import envconf
 from daecore.storage.model_policy import EMBED_DIM
 from daecore.storage.schema import CHUNK_COLUMNS, SCHEMA_VERSION
 
@@ -62,10 +61,7 @@ class EmbedderMismatchError(RuntimeError):
     768-d vectors, so the dim check in `verify_schema` does not catch this
     — surfacing the model-id mismatch is the only legible signal.
 
-    Recovery: rebuild the index under the active embedder
-    (`daecore refresh`), or set the active embedder to match the indexed
-    one, or explicitly bypass with `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` for
-    forensics on a known-mismatched corpus.
+    Recovery: rebuild the index under the release embedder (`daecore refresh`).
     """
 
 
@@ -226,19 +222,16 @@ def verify_schema(
     if embedder_model is not None:
         # Same-dim embedders (BGE-base 768 vs LoRA-fine-tune 768) live in
         # different latent spaces; the dim check above is not sufficient.
-        # Override env exists for forensics on a known-mismatched corpus.
         stored_model = get_meta(conn, 'embedder_model')
         if (
             stored_model is not None
             and stored_model != embedder_model
-            and not envconf.get('DAECORE_ALLOW_EMBEDDER_MISMATCH')
         ):
             raise EmbedderMismatchError(
                 f'Index was built with embedder_model={stored_model!r} but the '
                 f'active embedder is {embedder_model!r}. Dense retrieval would '
                 f'return garbage. Run `daecore refresh --all` to rebuild under the '
-                f'active model, or set the active embedder to match the index, '
-                f'or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
+                f'release model.'
             )
 
 
@@ -423,14 +416,13 @@ def check_version_drift(
         if (
             stored_model is not None
             and stored_model != embedder_model
-            and not envconf.get('DAECORE_ALLOW_EMBEDDER_MISMATCH')
         ):
             model_ok = False
             model_message = (
                 f'Index was built with embedder_model={stored_model!r} but the active '
                 f'embedder is {embedder_model!r}; dense would return garbage, so it is '
                 f'suppressed and BM25 serves. Run `daecore refresh --all` to rebuild under the '
-                f'active model, or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
+                f'release model.'
             )
 
     dense_usable = has_vec and dim_ok and model_ok

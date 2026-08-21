@@ -178,30 +178,12 @@ def test_prepare_models_reports_every_outcome_through_the_observer(
     ]
 
 
-def test_custom_classifier_dir_is_probed_when_onnx_shaped(
-    model_home, monkeypatch, tmp_path,
-):
-    # A bring-your-own ONNX bundle gets the same functional probe the managed
-    # bundle gets; resolution alone must not read as a completed probe.
-    override = tmp_path / 'byo-classifier'
-    override.mkdir()
-    (override / 'model.onnx').write_bytes(b'graph')
-    monkeypatch.setenv('DAECORE_CLASSIFIER_DIR', str(override))
-    monkeypatch.setattr('daecore.inference.classifier.available', lambda: True)
-    monkeypatch.setattr(
-        'daecore.inference.assurance_provider._probe_onnx_graph',
-        lambda path: False,
-    )
-    with pytest.raises(RuntimeError, match='functional probe'):
-        prepare_mod.prepare_classifier()
-
-
 def test_managed_classifier_bundle_gets_the_functional_probe(
     model_home, monkeypatch, tmp_path,
 ):
     # Byte identity cannot prove a session still constructs after a runtime
     # change: the managed bundle's staged graph gets the same functional
-    # probe as the bring-your-own path, and a probe failure must surface.
+    # probe, and a probe failure must surface.
     staged = tmp_path / 'managed-classifier'
     staged.mkdir()
     probed: list[Path] = []
@@ -273,51 +255,48 @@ def test_prepare_reranker_rejects_non_finite_probe_scores(model_home, monkeypatc
 def test_prepare_embedder_executes_one_finite_dimension_checked_probe(
     model_home, monkeypatch,
 ):
-    from daecore.inference import lora_embedder
+    from fastembed import TextEmbedding
+
+    from daecore.inference.model import registry
 
     calls = []
 
     class _Embedder:
+        def __init__(self, model_id, *, specific_model_path):
+            calls.append((model_id, specific_model_path))
+
         def embed(self, texts):
             calls.append(tuple(texts))
             return iter(([0.25, -0.5],))
 
-    monkeypatch.setattr(lora_embedder, 'LORA_EMBED_DIM', 2)
-    monkeypatch.setattr(lora_embedder, 'LoraOnnxEmbedder', _Embedder)
-    prepare_mod.prepare_embedder('daecore/probe-test')
-    assert calls == [('Daecore model readiness probe.',)]
+    spec = SimpleNamespace(dim=2)
+    monkeypatch.setattr(TextEmbedding, '__new__', lambda cls, *a, **k: _Embedder(*a, **k))
+    monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
+    monkeypatch.setattr(registry, 'get_embed_spec', lambda _model: spec)
+    prepare_mod.prepare_embedder('release/embedder')
+    assert calls == [
+        ('release/embedder', 'managed'),
+        ('Daecore model readiness probe.',),
+    ]
 
 
 def test_prepare_embedder_rejects_a_wrong_dimension(model_home, monkeypatch):
-    from daecore.inference import lora_embedder
+    from fastembed import TextEmbedding
+
+    from daecore.inference.model import registry
 
     class _Embedder:
+        def __init__(self, _model_id, *, specific_model_path):
+            assert specific_model_path == 'managed'
+
         def embed(self, _texts):
             return iter(([0.25],))
 
-    monkeypatch.setattr(lora_embedder, 'LORA_EMBED_DIM', 2)
-    monkeypatch.setattr(lora_embedder, 'LoraOnnxEmbedder', _Embedder)
+    monkeypatch.setattr(TextEmbedding, '__new__', lambda cls, *a, **k: _Embedder(*a, **k))
+    monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
+    monkeypatch.setattr(registry, 'get_embed_spec', lambda _model: SimpleNamespace(dim=2))
     with pytest.raises(RuntimeError, match='dimension 1, expected 2'):
-        prepare_mod.prepare_embedder('daecore/probe-test')
-
-
-def test_prepare_native_reranker_executes_the_public_probe(model_home, monkeypatch):
-    from fastembed.rerank import cross_encoder
-
-    calls = []
-
-    class _Reranker:
-        def __init__(self, model_id):
-            calls.append(('construct', model_id))
-
-        def rerank(self, query, passages, *, batch_size):
-            calls.append(('rerank', query, len(passages), batch_size))
-            return [0.5] * len(passages)
-
-    monkeypatch.setattr(cross_encoder, 'TextCrossEncoder', _Reranker)
-    prepare_mod.prepare_reranker('BAAI/bge-reranker-base')
-    assert calls[0] == ('construct', 'BAAI/bge-reranker-base')
-    assert calls[1][0] == 'rerank'
+        prepare_mod.prepare_embedder('release/embedder')
 
 
 def test_prepare_models_preserves_legacy_assets_for_offline_rollback(

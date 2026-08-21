@@ -901,7 +901,7 @@ def test_geometry_change_stages_refresh_without_corpus_work(_home):
         (home() / 'runtime-config-stamp.json').read_text(encoding='utf-8')
     )
 
-    _authority_bytes(top_level='[embedder]\nmodel = "daecore/other-model"')
+    _authority_bytes(top_level='[index]\npath = "other-index.db"')
     _settle(observer)
 
     assert recorder.scoped == [] and recorder.global_builds == 0
@@ -926,7 +926,7 @@ def test_geometry_and_corpus_change_wait_for_one_manual_refresh(_home):
         stanza_bodies={
             'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
         },
-        top_level='[embedder]\nmodel = "daecore/other-model"',
+        top_level='[index]\npath = "other-index.db"',
     )
     _settle(observer)
 
@@ -968,7 +968,7 @@ def test_reverting_staged_geometry_resumes_the_parked_corpus_scope(_home):
     recorder = _Recorder()
     observer = _observer(recorder)
     observer._hard_refresh_pending_for_document = (
-        lambda doc, _registry: 'embedder' in doc.raw
+        lambda doc, _registry: 'index' in doc.raw
     )
 
     _authority_bytes(
@@ -976,7 +976,7 @@ def test_reverting_staged_geometry_resumes_the_parked_corpus_scope(_home):
         stanza_bodies={
             'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
         },
-        top_level='[embedder]\nmodel = "daecore/other-model"',
+        top_level='[index]\npath = "other-index.db"',
     )
     _settle(observer)
     assert recorder.scoped == []
@@ -1011,7 +1011,7 @@ def test_completed_manual_refresh_clears_parked_scope_without_rebuild(_home):
         stanza_bodies={
             'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
         },
-        top_level='[embedder]\nmodel = "daecore/other-model"',
+        top_level='[index]\npath = "other-index.db"',
     )
     _settle(observer)
     assert recorder.scoped == []

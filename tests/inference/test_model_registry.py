@@ -198,7 +198,14 @@ class StageModelTests(unittest.TestCase):
                 return_value=spec.content_tokenizer_sha256,
             ):
                 dest = mr._stage_model(spec)
-                self.assertEqual(sorted(calls), sorted(contents))
+                # config.json and special_tokens_map.json are identical in
+                # this fixture; the second path is hard-linked from the
+                # content-addressed pool instead of downloaded again.
+                self.assertEqual(
+                    sorted(calls),
+                    sorted(set(contents) - {'special_tokens_map.json'}),
+                )
+                self.assertTrue((dest / 'special_tokens_map.json').is_file())
                 self.assertTrue((dest / spec.onnx_file).is_file())
                 tc = json.loads((dest / "tokenizer_config.json").read_text())
                 self.assertEqual(tc["model_max_length"], spec.max_seq_len)
@@ -463,13 +470,10 @@ class StagingProgressTests(unittest.TestCase):
 
 
 class RegisterRoutingTests(unittest.TestCase):
-    def test_daecore_prefixed_returns_none(self):
-        # daecore/ ids are served by LoraOnnxEmbedder, never staged here.
-        self.assertIsNone(mr.register_embed_model("daecore/bge-base-lora"))
-
-    def test_native_id_without_spec_returns_none(self):
-        # No spec → assumed fastembed-native; fastembed resolves it itself.
-        self.assertIsNone(mr.register_embed_model("BAAI/bge-base-en-v1.5"))
+    def test_any_non_release_model_is_refused(self):
+        for model_id in ("daecore/bge-base-lora", "BAAI/bge-base-en-v1.5"):
+            with self.assertRaisesRegex(ValueError, 'not registered'):
+                mr.register_embed_model(model_id)
 
     def test_spec_model_registers_and_returns_staged_path(self):
         with mock.patch.object(mr, "_register_custom") as reg, \
@@ -525,20 +529,6 @@ class PrepareEmbedderWiringTests(unittest.TestCase):
         cap = self._run(GTE, "/staged/gte")
         self.assertEqual(cap["model"], GTE)
         self.assertEqual(cap["kwargs"].get("specific_model_path"), "/staged/gte")
-
-    def test_no_specific_path_for_native_model(self):
-        cap = self._run("BAAI/bge-base-en-v1.5", None)
-        self.assertEqual(cap["kwargs"], {})
-
-    def test_daecore_prefixed_skips_fastembed(self):
-        from daecore.inference.model import prepare
-        with mock.patch("fastembed.TextEmbedding") as te, \
-             mock.patch("daecore.inference.lora_embedder.LoraOnnxEmbedder") as lora:
-            lora.return_value.embed.return_value = [[0.0] * 768]
-            prepare.prepare_embedder("daecore/bge-base-lora")
-            te.assert_not_called()
-            lora.assert_called_once()
-
 
 class ProviderFilterTests(unittest.TestCase):
     """`filter_embed_providers` — the registered graph's provider exclusions."""

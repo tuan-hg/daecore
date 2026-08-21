@@ -1,5 +1,4 @@
 """storage.py — chunk_id stability, schema, meta helpers."""
-import os
 import sqlite3
 import sys
 import types
@@ -77,13 +76,10 @@ class SchemaVersionTests(unittest.TestCase):
         self.assertIsInstance(storage.SCHEMA_VERSION, int)
         self.assertGreaterEqual(storage.SCHEMA_VERSION, 1)
 
-    def test_dim_inference_for_known_models(self):
-        self.assertEqual(storage.infer_embed_dim('BAAI/bge-base-en-v1.5'), 768)
-        self.assertEqual(storage.infer_embed_dim('daecore/bge-base-lora'), 768)
-        self.assertEqual(storage.infer_embed_dim('BAAI/bge-large-en-v1.5'), 1024)
-        self.assertEqual(storage.infer_embed_dim('BAAI/bge-small-en-v1.5'), 384)
-        self.assertEqual(storage.infer_embed_dim('mixedbread-ai/mxbai-embed-large-v1'), 1024)
-        # Unknown model → conservative fallback
+    def test_dim_inference_for_release_and_synthetic_models(self):
+        self.assertEqual(storage.infer_embed_dim(storage.DEFAULT_EMBED_MODEL), 768)
+        # Synthetic evaluation fixtures retain a conservative geometry value;
+        # model admission is enforced separately.
         self.assertEqual(storage.infer_embed_dim('some/random-model'), 768)
 
 
@@ -230,7 +226,6 @@ class EmbedderMismatchTests(unittest.TestCase):
 
     def tearDown(self):
         self.conn.close()
-        os.environ.pop('DAECORE_ALLOW_EMBEDDER_MISMATCH', None)
 
     def test_mismatch_raises(self):
         with self.assertRaises(storage.EmbedderMismatchError) as ctx:
@@ -239,19 +234,12 @@ class EmbedderMismatchTests(unittest.TestCase):
             )
         self.assertIn('daecore/bge-base-lora', str(ctx.exception))
         self.assertIn('BAAI/bge-base-en-v1.5', str(ctx.exception))
-        self.assertIn('DAECORE_ALLOW_EMBEDDER_MISMATCH', str(ctx.exception))
+        self.assertIn('refresh', str(ctx.exception))
 
     def test_match_passes(self):
         # Same model = no raise.
         storage.verify_schema(
             self.conn, embed_dim=768, embedder_model='daecore/bge-base-lora',
-        )
-
-    def test_bypass_allows_mismatch(self):
-        os.environ['DAECORE_ALLOW_EMBEDDER_MISMATCH'] = '1'
-        # No raise — operator opted into garbage retrieval for forensics.
-        storage.verify_schema(
-            self.conn, embed_dim=768, embedder_model='BAAI/bge-base-en-v1.5',
         )
 
     def test_missing_model_meta_is_tolerated(self):
@@ -282,17 +270,12 @@ class EmbedderMismatchTests(unittest.TestCase):
 
 
 class ModelAllowListTests(unittest.TestCase):
-    """Model identifiers go through an allow-list at download time.
-
-    Defends against an unapproved configuration-authority model identifier
-    causing Daecore to pull arbitrary HF content. Local LoRA bundles
-    (`daecore/...`) are always allowed; arbitrary IDs require explicit opt-in.
-    """
+    """Only the exact release models can reach a production loader."""
 
     def test_default_embedder_allowed(self):
         # No raise.
         storage._check_model_allowed(
-            'BAAI/bge-base-en-v1.5',
+            storage.DEFAULT_EMBED_MODEL,
             storage.ALLOWED_EMBEDDER_MODELS,
             'embedder',
         )
@@ -305,11 +288,14 @@ class ModelAllowListTests(unittest.TestCase):
             'reranker',
         )
 
-    def test_local_lora_always_allowed(self):
-        storage._check_model_allowed(
-            'daecore/whatever-lora',
+    def test_release_sets_are_singletons(self):
+        self.assertEqual(
             storage.ALLOWED_EMBEDDER_MODELS,
-            'embedder',
+            frozenset({storage.DEFAULT_EMBED_MODEL}),
+        )
+        self.assertEqual(
+            storage.ALLOWED_RERANKER_MODELS,
+            frozenset({storage.DEFAULT_RERANKER_MODEL}),
         )
 
     def test_random_model_rejected(self):
@@ -319,48 +305,6 @@ class ModelAllowListTests(unittest.TestCase):
                 storage.ALLOWED_EMBEDDER_MODELS,
                 'embedder',
             )
-
-    def test_escape_hatch_allows_random(self):
-        import os
-        os.environ['DAECORE_ALLOW_ARBITRARY_MODELS'] = '1'
-        try:
-            # No raise.
-            storage._check_model_allowed(
-                'random/model',
-                storage.ALLOWED_EMBEDDER_MODELS,
-                'embedder',
-            )
-        finally:
-            del os.environ['DAECORE_ALLOW_ARBITRARY_MODELS']
-
-    def test_allowed_remote_rerankers_are_fastembed_supported(self):
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-        supported = {
-            str(model['model'])
-            for model in TextCrossEncoder.list_supported_models()
-        }
-        unsupported = sorted(
-            model
-            for model in storage.ALLOWED_RERANKER_MODELS
-            if not model.startswith('daecore/') and model not in supported
-        )
-        self.assertEqual(unsupported, [])
-
-    def test_allowed_remote_rerankers_have_default_safe_licenses(self):
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-        licenses_by_model = {
-            str(model['model']): str(model.get('license', '')).lower()
-            for model in TextCrossEncoder.list_supported_models()
-        }
-        noncommercial = sorted(
-            model
-            for model in storage.ALLOWED_RERANKER_MODELS
-            if 'nc' in licenses_by_model.get(model, '')
-        )
-        self.assertEqual(noncommercial, [])
-
 
 class InsertChunkFullRebuildFlagTests(unittest.TestCase):
     """PST-009: insert_chunk full_rebuild guard.

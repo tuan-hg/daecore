@@ -21,7 +21,7 @@ def _strip_parser_trace(chunks: list) -> list:
     (and drop `metadata` entirely if it becomes empty).
 
     Lets parity assertions in either dispatch-test class compare structural
-    chunks against the direct extractor (which doesn't run the inducer).
+    chunks against the direct extractor (which doesn't stamp parser trace).
     """
     out = []
     for c in chunks:
@@ -141,9 +141,9 @@ class ShapeDetectorTests(unittest.TestCase):
 class ParseAutoDispatchTests(unittest.TestCase):
     """parse_auto produces byte-identical chunks to the dispatched extractor.
 
-    Parity is asserted modulo `metadata['parser_trace']`, which is the induction
-    provenance layer (added unconditionally by the inducer apply pass when
-    no sidecar is present). Structural fields — content, source_path,
+    Parity is asserted modulo `metadata['parser_trace']`, which is structural
+    provenance added unconditionally by the sole `auto` parser. Structural
+    fields — content, source_path,
     section_path, title, date, type — must match the direct extractor exactly.
     """
 
@@ -696,27 +696,6 @@ class ShapeVerdictContractTests(unittest.TestCase):
         self.assertEqual(trace['base_shape'], 'unknown')
         # Still byte-equivalent to the safe-superset extractor (modulo trace).
         self.assertEqual(_strip_parser_trace(chunks), direct)
-
-
-class VerdictCarryForwardTests(unittest.TestCase):
-    """The induction re-apply path (no verdict) must not wipe a band stamped
-    at parse time."""
-
-    def test_reapply_without_verdict_preserves_band(self):
-        from daecore.parsers import induced_rules
-        chunks = [{'content': 'x', 'metadata': {}}]
-        empty = induced_rules.LoadedRules()
-        v = auto.ShapeVerdict('sections', 'CONFIDENT', evidence=('h2',))
-        # Parse-time apply stamps the verdict.
-        induced_rules.apply(chunks, empty, base_shape='sections',
-                            source_name='docs', verdict=v)
-        self.assertEqual(chunks[0]['metadata']['parser_trace']['band'], 'CONFIDENT')
-        # Reindex re-apply passes no verdict → band must survive.
-        induced_rules.apply(chunks, empty, base_shape='sections',
-                            source_name='docs')
-        trace = chunks[0]['metadata']['parser_trace']
-        self.assertEqual(trace['band'], 'CONFIDENT')
-        self.assertEqual(trace['evidence'], ['h2'])
 
 
 if __name__ == '__main__':

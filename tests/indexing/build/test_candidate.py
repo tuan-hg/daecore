@@ -23,9 +23,9 @@ from daecore.retrieval.build.state import (
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
-def _contract(*, parser_hash: str = "1" * 64) -> BuildSemanticContract:
+def _contract(*, parser_version: int = 1) -> BuildSemanticContract:
     return make_build_semantic_contract(
-        parser_artifacts=(ArtifactDigest("parser", parser_hash),),
+        parser_contract_version=parser_version,
         embedder_artifacts=(ArtifactDigest("model.onnx", "2" * 64),),
         tokenizer_artifacts=(ArtifactDigest("tokenizer.json", "3" * 64),),
     )
@@ -108,7 +108,7 @@ def test_candidate_assessment_rejects_semantic_contract_drift(tmp_path: Path) ->
 
     assessment = assess_candidate(
         path,
-        expected_contract=_contract(parser_hash="7" * 64),
+        expected_contract=_contract(parser_version=2),
         expected_source_revision=_revision(),
     )
 

@@ -183,8 +183,6 @@ class RealMcpImportTests:
             "schema_version = 2\n"
             "[index]\n"
             f"path = '{str(index_path).replace(os.sep, '/')}'\n"
-            "[embedder]\n"
-            "model = 'BAAI/bge-base-en-v1.5'\n"
             "[fusion]\n"
             "mode = 'rrf'\n",
             encoding="utf-8",
@@ -284,8 +282,6 @@ anyio.run(main)
             "schema_version = 2\n"
             "[index]\n"
             f"path = '{str(index_path).replace(os.sep, '/')}'\n"
-            "[embedder]\n"
-            "model = 'BAAI/bge-base-en-v1.5'\n"
             "[fusion]\n"
             "mode = 'rrf'\n",
             encoding="utf-8",

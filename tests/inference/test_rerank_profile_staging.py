@@ -4,7 +4,6 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import unittest
-from unittest import mock
 
 from daecore import storage
 from daecore.inference import lora_reranker as reranker
@@ -17,13 +16,6 @@ from daecore.inference.sequence_budget import (
 
 
 class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
-    def test_custom_adaptive_defaults_match_the_utilization_contract(self):
-        from daecore.envconf import REGISTRY
-
-        self.assertEqual(REGISTRY["DAECORE_RERANK_GPU_THRESHOLD"].default, 85)
-        self.assertEqual(REGISTRY["DAECORE_RERANK_STICKY_CPU_SECONDS"].default, 60)
-        self.assertEqual(REGISTRY["DAECORE_RERANK_DECISION_CACHE_SEC"].default, 10)
-
     def test_reranker_default_max_length_is_the_bert_family_floor(self):
         default = inspect.signature(
             reranker.LoraOnnxReranker.__init__
@@ -113,57 +105,10 @@ class SharedSequenceBudgetAlignmentTests(unittest.TestCase):
         self.assertEqual(directml.realization, "dml-fp32")
         for bundle in (cuda_bundle, dml_bundle):
             payload = bundle.sentinel_payload()
-            self.assertEqual(payload["schema"], "daecore.model-bundle.v1")
+            self.assertEqual(payload["schema"], "daecore.model-bundle.v2")
+            self.assertTrue(payload["artifacts"])
             self.assertEqual(payload["revision"], spec.revision)
             self.assertEqual(payload["manifest_sha256"], bundle.manifest_sha256)
         self.assertNotEqual(
             cuda_bundle.manifest_sha256, dml_bundle.manifest_sha256,
         )
-
-    @staticmethod
-    def _custom_adaptive_reranker():
-        class _FastembedShaped:
-            def __init__(self):
-                self.calls = []
-
-            def rerank(self, query, passages, batch_size=64):
-                passages = list(passages)
-                self.calls.append((query, passages, batch_size))
-                return [0.0] * len(passages)
-
-        gpu = _FastembedShaped()
-        with mock.patch.object(reranker.AdaptiveReranker, '_init_nvml', return_value=None):
-            wrapped = reranker.AdaptiveReranker(
-                factory=lambda _providers: gpu,
-                providers_gpu=['DmlExecutionProvider'],
-                providers_cpu=['CPUExecutionProvider'],
-            )
-        return wrapped, gpu
-
-    def test_custom_adaptive_reranker_keeps_the_bounded_default_batch(self):
-        wrapped, gpu = self._custom_adaptive_reranker()
-
-        self.assertEqual(list(wrapped.rerank('query', ['a', 'b'])), [0.0, 0.0])
-        self.assertEqual(gpu.calls, [('query', ['a', 'b'], 16)])
-        self.assertEqual(wrapped.batch_size, 16)
-
-    def test_custom_adaptive_warmup_falls_back_when_backend_has_no_hook(self):
-        wrapped, _gpu = self._custom_adaptive_reranker()
-
-        query, passages = wrapped.warmup_inputs(batch_size=3)
-
-        self.assertEqual(query, 'warmup retrieval query')
-        self.assertEqual(
-            passages,
-            ['Warmup context passage for local retrieval inference.'] * 3,
-        )
-
-    def test_adaptive_reranker_exposes_the_realization_contract(self):
-        wrapped, gpu = self._custom_adaptive_reranker()
-        gpu.ranking_contract_sha256 = "a" * 64
-        gpu.serving_realization_sha256 = "b" * 64
-        gpu.sequence_profile = object()
-
-        self.assertEqual(wrapped.ranking_contract_sha256, "a" * 64)
-        self.assertEqual(wrapped.serving_realization_sha256, "b" * 64)
-        self.assertIs(wrapped.sequence_profile, gpu.sequence_profile)

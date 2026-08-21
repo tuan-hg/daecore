@@ -141,7 +141,7 @@ class ClassifierStagingTests(unittest.TestCase):
             return str(target)
 
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=corrupt_config):
-            with self.assertRaisesRegex(RuntimeError, 'registered source identity'):
+            with self.assertRaisesRegex(RuntimeError, 'registered installed identity'):
                 C._ensure_classifier_staged()
         # A mismatched file must not cache: no sentinel, not staged, and the
         # corrupt copy is dropped so a retry re-downloads cleanly.

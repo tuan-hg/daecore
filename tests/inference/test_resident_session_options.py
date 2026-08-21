@@ -68,11 +68,7 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
         src = self._source('daecore/inference/classifier.py')
         self.assertIn('resident_session_options(log_severity_level=3)', src)
 
-    def test_lora_embedder_and_reranker_pass_sess_options(self) -> None:
-        self.assertIn(
-            'sess_options=resident_session_options(intra_op_threads=intra_op_threads)',
-            self._source('daecore/inference/lora_embedder.py'),
-        )
+    def test_managed_reranker_passes_session_options(self) -> None:
         self.assertIn(
             'session_options = resident_session_options()',
             self._source('daecore/inference/lora_reranker.py'),
@@ -94,7 +90,7 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
             mock.patch('fastembed.TextEmbedding', _FakeTextEmbedding),
             mock.patch(
                 'daecore.inference.model.registry.register_embed_model',
-                return_value=None,
+                return_value='managed-bundle',
             ),
             mock.patch(
                 'daecore.inference.providers.resident_intra_op_threads',
@@ -119,6 +115,7 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
 
         self.assertIs(result, sentinel)
         self.assertEqual(captured['threads'], 3)
+        self.assertEqual(captured['specific_model_path'], 'managed-bundle')
 
     def test_no_bare_session_options_remain_in_inference(self) -> None:
         inference_dir = SRC / 'daecore' / 'inference'

@@ -9,7 +9,7 @@ from contextlib import nullcontext
 
 from daecore.cli import exit_codes, machine
 
-_MODELS_STATUS_JSON_SCHEMA = 1
+_MODELS_STATUS_JSON_SCHEMA = 2
 
 
 def _fmt_bytes(count: int | None) -> str:
@@ -97,6 +97,7 @@ def cmd_models_status(args) -> int:
     exact evidence behind every "verified" it prints."""
     import daecore.cli.retrieval_commands as _pkg
     from daecore import term
+    from daecore.inference.model.cache import inspect_model_cache
     from daecore.inference.model.status import model_role_statuses
 
     as_json = bool(getattr(args, 'json', False))
@@ -109,19 +110,70 @@ def cmd_models_status(args) -> int:
         else:
             term.step('fail', 'model status unavailable', detail=str(exc), stream=sys.stdout)
         return exit_codes.FAILED
-    actionable = any(
+    try:
+        cache = inspect_model_cache()
+    except Exception as exc:  # noqa: BLE001 — retain the independent role report
+        if as_json:
+            machine.emit_error(
+                str(exc),
+                schema_version=_MODELS_STATUS_JSON_SCHEMA,
+                roles=[_role_payload(record) for record in records],
+                cache=None,
+            )
+        else:
+            for record in records:
+                status, detail = _status_row(record)
+                term.step(status, record.role, detail=detail, stream=sys.stdout)
+            term.step(
+                'fail',
+                'cache status unavailable',
+                detail=str(exc),
+                stream=sys.stdout,
+            )
+        return exit_codes.FAILED
+    actionable = bool(cache.blockers) or any(
         not record.ready and record.state != 'not-applicable'
         for record in records
     )
     if as_json:
         machine.emit_success(
-            {'roles': [_role_payload(record) for record in records]},
+            {
+                'roles': [_role_payload(record) for record in records],
+                'cache': cache.as_dict(),
+            },
             schema_version=_MODELS_STATUS_JSON_SCHEMA,
         )
         return exit_codes.DRIFT if actionable else exit_codes.OK
     for record in records:
         status, detail = _status_row(record)
         term.step(status, record.role, detail=detail, stream=sys.stdout)
+    cache_detail = (
+        f'{cache.managed_bundles} bundle(s) · '
+        f'{_fmt_bytes(cache.unique_bundle_bytes)} unique payload'
+    )
+    if cache.hardlink_savings_bytes:
+        cache_detail += f' · {_fmt_bytes(cache.hardlink_savings_bytes)} reused'
+    if cache.staging_bytes:
+        cache_detail += f' · {_fmt_bytes(cache.staging_bytes)} resumable staging'
+    if cache.eligible_bundle_bytes:
+        cache_detail += f' · {_fmt_bytes(cache.eligible_bundle_bytes)} eligible'
+    if cache.blockers:
+        cache_detail += ' · collection paused'
+    term.step('info', 'cache', detail=cache_detail, stream=sys.stdout)
+    for blocker in cache.blockers[:3]:
+        term.step(
+            'warn',
+            'cache collection paused',
+            detail=blocker,
+            stream=sys.stdout,
+        )
+    if len(cache.blockers) > 3:
+        term.step(
+            'info',
+            'additional cache blockers',
+            detail=f'{len(cache.blockers) - 3} more; use --json for the complete list',
+            stream=sys.stdout,
+        )
     if actionable:
         term.fix_hint('daecore models prepare', stream=sys.stdout)
     return exit_codes.DRIFT if actionable else exit_codes.OK
@@ -183,19 +235,14 @@ def _tracked_bundle(role: str, config):
         from daecore.inference.model.registry import embed_bundle
 
         model_id = str(config.embedder_model)
-        if model_id.startswith('daecore/'):
-            return None  # bring-your-own; nothing downloads
-        return embed_bundle(model_id)  # None for fastembed-native ids
+        return embed_bundle(model_id)
     if role == 'reranker':
         from daecore.inference.model.status import selected_reranker_realization
 
         realization = selected_reranker_realization(str(config.reranker_model))
         return realization.managed_bundle() if realization is not None else None
-    from daecore import envconf
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
 
-    if envconf.get('DAECORE_CLASSIFIER_DIR'):
-        return None
     return CLASSIFIER_BUNDLE.managed_bundle()
 
 
@@ -264,8 +311,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     EVERY invocation, even when the bytes already
     verify: byte identity cannot prove a session still constructs after a
     runtime change, and update runs this through the new runtime for exactly
-    that proof (a bring-your-own classifier directory is proven to resolve,
-    and probed when it is ONNX-shaped). The daemon owns in-memory loading in
+    that proof. The daemon owns in-memory loading in
     the background — a successful run means verified, servable bytes on
     disk, never a warm daemon.
     """
@@ -280,10 +326,9 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
     config = config_override if config_override is not None else _pkg._load_config(args)
     embedder = config.embedder_model
     reranker = config.reranker_model
-    # The same allow-list check `make_embedder` / `make_reranker` enforce at
-    # runtime (and `prepare_models` re-checks). Without it, a configured
-    # `[embedder] model = "evil/typosquat"` would download a malicious model
-    # here before the runtime guard fired.
+    # The same release-identity check `make_embedder` / `make_reranker`
+    # enforce at runtime (and `prepare_models` re-checks). This is defense in
+    # depth for hand-built Config objects outside the authority loader.
     try:
         storage._check_model_allowed(
             embedder, storage.ALLOWED_EMBEDDER_MODELS, 'embedder',
@@ -292,7 +337,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
         )
     except ValueError as e:
-        term.step('fail', 'model not allowed', detail=str(e), stream=sys.stdout)
+        term.step('fail', 'model identity mismatch', detail=str(e), stream=sys.stdout)
         term.fix_hint('daecore reports stats', stream=sys.stdout)
         return exit_codes.FAILED
     lifecycle = (
@@ -319,6 +364,29 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
         if failed or degraded:
             term.fix_hint('daecore models prepare', stream=sys.stdout)
         elapsed = term._fmt_secs(time.perf_counter() - t0)
+        cache = result.cache
+        if cache is not None and (cache.deleted or cache.errors or cache.blockers):
+            if cache.deleted:
+                term.step(
+                    'info',
+                    'model cache',
+                    detail=(
+                        f'removed {cache.deleted} stale item(s) · '
+                        f'{_fmt_bytes(cache.bytes_removed)} addressed bytes'
+                    ),
+                    stream=sys.stdout,
+                )
+            elif cache.errors:
+                term.step(
+                    'warn', 'model cache', detail=cache.errors[0], stream=sys.stdout,
+                )
+            elif cache.blockers:
+                term.step(
+                    'info',
+                    'model cache',
+                    detail=cache.blockers[0],
+                    stream=sys.stdout,
+                )
         if flow is not None:
             if failed:
                 flow.finish(

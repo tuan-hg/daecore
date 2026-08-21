@@ -130,7 +130,9 @@ _REGISTRY: dict[str, EnvVar] = {
     # === Config / index ===
     # The retired selector/override vars (DAECORE_CONFIG, DAECORE_INDEX,
     # DAECORE_MEMORY_HOME, DAECORE_EMBED_MODEL, DAECORE_RERANKER,
-    # DAECORE_LORA_ONNX_DIR, DAECORE_LORA_RERANKER_DIR) are deliberately
+    # DAECORE_LORA_ONNX_DIR, DAECORE_LORA_RERANKER_DIR,
+    # DAECORE_CLASSIFIER_DIR, DAECORE_ALLOW_ARBITRARY_MODELS, and the retired
+    # bundle-registry/adaptive-custom-reranker knobs) are deliberately
     # absent: configuration has exactly one home — the installation's
     # authority file — and DAECORE_HOME selects isolated installations
     # wholesale. A shell still exporting one surfaces in doctor's
@@ -222,12 +224,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'rerank lane keyword MRR lift while bounding fused-order disruption',
         OwnerCategory.SEARCH,
     ),
-    'DAECORE_RERANK_GPU_THRESHOLD': EnvVar(
-        'DAECORE_RERANK_GPU_THRESHOLD', int, 85,
-        'GPU utilization percentage that sends custom adaptive rerankers to CPU; '
-        '0 disables adaptive routing',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_DENSE_EXACT_MAX_ROWS': EnvVar(
         'DAECORE_DENSE_EXACT_MAX_ROWS', int, 50_000,
         'Largest corpus the dense lane will scan exactly when a caller asks '
@@ -238,16 +234,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'worst-case dense time to ~2.6s; past it the lane truncates to the '
         'cap and reports a dense_pool_truncated degradation instead of '
         'stalling every recall',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RERANK_STICKY_CPU_SECONDS': EnvVar(
-        'DAECORE_RERANK_STICKY_CPU_SECONDS', int, 60,
-        'Seconds a custom adaptive reranker remains on CPU after GPU saturation',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RERANK_DECISION_CACHE_SEC': EnvVar(
-        'DAECORE_RERANK_DECISION_CACHE_SEC', int, 10,
-        'Seconds a custom adaptive reranker caches its GPU/CPU route decision',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_FUNCWORD_THRESHOLD': EnvVar(
@@ -365,42 +351,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Initialize and prime recall models during background daemon startup '
         'instead of charging first use; sessions remain warm for the daemon '
         'lifetime. Set to false to use lazy loading',
-        OwnerCategory.SEARCH,
-    ),
-
-    # === Model bundles (opt-in; LoRA dirs live in the authority as
-    # [embedder].lora_dir / [reranker].lora_dir) ===
-    'DAECORE_CLASSIFIER_DIR': EnvVar(
-        'DAECORE_CLASSIFIER_DIR', Path, None,
-        'Classifier model directory (opt-in). When unset or '
-        'missing, facet stamping is deterministic-only (frontmatter/override '
-        'seeds) and free-form remember() stamps observation',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_BUNDLE_CACHE': EnvVar(
-        'DAECORE_BUNDLE_CACHE', Path, None,
-        'Override bundle download cache dir', OwnerCategory.SEARCH,
-    ),
-    'DAECORE_BUNDLE_REGISTRY_OWNER': EnvVar(
-        'DAECORE_BUNDLE_REGISTRY_OWNER', str, 'tuan-hg',
-        'GitHub namespace for bundle distribution', OwnerCategory.SEARCH,
-    ),
-    'DAECORE_BUNDLE_REGISTRY_REPO': EnvVar(
-        'DAECORE_BUNDLE_REGISTRY_REPO', str, 'daecore',
-        'GitHub repo name for bundle distribution', OwnerCategory.SEARCH,
-    ),
-    'DAECORE_ALLOW_ARBITRARY_BUNDLES': EnvVar(
-        'DAECORE_ALLOW_ARBITRARY_BUNDLES', bool, False,
-        'Disable bundle namespace allow-list (UNSAFE)',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_ALLOW_ARBITRARY_MODELS': EnvVar(
-        'DAECORE_ALLOW_ARBITRARY_MODELS', bool, False,
-        'Allow non-fastembed, non-LoRA model IDs', OwnerCategory.SEARCH,
-    ),
-    'DAECORE_ALLOW_EMBEDDER_MISMATCH': EnvVar(
-        'DAECORE_ALLOW_EMBEDDER_MISMATCH', bool, False,
-        'Allow embedder mismatch vs index signature',
         OwnerCategory.SEARCH,
     ),
 

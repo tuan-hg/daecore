@@ -506,7 +506,7 @@ def _wire_models(models_sub):
     )
     models_prepare_p = models_sub.add_parser(
         'prepare',
-        help='Download, verify, and probe the configured model bundles',
+        help='Download, verify, and probe the release model bundles',
     )
     models_prepare_p.set_defaults(
         models_func=lazy('models_commands', 'cmd_models_prepare'),

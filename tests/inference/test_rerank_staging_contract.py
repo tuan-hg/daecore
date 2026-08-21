@@ -84,7 +84,7 @@ def test_verified_bundle_fast_path_does_not_rehash_unchanged_bytes(
 
     assert reranker.rerank_bundle_ready(spec) is True
     first = hashes.call_count
-    assert first == len(spec.artifacts)
+    assert first == 0, 'publication already sealed the unchanged stat identity'
     assert reranker.rerank_bundle_ready(spec) is True
     assert hashes.call_count == first, (
         "an unchanged verified bundle must revalidate through the stat memo, "

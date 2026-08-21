@@ -11,7 +11,6 @@ import dataclasses
 import io
 import os
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -119,7 +118,7 @@ class RerankStagingTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 RuntimeError,
-                "registered source identity",
+                "registered installed identity",
             ):
                 L._stage_rerank_bundle(spec)
         self.assertFalse((spec.managed_bundle().dir() / ma.BUNDLE_SENTINEL).is_file())
@@ -226,26 +225,19 @@ class SingleCopyStagingTests(unittest.TestCase):
         self.assertTrue(staging.exists())
 
     def test_allow_list_is_enforced_before_any_network(self):
-        # make_reranker checks the allow-list BEFORE resolving/staging a
-        # bundle, so a typo-squat id can never reach the hub. (Local
-        # `daecore/` ids are exempt by design — they resolve on disk.)
+        # make_reranker checks the exact release id before staging, so a
+        # typo-squat id can never reach the hub.
         with mock.patch.dict(os.environ, {}, clear=False), \
              mock.patch("huggingface_hub.hf_hub_download") as download:
-            os.environ.pop("DAECORE_ALLOW_ARBITRARY_MODELS", None)
-            with self.assertRaisesRegex(ValueError, "allow-list"):
+            with self.assertRaisesRegex(ValueError, "release model"):
                 L.make_reranker(model_id="evil/typosquat-reranker")
         download.assert_not_called()
 
 
-# Synthetic unregistered id used to prove that bring-your-own bundles retain
-# LoraOnnxReranker's conservative 512-token pair-wide default.
-_UNREGISTERED_BERT_FAMILY_TEST_ID = "daecore/test-bert-family-reranker"
-
-
 class MakeRerankerArchitectureAwareTests(unittest.TestCase):
-    """Only an exact registered bundle may override the safe pair-wide floor."""
+    """The exact registered bundle carries the serving contract."""
 
-    def _captured_kwargs(self, model_id, byo_dir=None):
+    def _captured_kwargs(self, model_id):
         captured = {}
 
         class _FakeReranker:
@@ -260,16 +252,8 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
              mock.patch.object(
                  L, "_stage_rerank_bundle",
                  side_effect=lambda spec: Path("C:/staged-reranker"),
-             ), \
-             mock.patch(
-                 "daecore.config.loader.installation_lora_dir",
-                 return_value=Path(byo_dir) if byo_dir is not None else None,
              ):
-            providers = (
-                ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                if model_id == "daecore/gte-reranker-modernbert" and byo_dir is None
-                else None
-            )
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
             L.make_reranker(providers=providers, model_id=model_id)
         return captured["kwargs"]
 
@@ -285,16 +269,6 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
         self.assertEqual(kwargs.get("required_provider"), "CUDAExecutionProvider")
         self.assertEqual(kwargs.get("batch_size"), 4)
         self.assertTrue(kwargs.get("length_sort"))
-
-    def test_unknown_daecore_id_does_not_inherit_shared_budget(self):
-        # _UNREGISTERED_BERT_FAMILY_TEST_ID is a `daecore/`-prefixed id with
-        # NO entry in RERANK_BUNDLE_SPECS (e.g. an unregistered BERT-family
-        # bring-your-own bundle) -- it must fall through to
-        # LoraOnnxReranker's own conservative default, never silently
-        # receive the ModernBERT budget.
-        kwargs = self._captured_kwargs(_UNREGISTERED_BERT_FAMILY_TEST_ID)
-        self.assertNotIn("max_length", kwargs)
-        self.assertNotIn("sequence_profile", kwargs)
 
     def test_registered_bundle_refuses_cpu_before_staging(self):
         with mock.patch.object(L, "_stage_rerank_bundle") as staged:
@@ -370,15 +344,6 @@ class MakeRerankerArchitectureAwareTests(unittest.TestCase):
                     providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
                     model_id="daecore/gte-reranker-modernbert",
                 )
-
-    def test_byo_directory_override_never_forces_shared_budget(self):
-        # [reranker].lora_dir can point the default id's bytes at a bundle of
-        # any architecture. The id string alone must never imply ModernBERT.
-        with tempfile.TemporaryDirectory() as td:
-            kwargs = self._captured_kwargs("daecore/gte-reranker-modernbert", byo_dir=td)
-        self.assertNotIn("max_length", kwargs)
-        self.assertNotIn("sequence_profile", kwargs)
-
 
 class _FakeTTY:
     def isatty(self):

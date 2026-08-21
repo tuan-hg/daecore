@@ -13,6 +13,7 @@ from daecore import storage
 from daecore.config import Config
 from daecore.retrieval import indexer
 from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 from tests.indexing.test_indexer_delta import (
     _EMBED_DIM,
     BODY_A,
@@ -20,7 +21,6 @@ from tests.indexing.test_indexer_delta import (
     BODY_C,
     _chunk_count,
     _make_config,
-    _stub_embedder,
 )
 
 

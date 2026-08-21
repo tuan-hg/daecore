@@ -540,7 +540,6 @@ def run_candidate_pipeline(
                 windows = iter(
                     iter_workspace_chunk_windows(
                         pcfg,
-                        enrich=True,
                         max_groups=FACET_WINDOW_GROUPS,
                         projector=projector,
                         geometry=geometry,

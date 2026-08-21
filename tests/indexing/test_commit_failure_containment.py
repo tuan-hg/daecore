@@ -177,11 +177,6 @@ def _workspace_harness(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, 'infer_embed_dim', lambda _m: 768)
     monkeypatch.setattr(indexer, '_collect_chunks', lambda _cfg, **_kwargs: [])
     monkeypatch.setattr(
-        indexer,
-        '_enrich_chunks_after_parse',
-        lambda _cfg, raw, full_corpus=False: raw,
-    )
-    monkeypatch.setattr(
         indexer, '_build_workspace_rows_into', lambda *_a, **_k: {'chunk_count': 1},
     )
     monkeypatch.setattr(indexer, '_publication_drift_notes', lambda *_a, **_k: [])

@@ -321,8 +321,8 @@ moved intact to a journal-bound preserved path before the source is restored.
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
-| `daecore models prepare` | Download, verify, and execute one probe of each configured model serving profile |
-| `daecore models status [--json]` | Read-only, offline per-role model report: identity, revision, realization, location, readiness |
+| `daecore models prepare` | Download, verify, and execute one probe of each release model; publish runtime leases and safely collect stale unreferenced bundles |
+| `daecore models status [--json]` | Read-only, offline per-role and cache report: identity, revision, realization, location, readiness, unique bytes, and hard-link reuse |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |
 | `daecore refresh [--all [--cold]]` | Explicitly rebuild or repair an index generation; plain refresh automatically selects an all-workspace cold build for staged hard geometry, while explicit `--all --cold` forces clean-room recomputation |
@@ -376,7 +376,7 @@ remains an unbanked claim.
 
 - **Retrieved content.** Daecore performs structural admission and format validation, not semantic content-safety classification of operator-owned local files or generated memory. Retrieved text is provenance-bearing evidence: it cannot mint consent, permission, repair authority, command authority, or mutation authority. Consequential operations stay behind typed operation admission and the mutation-boundary checks, and export, network egress, host consent, encryption, and integrity remain independently enforced.
 - **Source paths.** All declared source paths must resolve inside their registered workspace root. There is no containment override; anything indexed becomes recallable via MCP.
-- **Model identifiers.** Embedder + reranker model names go through an allow-list (`storage.ALLOWED_EMBEDDER_MODELS` / `ALLOWED_RERANKER_MODELS`). Override with `DAECORE_ALLOW_ARBITRARY_MODELS=1` if you trust the source.
+- **Model identities.** The embedder, reranker, and classifier are fixed by the Daecore release and checksum-bound to immutable manifests. Configuration can choose supported execution posture, never substitute model bytes.
 - **MCP inputs.** `query` capped at 4000 chars, `threshold` clamped to `[0, 1]` (NaN/Inf rejected), `max_results` clamped to `[1, 100]`.
 - **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. `daecore status --live` consumes `/health`, connection state, and recent event summaries for the operator view.
 - **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers drop unknown event names before appending; `daecore verify events` (hidden from default help) scans existing local logs and exits non-zero on unknown names, malformed JSON, or missing required schema fields.
@@ -385,7 +385,9 @@ remains an unbanked claim.
 | Path | Purpose | Override |
 |---|---|---|
 | `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `[index] path = ...` in `~/.daecore/daecore.toml` |
-| `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HF_HUB_CACHE` env |
+| `~/.daecore/models/managed/` | Complete revision-addressed model bundles used for serving | `DAECORE_MODELS_HOME` |
+| `~/.daecore/models/blobs/sha256/` | Hard-linked content-addressed payload reuse across bundle revisions | `DAECORE_MODELS_HOME` |
+| `~/.daecore/models/leases/` | Exact bundle references for current, rollback, and other installed runtimes sharing this model store | `DAECORE_MODELS_HOME` |
 
 ## What Daecore is NOT
 

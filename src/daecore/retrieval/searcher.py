@@ -102,8 +102,8 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
 
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
 
-# Reranker model id sourced from storage.RERANKER_MODEL (env-overridable).
-# Imported lazily inside the searcher to keep module imports cheap.
+# Release reranker identity comes from storage.RERANKER_MODEL. Imported lazily
+# inside the searcher to keep module imports cheap.
 
 # Vocabulary preflight: for short queries (≤ this many tokens), if ANY
 # token is absent from the corpus FTS vocabulary, the BM25 lane is

@@ -250,7 +250,7 @@ def test_stage_refuses_wrong_source_bytes_and_stays_retryable(
         'huggingface_hub.hf_hub_download',
         _fake_download({'model.onnx': b'tampered-bytes'}),
     )
-    with pytest.raises(RuntimeError, match='registered source identity'):
+    with pytest.raises(RuntimeError, match='registered installed identity'):
         stage_managed_bundle(bundle, quiet=True)
     assert not bundle_ready(bundle)
     assert not (bundle.dir() / BUNDLE_SENTINEL).exists()
@@ -282,9 +282,10 @@ def test_stage_transform_produces_the_registered_installed_identity(
 
     # A transform whose output does not match the registered installed
     # identity must refuse before publication.
+    other_expected = b'{"model_max_length": 256}'
     wrong = ManagedBundle(
         bundle='demo2', hf_repo='example/repo', revision=_REV,
-        artifacts=(_artifact('tc.json', raw, installed=clamped),),
+        artifacts=(_artifact('tc.json', raw, installed=other_expected),),
     )
     with pytest.raises(RuntimeError, match='registered installed identity'):
         stage_managed_bundle(
@@ -370,11 +371,10 @@ def test_interrupted_transform_never_corrupts_the_resume_source(
 def test_stage_hashes_each_artifact_only_as_the_evidence_requires(
     model_home, monkeypatch,
 ) -> None:
-    # Per fresh untransformed artifact: one source-identity hash at download
-    # and one published-bytes hash at the manifest gate — never a third
-    # stream of bytes already proven (for the 600 MB classifier graph that
-    # third stream is a full extra read of the file). The transformed
-    # artifact pays exactly one more, for its installed identity. The
+    # A fresh untransformed artifact is streamed once for source identity;
+    # atomic publication carries that proof through a stat recheck instead of
+    # hashing the same 600 MB graph again. A transformed artifact pays one
+    # additional stream for its installed identity. The
     # transform runs ONLY for artifacts registering an installed identity:
     # were it invoked on model.onnx too, the clamp below would corrupt it
     # and the manifest gate would refuse the stage.
@@ -406,9 +406,7 @@ def test_stage_hashes_each_artifact_only_as_the_evidence_requires(
     )
     assert (dest / 'model.onnx').read_bytes() == b'graph-bytes'
     assert (dest / 'tc.json').read_bytes() == clamped
-    assert len(counted) == 5, (
-        '2 artifacts x (source check + manifest gate) + 1 installed identity'
-    )
+    assert len(counted) == 3, 'one source hash per artifact plus one transform hash'
 
 
 def test_status_memoizes_hashing_behind_the_file_identity_stamp(
@@ -420,9 +418,9 @@ def test_status_memoizes_hashing_behind_the_file_identity_stamp(
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
     stage_managed_bundle(bundle, quiet=True)
-    # The first probe hashes and memoizes — the stage itself deliberately
-    # records nothing (its hashes ran before the sentinel write, so no stamp
-    # taken afterwards describes bytes it actually hashed).
+    # Publication carries its exact byte proofs through the sentinel write and
+    # records the coherent final stamp, so the first status probe is already
+    # free of payload I/O.
     assert managed_bundle_status(bundle).state == 'verified'
     hashed: list[Path] = []
     real = ma.file_sha256
@@ -447,7 +445,7 @@ def test_a_fresh_process_reuses_the_persisted_stamp_without_rehashing(
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
     stage_managed_bundle(bundle, quiet=True)
-    assert bundle_ready(bundle)  # first probe hashes and persists the stamp
+    assert bundle_ready(bundle)  # publication already persisted the stamp
     assert (bundle.dir() / ma._VERIFIED_STAMP).is_file()
     ma._VERIFIED_MEMO.clear()  # simulate a fresh process
     hashed: list[Path] = []
@@ -503,6 +501,7 @@ def test_read_only_home_never_writes_the_stamp(model_home, monkeypatch) -> None:
     bundle = _bundle('demo', contents)
     monkeypatch.setattr('huggingface_hub.hf_hub_download', _fake_download(contents))
     stage_managed_bundle(bundle, quiet=True)
+    (bundle.dir() / ma._VERIFIED_STAMP).unlink()
     ma._VERIFIED_MEMO.clear()
     monkeypatch.setenv('DAECORE_MODELS_READ_ONLY', '1')
     assert bundle_ready(bundle), 'verification itself must still pass'

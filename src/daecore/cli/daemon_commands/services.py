@@ -36,6 +36,8 @@ def _start_scheduler(
       ``coactivation_synthesis``  — gated on ``maintenance.synthesis_enabled``
                                     (DEFAULT-OFF); calls
                                     ``synthesize_coactivations``.
+      ``artifact_prune``          — daily bounded cleanup of ordinary recovery
+                                    artifacts and managed-model cache data.
 
     The maintenance tasks resolve their ``MemoryStore`` lazily at each fire
     rather than constructing one at registration time, mirroring the pattern
@@ -66,9 +68,13 @@ def _start_scheduler(
     _maint = getattr(config, 'maintenance', None)
     _synthesis_enabled = getattr(_maint, 'synthesis_enabled', False)
     _interval_sec = getattr(_maint, 'interval_sec', 86400)
+    _prune_enabled = (
+        getattr(_maint, 'artifact_prune_enabled', True)
+        and not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
+    )
 
     # Nothing to do — return None, no thread started.
-    if not (_release_checks_enabled or _synthesis_enabled):
+    if not (_release_checks_enabled or _synthesis_enabled or _prune_enabled):
         return None
 
     _log = _logging.getLogger(__name__)
@@ -96,10 +102,12 @@ def _start_scheduler(
         )
 
 
-    if not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED'):
+    if _prune_enabled:
         def _prune_task():
+            from daecore.inference.model.cache import collect_model_cache
             from daecore.paths import home
             from daecore.storage.janitor import execute_prune, plan_prune
+            failures = []
             try:
                 report = execute_prune(plan_prune(home()))
                 if report['deleted'] or report['skipped']:
@@ -109,12 +117,37 @@ def _start_scheduler(
                         report['deleted'], report['skipped'],
                         report['bytes_reclaimed'],
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - run model cleanup too
+                failures.append(exc)
                 _log.error(
                     "daecore maintenance [artifact_prune]: failed — %s: %s",
                     type(exc).__name__, exc,
                 )
-                raise
+            try:
+                model_report = collect_model_cache()
+                if (
+                    model_report.deleted
+                    or model_report.skipped
+                    or model_report.errors
+                ):
+                    _log.info(
+                        "daecore maintenance [model_cache]: deleted=%d "
+                        "skipped=%d bytes=%d errors=%d",
+                        model_report.deleted,
+                        model_report.skipped,
+                        model_report.bytes_removed,
+                        len(model_report.errors),
+                    )
+            except Exception as exc:  # noqa: BLE001 - scheduler owns retry
+                failures.append(exc)
+                _log.error(
+                    "daecore maintenance [model_cache]: failed — %s: %s",
+                    type(exc).__name__, exc,
+                )
+            if failures:
+                raise RuntimeError(
+                    f"{len(failures)} daily cleanup owner(s) failed"
+                ) from failures[0]
 
         scheduler.register(
             'artifact_prune',

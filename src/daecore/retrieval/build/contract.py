@@ -12,7 +12,7 @@ import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
-BUILD_STATE_VERSION = 3
+BUILD_STATE_VERSION = 4
 
 
 def _is_sha256(value: str) -> bool:
@@ -85,7 +85,6 @@ class BuildSemanticContract:
     facet_contract_version: int
     embedding_contract_version: int
     projection_contract_version: int
-    parser_artifacts: tuple[ArtifactDigest, ...]
     passage_counter_sha256: str
     passage_total_tokens: int
     embedder_model: str

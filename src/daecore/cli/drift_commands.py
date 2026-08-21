@@ -125,13 +125,8 @@ def _resolve_classifier_fingerprint(
 def _classifier_bundle_staged() -> bool:
     """True when a classifier is resolvable and loadable on this install.
 
-    Delegates to ``classifier.available()``, which honors the
-    ``DAECORE_CLASSIFIER_DIR`` override FIRST and falls back to
-    the staged bundle — the same precedence the write path stamps with. A
-    staged-dir-only probe was blind to bring-your-own-bundle installs (the
-    exact configuration the env var documents as the classifier opt-in), so
-    the restamp advisory and the `corpus-classifier-stamps` doctor check
-    could never fire on the one install shape where they matter.
+    Delegates to ``classifier.available()``, the sole managed-bundle serving
+    authority.
 
     Offline-safe: ``available()`` never downloads — this runs from doctor and
     Doctor and update handoff probes, where provisioning would be a side effect of a

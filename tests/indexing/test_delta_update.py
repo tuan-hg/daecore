@@ -1,7 +1,7 @@
 """indexer.delta_update_for_file — chunk-level incremental updates.
 
-Real sqlite-vec + real embedder; no stubs. Runs slow (~10s) because
-each insert path embeds via fastembed. The contract these tests lock:
+Real sqlite-vec with a deterministic release-model test double. The model
+delivery contract is tested separately; this module locks delta behavior:
 
   - Path round-trip: watchdog-reported absolute paths match DB-stored
     `source_path` after `normalize_source_path`. Mismatch silently
@@ -21,6 +21,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from daecore import storage
 from daecore.config import (
     Config,
@@ -34,26 +36,22 @@ from daecore.workspace.registry import (
     load_registry,
     register_workspace,
 )
+from tests._helpers.model_stubs import model_free_release_stack
 
 _WSID = "ws-a"
 
-# Regression guard: `delta_update_for_file` must resolve the generation pointer
-# before its exists-gate (indexer.py ~L1600). Under the generational layout the
-# bare index.db is retired, so a raw gate would make every delta a silent no-op.
-# Fixed in src; these tests keep production's exact call shape as the guard.
+# Deltas must resolve the generation pointer before their existence gate;
+# the bare index.db is retired under the generational layout.
 
 
 def _make_config(repo: Path) -> Config:
-    # `workspace_id=_WSID`: the seed builds through the SOLE global core,
-    # which tags chunks with this id; subsequent
-    # delta_update_for_file calls scope their existing-row lookup by the same
-    # workspace_id, so the delta matches the seeded rows.
+    # The global seed and later delta share one workspace identity.
     return Config(
         repo_root=repo,
         config_path=None,
         index_path=repo / "index.db",
-        embedder_model="BAAI/bge-base-en-v1.5",
-        reranker_model="jinaai/jina-reranker-v1-turbo-en",
+        embedder_model=storage.DEFAULT_EMBED_MODEL,
+        reranker_model=storage.DEFAULT_RERANKER_MODEL,
         fusion=FusionConfig(),
         sources=(
             SourceConfig(
@@ -68,16 +66,16 @@ def _make_config(repo: Path) -> Config:
     )
 
 
-def _seed(cfg: Config) -> dict:
-    """Seed `cfg`'s index through the SOLE build core.
+@pytest.fixture(autouse=True)
+def _model_free_delta_boundary(monkeypatch):
+    """Keep delta tests offline while preserving the release model identity."""
+    del monkeypatch
+    with model_free_release_stack():
+        yield
 
-    The single-repo build core was deleted; `build_index`/`build_global_index`
-    loop over registered workspaces and re-resolve each from disk. These delta
-    tests build their Config in-memory, so register ONE workspace and patch the
-    resolver to return `cfg` verbatim. The build targets `cfg.index_path`, so
-    `_chunk_count(cfg.index_path)` readers are unchanged; chunks are tagged
-    `cfg.workspace_id` so the delta path (also scoped by that id) matches them.
-    """
+
+def _seed(cfg: Config) -> dict:
+    """Seed one in-memory workspace config through the global build core."""
     if load_registry() is None or load_registry().get(cfg.workspace_id) is None:
         register_workspace(
             WorkspaceEntry(
@@ -97,9 +95,7 @@ def _seed(cfg: Config) -> dict:
 
 
 def _chunk_count(db_path: Path) -> int:
-    # Seeds go through the generational build (index.db.gen-NNNN + pointer
-    # flip) and fresh installs are encrypted. The storage boundary resolves
-    # both contracts before opening the served generation.
+    # Resolve the encrypted, generation-addressed serving index.
     conn = storage.open_db(db_path)
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]

@@ -1,36 +1,27 @@
-"""LoRA-tuned cross-encoder reranker for Daecore retrieval.
+"""Release-managed ONNX cross-encoder reranker for Daecore retrieval.
 
-Companion to `lora_embedder.py`. Wraps a local ONNX bundle exported from a
-peft-tuned `AutoModelForSequenceClassification` (a `bge-reranker-base`
-fine-tune) with the same `.rerank(query, passages)` generator surface that
-`fastembed.rerank.cross_encoder.TextCrossEncoder` exposes, so the searcher
-treats both as interchangeable behind `make_reranker()`.
+The historical module name is retained until the planned repository-wide
+module reorganization. The production interface serves only the pinned
+Daecore reranker manifest through ``make_reranker``.
 
 Output: raw classification logits (not sigmoid) — same convention as
 fastembed's reranker. Higher = more relevant.
 
 Tokenization uses the lightweight Rust `tokenizers` library directly. An
-eligible registered profile bounds query and passage content independently
-before applying the tokenizer's pair template. Unregistered and bring-your-own
-bundles retain the conservative 512-token pair-wide behavior.
+registered profile bounds query and passage content independently before
+applying the tokenizer's pair template.
 """
 # This path serves ONNX cross-encoders torch-free, and it is the DEFAULT
 # reranker path: ``storage.DEFAULT_RERANKER_MODEL = daecore/gte-reranker-modernbert``
 # ships active, staged on first use from a pinned, checksum-verified HF revision
 # (``RERANK_BUNDLE_SPECS``). The registered default has release-fixed CUDA
 # FP16 and DirectML FP32 realizations. When neither provider is available the
-# searcher serves fusion order. The same
-# path also backs private LoRA bundles (bring-your-own via
-# ``[reranker].lora_dir`` or any ``daecore/<name>`` id). Adaptive
-# GPU-to-CPU routing remains available for unregistered/custom rerankers; the
-# registered default never routes to an unqualified CPU artifact. A fastembed
-# cross-encoder (e.g. ``jinaai/jina-reranker-v1-turbo-en``) remains selectable
-# from the allow-list via ``[reranker].model``.
+# searcher serves fusion order. No user-selected graph or unqualified CPU
+# fallback participates in this interface.
 from __future__ import annotations
 
-# Default location of the exported reranker ONNX bundle. Same resolution
-# rules as lora_embedder._resolve_default_onnx_dir: configured lora_dir first,
-# then the installation-wide per-user model directory.
+# The direct-constructor fallback is legacy test/evaluation plumbing only;
+# production always passes a verified managed directory.
 import hashlib as _hashlib
 import json as _json
 import sys as _sys
@@ -99,22 +90,7 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
 
 
 def _resolve_default_onnx_dir() -> Path:
-    """Fallback bundle dir for a bare `LoraOnnxReranker()` call with no
-    explicit `onnx_dir`. `make_reranker()` never consults this: it always
-    resolves an explicit `onnx_dir` itself first (a BYO dir, or the managed
-    bundle dir for a registered spec) before constructing `LoraOnnxReranker`.
-    Mirrors `lora_embedder._resolve_default_onnx_dir`:
-    `[reranker].lora_dir` → `<DAECORE_HOME>/models/gte-reranker-modernbert/`,
-    the bring-your-own convention location named after the default reranker
-    bundle (`storage.DEFAULT_RERANKER_MODEL`). Managed staging never writes
-    here; a missing directory surfaces as the constructor's ordinary
-    "path not found" error.
-    """
-    from daecore.config.loader import installation_lora_dir
-
-    explicit = installation_lora_dir('reranker')
-    if explicit:
-        return Path(explicit)
+    """Legacy direct-constructor fallback; production always passes a managed dir."""
     return models_home() / "gte-reranker-modernbert"
 
 
@@ -144,10 +120,8 @@ class LoraOnnxReranker:
         batch_size: int = 16,
         length_sort: bool = False,
     ):
-        # Trust-boundary note: same as `lora_embedder`. `onnx_dir` must
-        # come from a trusted source — typically `[reranker].lora_dir` set
-        # by the user in their own configuration authority. Don't point
-        # this at third-party bundles you didn't produce or vet.
+        # Production callers pass a directory produced by the exact managed
+        # manifest. Direct construction remains an internal evaluation seam.
         requested_providers = list(providers or ["CPUExecutionProvider"])
         if required_provider is not None and required_provider not in requested_providers:
             raise RerankerProviderUnavailable(
@@ -455,160 +429,11 @@ class LoraOnnxReranker:
             yield from self._score_encodings(encs)
 
 
-def is_lora_reranker(model_id: str) -> bool:
-    return model_id.startswith("daecore/")
-
-
-# ---------------------------------------------------------------------------
-# Adaptive provider routing — switch GPU↔CPU based on GPU utilization
-# ---------------------------------------------------------------------------
-
-class AdaptiveReranker:
-    """Per-call routing between a GPU-backed and CPU-backed reranker session.
-
-    Defaults to GPU. When NVML reports GPU utilization above
-    `GPU_BUSY_THRESHOLD_PCT`, routes the next call (and all calls within
-    the sticky-CPU window) to CPU instead. Avoids hangs when CUDA training
-    or another DirectX 12 process saturates the device queue.
-
-    Env overrides:
-      DAECORE_RERANK_GPU_THRESHOLD       int 0..100 (default 85)
-      DAECORE_RERANK_STICKY_CPU_SECONDS  int (default 60)
-      DAECORE_RERANK_DECISION_CACHE_SEC  int (default 10)
-    """
-    GPU_BUSY_THRESHOLD_PCT = int(envconf.get('DAECORE_RERANK_GPU_THRESHOLD'))
-    STICKY_CPU_SECONDS = int(envconf.get('DAECORE_RERANK_STICKY_CPU_SECONDS'))
-    DECISION_CACHE_SECONDS = int(envconf.get('DAECORE_RERANK_DECISION_CACHE_SEC'))
-    DEFAULT_BATCH_SIZE = 16
-
-    def __init__(self, factory, providers_gpu, providers_cpu):
-        """`factory(providers)` returns a reranker matching the fastembed-shaped
-        `.rerank(query, passages, batch_size=N)` interface. The GPU session is
-        loaded eagerly (the common path); the CPU session is lazy-initialized
-        on the first GPU-busy detection to avoid the 270 MB of weights when
-        training is not present.
-        """
-        import threading
-        # Time the eager GPU factory call separately so cold-start traces
-        # attribute time to the actual model load (`factory_call`) vs. the
-        # surrounding AdaptiveReranker plumbing — the wrapper itself is
-        # cheap; the model load inside `factory(providers_gpu)` is not.
-        t = _time.perf_counter()
-        self._gpu = factory(providers_gpu)
-        _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
-        self._cpu = None
-        self._cpu_lock = threading.Lock()
-        self._factory = factory
-        self._providers_cpu = providers_cpu
-        self._sticky_cpu_until = 0.0
-        self._last_check_at = 0.0
-        self._last_decision = "gpu"
-        self._time = _time.monotonic
-        t = _time.perf_counter()
-        self._nvml_handle = self._init_nvml()
-        _emit_init('nvml_init', (_time.perf_counter() - t) * 1000)
-
-    @staticmethod
-    def _init_nvml():
-        try:
-            import pynvml
-            pynvml.nvmlInit()
-            return pynvml.nvmlDeviceGetHandleByIndex(0)
-        except Exception:
-            # No NVIDIA GPU / NVML unavailable / driver mismatch — disable
-            # the adaptive check; calls always route to GPU. The reranker
-            # behaves identically to the non-adaptive path in that case.
-            return None
-
-    def _gpu_busy(self) -> bool:
-        if self._nvml_handle is None:
-            return False
-        try:
-            import pynvml
-            util = pynvml.nvmlDeviceGetUtilizationRates(self._nvml_handle)
-            return util.gpu >= self.GPU_BUSY_THRESHOLD_PCT
-        except Exception:
-            return False
-
-    def _route(self) -> str:
-        now = self._time()
-        # Sticky-CPU window: after a busy detection, prefer CPU for N
-        # seconds so a brief GPU cooldown doesn't bounce traffic back into a
-        # call that re-stalls.
-        if now < self._sticky_cpu_until:
-            return "cpu"
-        # Decision cache: NVML query is ~1ms but burst traffic amortizes
-        # it. Cache the route for a short window.
-        if now - self._last_check_at < self.DECISION_CACHE_SECONDS:
-            return self._last_decision
-        self._last_check_at = now
-        if self._gpu_busy():
-            self._sticky_cpu_until = now + self.STICKY_CPU_SECONDS
-            self._last_decision = "cpu"
-        else:
-            self._last_decision = "gpu"
-        return self._last_decision
-
-    def _ensure_cpu(self):
-        if self._cpu is None:
-            with self._cpu_lock:
-                if self._cpu is None:
-                    self._cpu = self._factory(self._providers_cpu)
-
-    @property
-    def batch_size(self) -> int:
-        value = getattr(self._gpu, 'batch_size', self.DEFAULT_BATCH_SIZE)
-        value = self.DEFAULT_BATCH_SIZE if value is None else int(value)
-        if value < 1:
-            raise ValueError('reranker batch size must be positive')
-        return value
-
-    def rerank(self, query, passages, batch_size: int | None = DEFAULT_BATCH_SIZE):
-        batch_size = self.batch_size if batch_size is None else int(batch_size)
-        if batch_size < 1:
-            raise ValueError('reranker batch size must be positive')
-        if self._route() == "cpu":
-            self._ensure_cpu()
-            yield from self._cpu.rerank(query, passages, batch_size=batch_size)
-        else:
-            yield from self._gpu.rerank(query, passages, batch_size=batch_size)
-
-    def warmup_inputs(self, batch_size: int | None = None) -> tuple[str, list[str]]:
-        """Use backend geometry when available, else the ordinary probe shape."""
-
-        batch_size = self.batch_size if batch_size is None else int(batch_size)
-        if batch_size < 1:
-            raise ValueError('reranker batch size must be positive')
-        backend_inputs = getattr(self._gpu, 'warmup_inputs', None)
-        if callable(backend_inputs):
-            return backend_inputs(batch_size=batch_size)
-        return (
-            'warmup retrieval query',
-            [
-                'Warmup context passage for local retrieval inference.'
-                for _ in range(batch_size)
-            ],
-        )
-
-    def __getattr__(self, name: str):
-        gpu = self.__dict__.get("_gpu")
-        if gpu is None:
-            raise AttributeError(name)
-        return getattr(gpu, name)
-
-
 def _gpu_dispatch_available(providers) -> bool:
     """True if the requested provider list includes a GPU provider."""
     if not providers:
         return False
     return any(p in providers for p in ("DmlExecutionProvider", "CUDAExecutionProvider"))
-
-
-def _bundle_dir_for_model_id(model_id: str) -> Path:
-    """Bring-your-own convention directory for an UNREGISTERED
-    `daecore/<bundle-name>` id. Registered specs never resolve here — their
-    bytes live in realization-addressed managed bundle directories."""
-    return models_home() / model_id[len("daecore/"):]
 
 
 def _identity_with_sha256(material: dict[str, object]) -> dict[str, object]:
@@ -729,11 +554,10 @@ class RerankBundleSpec:
             }
         )
 
-# Reranker bundles daecore stages on first use (download-on-demand keeps the
-# wheel small). A `daecore/<name>` id NOT listed here must be supplied on disk
-# (e.g. a private LoRA bundle via `[reranker].lora_dir`). The default
-# off-the-shelf cross-encoder is served torch-free through the same
-# LoraOnnxReranker path the LoRA bundles use.
+# Release reranker realizations staged on first use (download-on-demand keeps
+# the wheel small). The historical class/module name remains until the wider
+# repository-structure refactor, but no private LoRA or unregistered model
+# path reaches it in the supported runtime.
 #
 # Companion files every realization of the default reranker shares. The graph
 # artifact differs per realization, so each realization's complete manifest —
@@ -1116,27 +940,7 @@ def _construct_registered(
 
 
 def make_reranker(providers=None, model_id: str | None = None):
-    """Return a reranker for `model_id` (defaults to `storage.RERANKER_MODEL`).
-
-    Routes registered `daecore/<bundle-name>` ids through the managed model
-    cache and configured custom ids through `[reranker].lora_dir`; all other
-    ids fall back to fastembed.TextCrossEncoder.
-
-    The registered default serves one release-fixed CUDA or DirectML
-    realization and verifies its pinned runtime, graph hash, and realized
-    provider. Adaptive GPU-to-CPU routing remains available to
-    custom or unregistered rerankers when `providers` requests a GPU provider.
-    `DAECORE_RERANK_GPU_THRESHOLD=0` disables the adaptive layer; the call
-    routes straight to the GPU session every time.
-
-    `[reranker].lora_dir` overrides bundle resolution wholesale.
-
-    Cold-start instrumentation: per-stage `_emit_init` calls capture
-    where the cost lives — module imports vs. provider check vs. factory
-    construction (the opaque part: `TextCrossEncoder` constructor or
-    `LoraOnnxReranker` init). The fastembed path's `factory_call` stage
-    is the one to watch on cold disk.
-    """
+    """Construct the release-fixed reranker realization for ``providers``."""
     t_total = _time.perf_counter()
     _emit_init('entry')
     from daecore import storage
@@ -1144,94 +948,24 @@ def make_reranker(providers=None, model_id: str | None = None):
     t = _time.perf_counter()
     storage._check_model_allowed(effective, storage.ALLOWED_RERANKER_MODELS, 'reranker')
     _emit_init('provider_check', (_time.perf_counter() - t) * 1000)
-    branch = 'lora' if effective.startswith("daecore/") else 'fastembed'
-    bundle_spec = None
-    if effective.startswith("daecore/"):
-        from daecore.config.loader import installation_lora_dir
-
-        env_dir = installation_lora_dir('reranker')
-        if env_dir:
-            # User-provided bundle path — trust it, don't stage over it.
-            # `effective`'s id string does NOT describe the bytes at this
-            # path (a BYO directory can hold any architecture regardless of
-            # the id it's served under), so `bundle_spec` stays None below
-            # -- LoraOnnxReranker's own architecture-safe default applies;
-            # the id alone must never imply ModernBERT.
-            onnx_dir: Path | str = env_dir
-        else:
-            # Auto-resolved bundle: stage a known off-the-shelf bundle on first
-            # use (download-on-demand) so a fresh install can serve it without a
-            # pre-placed 140 MB binary. Unknown ids pass through untouched, and
-            # `bundle_spec` is None for them too -- only a bundle daecore
-            # vetted itself (RERANK_BUNDLE_SPECS) is trusted to want the
-            # shared ModernBERT dense budget instead of LoraOnnxReranker's
-            # own conservative default.
-            bundle_spec = RERANK_BUNDLE_SPECS.get(effective)
-            if bundle_spec is not None:
-                # Admission first: the release-fixed realization selected for
-                # the requested provider is staged and constructed by
-                # `_construct_registered` on the registered fast path below.
-                bundle_spec = _select_serving_realization(
-                    bundle_spec, providers,
-                )
-            else:
-                onnx_dir = _bundle_dir_for_model_id(effective)
-
-        if bundle_spec is None:
-            def factory(p):
-                # Unknown ids and BYO directories keep the constructor's
-                # conservative 512-token pair-wide default.
-                return LoraOnnxReranker(onnx_dir=onnx_dir, providers=p)
-    else:
-        t = _time.perf_counter()
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
-        _emit_init('fastembed_import', (_time.perf_counter() - t) * 1000)
-
-        def factory(p):
-            return TextCrossEncoder(effective, providers=p)
+    primary = RERANK_BUNDLE_SPECS.get(effective)
+    if primary is None:
+        raise ValueError(
+            f"reranker model {effective!r} is not registered by this Daecore release"
+        )
+    bundle_spec = _select_serving_realization(primary, providers)
 
     # State line so traces grep cleanly: which branch + provider list.
     _profile_io.profile_write(
-        f"daecore profile: rerank_init.state branch={branch} "
+        f"daecore profile: rerank_init.state branch=managed "
         f"model={effective} providers={providers or ['CPU']} "
         f"gpu_available={_gpu_dispatch_available(providers)}"
     )
 
-    if branch == 'lora' and bundle_spec is not None:
-        # The registered default is one selected release-fixed profile. It must
-        # neither enter the adaptive CPU path nor accept a provider chain that
-        # is absent from its serving identity.
-        t = _time.perf_counter()
-        result = _construct_registered(effective, bundle_spec, providers)
-        _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
-        _emit_init('total', (_time.perf_counter() - t_total) * 1000)
-        return result
-
-    if not _gpu_dispatch_available(providers):
-        # Caller asked for CPU-only — no adaptive layer needed.
-        t = _time.perf_counter()
-        result = factory(providers)
-        _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
-        _emit_init('total', (_time.perf_counter() - t_total) * 1000)
-        return result
-
-    if AdaptiveReranker.GPU_BUSY_THRESHOLD_PCT <= 0:
-        # Operator opt-out via env — bypass the adaptive wrapper.
-        t = _time.perf_counter()
-        result = factory(providers)
-        _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
-        _emit_init('total', (_time.perf_counter() - t_total) * 1000)
-        return result
-
-    # AdaptiveReranker.__init__ calls factory(providers_gpu) eagerly on the
-    # GPU side; the heavy load happens inside that call. Time the wrapper
-    # constructor as a whole (factory_call shows up inside it).
+    # The registered default is one selected release-fixed profile. It never
+    # enters the custom adaptive-routing path or accepts an unpinned CPU graph.
     t = _time.perf_counter()
-    wrapped = AdaptiveReranker(
-        factory=factory,
-        providers_gpu=providers,
-        providers_cpu=["CPUExecutionProvider"],
-    )
-    _emit_init('adaptive_wrap_total', (_time.perf_counter() - t) * 1000)
+    result = _construct_registered(effective, bundle_spec, providers)
+    _emit_init('factory_call', (_time.perf_counter() - t) * 1000)
     _emit_init('total', (_time.perf_counter() - t_total) * 1000)
-    return wrapped
+    return result

@@ -14,9 +14,9 @@ a standard ONNX encoder that fastembed does not ship in its registry
      no length override, so the files are staged to a local directory with the
      sentinel clamped, and loaded via ``specific_model_path``.
 
-`daecore/`-prefixed ids are served by ``LoraOnnxEmbedder`` instead and never
-reach this module; fastembed-native ids (e.g. ``BAAI/bge-base-en-v1.5``) have no
-spec here and load straight from fastembed.
+The production registry contains exactly the release-fixed Daecore embedder.
+Candidate-model evaluation uses its own harnesses; the runtime never falls
+through from an unknown id to an ambient fastembed download.
 """
 from __future__ import annotations
 
@@ -86,11 +86,8 @@ class EmbedModelSpec:
 # installed_sha256/installed_bytes together with this constant.
 _PINNED_TOKENIZER_CLAMP = 1024
 
-# Custom ONNX encoders daecore can serve as the configured embedder. A model
-# that is neither here nor in fastembed's native registry cannot be served — the
-# allow-list (``storage.ALLOWED_EMBEDDER_MODELS``) keeps that from happening
-# silently. Dim here MUST match ``storage._DIM_BY_MODEL_PREFIX`` (drift-guarded
-# by ``tests/inference/test_model_registry.py``).
+# The one ONNX encoder the production runtime serves. Dim here MUST match
+# ``storage._DIM_BY_MODEL_PREFIX`` (drift-guarded by tests).
 EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
     # Universal default embedder: ModernBERT CLS encoder, prefix-free, 768-dim.
     # int8 keeps the per-user first-run download ~150 MB (vs ~596 MB fp32);
@@ -206,8 +203,8 @@ def filter_embed_providers(model_id: str, providers) -> list[str]:
     """Remove providers the registered spec for ``model_id`` excludes.
 
     Pure data policy — no I/O and no operator messaging (callers own the
-    demotion notice). Models without a spec (fastembed-native ids and
-    ``daecore/``-prefixed bundles) pass through unchanged. Filtering can
+    demotion notice). An unknown id has no exclusions here, but the release
+    model validator refuses it before construction. Filtering can
     never return an empty list: CPU is every graph's floor realization.
     """
     resolved = list(providers)
@@ -222,10 +219,9 @@ def filter_embed_providers(model_id: str, providers) -> list[str]:
 def embed_model_fingerprint(model_id: str) -> str:
     """Stable semantic identity for one configured embedding model.
 
-    Registered models bind the pinned artifact revision, tokenizer, pooling,
-    normalization, and sequence geometry. Native or bring-your-own ids retain
-    a stable id-only identity because this registry has no artifact manifest
-    for them.
+    The release model binds the pinned artifact revision, tokenizer, pooling,
+    normalization, and sequence geometry. The id-only fallback remains for
+    synthetic evaluation identities; it grants no production model access.
     """
     spec = get_embed_spec(model_id)
     payload: dict[str, object] = {
@@ -392,25 +388,18 @@ def _register_custom(spec: EmbedModelSpec) -> None:
     )
 
 
-def register_embed_model(model_id: str, *, wait: bool = True) -> str | None:
-    """Make ``model_id`` loadable by fastembed; return the ``specific_model_path``
-    to load it from, or ``None`` when fastembed resolves the id on its own.
-
-    - ``daecore/``-prefixed → ``None`` (served by ``LoraOnnxEmbedder``).
-    - no spec → ``None`` (assumed fastembed-native; the loader errors clearly if
-      not).
-    - spec'd custom encoder → register (idempotent) + stage, return the staged
-      dir for ``TextEmbedding(model_id, specific_model_path=...)``.
+def register_embed_model(model_id: str, *, wait: bool = True) -> str:
+    """Register and stage the release-fixed embedder for fastembed.
 
     ``wait=False`` raises :class:`ModelStagingInProgress` rather than queueing
     behind a stage another thread is already running — for callers under a
     deadline, where reporting "staging" beats blocking past it. Build paths
     keep the default: they exist to produce the bundle and must wait for it.
     """
-    if model_id.startswith("daecore/"):
-        return None
     spec = get_embed_spec(model_id)
     if spec is None:
-        return None
+        raise ValueError(
+            f"embedder model {model_id!r} is not registered by this Daecore release"
+        )
     _register_custom(spec)
     return str(_stage_model(spec, wait=wait))

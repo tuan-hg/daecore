@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from types import SimpleNamespace
 
 import pytest
 
-from daecore.auto_init.walker import DiscoveryContentSnapshotStore
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.source import logical_windows
 
@@ -60,7 +57,6 @@ def test_file_completion_follows_its_last_durable_window(monkeypatch, tmp_path):
 
     windows = build_source.iter_workspace_chunk_windows(
         config,
-        enrich=False,
         max_groups=1,
         on_started=lambda *_: events.append("started"),
         on_parsed=lambda *_: events.append("parsed"),
@@ -89,125 +85,3 @@ def test_planned_file_count_matches_source_occurrences(monkeypatch, tmp_path):
     )
 
     assert build_source.count_planned_source_files(config) == 3
-
-
-def test_induction_preserves_existing_sidecar_when_no_chunk_has_parser_trace(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    from daecore.parsers import inducer
-
-    source_file = tmp_path / "legacy.md"
-    source_file.write_text("legacy parser content", encoding="utf-8")
-    config = SimpleNamespace(
-        repo_root=tmp_path,
-        sources=(SimpleNamespace(name="legacy", parser="markdown"),),
-        discovery_content_snapshot_store=SimpleNamespace(
-            source_inventory_for=lambda _name: (
-                SimpleNamespace(rel_path="legacy.md", sha256="a" * 64),
-            )
-        ),
-        induce=SimpleNamespace(
-            enabled=True,
-            reinduce_on_index=True,
-            confidence_threshold=0.8,
-            min_corpus_size=1,
-        ),
-    )
-    emitted: list[object] = []
-    monkeypatch.setattr(build_source, "_planned_paths", lambda *_: (source_file,))
-    monkeypatch.setattr(
-        build_source,
-        "iter_workspace_chunk_windows",
-        lambda *args, **kwargs: iter(
-            [[{"content": "legacy", "source_path": "legacy.md"}]]
-        ),
-    )
-    monkeypatch.setattr(inducer, "should_reinduce", lambda *args, **kwargs: (True, "changed"))
-    monkeypatch.setattr(inducer, "emit_sidecar", lambda *args, **kwargs: emitted.append(kwargs))
-
-    changed = build_source.run_incremental_induction(
-        config,
-        max_groups=10,
-    )
-
-    assert changed is False
-    assert emitted == []
-
-
-def test_induction_signature_and_parse_use_the_same_frozen_revision(
-    monkeypatch,
-    tmp_path,
-) -> None:
-    from daecore.parsers import inducer
-
-    source_file = tmp_path / "auto.md"
-    source_file.write_text("admitted bytes", encoding="utf-8")
-    store = DiscoveryContentSnapshotStore()
-    store.freeze_source_plan(tmp_path, {"auto": (source_file,)})
-    config = SimpleNamespace(
-        repo_root=tmp_path,
-        sources=(SimpleNamespace(name="auto", parser="auto"),),
-        discovery_content_snapshot_store=store,
-        induce=SimpleNamespace(
-            enabled=True,
-            reinduce_on_index=True,
-            confidence_threshold=0.8,
-            min_corpus_size=1,
-        ),
-    )
-    signatures: list[str] = []
-    learned: list[str] = []
-
-    def _should_reinduce(_root, *, current_signature):
-        signatures.append(current_signature)
-        return True, "changed"
-
-    class _Accumulator:
-        config = SimpleNamespace()
-
-        def __init__(self, *, config):
-            self.config = config
-
-        def add(self, _shape, chunks):
-            learned.extend(chunk["content"] for chunk in chunks)
-
-        def finish(self):
-            return [], []
-
-    monkeypatch.setattr(inducer, "should_reinduce", _should_reinduce)
-    monkeypatch.setattr(inducer, "InductionAccumulator", _Accumulator)
-    monkeypatch.setattr(inducer, "emit_sidecar", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        "daecore.retrieval.indexer._group_chunks_by_shape",
-        lambda chunks: {"shape": chunks},
-    )
-
-    source_file.write_text("new live bytes", encoding="utf-8")
-    snapshot = store.snapshot_for(tmp_path, source_file)
-    assert snapshot is not None
-    fingerprint = store.source_inventory_for("auto")[0]
-    expected_signature = "sha256:" + hashlib.sha256(
-        json.dumps(
-            [("auto", fingerprint.rel_path, fingerprint.sha256)],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
-    monkeypatch.setattr(
-        build_source,
-        "iter_workspace_chunk_windows",
-        lambda *args, **kwargs: iter(
-            [[{"content": snapshot.read_text(encoding="utf-8"), "parser_trace": {}}]]
-        ),
-    )
-    try:
-        assert build_source.run_incremental_induction(
-            config,
-            max_groups=10,
-        ) is True
-    finally:
-        store.close()
-
-    assert learned == ["admitted bytes"]
-    assert signatures == [expected_signature]

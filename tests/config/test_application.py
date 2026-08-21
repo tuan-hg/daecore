@@ -118,7 +118,7 @@ def test_published_hard_change_still_requires_the_old_daemon_to_restart(
     write_authority(
         install_home,
         workspace_ids=('ws-a',),
-        top_level='[embedder]\nmodel = "daecore/other-model"',
+        top_level='[index]\npath = "alternate-index.db"',
     )
     current = load_config()
     monkeypatch.setattr(

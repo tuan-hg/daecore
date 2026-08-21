@@ -139,14 +139,6 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
                 '[[graph.patterns]]\ntype="bogus"\nregex="x"\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
-            'induce_threshold_out_of_range': (
-                'schema_version=1\n[induce]\nconfidence_threshold=2.0\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
-            'induce_min_corpus_zero': (
-                'schema_version=1\n[induce]\nmin_corpus_size=0\n'
-                '[[sources]]\nname="a"\npath="x"\n'
-            ),
             'mcp_rate_limit_zero': (
                 'schema_version=1\n[mcp]\nrate_limit_per_min=0\n'
                 '[[sources]]\nname="a"\npath="x"\n'
@@ -159,8 +151,8 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
                 'schema_version=1\n[scope]\nmode="halfway"\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
-            'classifier_threshold_out_of_range': (
-                'schema_version=1\n[induce.classifier]\nscore_threshold=5\n'
+            'retired_induction_table': (
+                'schema_version=1\n[induce]\nenabled=true\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
         }
@@ -225,9 +217,11 @@ class RetiredConfigTablesTests(ConfigLoaderTestBase):
             self._BASE
             + '[maintenance]\n'
             + 'synthesis_enabled = true\n'
+            + 'artifact_prune_enabled = false\n'
             + 'interval_sec = 900\n'
         )
         self.assertTrue(config.maintenance.synthesis_enabled)
+        self.assertFalse(config.maintenance.artifact_prune_enabled)
         self.assertEqual(config.maintenance.interval_sec, 900)
 
 

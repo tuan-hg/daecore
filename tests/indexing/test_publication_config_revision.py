@@ -194,7 +194,7 @@ def test_global_corpus_revision_advancing_mid_build_withholds(tmp_path):
         result = real_pipeline(*args, **kwargs)
         sync_authority_with_registry(
             {'ws-a': _docs_stanza('ws-a')},
-            top_level='[induce]\nenabled = true',
+            top_level='[ignore]\npatterns = ["build/"]',
         )
         return result
 
@@ -265,7 +265,7 @@ def test_hard_revision_advancing_mid_build_withholds(tmp_path):
         result = real_pipeline(*args, **kwargs)
         sync_authority_with_registry(
             {'ws-a': _docs_stanza('ws-a')},
-            top_level='[reranker]\nmodel = "daecore/other-reranker"',
+            top_level='[index]\npath = "other-index.db"',
         )
         return result
 

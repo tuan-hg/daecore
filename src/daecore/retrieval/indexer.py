@@ -2,7 +2,8 @@
 
 Resolves workspace sources from the installation configuration authority,
 dispatches each to the universal parser,
-embeds via fastembed (or a LoRA bundle), writes to SQLite via storage.py.
+embeds with the release-managed fastembed bundle, and writes to SQLite via
+storage.py.
 Content-hash caching: chunks whose id (sha256(content + path + section))
 already produced an embedding under the current model are reused verbatim.
 """
@@ -1146,83 +1147,6 @@ def _maybe_wrap_cuda_oom_backoff(result, providers):
     return result
 
 
-_FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS = frozenset({
-    'config.json',
-    'special_tokens_map.json',
-    'tokenizer.json',
-    'tokenizer_config.json',
-})
-_FASTEMBED_MISSING_ARTIFACT_RE = re.compile(
-    r'Could not find ([A-Za-z0-9_.-]+) in ',
-)
-
-
-def _repair_fastembed_missing_artifact(
-    text_embedding_cls,
-    model_id: str,
-    error: Exception,
-) -> bool:
-    """Fetch one artifact omitted by a stale FastEmbed cache snapshot.
-
-    FastEmbed checks its cache before its online path. Older snapshots can be
-    accepted by that lookup even though a newer FastEmbed loader requires an
-    additional tokenizer JSON file; construction then fails after the download
-    decision has already been made. Repair only that recognized shape, only for
-    an allow-listed FastEmbed model with a declared Hugging Face source, and
-    retry construction once.
-    """
-    error_text = str(error)
-
-    import os
-    import tempfile
-
-    if os.environ.get('HF_HUB_OFFLINE', '').strip().upper() in {
-        '1', 'TRUE', 'YES', 'ON',
-    }:
-        return False
-
-    try:
-        description = next(
-            item
-            for item in text_embedding_cls.list_supported_models()
-            if item.get('model') == model_id
-        )
-        repo_id = description.get('sources', {}).get('hf')
-    except (AttributeError, StopIteration, TypeError):
-        return False
-    if not repo_id:
-        return False
-
-    match = _FASTEMBED_MISSING_ARTIFACT_RE.search(error_text)
-    filename = match.group(1) if match is not None else None
-    declared_model_file = description.get('model_file')
-    if filename not in _FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS:
-        missing_model = (
-            isinstance(declared_model_file, str)
-            and declared_model_file in error_text
-            and 'NO_SUCHFILE' in error_text
-            and (
-                "File doesn't exist" in error_text
-                or 'File does not exist' in error_text
-            )
-        )
-        if not missing_model:
-            return False
-        filename = declared_model_file
-
-    cache_dir = os.environ.get('FASTEMBED_CACHE_PATH') or str(
-        Path(tempfile.gettempdir()) / 'fastembed_cache',
-    )
-    from huggingface_hub import hf_hub_download
-
-    hf_hub_download(
-        repo_id=repo_id,
-        filename=filename,
-        cache_dir=cache_dir,
-    )
-    return True
-
-
 def make_embedder(
     providers=None,
     model_id: str | None = None,
@@ -1230,20 +1154,16 @@ def make_embedder(
     intra_op_threads: int | None = None,
     cpu_batch_cap: int | None = None,
 ):
-    """Return an embedder for `model_id` (defaults to `storage.EMBED_MODEL`).
+    """Return the release-fixed managed embedder.
 
-    Routes `daecore/*` model ids to `LoraOnnxEmbedder` (local ONNX bundle);
-    everything else goes through fastembed. Both share the
-    `.embed(texts, batch_size, parallel)` generator surface.
-
-    The explicit `model_id` parameter wires `Config.embedder_model`
-    through. Without it, the env-time `storage.EMBED_MODEL` wins and a
-    TOML `[embedder] model = ...` would be silently ignored.
+    ``model_id`` remains explicit so stored-index identity and every serving
+    call meet at one validator; any value other than this release's pinned
+    model is refused before network or model construction.
 
     Per-stage `_emit_embed_init` instrumentation captures where cold-start
     cost lives: provider resolution / model id check / module import /
-    constructor call (the opaque part inside fastembed or LoraOnnxEmbedder).
-    The fastembed branch's `factory_call` is the one to watch on cold disk
+    constructor call (the opaque part inside fastembed).
+    The `factory_call` stage is the one to watch on cold disk
     — observed 1234s on Win11 reconnect 2026-05-09, even with CPU-only
     `query_path_providers()` (DirectML JIT not in play).
     """
@@ -1255,47 +1175,25 @@ def make_embedder(
         _emit_embed_init('provider_resolve', (time.perf_counter() - t) * 1000)
     effective = model_id or storage.EMBED_MODEL
     t = time.perf_counter()
-    # Allow-list check before any download — guards against typo-squat
-    # model IDs reaching the network.
+    # Release-model check before any download.
     storage._check_model_allowed(effective, storage.ALLOWED_EMBEDDER_MODELS, 'embedder')
     _emit_embed_init('allow_list_check', (time.perf_counter() - t) * 1000)
     # Registry exclusions apply to explicit provider lists too: an explicit
     # CUDA request for a graph with no CUDA realization is the same broken
     # session either way.
     providers = _embed_providers_for_model(effective, providers)
-    branch = 'lora' if effective.startswith('daecore/') else 'fastembed'
     _profile_io.profile_write(
-        f"daecore profile: embed_init.state branch={branch} "
+        f"daecore profile: embed_init.state branch=managed "
         f"model={effective} providers={providers}"
     )
-    if effective.startswith('daecore/'):
-        t = time.perf_counter()
-        from daecore.inference.lora_embedder import LoraOnnxEmbedder
-        _emit_embed_init('lora_module_import', (time.perf_counter() - t) * 1000)
-        t = time.perf_counter()
-        result = LoraOnnxEmbedder(
-            providers=providers,
-            intra_op_threads=intra_op_threads,
-        )
-        _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
-        _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-        result = _maybe_cap_dml_batch(result, providers, model_id=effective)
-        result = _maybe_cap_cpu_batch(
-            result,
-            providers,
-            model_id=effective,
-            cap=cpu_batch_cap,
-        )
-        return _maybe_wrap_cuda_oom_backoff(result, providers)
     t = time.perf_counter()
     from fastembed import TextEmbedding
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
     # Register + stage non-native ONNX encoders (e.g. gte-modernbert-base);
-    # returns a local dir to load from when the model needs staging, else None.
+    # returns the exact local directory the release manifest stages.
     from daecore.inference.model.registry import register_embed_model
     specific_path = register_embed_model(effective)
     t = time.perf_counter()
-    kwargs = {'specific_model_path': specific_path} if specific_path else {}
     # threads caps fastembed's ORT intra-op pool. fastembed exposes no
     # sess_options seam, so its sessions cannot get the allow_spinning=0
     # treatment resident_session_options gives its own sessions — the cap
@@ -1314,24 +1212,10 @@ def make_embedder(
             effective,
             providers=providers,
             threads=threads,
-            **kwargs,
+            specific_model_path=specific_path,
         )
 
-    repair_limit = len(_FASTEMBED_REQUIRED_TOKENIZER_ARTIFACTS) + 1
-    for attempt in range(repair_limit + 1):
-        try:
-            result = _load_fastembed()
-            break
-        except Exception as exc:  # noqa: BLE001 — exact missing-file matcher below
-            if (
-                attempt >= repair_limit
-                or not _repair_fastembed_missing_artifact(
-                    TextEmbedding,
-                    effective,
-                    exc,
-                )
-            ):
-                raise
+    result = _load_fastembed()
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     result = _maybe_cap_dml_batch(result, providers, model_id=effective)
@@ -2012,11 +1896,7 @@ def _release_discovery_content_snapshot(config: Config) -> Config:
 
 
 def _collect_source_files(config: Config) -> list[Path]:
-    """All resolved file paths backing the configured sources.
-
-    Used by the auto-inducer to compute a corpus_signature so drift
-    detection can decide when the sidecar needs regeneration.
-    """
+    """All resolved file paths backing the configured sources."""
     out: list[Path] = []
     for source in config.sources:
         for src in expand_paths(
@@ -2051,173 +1931,6 @@ def _validate_source_preimages(
             raise RuntimeError(
                 f'approved source file changed before index publication: {path}'
             )
-
-
-def _group_chunks_by_shape(chunks: list[dict]) -> dict[str, list[dict]]:
-    """Group chunks by their recorded `parser_trace.base_shape` so the
-    inducer can scan per-shape evidence.
-
-    `parser_trace` lives in `chunk['metadata']['parser_trace']`.
-    Chunks lacking the key are dropped from the induction scan.
-    """
-    by_shape: dict[str, list[dict]] = {}
-    for c in chunks:
-        meta = c.get('metadata')
-        if not isinstance(meta, dict):
-            continue
-        trace = meta.get('parser_trace')
-        if not isinstance(trace, dict):
-            continue
-        shape = trace.get('base_shape')
-        if not isinstance(shape, str):
-            continue
-        by_shape.setdefault(shape, []).append(c)
-    return by_shape
-
-
-def _maybe_run_induction(
-    config: Config, raw: list[dict]
-) -> list[dict]:
-    """Run the auto-inducer when `[induce] enabled = true`, then
-    re-apply the freshly-emitted sidecar's rules to `raw` in-place.
-
-    Two-step flow:
-      1. `inducer.run_induction_pass` examines the current chunks, decides
-         whether the sidecar needs regeneration (drift / first-run /
-         unreadable), and writes `.daecore/induced-rules.json`.
-      2. Clear the `induced_rules._LOADED_CACHE` so the just-emitted
-         sidecar is read fresh, then call `induced_rules.apply` on each
-         shape's chunks. This enriches metadata WITHOUT re-parsing every
-         source file — cheap, since apply is pure regex over `content`.
-
-    No-op when `enabled=false`, when chunks lack `parser_trace`, or when
-    the inducer reports `status=skipped` and the existing sidecar is
-    already applied at parse time.
-    """
-    if not config.induce.enabled:
-        return raw
-    if not config.induce.reinduce_on_index:
-        # `enabled=true, reinduce_on_index=false` means: trust whatever
-        # sidecar is already on disk. apply already ran at parse time via
-        # parse_auto → induced_rules.apply; do NOT regenerate the sidecar
-        # under the user. This is the realistic mode for hand-authored
-        # `.daecore/induced-rules.json` workflows or for keeping induction
-        # output stable across automated index passes.
-        return raw
-
-    # Local import: keep the indexer's hot path free of the inducer's
-    # ~50ms import cost when induction is off (the default).
-    from daecore.parsers import induced_rules, inducer
-
-    by_shape = _group_chunks_by_shape(raw)
-    if not by_shape:
-        # No chunks carry parser_trace — sources still pinned to legacy
-        # named parsers. Nothing to induce on.
-        return raw
-
-    result = inducer.run_induction_pass(
-        config.repo_root,
-        chunks_by_shape=by_shape,
-        file_paths=_collect_source_files(config),
-        config=inducer.InductionConfig(
-            confidence_threshold=config.induce.confidence_threshold,
-            min_corpus_size=config.induce.min_corpus_size,
-        ),
-    )
-    if result['status'] != 'emitted':
-        # Sidecar unchanged (status=skipped, reason=unchanged) or wasn't
-        # written. The chunks already have whatever rules the previous
-        # parse-time apply added (from the on-disk sidecar). Nothing else
-        # to do here.
-        return raw
-
-    # Fresh sidecar on disk; re-apply per shape so the chunks getting
-    # indexed pick up newly-promoted rules without a re-parse pass.
-    induced_rules._clear_cache()
-    loaded = induced_rules.load_sidecar(config.repo_root)
-    for shape, chunks in by_shape.items():
-        induced_rules.apply(
-            chunks, loaded,
-            base_shape=shape,
-            source_name=(chunks[0].get('source') if chunks else 'auto'),
-            parser_name='auto',
-        )
-    return raw
-
-
-def _maybe_run_classifier(
-    config: Config, raw: list[dict]
-) -> list[dict]:
-    """Run the LoRA span classifier over uncovered chunks when
-    `[induce.classifier] enabled = true` AND the bundle exists.
-
-    Cost-control: the classifier itself skips chunks where regex induction
-    already extracted a field. So even when enabled, only the prose-only
-    minority of chunks pay inference cost.
-
-    No-op when: classifier disabled, bundle path missing, or model load
-    fails. All failure paths are non-fatal; indexing proceeds with no
-    induced_spans on those chunks.
-    """
-    cls_cfg = config.induce.classifier
-    if not cls_cfg.enabled:
-        return raw
-
-    bundle_path = Path(cls_cfg.bundle_path)
-    if not bundle_path.is_absolute():
-        bundle_path = config.repo_root / bundle_path
-    if not bundle_path.is_dir():
-        # Silent miss — opting in without a trained bundle is a common
-        # half-configured state during development.
-        return raw
-
-    # Local import keeps the indexer's hot path free of the ~3-5s
-    # transformers + peft + torch import cost when the classifier is off.
-    from daecore.parsers import span_classifier
-
-    # `skip_when_rules_applied=False` matches the coverage/precision
-    # gate the bundle was trained against (88.7% coverage / 96.3%
-    # precision on the n=ALL judged pool). The default in
-    # `span_classifier.apply` skips chunks where a regex rule already
-    # fired, which would miss prose-rich chunks that also happen to
-    # have one structured field. The eval scripts in `eval/p5_*.py`
-    # all pass False; producing matching production behavior is the
-    # only way the published precision number describes shipped output.
-    span_classifier.apply(
-        raw,
-        bundle_path=bundle_path,
-        score_threshold=cls_cfg.score_threshold,
-        skip_when_rules_applied=False,
-    )
-    return raw
-
-
-def _enrich_chunks_after_parse(
-    config: Config,
-    raw: list[dict],
-    *,
-    full_corpus: bool,
-) -> list[dict]:
-    """Single entry point for post-parse enrichment hooks.
-
-    Shared by the full rebuild and the delta path
-    (`delta_update_for_file`). Without this seam, the paths diverged:
-    the delta path silently skipped classifier
-    inference, so an edit to one file produced different metadata than
-    a full rebuild.
-
-    `full_corpus=True` runs corpus-wide hooks (induction) in addition
-    to per-chunk hooks. The delta path passes False because re-mining
-    a single file's chunks would compute wrong evidence totals; that
-    case is handled by `parse_auto`'s parse-time sidecar apply for the
-    `reinduce_on_index=False` mode and is the caller's responsibility
-    for `reinduce_on_index=True` (enqueue a full rebuild on corpus
-    signature change).
-    """
-    if full_corpus:
-        raw = _maybe_run_induction(config, raw)
-    raw = _maybe_run_classifier(config, raw)
-    return raw
 
 
 def _doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tuple[dict, str]:
@@ -2291,8 +2004,8 @@ def _chunk_base_shape(chunk: dict) -> str | None:
     """The auto parser's detected `base_shape` for a chunk, if recorded.
 
     The auto path stamps `metadata.parser_trace.base_shape` on every chunk it
-    emits (even with no induced-rules sidecar), so a renamed or archived bullet
-    log is recognised as trap by shape without enumerating its source name.
+    emits, so a renamed or archived bullet log is recognised as trap by shape
+    without enumerating its source name.
     """
     meta = chunk.get('metadata') or {}
     trace = meta.get('parser_trace') or {}
@@ -2993,16 +2706,6 @@ def delta_update_for_file(
     if file_is_projected:
         parsed_chunks, parse_outcome = _parse_source_path(
             source, abs_path, repo_root,
-        )
-        # Per-chunk enrichment (LoRA span classifier) must run on the
-        # delta path too — otherwise an edit produces a chunk shape that
-        # differs from `build_index`. Sidecar rules are already applied
-        # by `parse_auto`; full-corpus induction is skipped because it
-        # would compute wrong evidence on a single-file slice. When
-        # `reinduce_on_index=True` a corpus-signature change requires a
-        # full rebuild, handled at the watcher level.
-        parsed_chunks = _enrich_chunks_after_parse(
-            config, parsed_chunks, full_corpus=False,
         )
         parser_evidence_chunks = [dict(chunk) for chunk in parsed_chunks]
         from daecore.retrieval.build.identity import passage_geometry_for_config
@@ -4812,7 +4515,6 @@ def _build_global_index_leased(
         from daecore.retrieval.build.capture import start_hint_capture
         from daecore.retrieval.build.identity import (
             BuildIdentityError,
-            induction_artifacts_from_configs,
             passage_geometry_for_config,
             resolved_config_sha256_from_configs,
             select_build_classifier,
@@ -4822,11 +4524,9 @@ def _build_global_index_leased(
         )
         from daecore.retrieval.build.metrics import BuildMetrics
         from daecore.retrieval.build.pipeline import (
-            FACET_WINDOW_GROUPS,
             PreparedWorkspace,
             run_candidate_pipeline,
         )
-        from daecore.retrieval.build.source import run_incremental_induction
 
         build_metrics = BuildMetrics()
         admit_started = time.perf_counter()
@@ -4942,16 +4642,7 @@ def _build_global_index_leased(
                 stream=sys.stderr,
             )
 
-        # Induction changes parser semantics, so finish it before sealing the
-        # candidate contract. The generated sidecars are then hashed into that
-        # contract and any later edit forces quarantine instead of stale reuse.
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
-        for item in prepared:
-            with build_metrics.measure("parse"):
-                run_incremental_induction(
-                    item.config,
-                    max_groups=FACET_WINDOW_GROUPS,
-                )
         admit_started = time.perf_counter()
 
         # Stage exact bundle bytes before sealing the contract without paying
@@ -4979,7 +4670,6 @@ def _build_global_index_leased(
                 classifier=classifier,
                 encrypted_index=True,
                 embedder_bundle_path=embedder_bundle,
-                parser_artifacts=induction_artifacts_from_configs(item.config for item in prepared),
                 passage_counter_sha256=(
                     geometry.counter.identity if geometry is not None else "0" * 64
                 ),
@@ -5341,7 +5031,6 @@ def build_workspace_index(
                 )
 
             raw = _collect_chunks(pcfg, on_parsed=_record_parse)
-            raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
             for c in raw:
                 c['workspace_id'] = workspace_id
             from daecore.retrieval.build.identity import passage_geometry_for_config

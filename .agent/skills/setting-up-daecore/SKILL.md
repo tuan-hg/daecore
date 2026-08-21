@@ -127,17 +127,11 @@ non-trivial edit. Important policy details:
 - source paths must remain inside the registered workspace;
 - no `--config`, `DAECORE_CONFIG`, or containment-bypass selector exists.
 
-Model settings are installation-wide. To select a supported model or a local
-bundle, edit a top-level table rather than a workspace stanza:
-
-```toml
-[embedder]
-model = "daecore/custom-embedder"
-lora_dir = "models/custom-embedder"
-```
-
-Replace those example values with the intended model ID and bundle path. The
-same shape applies to `[reranker]`.
+Daecore's embedder, reranker, and classifier are fixed by the installed
+release. Do not add `[embedder]`, `[reranker]`, `lora_dir`, or
+model-selector settings; the authority rejects model substitution.
+Use `daecore models status` to inspect the pinned bundles and
+`daecore models prepare` to download or repair them.
 
 ## 4. Understand save behavior
 
@@ -147,11 +141,10 @@ observations. A normal save is classified in roughly one to two seconds.
 - Comment, formatting, or explicit-default-only edit: no rebuild.
 - One workspace's sources, ignore, or discovery: automatic cache-aware scoped
   rebuild.
-- Global ignore, induction policy, or several workspace policies: one
+- Global ignore or several workspace policies: one
   cache-aware all-workspace generation build.
-- Index path, embedder, reranker, or LoRA directory: staged for plain
-  `daecore refresh`; refresh selects the required all-workspace cold swap
-  internally.
+- Index path: staged for plain `daecore refresh`; refresh selects the required
+  all-workspace cold swap internally.
 - Process-stable setting: staged for `daecore restart` while a daemon runs.
 - Host setup setting: staged for `daecore setup`.
 

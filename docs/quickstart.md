@@ -126,7 +126,7 @@ complete parity, dry-run, and typed-purge contracts.
 you want to drive them individually:
 
 ```bash
-daecore models prepare  # 1. Download, verify, and probe the configured model bundles.
+daecore models prepare  # 1. Download, verify, and probe the release model bundles.
 daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
 daecore absorb          # 3. Register this workspace in the shared index.
 daecore refresh         # 4. Index your markdown corpus.

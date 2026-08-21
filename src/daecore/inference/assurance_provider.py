@@ -36,24 +36,10 @@ class ModelExecutionReport:
     failed_models: int
 
 
-def _existing_cache_anchor(model_id: str) -> Path | None:
-    from daecore.inference.model.status import model_cache_candidates
-
-    return next((path for path in model_cache_candidates(model_id) if path.exists()), None)
-
-
 def _embedder_anchor(model_id: str) -> Path | None:
-    from daecore.inference.model.registry import get_embed_spec, staged_embed_onnx_path
+    from daecore.inference.model.registry import staged_embed_onnx_path
 
-    staged = staged_embed_onnx_path(model_id)
-    if staged is not None:
-        return staged
-    # The cache-presence heuristic serves unmanaged (fastembed-native) ids
-    # only: a managed bundle that does not verify has no honest anchor, and a
-    # bring-your-own id has no hub cache to guess at.
-    if get_embed_spec(model_id) is not None or model_id.startswith("daecore/"):
-        return None
-    return _existing_cache_anchor(model_id)
+    return staged_embed_onnx_path(model_id)
 
 
 def _resolve_onnx_graph(anchor: Path | None) -> Path | None:
@@ -79,19 +65,14 @@ def _resolve_onnx_graph(anchor: Path | None) -> Path | None:
 def _reranker_anchor(config: Any, record: Any | None = None) -> Path | None:
     """Where the configured reranker's bytes would live, if anywhere.
 
-    The shared status authority resolves the location (managed realization
-    directory or bring-your-own directory); fastembed-native ids fall back to
-    the cache-candidate heuristic because they have no registered manifest.
-    Callers that already resolved the role's status record pass it through
-    instead of paying a second resolution."""
+    The shared status authority resolves the managed realization directory.
+    Callers that already resolved the role's status record pass it through."""
     if record is None:
         from daecore.inference.model.status import reranker_status
 
         record = reranker_status(config)
     if record.location is not None:
         return Path(record.location)
-    if not str(config.reranker_model).startswith("daecore/"):
-        return _existing_cache_anchor(str(config.reranker_model))
     return None
 
 

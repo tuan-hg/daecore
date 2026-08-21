@@ -33,7 +33,7 @@ from daecore.config import (
     SourceConfig,
 )
 from daecore.retrieval import indexer
-from tests._helpers.chunk_geometry import FakeEmbedder, character_geometry
+from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 
 _EMBED_DIM = 768
 
@@ -68,8 +68,8 @@ def _make_config(repo: Path) -> Config:
         repo_root=repo,
         config_path=None,
         index_path=repo / "index.db",
-        embedder_model="BAAI/bge-base-en-v1.5",
-        reranker_model="jinaai/jina-reranker-v1-turbo-en",
+        embedder_model=storage.DEFAULT_EMBED_MODEL,
+        reranker_model=storage.DEFAULT_RERANKER_MODEL,
         fusion=FusionConfig(),
         sources=(
             SourceConfig(
@@ -163,45 +163,6 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
         )
         for r in rows
     }
-
-
-class _stub_embedder:
-    """Context manager: neutralize the indexer's heavy/non-deterministic ingest
-    models -- the embedder (make_embedder + _embedder_providers) AND the
-    classifier.
-
-    The classifier stamps `facet_confidence` from a BATCHED forward pass whose
-    per-text result depends on batch composition (dynamic padding). A full build
-    classifies every chunk in one batch; a delta classifies only the changed
-    file's chunks -- so the SAME chunk lands a tiny float-different confidence on
-    the two paths, breaking the delta-vs-full parity assertions on exact
-    equality. Forcing the classifier off makes facet stamping deterministically
-    NULL on both paths, isolating the parity tests to chunk + deterministic-facet
-    identity (their actual intent). The unit suite is meant to run model-free
-    (tests/conftest.py pops the classifier env, but `cc.load_default()` can still
-    find a fallback bundle, so disable it here at the seam)."""
-
-    def __enter__(self):
-        self._p1 = patch.object(
-            indexer, '_embedder_providers', return_value=['CPUExecutionProvider']
-        )
-        self._p2 = patch.object(indexer, 'make_embedder', return_value=FakeEmbedder())
-        self._p3 = patch.object(indexer, '_load_ingest_classifier', return_value=None)
-        self._p4 = patch(
-            'daecore.retrieval.build.identity.passage_geometry_for_config',
-            side_effect=lambda *_args, **_kwargs: character_geometry(),
-        )
-        self._p1.start()
-        self._p2.start()
-        self._p3.start()
-        self._p4.start()
-        return self
-
-    def __exit__(self, *_):
-        self._p4.stop()
-        self._p3.stop()
-        self._p2.stop()
-        self._p1.stop()
 
 
 def _seed_via_global_core(cfg: Config) -> dict:

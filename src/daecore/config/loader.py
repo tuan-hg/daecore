@@ -17,11 +17,7 @@ marked required):
     [index]
     path = "~/.daecore/index.db"                  # default; override here
 
-    [embedder]
-    model = "Alibaba-NLP/gte-modernbert-base"   # default
-
-    [reranker]
-    model = "daecore/gte-reranker-modernbert"   # default
+    # Model identities are release-fixed and are not configuration inputs.
 
     [fusion]
     mode = "rrf"                                # "rrf" | "tm2c2"
@@ -62,8 +58,6 @@ from daecore.config.schema import (
     DaemonConfig,
     DiscoveryConfig,
     FusionConfig,
-    InduceClassifierConfig,
-    InduceConfig,
     LiveReindexConfig,
     MaintenanceConfig,
     McpConfig,
@@ -386,10 +380,10 @@ def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
 
 
 def _parse_maintenance(d: dict) -> MaintenanceConfig:
-    """Parse `[maintenance]` — autonomous daemon maintenance tasks (default OFF).
+    """Parse `[maintenance]` autonomous daemon maintenance policy.
 
-    ``synthesis_enabled`` defaults to False so a clean install changes
-    nothing. A quoted-string TOML value (e.g. ``synthesis_enabled = "true"``)
+    Synthesis defaults off; bounded artifact pruning defaults on. A quoted
+    string TOML value (for example ``synthesis_enabled = "true"``)
     coerces truthy under ``bool(...)`` and would silently arm a task the
     operator did not intend — reject any non-boolean rather than guess,
     mirroring the strict ``[salience]`` bool handling. ``interval_sec`` must
@@ -405,18 +399,22 @@ def _parse_maintenance(d: dict) -> MaintenanceConfig:
             "against a dormancy deadline, so there is no decay sweep to arm "
             "or disarm"
         )
-    synthesis_enabled = d.get("synthesis_enabled", default.synthesis_enabled)
-    if not isinstance(synthesis_enabled, bool):
-        raise ConfigError(
-            f"maintenance.synthesis_enabled must be a boolean (got {synthesis_enabled!r})"
-        )
+    bools = {}
+    for key in ("synthesis_enabled", "artifact_prune_enabled"):
+        value = d.get(key, getattr(default, key))
+        if not isinstance(value, bool):
+            raise ConfigError(
+                f"maintenance.{key} must be a boolean (got {value!r})"
+            )
+        bools[key] = value
     interval_sec = int(d.get("interval_sec", default.interval_sec))
     if interval_sec < 1:
         raise ConfigError(
             f"maintenance.interval_sec must be >= 1 (got {interval_sec})"
         )
     return MaintenanceConfig(
-        synthesis_enabled=synthesis_enabled,
+        synthesis_enabled=bools["synthesis_enabled"],
+        artifact_prune_enabled=bools["artifact_prune_enabled"],
         interval_sec=interval_sec,
     )
 
@@ -445,62 +443,6 @@ def _parse_memory(d: dict) -> MemoryConfig:
             f"memory.near_dup_threshold must be in [0,1] (got {threshold})"
         )
     return MemoryConfig(near_dup_dedup=dedup, near_dup_threshold=threshold)
-
-
-def _parse_induce(d: dict) -> InduceConfig:
-    """Parse ``[induce]`` once for runtime config and policy identity."""
-    default = InduceConfig()
-    classifier_default = InduceClassifierConfig()
-    threshold = float(d.get('confidence_threshold', default.confidence_threshold))
-    if not (0.0 <= threshold <= 1.0):
-        raise ConfigError(
-            f'induce.confidence_threshold must be in [0,1] (got {threshold})'
-        )
-    min_corpus_size = int(d.get('min_corpus_size', default.min_corpus_size))
-    if min_corpus_size < 1:
-        raise ConfigError(
-            f'induce.min_corpus_size must be >= 1 (got {min_corpus_size})'
-        )
-    classifier = d.get('classifier') or {}
-    score_threshold = float(
-        classifier.get('score_threshold', classifier_default.score_threshold)
-    )
-    if not (0.0 <= score_threshold <= 1.0):
-        raise ConfigError(
-            'induce.classifier.score_threshold must be in [0,1] '
-            f'(got {score_threshold})'
-        )
-
-    def _bool(mapping: dict, key: str, default_value: bool, where: str) -> bool:
-        value = mapping.get(key, default_value)
-        if not isinstance(value, bool):
-            raise ConfigError(f'{where}.{key} must be a boolean (got {value!r})')
-        return value
-
-    classifier_cfg = InduceClassifierConfig(
-        enabled=_bool(
-            classifier,
-            'enabled',
-            classifier_default.enabled,
-            'induce.classifier',
-        ),
-        bundle_path=str(
-            classifier.get('bundle_path', classifier_default.bundle_path)
-        ),
-        score_threshold=score_threshold,
-    )
-    return InduceConfig(
-        enabled=_bool(d, 'enabled', default.enabled, 'induce'),
-        confidence_threshold=threshold,
-        min_corpus_size=min_corpus_size,
-        reinduce_on_index=_bool(
-            d,
-            'reinduce_on_index',
-            default.reinduce_on_index,
-            'induce',
-        ),
-        classifier=classifier_cfg,
-    )
 
 
 def _parse_discovery(d: dict) -> DiscoveryConfig:
@@ -675,40 +617,6 @@ def _load_authority_for_install():
         return _packaged_authority_template()
 
 
-def installation_lora_dir(kind: str) -> Path | None:
-    """Configured LoRA bundle directory for ``'embedder'`` or ``'reranker'``.
-
-    Outside the daemon, reads ``[<kind>].lora_dir`` from the configuration
-    authority; the daemon uses its boot-pinned config so a hard edit remains
-    staged until refresh/restart. The retired ``DAECORE_LORA_*_DIR`` env
-    overrides no longer participate. Authority reads are tolerant by design:
-    invalid input is handled by config loading and this inference helper falls
-    through to packaged locations.
-    """
-    if kind not in ('embedder', 'reranker'):
-        raise ValueError(f'unknown LoRA bundle kind: {kind!r}')
-    # A daemon pins one exact Config at boot. Lazy model construction may occur
-    # long after that, so rereading the authority here would hot-apply a staged
-    # LoRA edit before refresh/restart. Non-daemon commands have no pin and
-    # continue to resolve the current authority normally.
-    if _PINNED_DAEMON_CONFIG is not None:
-        return (
-            _PINNED_DAEMON_CONFIG.embedder_lora_dir
-            if kind == 'embedder'
-            else _PINNED_DAEMON_CONFIG.reranker_lora_dir
-        )
-    try:
-        doc = _load_authority_or_template()
-        cfg = _config_from_authority(doc, validate_registry=False)
-    except Exception:  # noqa: BLE001 — inference fallback surfaces stay alive
-        return None
-    return (
-        cfg.embedder_lora_dir
-        if kind == 'embedder'
-        else cfg.reranker_lora_dir
-    )
-
-
 def _config_from_authority(
     doc,
     repo_root: str | Path | None = None,
@@ -751,10 +659,8 @@ def _compute_registry_signature(
 
       * registry membership (`registry.signature()`),
       * embedder + reranker passage geometry + index schema version,
-      * the installation-wide corpus tables (`[induce]`, `[ignore]`) —
-        `[induce]` rewrites persisted chunk metadata for every
-        workspace at once, and the global ignore layer feeds every composed
-        policy,
+      * the installation-wide global ignore layer, which feeds every composed
+        workspace policy,
       * one canonical `workspace_policy_hash` per registered workspace in
         `workspace_id` order: stanza sources + both ignore layers + cascade.
 
@@ -821,6 +727,15 @@ def _build_config(
     registry=None,
 ) -> Config:
     validate_current_config_data(data)
+    retired_tables = sorted(
+        name for name in ('embedder', 'reranker', 'induce') if name in data
+    )
+    if retired_tables:
+        raise ConfigError(
+            f"retired configuration table(s): {', '.join(retired_tables)}; "
+            "Daecore ships release-fixed models and deterministic structural "
+            "parsing, so remove these tables"
+        )
     if authority_doc is None:
         schema_version = data.get(
             "schema_version", SOURCE_CONFIG_SCHEMA_VERSION,
@@ -846,21 +761,8 @@ def _build_config(
     # configuration authority only.
     index_path_raw = index_section.get("path")
 
-    embedder_section = data.get("embedder") or {}
-    embedder_model = embedder_section.get("model") or DEFAULT_EMBED_MODEL
-    embedder_lora_dir = (
-        _expand(embedder_section['lora_dir'], repo_root)
-        if embedder_section.get('lora_dir')
-        else None
-    )
-
-    reranker_section = data.get("reranker") or {}
-    reranker_model = reranker_section.get("model") or DEFAULT_RERANKER_MODEL
-    reranker_lora_dir = (
-        _expand(reranker_section['lora_dir'], repo_root)
-        if reranker_section.get('lora_dir')
-        else None
-    )
+    embedder_model = DEFAULT_EMBED_MODEL
+    reranker_model = DEFAULT_RERANKER_MODEL
 
     # Global-only mode: daecore always uses the shared ~/.daecore/index.db tagged
     # by workspace_id. Security is workspace_id tagging in one shared index, not
@@ -894,8 +796,6 @@ def _build_config(
             index_path=index_path,
             embedder_model=embedder_model,
             reranker_model=reranker_model,
-            embedder_lora_dir=embedder_lora_dir,
-            reranker_lora_dir=reranker_lora_dir,
         )
         authority_ignore_patterns = effective_global_ignore_patterns(
             authority_doc,
@@ -946,7 +846,6 @@ def _build_config(
         max_wait_ms=max_wait_ms,
     )
 
-    induce_cfg = _parse_induce(data.get('induce') or {})
 
     # Memory home: generated memory is portable across workspaces, so it
     # lives under the user home. Isolated installations select a different
@@ -1033,11 +932,8 @@ def _build_config(
         reranker_model=reranker_model,
         fusion=fusion,
         sources=sources,
-        embedder_lora_dir=embedder_lora_dir,
-        reranker_lora_dir=reranker_lora_dir,
         discovery=discovery_cfg,
         live_reindex=live_reindex,
-        induce=induce_cfg,
         daemon=daemon_cfg,
         update=update_cfg,
         mcp=mcp_cfg,

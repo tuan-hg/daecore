@@ -202,7 +202,7 @@ class ReembedOnlyTests(unittest.TestCase):
         self.addCleanup(geometry_patch.stop)
 
     def _build_minimal_config(self, repo_root: Path, db_path: Path,
-                              model: str = 'BAAI/bge-base-en-v1.5'):
+                              model: str = 'Alibaba-NLP/gte-modernbert-base'):
         from daecore.config import DEFAULT_RERANKER_MODEL, Config, FusionConfig
         return Config(
             repo_root=repo_root,
@@ -290,7 +290,7 @@ class ReembedOnlyTests(unittest.TestCase):
             contents = self._seed_real_index(
                 db, dim=4, n=5, embedder_model='old/model-sentinel',
             )
-            cfg = self._build_minimal_config(Path(tmp), db)  # bge-base, dim 768
+            cfg = self._build_minimal_config(Path(tmp), db)
             fake = _RecordingEmbedder(dim=768)
 
             with (
@@ -344,7 +344,7 @@ class ReembedOnlyTests(unittest.TestCase):
                 self.assertAlmostEqual(float(vec0[1]), 0.0, places=5)
                 # Embedder meta now reflects the swap.
                 self.assertEqual(storage.get_meta(conn, 'embedder_model'),
-                                 'BAAI/bge-base-en-v1.5')
+                                 'Alibaba-NLP/gte-modernbert-base')
                 self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '768')
                 fingerprint = storage.get_meta(
                     conn,
@@ -411,7 +411,7 @@ class ReembedOnlyTests(unittest.TestCase):
             self._seed_real_index(
                 db, dim=4, n=6, embedder_model='old/model-sentinel',
             )
-            cfg = self._build_minimal_config(Path(tmp), db)  # bge -> dim 768
+            cfg = self._build_minimal_config(Path(tmp), db)
             fake = _RecordingEmbedder(dim=768)
 
             with (
@@ -421,7 +421,7 @@ class ReembedOnlyTests(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     indexer._reembed_core(
-                        cfg, str(db), 'BAAI/bge-base-en-v1.5', 768,
+                        cfg, str(db), 'Alibaba-NLP/gte-modernbert-base', 768,
                     )
 
             conn = storage.open_db(str(db))
@@ -530,12 +530,12 @@ class RerankerImportPathTests(unittest.TestCase):
     don't require the actual cross-encoder model to load.
     """
 
-    def test_lora_reranker_exposes_make_reranker(self):
+    def test_managed_reranker_exposes_factory(self):
         from daecore.inference import lora_reranker
         self.assertTrue(hasattr(lora_reranker, 'make_reranker'))
         self.assertTrue(hasattr(lora_reranker, 'LoraOnnxReranker'))
 
-    def test_lora_embedder_exposes_make_embedder_via_indexer(self):
+    def test_managed_embedder_exposes_factory_via_indexer(self):
         from daecore.retrieval import indexer as _indexer
         # `make_embedder` is the entry point that searcher / cli /
         # server all import. It MUST be on `daecore.retrieval.indexer` (not just on
@@ -564,127 +564,7 @@ class RerankerImportPathTests(unittest.TestCase):
             )
 
 
-class FastEmbedCacheRepairTests(unittest.TestCase):
-    """A dependency upgrade must recover an older partial FastEmbed cache."""
-
-    def test_missing_tokenizer_artifact_is_downloaded_then_load_retried(self):
-        model_id = 'BAAI/bge-base-en-v1.5'
-        sentinel = object()
-
-        class _FakeTextEmbedding:
-            calls = 0
-
-            @classmethod
-            def list_supported_models(cls):
-                return [{
-                    'model': model_id,
-                    'sources': {'hf': 'qdrant/bge-base-en-v1.5-onnx-q'},
-                }]
-
-            def __new__(cls, *_args, **_kwargs):
-                cls.calls += 1
-                if cls.calls == 1:
-                    raise ValueError(
-                        'Could not find special_tokens_map.json in '
-                        'C:/cache/incomplete-snapshot',
-                    )
-                return sentinel
-
-        with (
-            tempfile.TemporaryDirectory() as cache,
-            mock.patch.dict(
-                os.environ,
-                {'FASTEMBED_CACHE_PATH': cache, 'HF_HUB_OFFLINE': ''},
-            ),
-            mock.patch('fastembed.TextEmbedding', _FakeTextEmbedding),
-            mock.patch('huggingface_hub.hf_hub_download') as download,
-            mock.patch.object(
-                indexer, '_maybe_cap_dml_batch', side_effect=lambda value, *_a, **_k: value,
-            ),
-            mock.patch.object(
-                indexer, '_maybe_cap_cpu_batch', side_effect=lambda value, *_a, **_k: value,
-            ),
-        ):
-            result = indexer.make_embedder(
-                providers=['CPUExecutionProvider'],
-                model_id=model_id,
-            )
-
-        self.assertIs(result, sentinel)
-        self.assertEqual(_FakeTextEmbedding.calls, 2)
-        download.assert_called_once_with(
-            repo_id='qdrant/bge-base-en-v1.5-onnx-q',
-            filename='special_tokens_map.json',
-            cache_dir=cache,
-        )
-
-    def test_missing_onnx_artifact_is_downloaded_then_load_retried(self):
-        model_id = 'BAAI/bge-base-en-v1.5'
-        sentinel = object()
-
-        class _FakeTextEmbedding:
-            calls = 0
-
-            @classmethod
-            def list_supported_models(cls):
-                return [{
-                    'model': model_id,
-                    'model_file': 'model_optimized.onnx',
-                    'sources': {'hf': 'qdrant/bge-base-en-v1.5-onnx-q'},
-                }]
-
-            def __new__(cls, *_args, **_kwargs):
-                cls.calls += 1
-                if cls.calls == 1:
-                    raise RuntimeError(
-                        'NO_SUCHFILE: Load model from C:/cache/'
-                        'model_optimized.onnx failed: File does not exist',
-                    )
-                if cls.calls == 2:
-                    raise ValueError(
-                        'Could not find special_tokens_map.json in '
-                        'C:/cache/incomplete-snapshot',
-                    )
-                return sentinel
-
-        with (
-            tempfile.TemporaryDirectory() as cache,
-            mock.patch.dict(
-                os.environ,
-                {'FASTEMBED_CACHE_PATH': cache, 'HF_HUB_OFFLINE': ''},
-            ),
-            mock.patch('fastembed.TextEmbedding', _FakeTextEmbedding),
-            mock.patch('huggingface_hub.hf_hub_download') as download,
-            mock.patch.object(
-                indexer, '_maybe_cap_dml_batch', side_effect=lambda value, *_a, **_k: value,
-            ),
-            mock.patch.object(
-                indexer, '_maybe_cap_cpu_batch', side_effect=lambda value, *_a, **_k: value,
-            ),
-        ):
-            result = indexer.make_embedder(
-                providers=['CPUExecutionProvider'],
-                model_id=model_id,
-            )
-
-        self.assertIs(result, sentinel)
-        self.assertEqual(_FakeTextEmbedding.calls, 3)
-        self.assertEqual(download.call_count, 2)
-        download.assert_has_calls([
-            mock.call(
-                repo_id='qdrant/bge-base-en-v1.5-onnx-q',
-                filename='model_optimized.onnx',
-                cache_dir=cache,
-            ),
-            mock.call(
-                repo_id='qdrant/bge-base-en-v1.5-onnx-q',
-                filename='special_tokens_map.json',
-                cache_dir=cache,
-            ),
-        ])
-
-
-class LoraTokenizerSwapTests(unittest.TestCase):
+class ManagedRerankerTokenizerTests(unittest.TestCase):
     """Regression guard for the `transformers.AutoTokenizer` →
     `tokenizers.Tokenizer` swap.
 
@@ -700,67 +580,12 @@ class LoraTokenizerSwapTests(unittest.TestCase):
     intent so a future revert can't quietly reintroduce the 21min hang.
     """
 
-    def test_lora_embedder_does_not_import_transformers(self):
-        """Source-level guard: the runtime hot path must not pull
-        transformers. Heavy import (~74s warm / ~21min cold on this
-        synced-folder venv) blocks every concurrent recall on `_singleton_lock`.
-        """
-        from daecore.inference import lora_embedder
-        src = Path(lora_embedder.__file__).read_text(encoding='utf-8')
-        self.assertNotIn(
-            'from transformers',
-            src,
-            'lora_embedder.py imports transformers; revert this — '
-            'use `tokenizers.Tokenizer.from_file` instead. '
-            'Cold-start regression risk is severe.',
-        )
-        self.assertNotIn('import transformers', src)
-        # Positive: ensure the lightweight replacement IS imported.
-        self.assertIn('from tokenizers import Tokenizer', src)
-
-    def test_lora_reranker_does_not_import_transformers(self):
+    def test_managed_reranker_does_not_import_transformers(self):
         from daecore.inference import lora_reranker
         src = Path(lora_reranker.__file__).read_text(encoding='utf-8')
         self.assertNotIn('from transformers', src)
         self.assertNotIn('import transformers', src)
         self.assertIn('from tokenizers import Tokenizer', src)
-
-    def test_lora_embedder_constructs_and_embeds(self):
-        """End-to-end smoke: bundle loads, embed produces 768-dim
-        L2-normalized vector. Skips when the bundle isn't present
-        (CI / fresh checkout)."""
-        bundle = Path(__file__).resolve().parents[2] / 'models' / 'bge-base-lora'
-        if not bundle.exists():
-            self.skipTest(f'bundle missing: {bundle}')
-        import numpy as np
-
-        from daecore.inference.lora_embedder import LoraOnnxEmbedder
-        e = LoraOnnxEmbedder()
-        vecs = list(e.embed(['fix payment idempotency']))
-        self.assertEqual(len(vecs), 1)
-        self.assertEqual(vecs[0].shape, (768,))
-        self.assertEqual(vecs[0].dtype, np.float32)
-        self.assertAlmostEqual(float(np.linalg.norm(vecs[0])), 1.0, places=4)
-
-    def test_lora_reranker_constructs_and_reranks_pair_mode(self):
-        bundle = Path(__file__).resolve().parents[2] / 'models' / 'bge-reranker-lora'
-        if not bundle.exists():
-            self.skipTest(f'bundle missing: {bundle}')
-        from daecore.inference.lora_reranker import LoraOnnxReranker
-        r = LoraOnnxReranker()
-        scores = list(r.rerank(
-            'payment idempotency',
-            [
-                'unrelated content about webhooks',
-                'Idempotency-Key prevents double-charge',
-            ],
-        ))
-        self.assertEqual(len(scores), 2)
-        # Relevance ordering: idempotency-keyed passage should outrank
-        # the unrelated webhook passage. Tests the pair-mode tokenization
-        # produces meaningful cross-encoder scores end-to-end.
-        self.assertGreater(scores[1], scores[0])
-
 
 class DmlBatchCapTests(unittest.TestCase):
     """The VRAM-tiered DirectML embed-batch cap: `_auto_dml_embed_cap`,
