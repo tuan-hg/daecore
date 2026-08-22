@@ -513,6 +513,8 @@
   "tests/memory/test_projection_outbox_retry_policy.py": 112,
   "tests/memory/test_record_holds.py": 167,
   "tests/memory/test_regression_memory_bugs.py": 85,
+  "tests/memory/test_restamp_authority.py": 28,
+  "tests/memory/test_restamp_transaction.py": 518,
   "tests/memory/test_sqlcipher_backend.py": 637,
   "tests/memory/test_store_auto_routing.py": 543,
   "tests/memory/test_store_fs_safety.py": 50,

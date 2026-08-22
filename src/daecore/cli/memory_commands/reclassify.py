@@ -322,15 +322,16 @@ def _render_reclassify_anchor_io_failure(
     empty_state: bool,
 ) -> int:
     data_note = (
-        'data reclassification completed (empty populations)'
+        'data reclassification committed (empty populations)'
         if empty_state
-        else 'data reclassification completed'
+        else 'data reclassification committed'
     )
     term.step(
         'fail',
         'classifier anchor update failed',
         detail=(
-            f'{exc}; {data_note}; classifier anchors may be split; {backup_note}'
+            f'{exc}; {data_note}; the classifier anchors may be split and are '
+            f'still owed; {backup_note}'
         ),
         stream=sys.stderr,
     )
@@ -495,16 +496,18 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
                     })
                 else:
                     # A clean non-OK return after cutover reports incomplete
-                    # work, not an unknown store state: the restamp is
-                    # idempotent per record, so a partially restamped store is
-                    # a valid current state and a rerun completes it. Reopen
-                    # under that identity instead of arming recovery and
-                    # fencing the whole installation behind exit 1.
+                    # work, not an unknown store state. The owned-memory
+                    # re-stamp commits as one store transaction, so no record
+                    # is half-written; what can remain outstanding is corpus
+                    # facet rows or the later classifier anchor, and a rerun
+                    # publishes them. Reopen under that identity instead of
+                    # arming recovery and fencing the whole installation
+                    # behind exit 1.
                     fence.verify_current_and_reopen(evidence={
                         'schema_version': 1,
                         'operation_type': operation_type,
                         'journal_id': journal_id,
-                        'outcome': 'partial-restamp',
+                        'outcome': 'restamp-publication-owed',
                         'return_code': rc,
                     })
                 return rc
@@ -838,13 +841,14 @@ def _cmd_reclassify_locked(
             'Re-stamping memory and corpus facets',
             detail=f'{len(memory_records) + len(corpus_rows)} item(s)',
         )
+    restamped = 0
     try:
         begin_authoritative_restamp()
         if memory_records:
             with term.Progress('Reclassifying memory', len(memory_records)) as bar:
                 # Batched: one classifier pass over all contents + one store write,
                 # not a per-record classify()+full-store-rewrite (the O(N^2) path).
-                restamp_records(
+                restamped = restamp_records(
                     store, memory_records, classifier=classifier, on_progress=bar.update,
                 )
         if corpus_rows:
@@ -857,7 +861,11 @@ def _cmd_reclassify_locked(
                     workspace_configs=workspace_configs,
                 )
     except KeyboardInterrupt:
+        # The owned-memory re-stamp is one store transaction and the corpus
+        # pass is another: an interrupt leaves each population wholly
+        # re-stamped or wholly unchanged, never a half-written record.
         state_note = (
+            'memory and corpus re-stamps are each all-or-nothing; '
             f'backup retained at {backup_dir}; safe to re-run'
             if memory_records
             else 'corpus transaction rolls back; safe to re-run'
@@ -888,8 +896,9 @@ def _cmd_reclassify_locked(
                 flow=flow,
                 finish_flow=finish_flow,
                 detail=(
-                    'data reclassification completed, but classifier anchor update '
-                    f'interrupted; classifier anchors may be split; {backup_note}; '
+                    'data reclassification committed, but classifier anchor '
+                    'publication interrupted; the anchors may be split and '
+                    f'are still owed; {backup_note}; '
                     'safe to re-run `daecore memory reclassify --all`'
                 ),
             )
@@ -905,8 +914,9 @@ def _cmd_reclassify_locked(
                 empty_state=False,
             )
 
+    # Report the atomic store result rather than assuming the preflight count.
     detail = (
-        f'reclassified {len(memory_records)} record(s), {len(corpus_rows)} corpus row(s); '
+        f'reclassified {restamped} record(s), {len(corpus_rows)} corpus row(s); '
         f'backup: {backup_summary}'
     )
     if flow is not None:

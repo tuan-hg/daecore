@@ -3,11 +3,59 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
-from daecore.memory.schema import MemoryEventType, has_complete_facet_stamp
+from daecore.memory.schema import has_complete_facet_stamp
 from daecore.time_utils import utc_now
+
+
+@dataclass(frozen=True)
+class FacetRestamp:
+    """One record's fresh classifier evidence, in memory-owned vocabulary.
+
+    The store interface is expressed in this value rather than an inference
+    result type: re-stamping is a memory lifecycle operation, and the memory
+    module must not depend on a classifier implementation type to describe
+    what it persists.
+    """
+
+    record_id: str
+    content_types: tuple[str, ...]
+    posteriors: Mapping[str, float]
+    classifier_version: str
+    tau_version: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, 'posteriors', MappingProxyType(dict(self.posteriors)),
+        )
+        if not self.record_id:
+            raise ValueError('a facet re-stamp requires a record id')
+        if not self.content_types:
+            raise ValueError(
+                f're-stamp for {self.record_id!r} carries no content types'
+            )
+        if not self.classifier_version or not self.tau_version:
+            raise ValueError(
+                f're-stamp for {self.record_id!r} lacks classifier and '
+                'threshold identities'
+            )
+
+
+def restamp_from_stamps(record_id: str, stamps) -> FacetRestamp:
+    """Normalize one classifier result into the memory-owned re-stamp value."""
+
+    return FacetRestamp(
+        record_id=record_id,
+        content_types=tuple(stamps.content_types),
+        posteriors=dict(stamps.posteriors),
+        classifier_version=stamps.classifier_version,
+        tau_version=stamps.tau_version,
+    )
 
 
 def needs_facet_restamp(record) -> bool:
@@ -56,16 +104,19 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
 
 
 def restamp_records(store, records, *, classifier=None, on_progress=None) -> int:
-    """Reclassify records in one model batch and one atomic store patch.
+    """Reclassify records in one model batch and one atomic store transaction.
 
     A restamp rewrites classifier evidence only. Tier mode, lifecycle
     deadlines, and attention are lifecycle state orthogonal to semantic
     facets, so they are never touched — which is what makes explicit tier
     pins restamp-safe.
-    """
 
-    from daecore.memory.coordinates import primary_content_type
-    from daecore.memory.schema import derive_facet_confidence
+    Classification runs here, outside the store's writer lock. The store then
+    re-reads each authoritative record under that lock and commits every
+    changed record with its ``RESTAMPED`` event and projection obligation in
+    one transaction. The caller's offline fence keeps those classified bytes
+    stable until this commit; a missing requested record refuses the batch.
+    """
 
     records = list(records)
     if not records:
@@ -90,48 +141,20 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
         [record.content or '' for record in records],
         on_progress=_classifier_progress,
     )
-    stamps_by_id = {
-        record.id: stamps
+    changes = [
+        restamp_from_stamps(record.id, stamps)
         for record, stamps in zip(records, stamps_list, strict=True)
-    }
+    ]
 
-    def _apply(fresh) -> None:
-        stamps = stamps_by_id.get(fresh.id)
-        if stamps is None:  # pragma: no cover - match predicate prevents it
-            return
-        if fresh.classifier_version is None and not fresh.declared_types:
-            fresh.declared_types = list(fresh.content_types)
-        else:
-            fresh.declared_types = list(fresh.declared_types or [])
-        fresh.content_types = list(stamps.content_types)
-        fresh.facet_posteriors = dict(stamps.posteriors)
-        fresh.classifier_version = stamps.classifier_version
-        fresh.tau_version = stamps.tau_version
-        fresh.facet_confidence = derive_facet_confidence(
-            fresh.content_types,
-            fresh.facet_posteriors,
-            fresh.classifier_version,
-            fresh.tau_version,
-        )
-        fresh.content_type = primary_content_type(fresh.content_types)
-
-    store.patch_matching_under_lock(
-        match=lambda record: record.id in stamps_by_id,
-        patch=_apply,
-        apply=True,
-        event_type=MemoryEventType.RESTAMPED,
-        reason='classifier re-stamp',
-        now=utc_now(),
-    )
-    if on_progress is not None:
-        on_progress(total_records)
-    return total_records
+    return store.apply_facet_restamps(changes, now=utc_now())
 
 
 __all__ = [
+    'FacetRestamp',
     'backup_store',
     'needs_facet_restamp',
     'read_store_meta',
+    'restamp_from_stamps',
     'restamp_records',
     'write_store_meta',
 ]

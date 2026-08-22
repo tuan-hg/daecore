@@ -20,9 +20,11 @@ from daecore.daemon.maintenance.verification import installation_identity_sha256
 # manifest exists, keeping the attested state stable until reopen.
 _CONTINUATION_REASONS: dict[str, str] = {
     'classifier-restamp-v1': (
-        'the classifier restamp is idempotent per record, so the interrupted '
-        'partial state is servable; rerun `daecore memory reclassify --all` '
-        'to converge the remaining records'
+        'the owned-memory re-stamp commits as one store transaction and corpus '
+        'facet rows commit in another, so each population is wholly old or '
+        'new rather than half-written; rerunning `daecore memory reclassify '
+        '--all` finishes any population still owed and publishes the later '
+        'classifier anchors'
     ),
     'forget-snapshot-recovery-v1': (
         'the forget-snapshot restore commits atomically on the encrypted '

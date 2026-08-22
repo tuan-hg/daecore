@@ -41,7 +41,7 @@ def test_attested_continuation_binds_current_identity(monkeypatch) -> None:
     assert plan.disposition == "roll_forward"
     assert plan.expected_identity_sha256 == "c" * 64
     assert len(plan.artifact_sha256) == 64
-    assert "rerun" in plan.reason
+    assert all(word in plan.reason for word in ("memory", "corpus", "anchor", "rerun"))
 
 
 def test_attested_continuation_rejects_unknown_lineage() -> None:

@@ -1781,9 +1781,9 @@ def test_reclassify_anchor_oserror_reports_completed_data_split_and_backup_state
 
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
-    assert "data reclassification completed" in captured.err
+    assert "data reclassification committed" in captured.err
     assert "classifier anchor update failed" in captured.err
-    assert "classifier anchors may be split" in captured.err
+    assert "anchors may be split and are still owed" in captured.err
     if populated:
         assert "backup retained at" in captured.err
     else:

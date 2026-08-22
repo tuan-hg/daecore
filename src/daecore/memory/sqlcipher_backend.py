@@ -3,15 +3,23 @@
 Public API matches the public surface used by :class:`MemoryStore` and
 the forget protocol:
 
-  - ``read_records()``  / ``write_records(records)``
-  - ``read_events()``   / ``write_events(events)``  (replaces full chain)
-  - ``read_edges()``    / ``write_edges(edges)`` (coactivation topology)
+  - ``read_records()`` / ``read_events()`` / ``read_edges()``
   - ``read_bindings()`` / ``write_bindings(bindings)``  (Memory Anchors)
   - ``read_conversations()`` / ``write_conversations(conversations)``
+  - ``commit_record_events(records, events, edges=None)`` — the one ordinary
+    lifecycle mutation: records, their typed events, optional topology, and
+    projection obligations in a single transaction
+  - the specialized atomic transactions (remember, correction, delivery
+    settlement, mirror reconciliation, import detach, forget state, portable
+    import, snapshot replacement/restore), each of which touches additional
+    tables or carries its own idempotency and recovery contract
   - ``append_event(event)``  (chain-append used by the engine)
   - ``list_events()`` / ``list_edges()`` / ``last_observed_at()``
   - ``_append_event_unlocked(event)`` (forget protocol calls this inside
     its own ``MemoryStore._locked`` context)
+
+There is no general whole-table record, event, or edge writer: a caller that
+changes a record commits its lifecycle event in the same transaction.
 
 The backend serializes every record, event, and edge as its canonical
 ``to_dict()`` JSON form. Explicit current-schema columns support indexed
@@ -193,7 +201,7 @@ class SqlcipherBackend:
             require_database_integrity(conn)
             if store_existed and self._mode != 'recovery-ro':
                 self._revalidate_stale_holds(conn)
-        except Exception:
+        except BaseException:
             conn.close()
             raise
         return conn
@@ -234,6 +242,7 @@ class SqlcipherBackend:
                 # Re-read under the write transaction so a concurrent recovery
                 # cannot replace bytes between proof and release.
                 rows = stale_holds(conn, current_runtime_identity=current_runtime)
+                released = False
                 for held in rows:
                     record_id = str(held['record_id'])
                     raw_payload = held['payload']
@@ -285,8 +294,16 @@ class SqlcipherBackend:
                         record_id,
                         'upsert' if record.is_current else 'delete',
                     )
+                    released = True
+                if released:
+                    # A quarantined row was outside the population covered by
+                    # the store-wide classifier anchor. Once it can serve
+                    # again, force the reconciliation owner to re-stamp it.
+                    conn.execute(
+                        "DELETE FROM daecore_meta WHERE key = 'classifier_version'"
+                    )
                 conn.commit()
-            except Exception:
+            except BaseException:
                 conn.rollback()
                 raise
 
@@ -321,7 +338,7 @@ class SqlcipherBackend:
                 ):
                     self._enqueue_projection_core(conn, record_id, 'delete')
                 conn.commit()
-            except Exception:
+            except BaseException:
                 conn.rollback()
                 raise
         return None
@@ -493,19 +510,13 @@ class SqlcipherBackend:
 
     @_requires_store_effect(Effect.MUTATE)
     def write_records(self, records: dict[str, MemoryRecord]) -> None:
-        """Replace the stored records with the supplied mapping.
-
-        DELETE+INSERT runs inside one transaction so readers observe either
-        the old complete mapping or the new complete mapping.
-        """
+        """Replace the stored records with the supplied mapping."""
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
             old_payloads = {
                 str(row['id']): str(row['payload'])
-                for row in conn.execute(
-                    'SELECT id, payload FROM records'
-                ).fetchall()
+                for row in conn.execute('SELECT id, payload FROM records').fetchall()
             }
             self._write_records_core(conn, records)
             new_payloads = {
@@ -518,7 +529,7 @@ class SqlcipherBackend:
                 if old_payloads.get(record_id) != new_payloads[record_id]:
                     self._enqueue_projection_core(conn, record_id, 'upsert')
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -566,7 +577,7 @@ class SqlcipherBackend:
             if stamp_entry is not None:
                 self._append_stamp_core(conn, stamp_entry)
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -579,41 +590,67 @@ class SqlcipherBackend:
         edges: dict[str, MemoryEdge] | None = None,
     ) -> None:
         """Atomically persist activation state, event, edges, and projection."""
-        self._commit_record_events([record], [event], edges=edges)
+        self.commit_record_events([record], [event], edges=edges)
 
-    def _commit_record_events(
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_record_events(
         self,
         records: list[MemoryRecord],
         events: list[MemoryEvent],
         *,
         edges: dict[str, MemoryEdge] | None = None,
     ) -> None:
-        """Commit record changes and their typed lifecycle events together."""
+        """Commit record changes and their typed lifecycle events together.
+
+        The one ordinary-mutation transaction: every changed record, its
+        typed events, an optional replacement topology, and one coalesced
+        projection obligation per changed record land in a single
+        ``BEGIN IMMEDIATE`` or none of them do. The caller supplies
+        already-validated domain objects; row encoding, statement order,
+        projection coalescing, and rollback stay here.
+
+        Invariants, checked before the transaction opens:
+
+        - the record batch is non-empty and record ids are unique;
+        - every changed record carries at least one typed event; and
+        - every event names a record in the same batch.
+
+        ``edges=None`` means the topology is unchanged. A held record raises
+        rather than being silently skipped, matching :meth:`commit_remember`.
+        """
 
         by_id = {record.id: record for record in records}
+        if not records:
+            raise ValueError('record event commit requires at least one record')
         if len(by_id) != len(records):
             raise ValueError('record event commit contains duplicate record ids')
-        missing = sorted({event.record_id for event in events} - set(by_id))
+        evented = {event.record_id for event in events}
+        missing = sorted(evented - set(by_id))
         if missing:
             raise ValueError(
                 'record event commit lacks changed record(s): ' + ', '.join(missing)
+            )
+        uneventful = sorted(set(by_id) - evented)
+        if uneventful:
+            raise ValueError(
+                'record event commit lacks lifecycle event(s) for: '
+                + ', '.join(uneventful)
             )
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
             for record in records:
                 self._upsert_record_core(conn, record)
-            if events:
-                conn.executemany(
-                    _EVENT_INSERT_SQL,
-                    [_event_row(event) for event in events],
-                )
+            conn.executemany(
+                _EVENT_INSERT_SQL,
+                [_event_row(event) for event in events],
+            )
             if edges is not None:
                 self._write_edges_core(conn, edges)
             for record in records:
                 self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -637,7 +674,7 @@ class SqlcipherBackend:
             for record in records:
                 self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -720,7 +757,7 @@ class SqlcipherBackend:
             for record in records:
                 self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -791,7 +828,7 @@ class SqlcipherBackend:
                 self._enqueue_projection_core(conn, record_id, 'delete')
             conn.commit()
             return len(ordered)
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -838,7 +875,7 @@ class SqlcipherBackend:
                 )
                 self._delete_orphan_occurrences_core(conn)
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -939,11 +976,11 @@ class SqlcipherBackend:
             # invalidation per credited record; worse, until the drainer
             # cleared it the record counted as an unindexed write and was
             # reserved ahead of ranked evidence in the next recall. If a
-            # projected field ever derives from lifecycle, gate an enqueue on an
-            # actual projected-value diff, the way `write_records` does.
+            # projected field ever derives from lifecycle, enqueue only after
+            # proving that the projected bytes actually changed.
             conn.commit()
             return OUTCOME_COMMITTED
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1040,7 +1077,7 @@ class SqlcipherBackend:
             )
             conn.commit()
             return existed
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1069,7 +1106,7 @@ class SqlcipherBackend:
             )
             conn.commit()
             return new_epoch
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1104,7 +1141,7 @@ class SqlcipherBackend:
             conn.execute('BEGIN IMMEDIATE')
             self._enqueue_projection_core(conn, record_id, op)
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1319,17 +1356,13 @@ class SqlcipherBackend:
 
     @_requires_store_effect(Effect.MUTATE)
     def write_events(self, events: list[MemoryEvent]) -> None:
-        """Replace stored events with the supplied list.
-
-        The events table is append-only in normal operation; this replacement
-        surface is reserved for explicit recovery/import transactions.
-        """
+        """Replace stored events with the supplied list."""
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
             self._write_events_core(conn, events)
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1433,17 +1466,6 @@ class SqlcipherBackend:
             out[edge.id] = edge
         return out
 
-    @_requires_store_effect(Effect.MUTATE)
-    def write_edges(self, edges: dict[str, MemoryEdge]) -> None:
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            self._write_edges_core(conn, edges)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
     def _write_edges_core(self, conn: Any, edges: dict[str, MemoryEdge]) -> None:
         """Replace the coactivation topology on an already-open transaction (see
         :meth:`_write_records_core` for the spanning-transaction rationale)."""
@@ -1460,6 +1482,17 @@ class SqlcipherBackend:
 
     def list_edges(self) -> list[MemoryEdge]:
         return list(self._read_edges().values())
+
+    @_requires_store_effect(Effect.MUTATE)
+    def write_edges(self, edges: dict[str, MemoryEdge]) -> None:
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            self._write_edges_core(conn, edges)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
     # ------------------------------------------------------------------
     # Public API — bindings (Memory Anchors; raw-payload round-trip)
@@ -1481,7 +1514,7 @@ class SqlcipherBackend:
             conn.execute('BEGIN IMMEDIATE')
             self._write_bindings_core(conn, bindings)
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1530,7 +1563,7 @@ class SqlcipherBackend:
             conn.execute('BEGIN IMMEDIATE')
             self._write_conversations_core(conn, conversations)
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1601,7 +1634,7 @@ class SqlcipherBackend:
                 "DELETE FROM daecore_meta WHERE key != 'encrypted_schema_version'"
             )
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1657,7 +1690,7 @@ class SqlcipherBackend:
             for record_id in sorted(records):
                 self._enqueue_projection_core(conn, record_id, 'upsert')
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1695,7 +1728,7 @@ class SqlcipherBackend:
             for record_id in sorted(restored_ids):
                 self._enqueue_projection_core(conn, record_id, 'upsert')
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 
@@ -1733,7 +1766,7 @@ class SqlcipherBackend:
                 (key, value),
             )
             conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
 

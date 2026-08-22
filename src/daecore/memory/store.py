@@ -5,9 +5,10 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore.memory.backend_errors import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
@@ -36,9 +37,13 @@ from daecore.memory.schema import (
     MemoryTier,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
+from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
+
+if TYPE_CHECKING:
+    from daecore.memory.facet_restamp import FacetRestamp
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 
@@ -695,5 +700,26 @@ class MemoryStore:
 
     @_canonical_store_mutation
     def patch_matching_under_lock(self, **kwargs) -> dict:
-        """Delegate to the engine's atomic predicate-patch (see engine)."""
+        """Delegate to the engine's predicate-patch helper."""
         return self._engine.patch_matching_under_lock(**kwargs)
+
+    @_canonical_store_mutation
+    def apply_facet_restamps(
+        self,
+        changes: list[FacetRestamp],
+        *,
+        now: datetime,
+    ) -> int:
+        """Commit one bulk classifier re-stamp atomically; return the count.
+
+        ``changes`` is a sequence of
+        :class:`~daecore.memory.facet_restamp.FacetRestamp` values: memory-owned
+        facet evidence (record id, thresholded content types, posterior map,
+        classifier version, threshold version) already produced outside this
+        lock. Every changed record, its ``RESTAMPED`` event, and its projection
+        obligation commit together or not at all. The offline replacement
+        authority is required because its fence keeps the classified content
+        stable until the in-lock commit.
+        """
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.REPLACE)
+        return self._engine.apply_facet_restamps(changes, now=now)

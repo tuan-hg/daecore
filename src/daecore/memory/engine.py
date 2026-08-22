@@ -176,6 +176,7 @@ def warm_write_classifier() -> None:
         pass
 
 if TYPE_CHECKING:
+    from daecore.memory.facet_restamp import FacetRestamp
     from daecore.memory.store import MemoryStore
 
 DEFAULT_OVERLOAD_THRESHOLD = 25
@@ -205,6 +206,31 @@ OPERATOR_ASSESSMENT_EVENT_TYPES = frozenset({
     MemoryEventType.VALIDATED,
     MemoryEventType.CONTRADICTED,
 })
+
+
+def _apply_facet_restamp(record: MemoryRecord, change: FacetRestamp) -> None:
+    """Rewrite exactly the classifier-owned fields of one authoritative record.
+
+    Everything else — content, identity, lifecycle, correction, provenance,
+    workspace, evidence — is left untouched. A record that never carried an
+    attributable stamp keeps whatever facets it was written with as
+    ``declared_types`` provenance before the classifier takes ownership.
+    """
+    if record.classifier_version is None and not record.declared_types:
+        record.declared_types = list(record.content_types)
+    else:
+        record.declared_types = list(record.declared_types or [])
+    record.content_types = list(change.content_types)
+    record.facet_posteriors = dict(change.posteriors)
+    record.classifier_version = change.classifier_version
+    record.tau_version = change.tau_version
+    record.facet_confidence = derive_facet_confidence(
+        record.content_types,
+        record.facet_posteriors,
+        record.classifier_version,
+        record.tau_version,
+    )
+    record.content_type = _primary_content_type(record.content_types)
 
 
 class Engine:
@@ -358,14 +384,7 @@ class Engine:
         self._materialize_lifecycle(record, pending_events=[event], now=now)
         record.updated_at = now
         records[record.id] = record
-        commit_activation = getattr(self._b, 'commit_activation', None)
-        if callable(commit_activation):
-            commit_activation(record, event, edges=edges)
-        else:
-            self._b._write_records(records)
-            self._b._append_event_unlocked(event)
-            if edges is not None:
-                self._b._write_edges(edges)
+        self._b.commit_record_events([record], [event], edges=edges)
         return record
 
     # ------------------------------------------------------------------
@@ -383,11 +402,8 @@ class Engine:
         with self._store._locked():
             records = self._b._read_records()
             return self._reinforce_edges_locked(
-                records,
-                record_ids,
-                now=now,
-                edge_type=edge_type,
-                weight_delta=weight_delta,
+                records, record_ids, now=now,
+                edge_type=edge_type, weight_delta=weight_delta,
             )
 
     def _reinforce_edges_locked(
@@ -400,11 +416,8 @@ class Engine:
         weight_delta: float = 1.0,
     ) -> list[MemoryEdge]:
         edges, changed = self._prepare_reinforced_edges_locked(
-            records,
-            record_ids,
-            now=now,
-            edge_type=edge_type,
-            weight_delta=weight_delta,
+            records, record_ids, now=now,
+            edge_type=edge_type, weight_delta=weight_delta,
         )
         if changed:
             self._b._write_edges(edges)
@@ -597,12 +610,7 @@ class Engine:
         )
         target.updated_at = created_at
         records[target.id] = target
-        commit_activation = getattr(self._b, 'commit_activation', None)
-        if callable(commit_activation):
-            commit_activation(target, event, edges=None)
-        else:
-            self._b._write_records(records)
-            self._b._append_event_unlocked(event)
+        self._b.commit_record_events([target], [event])
         return target
 
     def _near_dup_match(
@@ -1150,14 +1158,7 @@ class Engine:
                 )
             record.updated_at = at
             records[record.id] = record
-            commit_activation = getattr(self._b, 'commit_activation', None)
-            if callable(commit_activation):
-                commit_activation(record, event, edges=edges)
-            else:
-                self._b._write_records(records)
-                self._b._append_event_unlocked(event)
-                if edges is not None:
-                    self._b._write_edges(edges)
+            self._b.commit_record_events([record], [event], edges=edges)
             return record
 
     def settle_delivery(
@@ -1306,15 +1307,7 @@ class Engine:
         reason: str,
         now,
     ) -> dict:
-        """Atomically re-stamp records matching ``match`` under the store lock.
-
-        Re-reads every record INSIDE the lock and applies ``match`` to the fresh
-        copy; for matches, runs ``patch`` (mutating only the intended field) +
-        bumps ``updated_at`` + appends ``event_type``. Unlike ``update_many``
-        (which overwrites whole records with caller-supplied objects), this never
-        clobbers a concurrent writer's update to an unrelated field between the
-        scan and the write.
-        """
+        """Apply one arbitrary predicate/patch while holding the writer lock."""
         with self._store._locked():
             records = self._b._read_records()
             matched = [record for record in records.values() if match(record)]
@@ -1331,3 +1324,62 @@ class Engine:
                         reason=reason,
                     ))
         return {'scanned': len(records), 'matched': len(matched), 'applied': apply}
+
+    def apply_facet_restamps(
+        self,
+        changes: list[FacetRestamp],
+        *,
+        now: datetime,
+    ) -> int:
+        """Commit one bulk classifier re-stamp as a single store transaction.
+
+        Classification already happened outside the lock. Here the engine
+        re-reads each authoritative record under the writer lock, rewrites
+        only the classifier-owned fields plus ``updated_at``, validates the
+        result, and commits every changed record with exactly one
+        ``RESTAMPED`` event and one coalesced projection obligation apiece.
+
+        A re-stamp is semantic evidence, not lifecycle evidence: ``RESTAMPED``
+        is not a qualifying event, so the derived lifecycle state is
+        deliberately NOT rematerialized. Tier mode, deadlines, dormancy basis,
+        and attention carry through untouched, which is what makes an explicit
+        tier pin re-stamp-safe.
+
+        The surrounding offline fence keeps record content stable between
+        classification and commit. The in-lock re-read separately preserves
+        every non-classifier field from the authoritative record. A missing or
+        held requested record refuses the whole batch rather than publishing a
+        classifier anchor over silently skipped state.
+        """
+        by_id: dict[str, FacetRestamp] = {}
+        for change in changes:
+            if change.record_id in by_id:
+                raise ValueError(
+                    f'duplicate re-stamp for memory {change.record_id!r}'
+                )
+            by_id[change.record_id] = change
+        if not by_id:
+            return 0
+        with self._store._locked():
+            restamped: list[MemoryRecord] = []
+            events: list[MemoryEvent] = []
+            for record_id, change in by_id.items():
+                record = self._b.get_record(record_id)
+                if record is None:
+                    raise ValueError(
+                        f'memory {record_id!r} became unavailable during re-stamp'
+                    )
+                _apply_facet_restamp(record, change)
+                record.updated_at = now
+                _validate_record(record)
+                restamped.append(record)
+                events.append(MemoryEvent(
+                    record_id=record.id,
+                    event_type=MemoryEventType.RESTAMPED,
+                    created_at=now,
+                    reason='classifier re-stamp',
+                ))
+            if not restamped:
+                return 0
+            self._b.commit_record_events(restamped, events)
+        return len(restamped)

@@ -88,7 +88,7 @@ def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
         pending_before = list(store.backend.pending_projection())
         with mock.patch.object(
             store.backend,
-            "commit_activation",
+            "commit_record_events",
             side_effect=RuntimeError("injected event write failure"),
         ), pytest.raises(RuntimeError, match="injected event"):
             store.remember(
