@@ -270,6 +270,40 @@ def rollback() -> Path | None:
     return prior
 
 
+def restore_current_target(target: Path | None) -> None:
+    """Restore an exact runtime pointer during journal-led recovery.
+
+    Unlike :func:`flip_to`, this does not create a new rollback candidate: it
+    is the rollback. ``None`` restores the pre-managed-runtime state used by a
+    first side-by-side migration. A concrete target must be an existing child
+    of the managed runtime directory.
+    """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+
+    require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
+    runtime_dir = (home() / "runtime").resolve()
+    current = runtime_dir / "current"
+    rollback_path = runtime_dir / "current.rollback"
+    if target is None:
+        current.unlink(missing_ok=True)
+        rollback_path.unlink(missing_ok=True)
+        return
+    try:
+        resolved = Path(target).resolve()
+        resolved.relative_to(runtime_dir)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"restore_current_target: target is outside {runtime_dir}: {target}"
+        ) from exc
+    if not resolved.exists():
+        raise RuntimeError(
+            f"restore_current_target: target does not exist: {resolved}"
+        )
+    _flip_pointer(current, resolved)
+    rollback_path.unlink(missing_ok=True)
+
+
 def mark_draining(pid: int) -> None:
     """Write ``{"state":"draining","pid":N}`` to ``daemon.pid``.
 
@@ -414,6 +448,7 @@ __all__ = [
     "health",
     "flip_to",
     "rollback",
+    "restore_current_target",
     "mark_draining",
     "clear_draining",
 ]

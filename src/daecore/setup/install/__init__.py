@@ -44,6 +44,7 @@ from daecore import term
 from daecore.setup.fs_probe import write_virtualization_ack  # noqa: F401
 from daecore.setup.install.apply import (  # noqa: F401
     _append_audit_log,
+    _apply_acceleration_install_plan,
     _apply_authority_install_plan,
     _apply_doctor_install_plan,
     _apply_drift_audit_plan,
@@ -89,7 +90,7 @@ from daecore.setup.install.planning import (  # noqa: F401
     _print_install_plan,
     _read_path_preimage,
     _refresh_install_plan_currentness,
-    _resolve_accelerator_notice,
+    _resolve_acceleration_plan,
     _resolve_drift_audit_plan,
     _resolve_runtime_config_plan,
     _resolve_setup_hosts,
@@ -142,6 +143,7 @@ class InstallOptions:
     confirm_detected: bool = False
     plan_file: Path | None = None
     interactive_host_selection: bool = False
+    accelerator: str = 'auto'
 
 
 @dataclass
@@ -258,17 +260,34 @@ class FsInstallPlan:
 
 @dataclass(frozen=True)
 class AcceleratorInstallPlan:
-    """What install has to say about acceleration, and nothing it will do.
+    """The execution profile this installation will establish.
 
-    Install never replaces the runtime. Switching the ONNX provider rebuilds
-    the whole environment from a distribution install, which an installation
-    performed from an exact local artifact cannot reproduce and an offline one
-    cannot reach at all — so an unattended swap during install can only turn a
-    working CPU installation into no installation. ``daecore update
-    --accelerator`` and ``daecore doctor --fix`` remain the one attended owner
-    of that change; this node carries the offer that names them.
+    New installations default to automatic acceleration, headless included:
+    resolution picks the supported release profile for this machine and the
+    models step prepares the safe current profile; any runtime replacement
+    runs after the approved base work and before readiness. The
+    runtime change itself still runs through the one update-owned transition
+    (candidate staged, provider-verified, models prepared, then activated),
+    so a failed accelerated setup keeps the safe active profile and
+    reports acceleration as UNFINISHED with one exact repair command instead
+    of failing — or silently succeeding.
+
+    ``action``: ``'activate'`` (an accelerated runtime must be built),
+    ``'record'`` (the CPU floor, an explicit cpu choice, or a profile the
+    current runtime already realizes — only the profile record is written),
+    ``'unfinished'`` (automatic resolution could not be completed; the CPU
+    floor is recorded with a repair),
+    ``'skip'`` (the models step was skipped), ``'refused'`` (an explicit
+    override this machine cannot serve; install refuses at plan time).
     """
 
+    action: str = 'skip'
+    requested_mode: str = 'auto'
+    requested_source: str = 'auto'
+    profile_id: str | None = None
+    mode: str | None = None
+    label: str | None = None
+    selection_reason: str = ''
     notice: str | None = None
 
 
@@ -389,6 +408,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help='Skip one or more steps. Repeatable.',
     )
+    p.add_argument(
+        '--accelerator',
+        choices=('auto', 'cpu', 'dml', 'cuda'),
+        default='auto',
+        help=(
+            'Execution profile for this installation. auto (default) selects '
+            'the supported profile for this machine — including unattended '
+            'installs; cpu/dml/cuda choose one explicitly. If accelerated '
+            'setup cannot complete, the installation keeps its safe active '
+            'profile (CPU on a new install) and reports acceleration as '
+            'unfinished with the exact repair command.'
+        ),
+    )
     p.add_argument('--yes', action='store_true',
                    help=(
                        'Approve affirmative binary prompts for the already-resolved '
@@ -489,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
         confirm_detected=bool(args.confirm_detected),
         plan_file=args.plan,
         interactive_host_selection=interactive_host_selection,
+        accelerator=str(args.accelerator),
     )
     return run_install(opts)
 
@@ -590,22 +623,32 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         detail=f'{runtime_config.config.embedder_model}; authority validated',
     )
 
-    # Probe the accelerator only where a step would actually use one. The
-    # result is an offer the approval preview carries; install itself keeps
-    # whatever runtime it is running in.
-    accelerator_needed = next(
-        (n for n in STEP_NAMES if n in ('models', 'refresh') and n not in opts.skip),
-        None,
-    )
+    # Resolve the execution profile only when the models lane is selected.
+    # The approval preview covers the later side-by-side transition too.
+    accelerator_needed = 'models' if 'models' not in opts.skip else None
     accelerator_plan = (
-        _resolve_accelerator_notice()
+        _resolve_acceleration_plan(opts)
         if accelerator_needed is not None
         else AcceleratorInstallPlan()
     )
+    if accelerator_plan.action == 'refused':
+        flow.stage(
+            'preflight',
+            'Resolving execution profile',
+            detail=accelerator_plan.notice or 'refused',
+        )
+        term.step(
+            'fail',
+            'requested accelerator is not supported on this machine',
+            detail=accelerator_plan.notice or '',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore install --accelerator auto', stream=sys.stderr)
+        return 2
     flow.stage(
         'preflight',
-        'Checking accelerator runtime',
-        detail=accelerator_plan.notice or 'current runtime accepted',
+        'Resolving execution profile',
+        detail=accelerator_plan.notice or 'cpu profile',
     )
 
     if opts.interactive_host_selection:
@@ -946,12 +989,29 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     ))
 
     approved_opts = replace(plan.options, yes=True)
+    from daecore.cli import exit_codes
 
     def execute_step(name: str) -> StepResult:
         _print_step_header(name)
+        acceleration_note: str | None = None
         try:
             if name == 'models':
+                # A runtime replacement cannot change this already-running
+                # Python process. Prepare the safe current profile first, then
+                # perform any required side-by-side acceleration after setup,
+                # intake, and refresh have finished. The candidate prepares
+                # its own exact models before it can activate. A record-only
+                # profile is published only after this preparation returns an
+                # accepted ready/degraded verdict; a hard model failure must
+                # not leave a success-shaped profile record behind.
                 rc = _apply_models_install_plan(plan.runtime_config)
+                if (
+                    plan.accelerator.action not in ('activate', 'unfinished')
+                    and rc in (0, exit_codes.PARTIAL)
+                ):
+                    acceleration_note = _apply_acceleration_install_plan(
+                        plan.accelerator, plan.runtime_config,
+                    )
             elif name == 'absorb':
                 rc = _apply_workspace_intake_plan(plan.workspace_intake)
             elif name == 'setup':
@@ -978,7 +1038,20 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                 stream=sys.stderr,
             )
             return StepResult(name=name, status='failed', rc=1, note=str(exc))
-        from daecore.cli import exit_codes
+        if name == 'models' and acceleration_note is not None and rc in (
+            0, exit_codes.PARTIAL,
+        ):
+            # Core installation completed on the CPU floor, but the resolved
+            # accelerated profile did not: the whole install reports partial
+            # — automation must be able to distinguish this from a fully
+            # ready accelerated installation — and the note names the one
+            # exact repair command.
+            return StepResult(
+                name=name,
+                status='unfinished',
+                rc=0,
+                note=acceleration_note,
+            )
         if name == 'models' and rc == exit_codes.PARTIAL:
             # PARTIAL (4) is the preparation command's documented supported
             # degradation (no reranker accelerator, classifier unstageable):
@@ -1039,6 +1112,25 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             _print_step_blocked(name, blockers)
             continue
         results.append(execute_step(name))
+
+    if (
+        'models' not in opts.skip
+        and plan.accelerator.action in ('activate', 'unfinished')
+        and not any(result.status in {'failed', 'blocked'} for result in results)
+    ):
+        acceleration_note = _apply_acceleration_install_plan(
+            plan.accelerator, plan.runtime_config,
+        )
+        if acceleration_note is not None:
+            for index, result in enumerate(results):
+                if result.name == 'models':
+                    results[index] = StepResult(
+                        name='models',
+                        status='unfinished',
+                        rc=0,
+                        note=acceleration_note,
+                    )
+                    break
 
     install_transaction_id, tombstone_error = _install_tombstone_for_readiness()
     if 'doctor' not in opts.skip:
@@ -1105,10 +1197,24 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             and readiness.verified
             and readiness.exit_code == 0
         )
+        if daemon_ok or (readiness.status == 'partial' and readiness.verified):
+            # An unfinished-acceleration partial still carries a COMPLETE
+            # daemon + MCP proof (readiness only downgrades the verdict), so
+            # the node records the truth: the daemon verified.
+            daemon_status, daemon_rc = 'ok', 0
+        elif readiness.status == 'partial':
+            # Live readiness was withheld, not disproven (a requested skip),
+            # so the node records the withheld state and the install exits
+            # PARTIAL — a 'failed' record here would collapse the
+            # automation-visible distinction between partial and a
+            # required-stage failure.
+            daemon_status, daemon_rc = 'blocked', 1
+        else:
+            daemon_status, daemon_rc = 'failed', 1
         results.append(StepResult(
             name='daemon+mcp',
-            status='ok' if daemon_ok else 'failed',
-            rc=0 if daemon_ok else 1,
+            status=daemon_status,
+            rc=daemon_rc,
             note=readiness.detail,
         ))
 
@@ -1408,6 +1514,7 @@ def _print_summary(
     _status_map = {
         'ok': 'ok',
         'advisory': 'warn',
+        'unfinished': 'warn',
         'skipped': 'skip',
         'blocked': 'skip',
         'failed': 'fail',

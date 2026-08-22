@@ -146,7 +146,10 @@ The authority accepts these top-level tables:
 `[embedder]`, `[reranker]`, `[induce]`, `live_reindex.enabled`, `update.auto`, and
 `maintenance.decay_enabled` are retired and rejected. The three model roles
 are fixed by each Daecore release; model/provider artifacts cannot be
-substituted through configuration, even by repeating the release model ID.
+substituted through configuration or environment variables, even by
+repeating the release model ID. The one operator choice is the execution
+profile (`daecore install --accelerator` / `daecore update --accelerator
+auto|cpu|dml|cuda`), which selects among release-registered profiles only.
 Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
 Owned-memory lifecycle is derived from delivery, reaffirmation, and

@@ -149,6 +149,193 @@ def _append_audit_log(entry: dict) -> None:
         pass
 
 
+def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
+    """Establish the resolved execution profile; ``None`` on success.
+
+    A non-``None`` return is the acceleration-unfinished note: the core
+    installation continues on the CPU floor, the profile record carries the
+    resolved-but-unfinished target with its one exact repair command, and the
+    install verdict reports partial rather than ready. Never raises and never
+    fails the install.
+    """
+    import subprocess
+
+    from daecore.cli import exit_codes
+    from daecore.inference import profile as execution_profile
+    from daecore.inference.accelerator import inspect_runtime_identity
+    from daecore.subprocesses import no_window_kwargs
+
+    if plan.action not in ('record', 'activate', 'unfinished'):
+        return None
+
+    def _record(profile, *, reason: str, unfinished: dict | None = None) -> str | None:
+        try:
+            from daecore.daemon.runtime import current_target
+
+            target = current_target()
+            try:
+                realized_mode, runtime_version = inspect_runtime_identity(sys.executable)
+            except Exception as exc:  # noqa: BLE001 - unfinished state stays honest
+                if unfinished is None:
+                    return (
+                        f'active ONNX runtime could not be verified ({exc}); '
+                        'run `daecore update --accelerator auto`'
+                    )
+                runtime_version = 'unverified'
+            else:
+                if realized_mode != profile.mode:
+                    return (
+                        f'active runtime realizes {realized_mode!r}, not the '
+                        f'resolved {profile.mode!r} profile; run '
+                        '`daecore update --accelerator auto`'
+                    )
+            execution_profile.write_activation(
+                requested_mode=plan.requested_mode,
+                requested_source=plan.requested_source,
+                profile=profile,
+                runtime_target=str(target) if target is not None else None,
+                onnx_runtime_version=runtime_version,
+                selection_reason=reason,
+                verification_detail=(
+                    'install recorded the resolved profile'
+                    if unfinished is None
+                    else 'accelerated setup did not complete; safe profile retained'
+                ),
+                acceleration_unfinished=unfinished,
+            )
+        except Exception as exc:  # noqa: BLE001 - the note carries the repair
+            return (
+                f'execution-profile record was not written ({exc}); run '
+                '`daecore update --accelerator auto`'
+            )
+        return None
+
+    if plan.action == 'record':
+        profile = execution_profile.get_profile(plan.profile_id)
+        if profile is None:
+            return (
+                f'resolved profile {plan.profile_id!r} is not registered; run '
+                '`daecore update --accelerator auto`'
+            )
+        return _record(profile, reason=plan.selection_reason)
+
+    def _unfinished(reason: str) -> str | None:
+        import datetime as _dt
+
+        note = (
+            f'acceleration unfinished: {reason}; the installation kept its '
+            'safe active profile. Repair: `daecore update --accelerator auto`'
+        )
+        current = execution_profile.active_profile()
+        safe_profile = (
+            current.profile
+            if current.provenance == 'record'
+            else execution_profile.FLOOR_PROFILE
+        )
+        record_error = _record(
+            safe_profile,
+            reason=plan.selection_reason,
+            unfinished={
+                'profile': plan.profile_id,
+                'reason': reason[:500],
+                'repair': 'daecore update --accelerator auto',
+                'recorded_at': _dt.datetime.now(_dt.UTC).isoformat(),
+            },
+        )
+        return note if record_error is None else f'{note}; {record_error}'
+
+    if plan.action == 'unfinished':
+        return _unfinished(plan.notice or 'execution-profile resolution failed')
+
+    # The runtime change runs through the one update-owned transition: the
+    # candidate is staged, provider-verified, and its models prepared before
+    # activation. This runs after the base install work, so update also owns
+    # the real-daemon verification and automatic rollback.
+    command = [
+        sys.executable, '-m', 'daecore', 'update',
+        '--accelerator', str(plan.mode),
+    ]
+    try:
+        from daecore.daemon.update import direct_artifact_origin
+
+        origin = direct_artifact_origin()
+    except Exception:  # noqa: BLE001 - origin detection is advisory
+        origin = None
+    if origin is not None:
+        origin_path = Path(str(origin))
+        if origin_path.is_dir():
+            command += ['--source', str(origin_path)]
+        else:
+            return _unfinished(
+                f'this runtime came from {origin} and the source tree is '
+                'required to rebuild it with a provider overlay; run '
+                f'`daecore update --source <local-tree> --accelerator {plan.mode}`'
+            )
+    with term.task(
+        f'Installing the {plan.label} runtime', stream=sys.stdout,
+    ) as task:
+        try:
+            completed = subprocess.run(command, check=False, **no_window_kwargs())
+        except (OSError, subprocess.SubprocessError) as exc:
+            task.stop('fail', detail=str(exc))
+            return _unfinished(f'runtime transition could not start ({exc})')
+        if completed.returncode != 0:
+            task.stop('fail', detail=f'update exited {completed.returncode}')
+            if _acceleration_profile_settled(plan.profile_id):
+                return (
+                    'acceleration is active, but update convergence is '
+                    f'unfinished (exit {completed.returncode}). Repair: '
+                    '`daecore update`'
+                )
+            return _unfinished(
+                f'accelerated runtime transition exited {completed.returncode}'
+            )
+        # A corpus-realization change stages a candidate rather than switching
+        # it over the current index. Complete that vector rebuild through the
+        # candidate now; the paired activation owns both pointers and rollback.
+        active = execution_profile.load_state().record
+        if active is not None and active.pending is not None:
+            try:
+                completed = subprocess.run(
+                    [sys.executable, '-m', 'daecore', 'refresh'],
+                    check=False,
+                    **no_window_kwargs(),
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                task.stop('fail', detail=str(exc))
+                return (
+                    'accelerated runtime is staged, but its index rebuild '
+                    f'could not start ({exc}). Repair: `daecore refresh`'
+                )
+            if completed.returncode not in (exit_codes.OK, exit_codes.DRIFT):
+                task.stop(
+                    'fail', detail=f'refresh exited {completed.returncode}',
+                )
+                return (
+                    'accelerated runtime is staged, but its index rebuild '
+                    f'exited {completed.returncode}. Repair: `daecore refresh`'
+                )
+        if not _acceleration_profile_settled(plan.profile_id):
+            task.stop('fail', detail='profile did not become active')
+            return _unfinished('accelerated profile did not become active')
+        task.stop(detail=f'{plan.label} profile active')
+    return None
+
+
+def _acceleration_profile_settled(profile_id: str | None) -> bool:
+    from daecore.inference import profile as execution_profile
+
+    settled = execution_profile.active_profile()
+    return bool(
+        settled.provenance == 'record'
+        and settled.profile.profile_id == profile_id
+        and settled.record is not None
+        and settled.record.pending is None
+        and settled.record.acceleration_unfinished is None
+        and settled.record.verification.get('result') == 'pass'
+    )
+
+
 def _apply_models_install_plan(plan: RuntimeConfigPlan) -> int:
     """Prepare the exact approved model ids without reloading configuration."""
     import daecore.setup.install as _install

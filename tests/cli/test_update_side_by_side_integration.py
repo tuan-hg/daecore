@@ -22,6 +22,7 @@ import pytest
 
 from daecore.cli import update_commands as up
 from daecore.daemon import runtime, update
+from daecore.inference import profile as execution_profile
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
@@ -101,8 +102,8 @@ class _Harness:
         self._stack.enter_context(mock.patch.object(up, '_run', side_effect=_record_run))
         self._stack.enter_context(mock.patch.object(up, '_stop_daemon', return_value=True))
         self._stack.enter_context(mock.patch(
-            'daecore.inference.accelerator.detect_runtime_mode',
-            return_value='cpu'))
+            'daecore.inference.accelerator.inspect_runtime_identity',
+            return_value=('cpu', '1.24.4')))
         self._stack.enter_context(mock.patch(
             'daecore.inference.accelerator.verify_runtime_provider',
             return_value=(True, '')))
@@ -210,25 +211,22 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
         re-update the SAME source must re-flip `current` onto the target and
         must NOT let GC delete the live runtime.
 
-        Before the fix, the re-update found the target dir already present, so
-        `install_side_by_side` returned `noop` WITHOUT flipping: `current`
-        stayed on the rolled-back runtime while `new_venv` pointed at the other
-        build. GC then keyed `keep` off `new_venv` and deleted the dir
-        `current` actually resolved to, bricking the pointer. This test fails
-        pre-fix on BOTH the re-flip assertion (current stays `first`) and the
-        survival assertion (`first` GC-ed)."""
+        Re-adopting an existing target must flip back to it without garbage
+        collecting either the live runtime or its new rollback target."""
         with _Harness() as h:
             h.update()
             first = runtime.current_target()
+            first_profile = execution_profile.load_state_strict()
 
             h.source_hash = 'ffff00002a'
             h.update()
             second = runtime.current_target()
             self.assertNotEqual(second, first)
 
-            # Roll back to `first`: re-flips current, unlinks the rollback
-            # marker, leaves `second` on disk but no longer current.
-            self.assertEqual(runtime.rollback(), first)
+            # Roll back the complete runtime/profile pair, leaving `second`
+            # on disk but no longer current.
+            outcome = up._undo_activation(previous_record=first_profile, execution_profile=execution_profile)
+            self.assertTrue(outcome.startswith('previous runtime restored'))
             self.assertEqual(runtime.current_target(), first)
 
             # Re-update the SAME source that produced `second` (same hash ->
@@ -304,8 +302,8 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
 
             buf = io.StringIO()
             with mock.patch(
-                'daecore.inference.accelerator.detect_runtime_mode',
-                return_value='dml',
+                'daecore.inference.accelerator.inspect_runtime_identity',
+                return_value=('dml', '1.24.4'),
             ), mock.patch(
                 'daecore.inference.accelerator.verify_runtime_provider',
                 return_value=(False, 'CPU only'),

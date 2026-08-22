@@ -666,7 +666,8 @@ class InstallOutcome:
     status: str  # 'installed' | 'noop' | 'refused' | 'error'
     target_dir: Path | None = None
     detail: str = ''
-    operation: str = 'installed'  # 'installed' | 'adopted-existing' | 'noop' | 'error'
+    # 'installed' | 'adopted-existing' | 'staged' | 'noop' | 'error'
+    operation: str = 'installed'
 
 
 def install_side_by_side(
@@ -678,8 +679,14 @@ def install_side_by_side(
     pip_install: Callable[[Path, str], None] | None = None,
     pre_activate: Callable[[Path], None] | None = None,
     flip_current_symlink: Callable[[Path, Path], None] | None = None,
+    activate: bool = True,
 ) -> InstallOutcome:
     """Provision a side-by-side venv and flip the ``current`` symlink.
+
+    ``activate=False`` stages only: the candidate is built (or adopted) and
+    fully validated but the ``current`` pointer never moves — the outcome
+    carries operation ``'staged'`` and the caller owns recording the pending
+    candidate and its eventual paired activation.
 
     ``target_version`` names the runtime DIRECTORY; ``requirement_version``
     is what pip is asked to resolve, defaulting to the same string. They
@@ -733,6 +740,13 @@ def install_side_by_side(
                 detail=f'already current: {target_dir}',
                 operation='noop',
             )
+        if not activate:
+            return InstallOutcome(
+                status='installed',
+                target_dir=target_dir,
+                detail=f'staged existing candidate: {target_dir}',
+                operation='staged',
+            )
         # Adopt the existing complete build: skip create/pip, flip onto it.
         # When `current` is broken (points at a deleted dir) this also repairs
         # the pointer to a valid target.
@@ -775,6 +789,13 @@ def install_side_by_side(
             operation='error',
         )
 
+    if not activate:
+        return InstallOutcome(
+            status='installed',
+            target_dir=target_dir,
+            detail=f'staged candidate: {target_dir}',
+            operation='staged',
+        )
     return _flip_and_emit(
         root, target_dir, target_version,
         prior_dir=current_now, flip_current_symlink=flip_current_symlink,

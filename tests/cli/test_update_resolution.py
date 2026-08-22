@@ -101,7 +101,7 @@ class ReconcilePlanProbeTests(unittest.TestCase):
 
     def test_exact_runtime_probe_threads_cwd(self):
         completed = mock.Mock(
-            stdout='{"ok":true,"planned":[{"name":"schema"}]}',
+            stdout='{"ok":true,"planned":[{"name":"schema","command":["refresh","--all"]}]}',
         )
         with mock.patch.object(up.subprocess, 'run', return_value=completed) as run:
             result = up._remaining_reconcile_rules(
@@ -109,7 +109,7 @@ class ReconcilePlanProbeTests(unittest.TestCase):
                 'C:/unregistered-cwd',
             )
 
-        self.assertEqual(result, ['schema'])
+        self.assertEqual(result, [up._ReconcileAction('schema', ('refresh', '--all'))])
         run.assert_called_once()
         command, = run.call_args.args
         kwargs = run.call_args.kwargs

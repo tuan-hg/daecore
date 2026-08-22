@@ -988,7 +988,7 @@ def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
     monkeypatch.setattr(
         indexer,
         "reembed_index",
-        lambda _cfg: calls.append("reembed")
+        lambda _cfg, **_kwargs: calls.append("reembed")
         or {"chunk_count": 2, "cached": 0, "embedded": 2, "mode": "reembed"},
         raising=False,
     )

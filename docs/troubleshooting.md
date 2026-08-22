@@ -10,8 +10,9 @@ daecore doctor
 ```
 
 Runs the full check battery (Python version, sqlite-vec, config, environment,
-embedder/reranker/classifier cache, GPU, index file, schema, index
-generations, keystore, residency, and more).
+embedder/reranker/classifier cache, the execution profile and its GPU
+runtime, index file, schema, index generations, keystore, residency, and
+more).
 Exits 1 when a blocking issue or required activation is present. The default
 view lists only findings that need attention, with an exact action where one is
 known; `--all` shows the complete checklist.
@@ -60,21 +61,49 @@ the GPU provider work but leaves Python package metadata broken.
 daecore doctor --fix --yes
 ```
 
-To select the provider explicitly, use the managed update path:
+To select the execution profile explicitly, use the managed update path:
 
 ```bash
+daecore update --accelerator auto  # re-resolve for this machine
 daecore update --accelerator dml   # Windows DirectML
 daecore update --accelerator cuda  # NVIDIA CUDA
 ```
 
-Verify with `daecore doctor`. The registered reranker is ready when the `gpu`
-line reports `CUDAExecutionProvider` or `DmlExecutionProvider`; CPU-only
-retrieval remains available but preserves fused order without reranking.
-DirectML uses the fixed FP32 graph and warns only after sustained slow
-full-window calls; it is not disabled by that warning.
-The automatic fixer verifies a replacement runtime in a fresh interpreter. If
-verification fails, the previous CPU or accelerated runtime remains active and
-untouched.
+Verify with `daecore doctor` or `daecore status`: the execution-profile line
+names the active profile, and the registered reranker is ready when its role
+reports a `cuda-fp16` or `dml-fp32` realization. The CPU profile preserves
+fused order without reranking and says so. DirectML uses the fixed FP32
+graph and warns only after sustained slow full-window calls; it is not
+disabled by that warning. A later plain `onnxruntime` install that shadows
+the DirectML/CUDA distribution is a distinct Doctor finding
+(`runtime_provider_shadowed`) with the same repair. The transition verifies
+the replacement runtime in a fresh interpreter and prepares its models
+before activation; if anything fails, the previous runtime, its models, and
+the profile record remain active and untouched.
+
+### Status shows a pending profile transition, or dense results disappeared after an accelerator change
+
+**Cause:** a requested execution profile changes corpus embedding execution, so
+its candidate runtime was staged and verified but deliberately not
+activated against the existing index — one generation must never mix corpus
+vectors from different realizations. Until the rebuild, the complete old
+runtime/index pair keeps serving. Pointer changes happen only after the new
+vectors are ready and while the daemon is stopped.
+
+**Fix:**
+
+```bash
+daecore refresh
+```
+
+That completes the transition: existing chunks are re-embedded through the
+staged candidate, then runtime, profile record, and rebuilt index activate
+together under one journal. Failed daemon verification restores both prior
+pointers; crash recovery completes a whole new pair or restores a half-pair.
+Re-running the command converges. The staged
+candidate is protected from runtime and model garbage collection while the
+transition is pending; cancelling it (activating any other profile) releases
+that protection.
 
 ### Configuration fails because `[embedder]` or `[reranker]` selects a model
 
@@ -323,16 +352,21 @@ penalize over-specific dense matches.
 
 ### Reranker logs a warning, then results are noticeably worse
 
-**Cause:** the cross-encoder reranker failed to load, or the registered default
-could not realize CUDA. Daecore preserves fusion order and logs the failure once
-per retry window.
+**Cause:** the cross-encoder reranker failed to load or failed mid-serving
+(driver reset, out-of-memory) under a profile that serves it. Daecore retires
+the failed session, keeps serving fusion order, marks the response and
+`/health` degraded, and retries under one bounded shared circuit-breaker —
+repeated consecutive failures latch the role suspect instead of hammering a
+failing device. Under the CPU profile, fusion-only is the designed serving
+posture, not a degradation.
 
-**Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a supported
-NVIDIA host. `daecore models prepare` verifies the staged artifact with a real
-maximum-shape inference, and `daecore models status` reports which realization
-is selected. Model identities come from the Daecore release and cannot be
-overridden in `~/.daecore/daecore.toml`. Daecore retries automatically
-after the reported interval; fusion-only results remain available meanwhile.
+**Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a
+supported host. `daecore models prepare` verifies the staged artifact with a
+real maximum-shape inference (a success also clears the breaker), and
+`daecore models status` reports the active profile and which realization is
+selected. Model identities come from the Daecore release and cannot be
+overridden in `~/.daecore/daecore.toml`. No profile change or index rebuild
+happens automatically on a steady-state GPU failure.
 
 ## Schema / index lifecycle
 

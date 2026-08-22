@@ -6,6 +6,67 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: one release-governed execution-profile authority for the three
+  fixed model roles (2026-08-21).** Each installation now runs exactly one
+  release-registered execution profile — CPU, DirectML, or the CUDA hybrid —
+  recorded in a content-free `~/.daecore/execution-profile.json` and answered
+  by `daecore.inference.profile` for install, update, indexing, watched-file
+  deltas, query embedding, reranking, classification, health, Doctor, and
+  status alike. Product code no longer infers placement from
+  `onnxruntime.get_available_providers()` or install order, and the
+  `DAECORE_USE_GPU` environment override is removed: a missing or unreadable
+  record serves a deterministic CPU floor with the fault and its one repair
+  command (`daecore update --accelerator auto`) visible everywhere.
+  New installations default to automatic acceleration, headless included:
+  deterministic rules (Windows x64 with a supported NVIDIA/AMD/Intel GPU →
+  DirectML; Linux x64 with supported NVIDIA hardware → the CUDA hybrid;
+  everything else, Windows ARM and macOS today included → CPU) followed by a
+  real-model execution check. Every required bundle downloads, verifies, and
+  probes before install reports ready — first use never starts a hidden
+  download — and a failed accelerated setup keeps the safe active profile
+  (CPU on a new install), exits partial (`4`), keeps resumable downloads, and records the
+  unfinished target with its exact repair. `daecore install --accelerator`
+  and `daecore update --accelerator` accept `auto|cpu|dml|cuda`; explicit
+  overrides refuse unsupported machines with the supported list. Profiles
+  place five roles separately (corpus embedding, query embedding, reranking,
+  bulk classification, asynchronous write classification): the CPU-query /
+  DirectML-corpus pairing is now an explicit release-owned
+  embedding-compatibility contract bound into the build contract and served
+  generation and re-verified on the query and delta paths; the bulk
+  classifier may use only providers registered for its exact artifact; the
+  write classifier stays CPU; CPU-only reranking remains disabled and served
+  visibly as fusion order.
+  Profile transitions separate staging from activation: the candidate
+  runtime is provider-verified and its models prepared **before** any
+  pointer moves, the runtime flip and profile record converge under a
+  durable transition journal, the activated daemon is verified immediately,
+  and a failed verification undoes the activation automatically. A
+  transition that changes corpus provider or realization stays pending —
+  protected from runtime and model garbage collection — until `daecore
+  refresh` re-embeds existing chunks through the candidate. After the daemon
+  stops, activation rechecks both corpus-source drift and the source
+  generation's change marker so a concurrent watcher write cannot be replaced
+  by an older copy. One journal binds both runtime and index pointers; crash
+  recovery and failed daemon verification restore a complete prior pair rather
+  than exposing a mixed one. Ordinary `daecore update` preserves the recorded
+  profile.
+  The daemon now owns one resident document-embedding session for
+  watched-file deltas (no more multi-second cold load per changed file);
+  only inserted or changed chunks embed, in bounded batches that release the
+  DirectML device between batches so interactive reranking is never held
+  behind a long file update. Steady-state accelerator failures share one
+  bounded retry/circuit-breaker: the failed session retires, remaining
+  retrieval stages continue, and the response, `/health`, `daecore status`,
+  and Doctor all mark the degradation — no automatic profile change or
+  rebuild. Doctor now counts only local compute providers as acceleration
+  (an Azure stub provider can no longer produce a GPU pass), deep execution
+  probes follow the active per-role placements, the runtime-route check
+  probes the active runtime interpreter, and pending-rebuild, invalid
+  profile state, unfinished activation, suspect degradation, and explicitly
+  declined acceleration are distinct findings. `/health`, `daecore status`, and `daecore models
+  status` expose the active profile, per-role realizations, and any pending
+  or suspect state from one cheap bounded snapshot.
+
 - **Fixed: serving runtimes now own their model-cache protection
   (2026-08-21).** The embedder, selected reranker realization, and classifier
   add their verified bundle to the invoking runtime's lease after staging,
@@ -38,8 +99,9 @@ Notable changes to Daecore are recorded here. The format follows
   classifier-directory override, arbitrary-model/bundle escape hatches, the
   dormant custom embedder/bundle distributor, adaptive custom reranker, and
   optional fourth span-classifier path are retired. Official model changes
-  arrive as immutable manifest updates with ordinary runtime rollback rather
-  than operator-selected weights. Managed artifacts now hard-link identical
+  arrive as immutable manifest updates through governed profile transitions;
+  runtime-only rollback remains available when the embedding execution
+  identity is unchanged. Managed artifacts now hard-link identical
   installed bytes through `models/blobs/sha256`, avoiding both a network
   request and a second disk copy when files recur across roles or revisions.
   Publication carries exact per-file hash proofs through atomic replacement,

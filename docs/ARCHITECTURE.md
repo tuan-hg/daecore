@@ -38,6 +38,45 @@ markdown corpus (per authority workspace stanza)
                 + read-only inventory resources
 ```
 
+## Execution profiles
+
+`daecore.inference.profile` is the one authority for where the three
+release-fixed model roles execute. Each installation runs exactly one
+release-registered profile — CPU, DirectML, or the CUDA hybrid — recorded in
+a content-free `~/.daecore/execution-profile.json` written atomically by
+install/update. Product code never infers placement from
+`onnxruntime.get_available_providers()` or install order: the record is the
+authority, and a missing or unreadable record serves a deterministic CPU
+floor with the corruption and its repair command visible in status, health,
+and Doctor.
+
+A profile places five roles separately: corpus/document embedding, query
+embedding, reranking, bulk-ingest classification, and asynchronous write
+classification. Under DirectML, corpus documents (including watched-file
+delta chunks) embed on DirectML while the query vector stays on CPU — an
+explicit release-owned embedding-compatibility contract, recorded in the
+build contract and served generation and re-verified on the query and delta
+paths, so no future provider or graph pairing inherits compatibility merely
+by sharing a model name. Under the CUDA hybrid, reranking (FP16,
+provider-only) runs on CUDA while corpus embedding and bulk classification
+stay on CPU: neither graph has a qualified CUDA realization in this release.
+The write classifier is CPU under every profile, and no CPU rerank
+realization exists — the CPU profile serves fusion order and reports it.
+
+Profile transitions separate staging from activation: the candidate runtime
+is built side-by-side, provider-verified with a real execution check, and
+its models prepared and probed before any pointer moves; the runtime flip
+and profile record then converge under a durable transition journal, the
+activated daemon is immediately verified, and a failed verification undoes
+the activation automatically. A transition that changes corpus embedding
+execution stays pending — protected from garbage collection — until
+`daecore refresh` re-embeds the served chunks through the candidate and
+activates the runtime/index pair together under one journal. Steady-state
+accelerator
+failures retire the session, continue through the safe retrieval stages,
+mark the response and health degraded, and retry under one bounded shared
+circuit breaker; they never change profiles or rebuild automatically.
+
 ## Package layering
 
 The dependency structure is an enforced invariant, not a convention:
@@ -321,7 +360,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
-| `daecore models prepare` | Download, verify, and execute one probe of each release model; publish runtime ownership and safely collect stale unreferenced bundles. Successful live model loaders add the exact bundle they selected to the same ownership record. |
+| `daecore models prepare` | Download, verify, and execute each distinct serving route of the release models; publish runtime ownership and safely collect stale unreferenced bundles. Successful live model loaders add the exact bundle they selected to the same ownership record. |
 | `daecore models status [--json]` | Read-only, offline per-role and cache report: identity, revision, realization, location, readiness, unique bytes, and hard-link reuse |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |
@@ -339,7 +378,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore reports [stats]` | Index health snapshot; `stats` is the default when omitted |
 | `daecore reports ingestion [--workspace ID] [--path PATH \| --all] [--json]` | Verify the current generation's stored ingestion report; the default file list is bounded to attention rows and `--all` requests full evidence |
-| `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, ingestion-report integrity, index generation, host wiring, and memory-store state |
+| `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, the execution profile and its GPU runtime route, schema, ingestion-report integrity, index generation, host wiring, and memory-store state |
 | `daecore memory maintain --format json` | Dev-only memory maintenance report; hidden from default `--help` but callable by name |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in

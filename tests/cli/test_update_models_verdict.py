@@ -1,9 +1,9 @@
 """`daecore update` verdict honesty for the model-preparation step.
 
-The classifier has no first-use staging path, so a hard preparation failure
-is not a deferral: the update proceeds (the runtime promotion itself is
-sound) but must never exit success-shaped. Exit 4 stays success: it is the
-prepare command's documented supported degradation.
+Model preparation is part of candidate staging: a hard failure refuses the
+whole activation (the active runtime and its models keep serving), while
+exit 4 stays success — it is the prepare command's documented supported
+degradation (fusion-only reranking, deterministic stamping).
 """
 from __future__ import annotations
 
@@ -26,11 +26,11 @@ def _models_rc(value):
     return lambda cmd: value if list(cmd[-2:]) == ['models', 'prepare'] else None
 
 
-def test_hard_model_preparation_failure_fails_the_verdict():
+def test_hard_model_preparation_failure_refuses_activation():
     rc, calls, _, _ = _run_update(_models_rc(1))
     assert rc == exit_codes.FAILED
-    # The promotion completes — later steps still ran.
-    assert any(c[-1] == 'restart' for c in calls), calls
+    assert not any(c[-1] == 'restart' for c in calls), calls
+    assert not any('_config-migrate' in c for c in calls), calls
 
 
 def test_degraded_model_preparation_keeps_the_update_ok():

@@ -19,8 +19,7 @@ from daecore.cli import update_commands as up
 from daecore.daemon import update
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
-
-
+_REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
 
 
 class StopDaemonPidfileTests(unittest.TestCase):
@@ -72,6 +71,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
             current=False,
             detail='no launcher in unit test',
         )
+        from daecore.inference import profile as execution_profile
+        from daecore.inference.profile.contracts import HardwareSnapshot
+
+        execution_profile.invalidate_cache()
+        self.addCleanup(execution_profile.invalidate_cache)
+        from tests._helpers.execution_profile import write_execution_profile
+        self._write_execution_profile = write_execution_profile
+        self._write_execution_profile()
         for patcher in (
             # Hermetic to the operator's external lifecycle control plane;
             # contention tests nest their own decision over this lease seam.
@@ -81,9 +88,21 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     lease=self._lifecycle_lease, decision=None,
                 ),
             ),
+            # Deterministic hardware: a Windows x64 NVIDIA machine, so every
+            # explicit mode is resolvable regardless of the test host.
             mock.patch(
-                'daecore.inference.accelerator.detect_runtime_mode',
-                return_value='cpu',
+                'daecore.inference.profile.resolve.probe_hardware',
+                return_value=HardwareSnapshot(
+                    platform='win32',
+                    machine='AMD64',
+                    gpu_detected=True,
+                    gpu_detail='NVIDIA GeForce RTX 3060 Ti',
+                    gpu_vendor='nvidia',
+                ),
+            ),
+            mock.patch(
+                'daecore.inference.accelerator.inspect_runtime_identity',
+                return_value=('cpu', '1.24.4'),
             ),
             mock.patch(
                 'daecore.inference.accelerator.verify_runtime_provider',
@@ -117,19 +136,14 @@ class CmdUpdateFlowTests(unittest.TestCase):
                   provider_results=((True, ''), (True, '')), run_override=None,
                   install_operation='installed', accelerator=None,
                   current_runtime_name=None, occupied_target_name=None,
-                  latest_version='9.9.9', active_version='9.9.8'):
+                  latest_version='9.9.9', active_version='9.9.8',
+                  daemon_verified=True, served_compat_contract='__active__'):
         """Drive the side-by-side update flow with the install seam
         (`update.install_side_by_side`) mocked wholesale — these tests
         exercise `cmd_update`'s ORCHESTRATION (model-prepare/host-config/reconcile-
         detection/restart ordering, the update lock, GPU-flavor carry-over,
         marker currency), not the real venv-creation/flip machinery — see
         test_update_side_by_side_integration.py for that.
-
-        `remaining_rules` is what the NEW runtime's plan-only reconcile probe
-        (`_remaining_reconcile_rules`) reports post-install: `()`/`[]` =
-        provably nothing planned; a non-empty list = those rules are still
-        owed and their public owners run before success; None = the probe
-        itself failed and update fails closed.
 
         `run_override(cmd) -> int | None` lets a caller override a specific
         `_run` call's exit code (e.g. to fail the setup step specifically);
@@ -142,9 +156,12 @@ class CmdUpdateFlowTests(unittest.TestCase):
         lock_present_during_install: list[bool] = []
         lock_present_during_commands: list[tuple[tuple[str, ...], bool]] = []
         lifecycle_lease = mock.Mock()
-        remaining = (
-            list(remaining_rules) if remaining_rules is not None else None
-        )
+        from daecore.cli.drift_planner import RECONCILE_RULES
+
+        by_name = {rule.name: tuple(rule.command) for rule in RECONCILE_RULES}
+        def to_actions(names):
+            return [up._ReconcileAction(name, by_name[name]) for name in names]
+        remaining = to_actions(remaining_rules) if remaining_rules is not None else None
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             lock = ws / 'update.lock'
@@ -155,6 +172,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 if current_runtime_name is not None
                 else None
             )
+            self._write_execution_profile(runtime_mode, current_runtime)
             promoted_target = [current_runtime]
             if occupied_target_name is not None:
                 (runtime_root / occupied_target_name).mkdir(parents=True)
@@ -179,6 +197,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
             # a PEP 440 local version resolves nowhere on PyPI. Capturing
             # only `target_version` let an unresolvable requirement look fine.
             install_requirements: list[str] = []
+            install_activations: list[bool] = []
 
             def _fake_install(
                 *,
@@ -188,6 +207,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 pip_install=None,
                 pre_activate=None,
                 flip_current_symlink=None,
+                activate=True,
             ):
                 install_versions.append(target_version)
                 install_requirements.append(
@@ -202,8 +222,26 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 lock_present_during_install.append(contender is None)
                 if contender is not None:
                     contender.release()
+                install_activations.append(activate)
                 if pre_activate is not None:
-                    pre_activate(new_venv)
+                    # Mirror the real primitive's `_pre_activation_error`
+                    # contract: a failed readiness gate becomes an error
+                    # outcome and the pointer never moves.
+                    try:
+                        pre_activate(new_venv)
+                    except Exception as exc:  # noqa: BLE001
+                        return update.InstallOutcome(
+                            status='error',
+                            target_dir=None,
+                            detail=str(exc),
+                            operation='error',
+                        )
+                if not activate:
+                    return update.InstallOutcome(
+                        status='installed',
+                        target_dir=new_venv,
+                        operation='staged',
+                    )
                 promoted_target[0] = new_venv
                 return update.InstallOutcome(
                     status='installed',
@@ -264,8 +302,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     up, '_update_lock_path', return_value=lock,
                 ))
                 patches.enter_context(mock.patch(
-                    'daecore.inference.accelerator.detect_runtime_mode',
-                    return_value=runtime_mode,
+                    'daecore.inference.accelerator.inspect_runtime_identity',
+                    return_value=(runtime_mode, '1.24.4'),
                     side_effect=runtime_mode_error,
                 ))
                 patches.enter_context(mock.patch(
@@ -282,7 +320,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     'daecore.daemon.update.write_update_state',
                 ))
                 probe_values = (
-                    [remaining, list(post_remaining_rules)]
+                    [remaining, to_actions(post_remaining_rules)]
                     if remaining
                     else [remaining]
                 )
@@ -308,9 +346,31 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 patches.enter_context(mock.patch.object(
                     up, '_run', side_effect=_record,
                 ))
+                # The immediate post-activation verification talks to a real
+                # daemon in production; orchestration tests assert its
+                # PLACEMENT (after restart) through `calls`, not its probe.
+                patches.enter_context(mock.patch.object(
+                    up, '_verify_activated_daemon', return_value=daemon_verified,
+                ))
+                undo_calls: list[dict] = []
+                patches.enter_context(mock.patch.object(
+                    up, '_undo_activation',
+                    side_effect=lambda **kw: undo_calls.append(kw)
+                    or 'previous runtime restored and serving (stub)',
+                ))
+                if served_compat_contract != '__active__':
+                    served = None if served_compat_contract is None else up._ServedEmbeddingIdentity(
+                        str(served_compat_contract), 'CPUExecutionProvider', 'int8-cpu', 'int8-cpu', 7,
+                    )
+                    effect = {'side_effect': served_compat_contract} if isinstance(
+                        served_compat_contract, BaseException,
+                    ) else {'return_value': served}
+                    patches.enter_context(mock.patch.object(up, '_index_embedding_identity', **effect))
                 rc = up.cmd_update(
                     self._args(no_restart=no_restart, accelerator=accelerator),
                 )
+                self._undo_calls = undo_calls
+                self._install_activations = list(install_activations)
                 # Whether the install-currency marker was persisted this run.
                 self._marker_writes = marker_mock.call_count
                 # Whether (and how often) the plan-only reconcile probe ran.
@@ -433,88 +493,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(self._install_versions, ['9.9.9+dml.repair1234'])
 
-    def test_update_restarts_daemon_on_success(self):
-        # Default: after a successful install+reconcile the daemon is restarted
-        # on the new code (a `<daecore> restart` subprocess), so the new surface
-        # is live without a manual `daecore restart`.
-        rc, calls, _, _ = self._run_full()
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
-
-    def test_failed_restart_makes_update_outcome_fail(self):
-        """Installing files is not the same as activating the runtime. When the
-        requested verified restart fails, ``update`` must not return success.
-        """
-        from daecore.cli import exit_codes
-
-        def _fail_restart(cmd):
-            return 1 if cmd and cmd[-1] == 'restart' else None
-
-        rc, calls, _, _ = self._run_full(run_override=_fail_restart)
-
-        self.assertEqual(rc, exit_codes.FAILED)
-        self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
-
-    def test_no_restart_flag_skips_restart(self):
-        # `--no-restart` opts out — no daemon is spawned (CI/headless).
-        rc, calls, _, _ = self._run_full(no_restart=True)
-        self.assertEqual(rc, 0)
-        self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
-
-    def test_config_migration_runs_through_new_exe_before_model_prepare(self):
-        # The authority migration is part of the install sequence: it runs
-        # through the NEW runtime's exe (the only code that understands the
-        # target schema), after the daemon stop and before any later
-        # convergence step touches the configuration.
-        rc, calls, _, _ = self._run_full()
-        self.assertEqual(rc, 0)
-        migrate_idx = next(
-            (i for i, c in enumerate(calls) if '_config-migrate' in c), None,
-        )
-        self.assertIsNotNone(migrate_idx, calls)
-        migrate_cmd = calls[migrate_idx]
-        self.assertIn('--apply', migrate_cmd)
-        self.assertIn('daecore-9.9.9', str(migrate_cmd[0]))
-        prepare_idx = next(
-            (i for i, c in enumerate(calls) if c[-2:] == ['models', 'prepare']),
-            None,
-        )
-        self.assertIsNotNone(prepare_idx, calls)
-        self.assertLess(migrate_idx, prepare_idx)
-
-    def test_failed_config_migration_aborts_the_update(self):
-        # A refused or failed migration stops the update before model
-        # preparation, host configs, launcher refresh, and restart — the
-        # operator resolves the reported configuration state and re-runs.
-        from daecore.cli import exit_codes
-
-        def _fail_migrate(cmd):
-            return 1 if '_config-migrate' in cmd else None
-
-        rc, calls, _, _ = self._run_full(run_override=_fail_migrate)
-
-        self.assertEqual(rc, exit_codes.FAILED)
-        self.assertTrue(any('_config-migrate' in c for c in calls), calls)
-        self.assertFalse(
-            any(c[-2:] == ['models', 'prepare'] for c in calls), calls,
-        )
-        self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
-
-    def test_update_lock_stays_held_through_migration_and_restart(self):
-        # Host relays use update.lock to avoid starting a daemon while package
-        # data still belongs to the old runtime. The update command invokes
-        # the new runtime directly, so its migration and verified restart can
-        # run while that external-spawn guard remains held.
-        rc, calls, _, lock_idle = self._run_full(remaining_rules=['schema'])
-        self.assertEqual(rc, 0)
-        self.assertEqual(calls[-1][-1], 'restart', calls)
-        guarded = [
-            held for command, held in self._lock_present_during_commands
-            if 'refresh' in command or command[-1] == 'restart'
-        ]
-        self.assertEqual(guarded, [True, True])
-        self.assertTrue(lock_idle)
-
     def test_update_elapsed_includes_the_restart_step(self):
         events = []
         ticks = iter((10.0, 15.0))
@@ -575,6 +553,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 pip_install=None,
                 pre_activate=None,
                 flip_current_symlink=None,
+                activate=True,
             ):
                 install_kwargs['pip_install'] = pip_install
                 return update.InstallOutcome(status='installed', target_dir=new_venv)
@@ -630,6 +609,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 pip_install=None,
                 pre_activate=None,
                 flip_current_symlink=None,
+                activate=True,
             ):
                 install_kwargs['pip_install'] = pip_install
                 return update.InstallOutcome(status='installed', target_dir=new_venv)
@@ -966,6 +946,20 @@ class CmdUpdateFlowTests(unittest.TestCase):
         )
         active = Path('C:/u/.daecore/runtime/daecore-1.2.3')
         out = io.StringIO()
+        # A recorded profile matching the active runtime: without one, the
+        # first update legitimately adopts and records the profile — that is
+        # convergence work, not a noop.
+        from daecore.inference import profile as execution_profile
+
+        execution_profile.write_activation(
+            requested_mode='auto',
+            requested_source='auto',
+            profile=execution_profile.get_profile('cpu.v1'),
+            runtime_target=str(active),
+            onnx_runtime_version='1.24.4',
+            selection_reason='seeded for the noop case',
+            verification_detail='seeded',
+        )
         with mock.patch.object(up, 'build_plan', return_value=plan), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=active), \
              mock.patch.object(
@@ -1084,7 +1078,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_code_current', return_value=True), \
                  mock.patch.object(up, '_templates_current', return_value=True), \
                  mock.patch.object(up, '_remaining_reconcile_rules',
-                                   side_effect=[['schema'], []]), \
+                                   side_effect=[[_REFRESH_ACTION], []]), \
                  mock.patch.object(up, '_stop_daemon') as stop, \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', side_effect=_record), \
@@ -1149,7 +1143,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_templates_current', return_value=True), \
                  mock.patch.object(
                      up, '_remaining_reconcile_rules',
-                     side_effect=[['schema'], []],
+                     side_effect=[[_REFRESH_ACTION], []],
                  ) as probe, \
                  mock.patch.object(up.Path, 'cwd', return_value=cwd), \
                  mock.patch.object(up, '_run', side_effect=_record):

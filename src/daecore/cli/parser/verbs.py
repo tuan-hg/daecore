@@ -1,6 +1,8 @@
 """Standalone top-level verb wiring, in top-level registration-order segments."""
 from __future__ import annotations
 
+import argparse
+
 from daecore.cli.parser.visibility import (
     _help_for,
     _unstable_json_help,
@@ -85,6 +87,12 @@ def _wire_workspace_verbs(sub):
             '(cwd-resolved) workspace; if that workspace has not been absorbed it '
             'refuses and points you at `daecore absorb`'
         ),
+    )
+    refresh_p.add_argument(
+        '--_complete-profile-transition',
+        dest='_complete_profile_transition',
+        action='store_true',
+        help=argparse.SUPPRESS,
     )
     absorb_p = sub.add_parser(
         'absorb',
@@ -219,11 +227,14 @@ def _wire_versioning_verbs(sub):
         help='Install from a local source tree instead of the published package',
     )
     update_p.add_argument(
-        '--accelerator', choices=('cuda', 'dml', 'cpu'),
-        help='Switch the runtime\'s ONNX accelerator: builds a fresh runtime '
-             'with the named flavor, verifies the provider actually serves, '
-             'and flips atomically. Without this flag the current flavor '
-             'carries over. cuda and dml both serve the registered reranker.',
+        '--accelerator', choices=('auto', 'cuda', 'dml', 'cpu'),
+        help='Change the execution profile: auto re-resolves the supported '
+             'profile for this machine; cuda/dml/cpu select one explicitly. '
+             'The candidate runtime is built, provider-verified, and its '
+             'models prepared BEFORE activation; a change that alters '
+             'embedding compatibility stays pending until `daecore refresh` '
+             'rebuilds the index. Without this flag the recorded '
+             'profile is preserved.',
     )
     update_p.add_argument(
         '--no-restart', action='store_true', dest='no_restart',
@@ -236,8 +247,9 @@ def _wire_versioning_verbs(sub):
         '--skip-models', action='store_true', dest='skip_models',
         help='Skip preparing the new runtime\'s model bundles. Default '
              'prepares them so the first post-update workload does not ambush '
-             'a cold download. The embedder and reranker may recover lazily; '
-             'the classifier remains unavailable until `models prepare` runs.',
+             'a cold download. This cannot be combined with a profile change '
+             'or profile-state repair; otherwise the classifier remains '
+             'unavailable until `models prepare` runs.',
     )
     sub.add_parser(
         'restart',

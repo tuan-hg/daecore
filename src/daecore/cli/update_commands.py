@@ -25,6 +25,7 @@ flip trusts in-process imports of daecore code.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import subprocess
@@ -335,8 +336,22 @@ def _published_code_current(
     return _installed_version(current_rt) == target_version
 
 
-def _remaining_reconcile_rules(new_exe: str, cwd: str) -> list[str] | None:
-    """Names of the rules the NEW runtime still plans (``[]`` = provably
+@dataclass(frozen=True)
+class _ReconcileAction:
+    name: str
+    command: tuple[str, ...]
+
+
+_SAFE_RECONCILE_COMMANDS = frozenset({
+    ('refresh', '--all'),
+    ('memory', 'reclassify', '--all'),
+})
+
+
+def _remaining_reconcile_rules(
+    new_exe: str, cwd: str,
+) -> list[_ReconcileAction] | None:
+    """Actions the NEW runtime still plans (``[]`` = provably
     nothing), or ``None`` on any probe failure.
 
     The probe is plan-only (the hidden ``_drift-plan`` bridge) and runs
@@ -353,11 +368,25 @@ def _remaining_reconcile_rules(new_exe: str, cwd: str) -> list[str] | None:
         planned = payload.get('planned')
         if payload.get('ok') is not True or not isinstance(planned, list):
             return None
-        return [
-            str(rule.get('name'))
-            for rule in planned
-            if isinstance(rule, dict) and rule.get('name')
-        ]
+        actions: list[_ReconcileAction] = []
+        for rule in planned:
+            if not isinstance(rule, dict):
+                return None
+            name = rule.get('name')
+            command = rule.get('command')
+            if (
+                not isinstance(name, str)
+                or not name
+                or not isinstance(command, list)
+                or not command
+                or not all(isinstance(part, str) and part for part in command)
+            ):
+                return None
+            command_tuple = tuple(command)
+            if command_tuple not in _SAFE_RECONCILE_COMMANDS:
+                return None
+            actions.append(_ReconcileAction(name, command_tuple))
+        return actions
     except (OSError, ValueError):
         return None
 
@@ -398,15 +427,16 @@ def _config_migration_needed(exe: str) -> bool:
         return False
 
 
-def _pending_reconcile_hint(manual_rules: list[str] | None) -> str:
+def _pending_reconcile_hint(
+    manual_rules: list[_ReconcileAction] | None,
+) -> str:
     """The command sequence that actually converges the remaining drift."""
     if manual_rules is None:
         return 'run `daecore doctor` to inspect required data migrations'
-    commands: list[str] = []
-    if {'schema', 'embedder'}.intersection(manual_rules):
-        commands.append('`daecore refresh --all`')
-    if 'classifier' in manual_rules:
-        commands.append('`daecore memory reclassify --all`')
+    commands = [
+        f'`{" ".join(command)}`'
+        for command in _migration_commands('daecore', manual_rules)
+    ]
     if not commands:
         return 'run `daecore doctor` to inspect required data migrations'
     return 'run ' + ', then '.join(commands)
@@ -414,22 +444,23 @@ def _pending_reconcile_hint(manual_rules: list[str] | None) -> str:
 
 def _migration_commands(
     new_exe: str,
-    rules: list[str],
+    rules: list[_ReconcileAction],
 ) -> list[list[str]]:
     """Return each distinct owning command, with normal cache reuse enabled."""
-    prefix = [new_exe]
     commands: list[list[str]] = []
-    if {'schema', 'embedder'}.intersection(rules):
-        commands.append([*prefix, 'refresh', '--all'])
-    if 'classifier' in rules:
-        commands.append([*prefix, 'memory', 'reclassify', '--all'])
+    seen: set[tuple[str, ...]] = set()
+    for action in rules:
+        if action.command in seen:
+            continue
+        seen.add(action.command)
+        commands.append([new_exe, *action.command])
     return commands
 
 
 def _converge_data_migrations(
     new_exe: str,
     cwd: str,
-    rules: list[str] | None,
+    rules: list[_ReconcileAction] | None,
 ) -> tuple[bool, str | None]:
     """Run planned migrations and prove the new runtime now plans nothing.
 
@@ -640,6 +671,248 @@ def _runtime_pip_install(artifact: str):
         else:
             _run([str(_venv_pip_executable(venv_dir)), 'install', artifact], quiet=True)
     return _install
+
+
+class _ConfigUnavailableError(RuntimeError):
+    """Configuration could not load — a hard stop, not compat uncertainty.
+
+    Distinct from an unreadable index on purpose: the staged-pending path's
+    completion command (`daecore refresh --all`) needs this same
+    configuration, so failing closed into pending would hand the operator a
+    repair that fails on the identical fault. The update refuses up front
+    and names the configuration problem instead.
+    """
+
+
+@dataclass(frozen=True)
+class _ServedEmbeddingIdentity:
+    contract: str
+    corpus_provider: str
+    corpus_realization: str
+    query_realization: str
+    generation: int | None
+
+
+_UNREADABLE_EMBEDDING_IDENTITY = _ServedEmbeddingIdentity(
+    contract='unreadable',
+    corpus_provider='unreadable',
+    corpus_realization='unreadable',
+    query_realization='unreadable',
+    generation=None,
+)
+
+
+def _embedding_transition_required(
+    served: _ServedEmbeddingIdentity | None,
+    target_profile,
+) -> bool:
+    """Whether activating ``target_profile`` first owes new corpus vectors."""
+    if served is None:
+        return False
+    from daecore.inference.profile import ModelRole
+
+    target_corpus = target_profile.placement(ModelRole.CORPUS_EMBEDDING)
+    target_query = target_profile.placement(ModelRole.QUERY_EMBEDDING)
+    return (
+        served.contract != target_profile.embedding_compatibility.contract_id
+        or served.corpus_provider != target_corpus.provider
+        or served.corpus_realization != target_corpus.realization
+        or served.query_realization != target_query.realization
+    )
+
+
+def _runtime_targets_match(recorded: object, current: Path | None) -> bool:
+    if recorded is None or current is None:
+        return recorded is None and current is None
+    try:
+        return Path(str(recorded)).resolve() == Path(current).resolve()
+    except OSError:
+        return False
+
+
+def _profile_record_needs_rewrite(
+    record,
+    *,
+    target_profile,
+    requested_mode: str,
+    requested_source: str,
+    current_runtime: Path | None,
+    runtime_version: str,
+    runtime_distribution: str,
+) -> bool:
+    """Whether verified runtime reality differs from the persisted authority."""
+    if record is None:
+        return True
+    runtime = record.active_runtime
+    return bool(
+        record.active_profile != target_profile.profile_id
+        or record.requested_mode != requested_mode
+        or record.requested_source != requested_source
+        or runtime.get('onnx_runtime_version') != runtime_version
+        or runtime.get('distribution') != runtime_distribution
+        or not _runtime_targets_match(runtime.get('runtime_target'), current_runtime)
+        or record.verification.get('result') != 'pass'
+        or record.acceleration_unfinished is not None
+        or record.suspect is not None
+    )
+
+
+def _skip_models_refusal_reason(
+    *,
+    skip_models: bool,
+    accelerator_pending: bool,
+    profile_state_pending: bool,
+    embedding_execution_change: bool,
+) -> str | None:
+    if skip_models and (
+        accelerator_pending or profile_state_pending or embedding_execution_change
+    ):
+        return (
+            '--skip-models cannot be used while the execution profile or its '
+            'persisted state is changing; candidate model probes are an '
+            'activation prerequisite'
+        )
+    return None
+
+
+def _index_embedding_identity() -> _ServedEmbeddingIdentity | None:
+    """The complete execution identity of the served index.
+
+    ``None`` means no index exists. A present generation must carry every
+    execution field; missing or unreadable metadata returns one explicit
+    unreadable identity so the caller refuses before staging and names the
+    index repair. There is no pre-stamp compatibility path in this unreleased
+    schema.
+    """
+    from daecore.config import load_config
+
+    try:
+        config = load_config()
+    except Exception as exc:  # noqa: BLE001 - the caller names the fault
+        raise _ConfigUnavailableError(
+            f'{type(exc).__name__}: {exc}'
+        ) from exc
+    try:
+        from daecore import storage
+        from daecore.storage.index_generations import index_exists
+
+        if not index_exists(config.index_path):
+            return None
+        from daecore.storage.index_generations import read_pointer
+
+        pointer = read_pointer(config.index_path)
+        conn = storage.open_db(config.index_path)
+        try:
+            values = {
+                key: storage.get_meta(conn, key)
+                for key in (
+                    'embed_compat_contract',
+                    'corpus_embed_provider',
+                    'corpus_embed_realization',
+                    'query_embed_realization',
+                )
+            }
+        finally:
+            conn.close()
+        if any(value is None for value in values.values()):
+            return _UNREADABLE_EMBEDDING_IDENTITY
+        return _ServedEmbeddingIdentity(
+            contract=str(values['embed_compat_contract']),
+            corpus_provider=str(values['corpus_embed_provider']),
+            corpus_realization=str(values['corpus_embed_realization']),
+            query_realization=str(values['query_embed_realization']),
+            generation=pointer.generation if pointer is not None else None,
+        )
+    except Exception:  # noqa: BLE001 - uncertainty must not skip the gate
+        return _UNREADABLE_EMBEDDING_IDENTITY
+
+
+def _verify_activated_daemon(new_exe: str, expected_profile: str) -> bool:
+    """Immediately after activation, prove the daemon serves the activated
+    profile with a reachable health surface.
+
+    Bounded to a few status polls — the restart command already verified
+    liveness; this confirms the REALIZED state: the reported execution
+    profile matches what was activated and the health snapshot (which carries
+    generation and per-role state) is being served. The window is generous
+    relative to a normal boot (five polls over ~12s of sleep, each probe
+    itself bounded at 30s) because a false negative here triggers a full
+    automatic rollback of a runtime that installed successfully.
+    """
+    import subprocess
+
+    from daecore.subprocesses import no_window_kwargs
+
+    for attempt in range(5):
+        if attempt:
+            time.sleep(3.0)
+        try:
+            probe = subprocess.run(
+                [new_exe, 'status', '--json'],
+                capture_output=True,
+                text=True,
+                timeout=30.0,
+                check=False,
+                **no_window_kwargs(),
+            )
+            payload = json.loads(probe.stdout) if probe.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            payload = None
+        if not isinstance(payload, dict) or not payload.get('alive'):
+            continue
+        if payload.get('health_error'):
+            continue
+        reported = payload.get('execution_profile')
+        if (
+            isinstance(reported, dict)
+            and reported.get('active_profile') == expected_profile
+        ):
+            return True
+    return False
+
+
+def _undo_activation(*, previous_record, execution_profile) -> str:
+    """Restore the previous runtime/profile pair after a failed activation.
+
+    Returns a one-line outcome for the update report. Messages starting with
+    'previous' mean the old pair is back; anything else names the manual
+    repair still required.
+    """
+    from daecore.daemon import runtime as _runtime
+
+    try:
+        restored = _runtime.rollback()
+    except Exception as exc:  # noqa: BLE001 - the report carries the repair
+        return (
+            f'rollback failed: {exc}; the new runtime remains active — run '
+            '`daecore runtime rollback`'
+        )
+    if restored is None:
+        # First-ever managed provisioning: there is no previous runtime to
+        # return to, so a rollback command would also find nothing. The new
+        # runtime stays active; diagnosis is the honest next step.
+        return (
+            'no previous runtime exists to roll back to; the new runtime '
+            'remains active — run `daecore doctor` and `daecore restart`'
+        )
+    try:
+        if previous_record is not None:
+            execution_profile.restore_record(previous_record)
+        else:
+            execution_profile.remove_state()
+    except Exception as exc:  # noqa: BLE001
+        return (
+            f'previous runtime restored, but the profile record was not '
+            f'({exc}); run `daecore update --accelerator auto`'
+        )
+    restored_exe = str(_exe(restored, 'daecore'))
+    if _run([restored_exe, 'restart'], check=False, quiet=True,
+            isolated_python=True) == 0:
+        return f'previous runtime restored and serving ({restored.name})'
+    return (
+        f'previous runtime restored ({restored.name}) but its daemon restart '
+        'failed; run `daecore restart`'
+    )
 
 
 def _update_lock_path() -> Path:
@@ -930,14 +1203,89 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     source_hash = source_tree_hash(plan.install_spec)
     accelerator = getattr(args, 'accelerator', None)
     pre_python = str(_exe(pre_venv, 'python'))
+    from daecore.inference import profile as execution_profile
     from daecore.inference.accelerator import (
         detect_runtime_mode,
+        inspect_runtime_identity,
         runtime_install_plan,
         verify_runtime_provider,
     )
+    from daecore.inference.profile import transition as profile_transition
 
+    # Converge any transition a previous update crashed inside before
+    # reasoning about currency; the journal decides by pointer position.
     try:
-        target_accelerator_mode = accelerator or detect_runtime_mode(pre_python)
+        recovered_transition = profile_transition.recover_incomplete_transition()
+    except Exception as exc:  # noqa: BLE001 - journal damage fails closed
+        term.step(
+            'fail',
+            'profile transition recovery failed',
+            detail=(
+                f'{exc}; no new transition was started. Preserve the journal '
+                'and run `daecore doctor` before retrying the update'
+            ),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    if recovered_transition:
+        term.step(
+            'info',
+            'profile transition recovery',
+            detail=recovered_transition,
+            stream=sys.stdout,
+        )
+
+    profile_view = execution_profile.load_state()
+    profile_record = profile_view.record
+    profile_activation_unproven = (
+        profile_record is None
+        or profile_record.verification.get('result') != 'pass'
+        or profile_record.acceleration_unfinished is not None
+        or profile_record.suspect is not None
+    )
+    try:
+        if accelerator:
+            # An explicit override may select only a release-registered
+            # profile this machine supports; `auto` re-resolves from hardware.
+            resolution = execution_profile.resolve_requested(accelerator)
+            target_profile = resolution.profile
+            selection_reason = resolution.reason
+            requested_mode, requested_source = accelerator, 'explicit'
+        elif profile_record is not None:
+            # Ordinary update preserves the working execution profile: the
+            # persisted record is the authority, never a fresh hardware probe.
+            requested_mode = profile_record.requested_mode
+            requested_source = profile_record.requested_source
+            selection_reason = profile_record.selection_reason
+            target_profile = execution_profile.get_profile(
+                profile_record.active_profile,
+            )
+            if target_profile is None:
+                resolution = execution_profile.resolve_requested(requested_mode)
+                target_profile = resolution.profile
+                selection_reason = f're-resolved: {resolution.reason}'
+        else:
+            # No record yet (first update on this release) or an unreadable
+            # one: adopt the mode the active runtime actually realizes, once,
+            # as an explicit migration — afterwards the record is authoritative.
+            adopted_mode = detect_runtime_mode(pre_python)
+            target_profile = execution_profile.profile_for_mode(adopted_mode)
+            requested_mode, requested_source = 'auto', 'auto'
+            selection_reason = f'adopted from the active runtime ({adopted_mode})'
+    except execution_profile.ProfileNotSupported as exc:
+        term.step(
+            'fail',
+            'accelerator override is not supported on this machine',
+            detail=f'{exc}; the active runtime is unchanged',
+            stream=sys.stderr,
+        )
+        for supported_mode in exc.supported_modes:
+            term.fix_hint(
+                f'daecore update --accelerator {supported_mode}',
+                stream=sys.stderr,
+            )
+        term.summary('update request refused', ok=False, stream=sys.stderr)
+        return exit_codes.USAGE
     except RuntimeError as exc:
         term.step(
             'fail',
@@ -945,17 +1293,89 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             detail=f'{exc}; the active runtime is unchanged',
             stream=sys.stderr,
         )
-        term.fix_hint('daecore update --accelerator cuda', stream=sys.stderr)
-        if sys.platform == 'win32':
-            term.fix_hint('daecore update --accelerator dml', stream=sys.stderr)
+        term.fix_hint('daecore update --accelerator auto', stream=sys.stderr)
         term.fix_hint('daecore update --accelerator cpu', stream=sys.stderr)
         return exit_codes.FAILED
+    target_accelerator_mode = target_profile.mode
     target_runtime_plan = runtime_install_plan(target_accelerator_mode)
     accelerator_satisfied, _accelerator_detail = verify_runtime_provider(
         target_runtime_plan,
         python_executable=pre_python,
     )
     accelerator_pending = not accelerator_satisfied
+    # The record must exist and name the target profile; anything else is
+    # repairable state drift the update converges (a plain rewrite when the
+    # runtime already realizes the profile).
+    profile_state_pending = _profile_record_needs_rewrite(
+        profile_record,
+        target_profile=target_profile,
+        requested_mode=requested_mode,
+        requested_source=requested_source,
+        current_runtime=current_rt,
+        runtime_version=target_runtime_plan.runtime_version,
+        runtime_distribution=execution_profile.distribution_for_mode(
+            target_profile.mode,
+        ),
+    )
+    # A corpus execution change may never activate against the served index:
+    # the candidate is staged and recorded pending. `daecore refresh`
+    # re-embeds the existing chunks through it and moves runtime/index/profile
+    # together under one journal. Installations with no index activate
+    # directly. Contract, provider, realization, and query identity are all
+    # compared; a broad compatibility label cannot bypass the rebuild.
+    try:
+        served_embedding = _index_embedding_identity()
+    except _ConfigUnavailableError as exc:
+        term.step(
+            'fail',
+            'configuration could not be loaded',
+            detail=(
+                f'{exc}; the update cannot prove embedding compatibility for '
+                'the served index, and the staged-pending completion would '
+                'fail on the same configuration. Fix the configuration '
+                '(`daecore doctor`), then re-run `daecore update`'
+            ),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    if served_embedding == _UNREADABLE_EMBEDDING_IDENTITY:
+        term.step(
+            'fail',
+            'served index execution identity is incomplete',
+            detail=(
+                'repair the index with `daecore refresh --all`, then rerun '
+                'the accelerator update; no runtime candidate was staged'
+            ),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    if served_embedding is not None and served_embedding.generation is None:
+        term.step(
+            'fail',
+            'served index is not generation-managed',
+            detail=(
+                'run `daecore refresh --all` to publish a governed generation '
+                'before changing execution profile'
+            ),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    embedding_execution_change = _embedding_transition_required(
+        served_embedding, target_profile,
+    )
+    skip_models_refusal = _skip_models_refusal_reason(
+        skip_models=bool(getattr(args, 'skip_models', False)),
+        accelerator_pending=accelerator_pending,
+        profile_state_pending=profile_state_pending,
+        embedding_execution_change=embedding_execution_change,
+    )
+    if skip_models_refusal is not None:
+        term.step(
+            'fail', 'model preparation cannot be skipped',
+            detail=skip_models_refusal, stream=sys.stderr,
+        )
+        term.fix_hint('daecore update', stream=sys.stderr)
+        return exit_codes.USAGE
 
     published_poll = None
     published_target_version: str | None = None
@@ -997,6 +1417,11 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         except RuntimeError as exc:
             runtime_repair_detail = str(exc)
     runtime_repair_pending = runtime_repair_detail is not None
+    if code_current and runtime_repair_detail is None and profile_activation_unproven:
+        runtime_repair_detail = (
+            'execution profile has no completed provider-and-model proof'
+        )
+        runtime_repair_pending = True
 
     try:
         launcher_status = update.inspect_seed_launcher()
@@ -1015,7 +1440,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         intent_pending = _assurance_intent_reconciliation_pending()
     except (OSError, ValueError, RuntimeError):
         intent_pending = True
-    reconcile_rules: list[str] | None = []
+    reconcile_rules: list[_ReconcileAction] | None = []
     if code_current:
         templates_stale = not _templates_current(daecore_exe_pre)
         config_pending = _config_migration_needed(daecore_exe_pre)
@@ -1034,6 +1459,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         and not runtime_repair_pending
         and not launcher_pending
         and not intent_pending
+        and not profile_state_pending
     ):
         term.summary('Daecore is already up to date', stream=sys.stdout)
         return exit_codes.OK
@@ -1075,6 +1501,36 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         restart_rc = 0
         daemon_was_stopped = False
         launcher_error: str | None = None
+        if profile_state_pending:
+            # The runtime already realizes the target profile (the provider
+            # check above passed); only the record needs converging.
+            _stage(
+                'apply',
+                'Recording execution profile',
+                f'{target_profile.label} ({target_profile.profile_id})',
+            )
+            try:
+                execution_profile.write_activation(
+                    requested_mode=requested_mode,
+                    requested_source=requested_source,
+                    profile=target_profile,
+                    runtime_target=(
+                        str(current_rt) if current_rt is not None else None
+                    ),
+                    onnx_runtime_version=target_runtime_plan.runtime_version,
+                    selection_reason=selection_reason,
+                    verification_detail=(
+                        'active runtime passed the provider execution check'
+                    ),
+                )
+            except execution_profile.ProfileError as exc:
+                term.step(
+                    'fail',
+                    'execution-profile record was not written',
+                    detail=str(exc),
+                    stream=sys.stderr,
+                )
+                return exit_codes.FAILED
         if config_pending:
             # Configuration must converge before any data migration: the
             # owning rebuild commands resolve workspaces through the
@@ -1339,8 +1795,70 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     new_venv: Path | None = None
     state_error: str | None = None
     launcher_error: str | None = None
-    migration_rules: list[str] | None = []
+    migration_rules: list[_ReconcileAction] | None = []
     runtime_phase_complete = False
+    transient_pending_recorded = False
+    activation_previous_record = profile_record
+    daemon_was_running_before_activation = False
+
+    def _ensure_baseline_profile_record():
+        """Record the serving reality before any pending marker references it.
+
+        A pending marker presumes an authoritative active pair; a first-ever
+        transition on an unrecorded installation adopts what the active
+        runtime actually realizes.
+        """
+        nonlocal activation_previous_record
+        existing = execution_profile.load_state().record
+        if existing is not None:
+            activation_previous_record = existing
+            return existing
+        try:
+            current_mode, current_onnx_version = inspect_runtime_identity(pre_python)
+            baseline_profile = execution_profile.profile_for_mode(current_mode)
+            baseline_unfinished = {
+                'profile': target_profile.profile_id,
+                'reason': 'no prior completed provider-and-model proof exists',
+                'repair': f'daecore update --accelerator {requested_mode}',
+                'recorded_at': dt.datetime.now(dt.UTC).isoformat(),
+            }
+            baseline_reason = (
+                f'adopted from the active runtime ({current_mode}) '
+                'ahead of a staged transition'
+            )
+            baseline_detail = (
+                'runtime identity recorded for rollback; model proof remains '
+                'unfinished'
+            )
+        except RuntimeError as exc:
+            # An explicit repair must still be able to replace an ONNX runtime
+            # that no longer imports. Keep serving on the deterministic CPU
+            # floor and record the unresolved target plainly; never invent a
+            # provider or stamp the candidate's version onto the old runtime.
+            current_onnx_version = 'unverified'
+            baseline_profile = execution_profile.FLOOR_PROFILE
+            baseline_reason = 'safe CPU floor while repairing an unreadable runtime'
+            baseline_detail = f'active runtime could not be inspected: {exc}'
+            baseline_unfinished = {
+                'profile': target_profile.profile_id,
+                'reason': str(exc),
+                'repair': f'daecore update --accelerator {requested_mode}',
+                'recorded_at': dt.datetime.now(dt.UTC).isoformat(),
+            }
+        activation_previous_record = execution_profile.write_activation(
+            requested_mode=requested_mode,
+            requested_source=requested_source,
+            profile=baseline_profile,
+            runtime_target=(
+                str(current_rt) if current_rt is not None else None
+            ),
+            onnx_runtime_version=current_onnx_version,
+            selection_reason=baseline_reason,
+            verification_detail=baseline_detail,
+            acceleration_unfinished=baseline_unfinished,
+        )
+        return activation_previous_record
+
     try:
         # 1. Install and validate side-by-side before flipping current. The
         # candidate must import its real MCP server and pass `pip check`;
@@ -1351,8 +1869,12 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             'side-by-side install + readiness gate + atomic pointer flip',
         )
         from daecore.inference.accelerator import ensure_runtime_provider
+        from daecore.testing.crashpoints import crashpoint
 
         def _prepare_candidate(candidate: Path) -> None:
+            nonlocal activation_previous_record
+            nonlocal daemon_was_running_before_activation
+            nonlocal transient_pending_recorded
             candidate_python = str(_exe(candidate, 'python'))
             _stage(
                 'apply',
@@ -1376,6 +1898,130 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
             _note_embed_graph_posture(target_runtime_plan, candidate_python)
             update.validate_runtime_candidate(candidate)
+            # The persisted record still names the OLD profile mid-transition,
+            # so record the TARGET as pending, keyed to this candidate's own
+            # path: the pending-candidate provenance makes the candidate's
+            # subprocesses — and only them — realize the target profile,
+            # while every other process keeps the authoritative old pair.
+            # Without this, model preparation below would resolve the OLD
+            # placements (breaking accelerator downgrades outright and
+            # leaving the target's realizations unprobed on upgrades). A
+            # completed activation replaces the record wholesale, clearing
+            # the marker; a failed or abandoned transition clears it
+            # explicitly.
+            _ensure_baseline_profile_record()
+            execution_profile.record_pending(
+                profile=target_profile,
+                runtime_target=str(candidate),
+                reason=(
+                    'corpus-execution-change'
+                    if embedding_execution_change
+                    else 'runtime-transition'
+                ),
+                served_generation=(
+                    served_embedding.generation
+                    if served_embedding is not None
+                    else None
+                ),
+                requested_mode=requested_mode,
+                requested_source=requested_source,
+                selection_reason=selection_reason,
+                onnx_runtime_version=target_runtime_plan.runtime_version,
+            )
+            transient_pending_recorded = True
+            # Prepare the models THROUGH the candidate BEFORE any pointer
+            # moves: the exact bundles the target profile serves are
+            # downloaded, verified, and functionally probed while the active
+            # runtime (and its own leased models) keeps serving. `-m daecore`
+            # bypasses the console stub's re-exec into `runtime/current`, so
+            # this genuinely runs the candidate's interpreter. Exit 4 is the
+            # documented degradation (fusion-only reranking / deterministic
+            # stamping); any other failure refuses activation outright.
+            if not getattr(args, 'skip_models', False):
+                _stage(
+                    'apply',
+                    'Preparing runtime models',
+                    'through the staged candidate, before activation',
+                )
+                models_rc = _run(
+                    [candidate_python, '-m', 'daecore', 'models', 'prepare'],
+                    check=False,
+                    quiet=True,
+                    isolated_python=True,
+                )
+                _touch_lock(lock)
+                if models_rc == exit_codes.PARTIAL:
+                    term.step(
+                        'warn',
+                        'models prepared with degradation',
+                        detail='a documented model fallback is in effect',
+                        stream=sys.stdout,
+                    )
+                elif models_rc != 0:
+                    raise RuntimeError(
+                        'model preparation through the candidate runtime '
+                        f'exited {models_rc}; the active runtime and its '
+                        'models are unchanged'
+                    )
+            if not embedding_execution_change:
+                # Journal the activation so the pointer flip and the profile
+                # record converge as one pair across any interruption.
+                new_record = execution_profile.build_activation_record(
+                    requested_mode=requested_mode,
+                    requested_source=requested_source,
+                    profile=target_profile,
+                    runtime_target=str(candidate),
+                    onnx_runtime_version=target_runtime_plan.runtime_version,
+                    selection_reason=selection_reason,
+                    verification_detail=(
+                        'candidate passed the provider execution check and '
+                        'model preparation'
+                    ),
+                )
+                from daecore.daemon.status import build_snapshot
+
+                try:
+                    daemon_was_running_before_activation = bool(
+                        build_snapshot().get('alive')
+                    )
+                except Exception as exc:  # noqa: BLE001 - uncertainty blocks a flip
+                    raise RuntimeError(
+                        f'daemon state could not be inspected before runtime flip: {exc}'
+                    ) from exc
+                profile_transition.write_transition_journal(
+                    profile_transition.TransitionJournal(
+                        phase='runtime-flip',
+                        owner_pid=os.getpid(),
+                        daemon_was_running=daemon_was_running_before_activation,
+                        old_runtime_target=(
+                            str(current_rt) if current_rt is not None else None
+                        ),
+                        new_runtime_target=str(candidate),
+                        new_record=new_record.payload(),
+                        previous_record=(
+                            activation_previous_record.payload()
+                            if activation_previous_record is not None
+                            else None
+                        ),
+                    ),
+                )
+                crashpoint('profile-transition-journal-written')
+                stopped = _stop_daemon()
+                daemon_was_running_before_activation = bool(
+                    daemon_was_running_before_activation or stopped
+                )
+                for _attempt in range(20):
+                    try:
+                        still_alive = bool(build_snapshot().get('alive'))
+                    except Exception as exc:  # noqa: BLE001 - uncertainty blocks a flip
+                        raise RuntimeError(
+                            f'daemon shutdown could not be verified before runtime flip: {exc}'
+                        ) from exc
+                    if not still_alive:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError('the daemon stayed live before the runtime flip')
 
         outcome = update.install_side_by_side(
             target_version=target_version,
@@ -1383,13 +2029,45 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             runtime_root=runtime_root,
             pip_install=pip_install,
             pre_activate=_prepare_candidate,
+            activate=not embedding_execution_change,
         )
         if outcome.status == 'error':
+            profile_transition.clear_transition_journal()
+            profile_restore_error = None
+            if transient_pending_recorded:
+                # The candidate this run staged is dead; its pending marker
+                # must not report a rebuild-gated transition that no longer
+                # exists. A pre-existing staged transition from an earlier
+                # run is untouched — this flag is set only after THIS run
+                # recorded its own marker.
+                try:
+                    if activation_previous_record is not None:
+                        execution_profile.restore_record(activation_previous_record)
+                    else:
+                        execution_profile.remove_state()
+                except Exception as exc:  # noqa: BLE001 - report incomplete rollback
+                    profile_restore_error = str(exc)
+            daemon_repair = None
+            if daemon_was_running_before_activation:
+                if _run(
+                    [daecore_exe_pre, 'restart'], check=False, quiet=True,
+                    isolated_python=True,
+                ) != 0:
+                    daemon_repair = 'the previous daemon did not restart'
             term.step(
                 'fail', 'side-by-side runtime installation failed',
                 detail=(
                     f'{outcome.detail}; the current runtime pointer was '
                     'not promoted. Re-run `daecore update` after fixing the cause'
+                    + (
+                        '; run `daecore restart` first'
+                        if daemon_repair is not None else ''
+                    )
+                    + (
+                        '; prior profile state was not restored '
+                        f'({profile_restore_error}); run `daecore doctor`'
+                        if profile_restore_error is not None else ''
+                    )
                 ),
                 stream=sys.stderr,
             )
@@ -1405,11 +2083,91 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         new_venv = outcome.target_dir
         new_exe = str(_exe(new_venv, 'daecore'))
 
-        # 2. Stop the daemon AFTER the flip — the next MCP call / restart below
-        # relaunches from the freshly flipped runtime.
-        _stage('apply', 'Stopping daemon', 'quiescing the previous runtime')
-        if not _stop_daemon():
-            term.step('info', 'daemon', detail='already stopped', stream=sys.stdout)
+        if embedding_execution_change:
+            # Staged, verified, models prepared — but corpus execution differs
+            # from the served index, so no pointer moved. A plain refresh
+            # re-embeds and activates both pointers together.
+            _stage(
+                'apply',
+                'Recording pending profile transition',
+                f'{target_profile.profile_id} staged; rebuild required',
+            )
+            # Also recorded inside `_prepare_candidate` (so the candidate's
+            # model preparation realizes the target); re-recording here is
+            # an idempotent overwrite that keeps the durable staging even
+            # when an install seam bypassed pre-activation.
+            _ensure_baseline_profile_record()
+            execution_profile.record_pending(
+                profile=target_profile,
+                runtime_target=str(new_venv),
+                reason='corpus-execution-change',
+                served_generation=(
+                    served_embedding.generation
+                    if served_embedding is not None
+                    else None
+                ),
+                requested_mode=requested_mode,
+                requested_source=requested_source,
+                selection_reason=selection_reason,
+                onnx_runtime_version=target_runtime_plan.runtime_version,
+            )
+            crashpoint('profile-pending-recorded')
+            term.step(
+                'warn',
+                'profile transition is pending an index rebuild',
+                detail=(
+                    'the staged runtime uses a different corpus embedding '
+                    'execution than the served index; the active runtime and '
+                    'index keep serving unchanged'
+                ),
+                stream=sys.stdout,
+            )
+            term.fix_hint('daecore refresh', stream=sys.stdout)
+            term.summary(
+                'candidate staged; run `daecore refresh` to activate',
+                stream=sys.stdout,
+            )
+            return exit_codes.OK
+        crashpoint('profile-runtime-flipped')
+        _stage(
+            'apply',
+            'Recording execution profile',
+            f'{target_profile.label} ({target_profile.profile_id})',
+        )
+        # The journal's recovery IS the normal completion: the pointer now
+        # sits at the candidate, so recovery writes the journaled record and
+        # clears the journal — the same convergence a crash would get. A
+        # missing journal (an install seam that bypassed pre-activation, or a
+        # journal already consumed) still owes the record: the flip happened.
+        try:
+            transition_finish = profile_transition.recover_incomplete_transition()
+            if transition_finish is None:
+                execution_profile.write_activation(
+                    requested_mode=requested_mode,
+                    requested_source=requested_source,
+                    profile=target_profile,
+                    runtime_target=str(new_venv),
+                    onnx_runtime_version=target_runtime_plan.runtime_version,
+                    selection_reason=selection_reason,
+                    verification_detail=(
+                        'candidate passed the provider execution check and '
+                        'model preparation'
+                    ),
+                )
+                transition_finish = 'completed'
+        except execution_profile.ProfileError as exc:
+            transition_finish = f'error: {exc}'
+        if transition_finish != 'completed':
+            state_error = (
+                'the execution-profile record was not activated '
+                f'(transition {transition_finish})'
+            )
+        crashpoint('profile-state-recorded')
+
+        # The old daemon was stopped inside pre-activation, before either the
+        # runtime pointer or profile record moved. It therefore never observes
+        # the new profile through old process code.
+        _stage('apply', 'Daemon quiesced', 'stopped before runtime activation')
         _touch_lock(lock)
 
         # 2b. Migrate the configuration authority through the NEW runtime —
@@ -1444,45 +2202,9 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
             return exit_codes.FAILED
 
-        # 3. Prepare the new runtime's models THROUGH the new runtime, so the
-        # bytes are verified against the manifests that runtime registers.
-        # Exit 4 is its documented supported degradation (no reranker
-        # accelerator / classifier unstageable) — already prepared, not
-        # deferred. A hard failure is not a deferral: the embedder and
-        # reranker retry on first use, but the classifier has no first-use
-        # staging path, so a failure here leaves stamping deterministic until
-        # `models prepare` succeeds — the update proceeds (the runtime
-        # promotion itself is sound) but the verdict must say failed.
-        models_error = False
-        if not getattr(args, 'skip_models', False):
-            _stage('apply', 'Preparing runtime models', 'new runtime bundles')
-            models_rc = _run(
-                [new_exe, 'models', 'prepare'],
-                check=False,
-                quiet=True,
-                isolated_python=True,
-            )
-            _touch_lock(lock)
-            if models_rc == exit_codes.PARTIAL:
-                term.step(
-                    'warn',
-                    'models prepared with degradation',
-                    detail='a documented model fallback is in effect',
-                    stream=sys.stdout,
-                )
-            elif models_rc != 0:
-                # The child's captured output was already replayed above.
-                models_error = True
-                term.step(
-                    'fail',
-                    'model preparation failed',
-                    detail=(
-                        'update continues; run `daecore models prepare` '
-                        'when the cause is resolved'
-                    ),
-                    stream=sys.stdout,
-                )
-                term.fix_hint('daecore models prepare', stream=sys.stdout)
+        # 3. Model preparation already happened through the candidate BEFORE
+        # the flip (see `_prepare_candidate`): a candidate whose models could
+        # not be delivered and probed never becomes the active runtime.
 
         # 4. Host configs — global; refresh through the NEW exe.
         _stage('apply', 'Refreshing host configurations', 'through the new runtime')
@@ -1526,6 +2248,15 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         _stage('apply', 'Pruning old runtimes', 'keeping the current and rollback targets')
         rt_health = runtime.health()
         keep = {p for p in (rt_health.current_target, rt_health.rollback_target) if p is not None}
+        # A staged pending candidate is owned by the recorded transition and
+        # must survive ordinary collection until the transition completes,
+        # fails, or is cancelled (clearing pending releases it).
+        pending_view = execution_profile.load_state()
+        pending_record = pending_view.record
+        if pending_record is not None and pending_record.pending is not None:
+            pending_target = pending_record.pending.get('runtime_target')
+            if pending_target:
+                keep.add(Path(str(pending_target)))
         locked = _gc_runtimes(runtime_root, keep=keep)
         if locked:
             term.step('warn', 'runtime gc',
@@ -1618,7 +2349,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
         if (
             host_rc != 0
-            or models_error
             or state_error is not None
             or launcher_error is not None
             or migration_error is not None
@@ -1628,25 +2358,53 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         else:
             final_rc = exit_codes.OK
 
-        # 7. Restart the daemon on the new runtime (unless opted out).
+        # 7. Restart the daemon on the new runtime (unless opted out) and
+        # verify the realized profile. An immediate failure automatically
+        # undoes the activation: the previous runtime and profile record are
+        # restored and proven to serve again. Later steady-state failures are
+        # never auto-rolled-back — that boundary belongs to the degradation
+        # policy, not the updater.
         restarted = False
         if not getattr(args, 'no_restart', False) and new_venv is not None:
             _stage('apply', 'Restarting daemon', 'new runtime serves immediately')
-            if _run(
+            restart_ok = _run(
                 [new_exe, 'restart'],
                 check=False,
                 quiet=True,
                 isolated_python=True,
-            ) == 0:
+            ) == 0
+            if restart_ok and not _verify_activated_daemon(
+                new_exe, target_profile.profile_id,
+            ):
+                restart_ok = False
+                term.step(
+                    'fail',
+                    'activated daemon did not verify its profile state',
+                    stream=sys.stdout,
+                )
+            if restart_ok:
                 restarted = True
             else:
                 term.step(
                     'fail',
                     'daemon activation failed',
-                    detail='runtime installed but verified restart did not succeed',
+                    detail=(
+                        'runtime installed but verified startup did not '
+                        'succeed; undoing the activation'
+                    ),
                     stream=sys.stdout,
                 )
                 final_rc = exit_codes.FAILED
+                rollback_detail = _undo_activation(
+                    previous_record=activation_previous_record,
+                    execution_profile=execution_profile,
+                )
+                term.step(
+                    'warn' if rollback_detail.startswith('previous') else 'fail',
+                    'activation rollback',
+                    detail=rollback_detail,
+                    stream=sys.stdout,
+                )
 
         # 8. Receipt.
         total = term._fmt_secs(time.monotonic() - t_start)

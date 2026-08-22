@@ -112,7 +112,7 @@ class GpuRuntimeActionTests:
         )
 
         assert outcome.status == 'fixed'
-        assert 'promotion' in outcome.detail
+        assert 'CUDA' in outcome.detail
         (command,) = calls
         assert command[:3] == [sys.executable, '-m', 'daecore']
         assert command[-3:] == ['update', '--accelerator', 'cuda']
@@ -208,7 +208,6 @@ class GpuRuntimeActionTests:
 
         assert outcome.status == 'skipped'
         assert 'no longer applicable' in outcome.detail
-
 
 @pytest.fixture(autouse=True)
 def _ambient_operation_authority(doctor_fix_authority):

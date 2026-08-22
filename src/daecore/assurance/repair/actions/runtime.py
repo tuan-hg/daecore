@@ -50,7 +50,7 @@ def _apply_gpu_runtime_plan(
     *,
     status=None,
 ) -> RemediationOutcome:
-    """Apply one already-selected provider plan by promoting a fresh runtime.
+    """Apply one already-selected provider plan in a fresh runtime.
 
     Delegates to ``daecore update --accelerator <mode>``: the switch lands in
     a side-by-side venv with the daemon stopped, the realized provider
@@ -67,7 +67,7 @@ def _apply_gpu_runtime_plan(
     from daecore.inference.accelerator import detect_accelerator_status
 
     status = status or detect_accelerator_status()
-    if not status.gpu_hardware_detected:
+    if plan.provider_mode in {'cuda', 'dml'} and not status.gpu_hardware_detected:
         return RemediationOutcome(
             status='skipped',
             detail='the approved GPU runtime is no longer applicable on this machine',
@@ -78,10 +78,10 @@ def _apply_gpu_runtime_plan(
         registered_plan = runtime_install_plan(plan.provider_mode)
     except (AttributeError, ValueError):
         registered_plan = None
-    if plan != registered_plan or plan.provider_mode not in {'cuda', 'dml'}:
+    if plan != registered_plan or plan.provider_mode not in {'cpu', 'cuda', 'dml'}:
         return RemediationOutcome(
             status='error',
-            detail='the approved GPU runtime plan is not a registered GPU contract',
+            detail='the approved runtime plan is not a registered provider contract',
         )
     command = [
         sys.executable, '-m', 'daecore', 'update', '--accelerator',
@@ -114,7 +114,7 @@ def _apply_gpu_runtime_plan(
     return RemediationOutcome(
         status='fixed',
         detail=(
-            f'switched to the {plan.label} runtime via promotion; '
+            f'switched to the {plan.label} runtime; '
             'the daemon serves it after its restart'
         ),
     )

@@ -58,7 +58,7 @@ def _blocked_install_dependencies(
     return tuple(
         dependency
         for dependency in plan.dependency_map.get(node, ())
-        if observed.get(dependency) not in {'ok', 'advisory'}
+        if observed.get(dependency) not in {'ok', 'advisory', 'unfinished'}
     )
 
 
@@ -240,12 +240,13 @@ def _print_install_plan(plan: InstallPlan) -> None:
         ),
         ('scope', plan.options.scope or 'documented host defaults'),
         (
-            'accelerator',
+            'execution profile',
             # The preflight stage already showed the full notice; a table
             # cell gets its lead sentence so one row cannot swallow the
             # approval table.
             (
-                plan.accelerator.notice or 'current runtime retained'
+                plan.accelerator.notice
+                or 'not established (models step skipped)'
             ).partition('. ')[0],
         ),
         ('native memory', f'{len(selected_sources)} selected source(s)'),
@@ -386,39 +387,76 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
     return orphans
 
 
-def _resolve_accelerator_notice() -> AcceleratorInstallPlan:
-    """Describe the accelerator situation without changing the environment.
+def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
+    """Resolve the execution profile this installation will establish.
 
-    The notice already names the attended command that would switch provider,
-    so probing is all install needs to do. A probe that raises degrades to a
-    visible note rather than a refusal: acceleration is an offer, and no offer
-    is worth failing an otherwise valid installation over.
+    Deterministic release rules over one hardware snapshot; no benchmarking
+    and no competing-runtime downloads. A resolution failure degrades to the
+    CPU floor with a visible note — acceleration must never turn an otherwise
+    valid installation into no installation — while an EXPLICIT unsupported
+    override is a plan-time refusal.
     """
     import daecore.setup.install as _install
-    from daecore.inference.accelerator import accelerator_notice
+    from daecore.inference import profile as execution_profile
 
+    requested = str(getattr(options, 'accelerator', 'auto') or 'auto')
+    requested_source = 'auto' if requested == 'auto' else 'explicit'
     try:
-        notice = accelerator_notice()
-    except Exception as exc:  # noqa: BLE001 - advisory probe, reported not raised
-        notice = (
-            'accelerator status could not be determined '
-            f'({type(exc).__name__}: {exc}); the current runtime is unchanged'
+        resolution = execution_profile.resolve_requested(requested)
+    except execution_profile.ProfileNotSupported as exc:
+        return _install.AcceleratorInstallPlan(
+            action='refused',
+            requested_mode=requested,
+            requested_source=requested_source,
+            notice=str(exc),
         )
-    if notice and 'daecore update --accelerator ' in notice:
-        from daecore.daemon.update import direct_artifact_origin
+    except Exception as exc:  # noqa: BLE001 - degrade to the visible floor
+        floor = execution_profile.FLOOR_PROFILE
+        return _install.AcceleratorInstallPlan(
+            action='unfinished',
+            requested_mode=requested,
+            requested_source=requested_source,
+            profile_id=floor.profile_id,
+            mode=floor.mode,
+            label=floor.label,
+            selection_reason=f'resolution failed ({type(exc).__name__}: {exc})',
+            notice=(
+                'execution-profile resolution failed '
+                f'({type(exc).__name__}: {exc}); installing on CPU'
+            ),
+        )
+    profile = resolution.profile
+    from daecore.inference.accelerator import (
+        runtime_install_plan,
+        verify_runtime_provider,
+    )
 
-        origin = direct_artifact_origin()
-        if origin is not None:
-            notice = notice.replace(
-                'daecore update --accelerator ',
-                'daecore update --source <local-tree> --accelerator ',
+    already, _detail = verify_runtime_provider(
+        runtime_install_plan(profile.mode),
+    )
+    action = 'record' if already else 'activate'
+    notice = (
+        f'{profile.label} profile ({resolution.reason}); '
+        + (
+            'the current runtime already serves it'
+            if already
+            else (
+                'a matching runtime will be installed and verified'
+                if profile.mode == 'cpu'
+                else 'an accelerated runtime will be installed and verified'
             )
-            notice += (
-                f'; this runtime came from {origin}, so the source tree is '
-                'required to reproduce it while switching providers; otherwise '
-                'reinstall from the package index first'
-            )
-    return _install.AcceleratorInstallPlan(notice=notice)
+        )
+    )
+    return _install.AcceleratorInstallPlan(
+        action=action,
+        requested_mode=requested,
+        requested_source=requested_source,
+        profile_id=profile.profile_id,
+        mode=profile.mode,
+        label=profile.label,
+        selection_reason=resolution.reason,
+        notice=notice,
+    )
 
 
 def _install_corpus_applicability(plan: InstallPlan) -> bool | None:

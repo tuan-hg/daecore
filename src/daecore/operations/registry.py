@@ -133,6 +133,9 @@ INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
     "canonical-store-mutation": _op("internal", "canonical store mutation"),
     "configuration-mutation": _op("internal", "configuration mutation"),
     "host-configuration-mutation": _op("internal", "host configuration mutation"),
+    "execution-profile-transition": _op(
+        "internal", "execution profile transition",
+    ),
     "key-material-provision": _op("internal", "key material provision"),
     "key-material-management": _op("internal", "key material management"),
     "recovery-checkpoint-create": _op("internal", "recovery checkpoint create"),
@@ -311,11 +314,12 @@ def _offline_spec(
 # control-plane mutation for the fenced reopen. It does NOT replace the store or
 # touch key material, so it stays narrower than the default offline claim set.
 _REFRESH_OFFLINE_CLAIMS = _claims(
-    (Authority.CONFIGURATION, Effect.OBSERVE),
+    (Authority.CONFIGURATION, Effect.MUTATE),
     (Authority.CANONICAL_STORE, Effect.OBSERVE),
     (Authority.INDEX_GENERATION, Effect.REPLACE),
     (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
     (Authority.CONTROL_PLANE, Effect.MUTATE),
+    (Authority.RUNTIME, Effect.REPLACE),
 )
 
 
@@ -919,6 +923,22 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             (Authority.CONFIGURATION, Effect.MUTATE),
             (Authority.HOST_INTEGRATION, Effect.MUTATE),
         ),
+    )
+    descriptors[
+        INTERNAL_OPERATION_TYPES["execution-profile-transition"]
+    ] = _descriptor(
+        INTERNAL_OPERATION_TYPES["execution-profile-transition"],
+        initiator=Initiator.INTERNAL,
+        claims=_claims(
+            (Authority.CONTROL_PLANE, Effect.MUTATE),
+            (Authority.CONFIGURATION, Effect.MUTATE),
+            (Authority.INDEX_GENERATION, Effect.REPLACE),
+            (Authority.RUNTIME, Effect.REPLACE),
+        ),
+        recovery=RecoveryKind.JOURNAL_LED,
+        recovery_owner="inference.profile.transition",
+        resource="heavy-io",
+        idempotency=Idempotency.KEYED,
     )
     for recipe_id, operation_type in REPAIR_OPERATION_TYPES.items():
         descriptors[operation_type] = _descriptor(

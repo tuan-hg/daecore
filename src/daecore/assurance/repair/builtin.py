@@ -430,27 +430,58 @@ def _models_prepare_apply(invocation: RepairInvocation) -> None:
 
 def _gpu_state(_invocation: RepairInvocation):
     from daecore.daemon import runtime
+    from daecore.inference import profile as execution_profile
     from daecore.inference.accelerator import (
         choose_runtime_install,
         detect_accelerator_status,
+        runtime_install_plan,
     )
 
     status = detect_accelerator_status()
     plan = choose_runtime_install(status)
+    active = execution_profile.active_profile()
+    state_needs_rewrite = bool(
+        active.provenance != 'record'
+        or (
+            active.record is not None
+            and (
+                active.record.acceleration_unfinished is not None
+                or active.record.suspect is not None
+            )
+        )
+    )
+    if plan is None and state_needs_rewrite:
+        requested = (
+            active.record.requested_mode
+            if active.record is not None
+            else 'auto'
+        )
+        selected = execution_profile.resolve_requested(requested).profile
+        plan = runtime_install_plan(selected.mode)
     target = runtime.current_target()
-    return status, plan, target
+    return status, plan, target, state_needs_rewrite
 
 
 def _gpu_fingerprint(invocation: RepairInvocation) -> str:
-    status, plan, target = _gpu_state(invocation)
-    return _digest({"status": status, "plan": plan, "target": target})
+    status, plan, target, state_needs_rewrite = _gpu_state(invocation)
+    return _digest({
+        "status": status,
+        "plan": plan,
+        "target": target,
+        "state_needs_rewrite": state_needs_rewrite,
+    })
 
 
 def _gpu_probe(invocation: RepairInvocation) -> StepObservation:
-    status, plan, target = _gpu_state(invocation)
-    if status.accelerated_providers:
+    _status, plan, target, state_needs_rewrite = _gpu_state(invocation)
+    if state_needs_rewrite:
+        return StepObservation.NOT_APPLIED
+    if plan is None:
+        # The resolver says the installed runtime already realizes the
+        # recorded/requested profile. This includes an intentional CPU profile;
+        # "some GPU provider exists" is not the operating contract.
         return StepObservation.APPLIED
-    if plan is None or target is None:
+    if target is None:
         return StepObservation.NOT_APPLIED
     python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     from daecore.inference.accelerator import verify_runtime_provider
@@ -460,11 +491,9 @@ def _gpu_probe(invocation: RepairInvocation) -> StepObservation:
 
 
 def _gpu_apply(invocation: RepairInvocation) -> None:
-    status, plan, _target = _gpu_state(invocation)
+    status, plan, _target, _state_needs_rewrite = _gpu_state(invocation)
     if plan is None:
-        if status.accelerated_providers:
-            return
-        raise RuntimeError("no registered accelerator promotion is applicable")
+        return
     from daecore.assurance.repair.actions.runtime import _apply_gpu_runtime_plan
 
     _require_outcome(
@@ -831,6 +860,9 @@ def build_builtin_repair_registry() -> RepairRegistry:
                     "runtime_provider_shadowed",
                     "runtime_provider_execution_failed",
                     "acceleration_not_active",
+                    "profile_activation_unfinished",
+                    "profile_suspect_degraded",
+                    "profile_state_invalid",
                 }
             ),
             classification=consent,

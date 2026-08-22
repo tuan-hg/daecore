@@ -13,11 +13,11 @@ doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
 - Disk for local model bundles; NVIDIA installs also include the CUDA/cuDNN
   runtime and can require several gigabytes
 
-GPU is optional for retrieval — Daecore works on CPU in fusion-only mode.
-DirectML or CUDA can accelerate large cold rebuilds and the registered
-reranker. CUDA uses its fixed FP16 graph; DirectML uses the correctness-checked
-FP32 graph and warns, without disabling itself, only after sustained slow
-full-window calls.
+GPU is optional for retrieval — the CPU execution profile serves fusion-only
+retrieval and says so. DirectML accelerates large cold rebuilds; DirectML and
+CUDA both accelerate the registered reranker. CUDA uses its fixed FP16
+reranker graph; DirectML uses the correctness-checked FP32 graph and warns,
+without disabling itself, only after sustained slow full-window calls.
 
 ## Install
 
@@ -37,30 +37,38 @@ Bare managed updates do not cross a major-version boundary. If pipx discovers
 a newer major, the current runtime remains active and `daecore update` prints
 the explicit pinned command to run after the changelog is reviewed.
 
-If you have a compatible GPU, `daecore install` checks the installed ONNX
-Runtime before refresh starts and offers the matching provider runtime when no
-accelerated provider already works: CUDA on NVIDIA hardware and DirectML on
-supported Windows GPUs. A working DirectML or CUDA runtime is preserved. For
-non-interactive installs, `--yes` gives the same affirmative answer to that
-resolved binary repair plan:
+Install resolves the machine's execution profile automatically — headless
+installs included: DirectML on Windows x64 with a supported NVIDIA/AMD/Intel
+GPU, the CUDA hybrid on Linux x64 with supported NVIDIA hardware, CPU
+everywhere else. Every required model bundle is downloaded, verified, and
+probed before the install reports ready, so first use never starts a hidden
+download. A working accelerated runtime is preserved:
 
 ```bash
 daecore install --host detected --yes
 ```
 
-To choose or change the provider explicitly, use the managed update path:
+If accelerated setup cannot download, install, or verify, the installation
+continues on its safe active profile (CPU on a new install), exits `4`
+(partial) instead of `0` so automation can tell the difference, keeps
+resumable downloads, and names the one repair command. Pass `--accelerator
+cpu` to decline acceleration explicitly. To change the profile later, use the
+managed update path:
 
 ```bash
+daecore update --accelerator auto  # re-resolve for this machine
 daecore update --accelerator dml   # DirectML, including reranking
 daecore update --accelerator cuda  # NVIDIA CUDA
+daecore update --accelerator cpu   # decline acceleration
 ```
 
-The fixer keeps `fastembed`'s `onnxruntime` dependency metadata satisfied and
-installs the provider runtime last. Existing installs can run the automatic
-repair with `daecore doctor --fix --yes`.
-Provider replacement is checked in a fresh process. If installation or
-verification fails, the previous CPU or accelerated runtime remains active and
-untouched.
+The transition keeps `fastembed`'s `onnxruntime` dependency metadata
+satisfied and installs the provider runtime last, verifies the provider with
+a real execution check in a fresh process, and prepares the models through
+the candidate runtime before any pointer moves. If installation or
+verification fails, the previous runtime, its models, and the index remain
+active and untouched. Existing installs can run the automatic repair with
+`daecore doctor --fix --yes`.
 
 Keep Daecore's home on local storage. `daecore install` refuses network,
 cloud-tagged, unknown, and indeterminate filesystems. It also applies a
@@ -137,10 +145,12 @@ daecore search "how to handle webhook signatures"
 ```
 
 `daecore models prepare` exits `4` — not failure — when it completes with a
-documented degradation, for example on a machine without a supported reranker
-accelerator or when model ownership could not be recorded safely; treat `4` as
-success-with-fallback in scripts that chain these verbs. In the ownership case,
-cache collection is skipped until a later successful preparation repairs it.
+documented degradation, for example under the CPU execution profile (no
+rerank realization; search serves fusion order) or when model ownership could
+not be recorded safely; treat `4` as success-with-fallback in scripts that
+chain these verbs. In the ownership case, cache collection is skipped until a
+later successful preparation repairs it. `daecore models status` shows the
+active execution profile beside each role's realization and readiness.
 
 Normal edits are synchronized automatically. Run bare `daecore sync` for a
 complete catch-up of every enabled registered workspace and consented native
@@ -288,11 +298,12 @@ launcher. Localhost-bind is enforced unless `--allow-remote` —
 Daecore has no auth/CSRF and exposes the full write surface.
 
 Recall models warm by default during background daemon startup. Daecore
-initializes the embedder and, when CUDA is available, executes the reranker's
-registered maximum-shape batch so provider first-run work is normally paid
-before the first recall. Without CUDA, warmup warns and keeps fusion-only
-retrieval available. Loaded sessions remain warm for the daemon's full
-idle-timeout lifetime. Set
+initializes the embedder and, when the active profile serves a rerank
+realization (DirectML or CUDA), executes the reranker's registered
+maximum-shape batch so provider first-run work is normally paid before the
+first recall. Under the CPU profile, warmup notes the designed fusion-only
+posture and keeps retrieval available. Loaded sessions remain warm for the
+daemon's full idle-timeout lifetime. Set
 `DAECORE_EAGER_LOAD=0` in the MCP host environment before the daemon starts to
 prefer lazy loading on a memory-constrained machine or an installation that
 rarely performs recall. Warmup remains best-effort and does not block daemon

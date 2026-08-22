@@ -287,6 +287,22 @@ def _verify_install_readiness(
             _install_retry_command(opts),
         )
 
+    # Unfinished acceleration downgrades the FINAL verdict but never skips
+    # the live proof below: the claim "the safe active profile remains usable"
+    # is only honest once daemon + MCP + health actually verified — a dead
+    # daemon must surface as the failure it is, not hide behind an
+    # acceleration note whose repair command cannot fix it.
+    unfinished_note = '; '.join(
+        result.note
+        for result in results
+        if result.status == 'unfinished' and result.note
+    ) or (
+        'acceleration unfinished'
+        if any(result.status == 'unfinished' for result in results)
+        else ''
+    )
+    acceleration_repair = _unfinished_acceleration_repair()
+
     skipped = [result.name for result in results if result.status == 'skipped']
     blocked = [result.name for result in results if result.status == 'blocked']
     if skipped:
@@ -359,6 +375,19 @@ def _verify_install_readiness(
         and re.search(r'(?m)^\s*index_status:\s*ready\s*$', probe.health_text)
     )
     if index_ready:
+        if unfinished_note:
+            # Live-proven on the CPU floor with acceleration unfinished:
+            # automation must distinguish this from a fully ready
+            # accelerated installation, so the exit is PARTIAL even though
+            # the daemon evidence is complete (verified stays True).
+            return _install.InstallReadiness(
+                'partial',
+                True,
+                exit_codes.PARTIAL,
+                f'daemon + MCP + indexed corpus verified ({chunk_count} '
+                f'chunks); {unfinished_note}',
+                acceleration_repair,
+            )
         return _install.InstallReadiness(
             'ready',
             True,
@@ -379,12 +408,43 @@ def _verify_install_readiness(
             detail,
             _install_retry_command(opts),
         )
+    if unfinished_note:
+        return _install.InstallReadiness(
+            'partial',
+            True,
+            exit_codes.PARTIAL,
+            'daemon + MCP + memory surface verified; '
+            f'{unfinished_note}',
+            acceleration_repair,
+        )
     return _install.InstallReadiness(
         'memory-ready',
         True,
         0,
         'daemon + MCP + memory surface verified; no indexed corpus is available',
     )
+
+
+def _unfinished_acceleration_repair() -> str:
+    """Return the exact next action for the recorded unfinished state."""
+    try:
+        from daecore.inference import profile as execution_profile
+
+        record = execution_profile.load_state().record
+    except Exception:  # noqa: BLE001 - readiness still has the safe default
+        record = None
+    if record is not None and record.pending is not None:
+        return 'daecore refresh'
+    if record is not None and record.acceleration_unfinished is not None:
+        repair = record.acceleration_unfinished.get('repair')
+        if isinstance(repair, str) and repair:
+            return repair
+    if record is not None:
+        # Acceleration is already active; only the rest of update convergence
+        # failed. Preserve the recorded operator choice instead of re-running
+        # automatic hardware selection and possibly switching profiles.
+        return 'daecore update'
+    return 'daecore update --accelerator auto'
 
 
 def _pending_install_reconciliations(config) -> tuple:

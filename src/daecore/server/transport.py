@@ -115,6 +115,11 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     if _lock_snapshot().locked:
         return
 
+    # Pair recovery must finish before startup mutates or accepts any content
+    # plane. In particular, a directly launched daemon must not initialize the
+    # store while another live process is between runtime/index pointer moves.
+    _reassert_execution_profile()
+
     # Establish the canonical memory plane before the daemon accepts content
     # requests. This is an admitted mutation, not a side effect of health:
     # fresh encrypted homes may need a key and initial schema, while existing
@@ -997,6 +1002,135 @@ _ACCEL_LABELS = {
 }
 
 
+def _execution_profile_health() -> dict | None:
+    """The profile authority's snapshot for `/health`; never raises.
+
+    Cheap by construction (see `status_snapshot`): one stat against a parsed
+    memo plus in-memory breaker state. `None` means the snapshot itself could
+    not be produced — a distinct, visible state rather than a fabricated one.
+    """
+    try:
+        from daecore.inference.profile import status_snapshot
+
+        return status_snapshot(include_live=True)
+    except Exception:  # noqa: BLE001 — /health must always render
+        return None
+
+
+def _reassert_execution_profile() -> None:
+    """Boot-time convergence and realization check for the recorded profile.
+
+    Completes or abandons a crashed transition journal, then verifies this
+    process's in-process ONNX provider list actually realizes the recorded
+    mode. A mismatch is persisted as a profile-wide suspect marker naming the
+    repair; a clean match clears a stale one. Never re-derives the profile
+    from whatever provider happens to import.
+    """
+    from daecore.inference import profile as execution_profile
+    from daecore.inference.profile import transition as profile_transition
+
+    recovered = None
+    if profile_transition.journal_path().exists():
+        from daecore.operations.contract import Initiator
+        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+        from daecore.operations.runtime import operation_scope
+
+        with operation_scope(
+            INTERNAL_OPERATION_TYPES['execution-profile-transition'],
+            initiator=Initiator.INTERNAL,
+        ):
+            recovered = profile_transition.recover_incomplete_transition()
+    if recovered:
+        print(
+            f"daecore: profile transition {recovered} at boot",
+            file=sys.stderr,
+        )
+    active = execution_profile.active_profile()
+    if active.provenance != 'record':
+        if active.detail:
+            print(
+                f"daecore: execution profile serves the CPU floor "
+                f"({active.provenance}): {active.detail}",
+                file=sys.stderr,
+            )
+        return
+    try:
+        import importlib.metadata as metadata
+
+        import onnxruntime as ort
+
+        providers = tuple(ort.get_available_providers())
+    except Exception as exc:  # noqa: BLE001 — an unreadable runtime is itself suspect
+        execution_profile.record_suspect(
+            'profile',
+            f'ONNX runtime could not be inspected at boot '
+            f'({type(exc).__name__}: {exc}); repair: '
+            f'{execution_profile.PROFILE_STATE_REPAIR}',
+        )
+        return
+    record = active.record
+    assert record is not None
+    mismatches: list[str] = []
+    expected_version = str(record.active_runtime['onnx_runtime_version'])
+    if str(ort.__version__) != expected_version:
+        mismatches.append(
+            f'ONNX Runtime is {ort.__version__}, expected {expected_version}'
+        )
+    expected_distribution = str(record.active_runtime['distribution'])
+    try:
+        distribution_version = metadata.version(expected_distribution)
+    except metadata.PackageNotFoundError:
+        mismatches.append(f'{expected_distribution} is not installed')
+    else:
+        if distribution_version != expected_version:
+            mismatches.append(
+                f'{expected_distribution} is {distribution_version}, '
+                f'expected {expected_version}'
+            )
+    recorded_target = record.active_runtime.get('runtime_target')
+    if recorded_target is not None:
+        try:
+            target_matches = Path(str(recorded_target)).resolve() == Path(
+                sys.prefix
+            ).resolve()
+        except OSError:
+            target_matches = False
+        if not target_matches:
+            mismatches.append('this process is not running from the recorded runtime')
+    # The runtime flavor is part of the profile identity, not merely an
+    # available option. CPU, DirectML, and CUDA packages share one import
+    # namespace; exact lead-provider equality catches an overlay installed in
+    # the wrong order instead of accepting whichever extra provider appears.
+    expected_lead = {
+        'cpu': 'CPUExecutionProvider',
+        'cuda': 'CUDAExecutionProvider',
+        'dml': 'DmlExecutionProvider',
+    }[active.profile.mode]
+    realized_lead = (
+        'CUDAExecutionProvider' if 'CUDAExecutionProvider' in providers
+        else 'DmlExecutionProvider' if 'DmlExecutionProvider' in providers
+        else 'CPUExecutionProvider' if 'CPUExecutionProvider' in providers
+        else None
+    )
+    if realized_lead != expected_lead:
+        mismatches.append(
+            f'recorded profile is {active.profile.profile_id} but this runtime '
+            f'realizes {realized_lead or "no supported provider"}, expected '
+            f'{expected_lead}'
+        )
+    if mismatches:
+        reason = '; '.join(mismatches) + (
+            f'; repair: {execution_profile.PROFILE_STATE_REPAIR}'
+        )
+        print(f"daecore: {reason}", file=sys.stderr)
+        execution_profile.record_suspect('profile', reason)
+        return
+    if record is not None and 'profile' in (record.suspect or {}):
+        # The recorded mode's requirement is realized again; only the
+        # boot-scoped profile marker clears — role-scoped degradations stay.
+        execution_profile.clear_suspect('profile')
+
+
 def _accelerator_info_cached() -> dict | None:
     """Accelerator providers/label, detected ONCE per process and cached.
 
@@ -1208,6 +1342,10 @@ def _build_health_snapshot() -> dict:
         'models_warm': models_warm,
         'model_residency': model_residency,
         'accelerator': accelerator_info,
+        # The execution-profile authority's bounded snapshot: persisted state
+        # (one stat against a parse memo) plus this process's live breaker
+        # state. No hashing, no hardware probes, no model execution.
+        'execution_profile': _execution_profile_health(),
         # Which index generation is served, and when its pointer was installed
         # (the last atomic flip). None before anything is published, and in the
         # fail-closed state where the pointer no longer resolves.

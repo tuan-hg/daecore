@@ -28,8 +28,8 @@ if str(SRC) not in sys.path:
 
 from daecore.cli import exit_codes  # noqa: E402
 from daecore.cli import runtime_commands as rtc  # noqa: E402
+from tests._helpers.execution_profile import allow_cpu_rollback  # noqa: E402
 
-# --- cmd_runtime_rollback ------------------------------------------------------
 
 def test_rollback_precondition_fails_with_no_rollback_target(monkeypatch, capsys):
     monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(has_rollback=False))
@@ -46,10 +46,10 @@ def test_rollback_precondition_fails_with_no_rollback_target(monkeypatch, capsys
 
 
 def test_rollback_returning_none_fails_even_when_health_reports_rollback(monkeypatch):
-    # A TOCTOU edge case: health() saw a valid rollback marker, but
-    # runtime.rollback() itself came back empty-handed (marker vanished,
+    # Health saw a target, but runtime.rollback() came back empty-handed (marker vanished,
     # sandbox check failed, or the target disappeared between the two reads).
-    monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(has_rollback=True))
+    target = Path('/runtime/daecore-0.9.0')
+    allow_cpu_rollback(monkeypatch, rtc, target)
     monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: True)
     monkeypatch.setattr(rtc.runtime, 'current_target', lambda: Path('/runtime/daecore-1.0.0'))
     monkeypatch.setattr(rtc.runtime, 'rollback', lambda: None)
@@ -69,7 +69,7 @@ def test_successful_rollback_stops_daemon_emits_distinct_event_and_restarts(
     run_calls = []
     emitted = {}
 
-    monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(has_rollback=True))
+    allow_cpu_rollback(monkeypatch, rtc, restored)
     monkeypatch.setattr(
         rtc.update_commands, '_stop_daemon',
         lambda: (stop_calls.append(1), True)[1],
@@ -122,7 +122,7 @@ def test_rollback_version_probe_failure_still_emits_event(monkeypatch):
     restored = Path('/runtime/daecore-1.0.0')
     emitted = {}
 
-    monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(has_rollback=True))
+    allow_cpu_rollback(monkeypatch, rtc, restored)
     monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: True)
     monkeypatch.setattr(rtc.runtime, 'current_target', lambda: old)
     monkeypatch.setattr(rtc.runtime, 'rollback', lambda: restored)
@@ -144,7 +144,7 @@ def test_rollback_restart_failure_is_reported_as_deferred(monkeypatch, capsys):
     old = Path('/runtime/daecore-1.1.0')
     restored = Path('/runtime/daecore-1.0.0')
 
-    monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(has_rollback=True))
+    allow_cpu_rollback(monkeypatch, rtc, restored)
     monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: True)
     monkeypatch.setattr(rtc.runtime, 'current_target', lambda: old)
     monkeypatch.setattr(rtc.runtime, 'rollback', lambda: restored)

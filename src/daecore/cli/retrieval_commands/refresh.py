@@ -2,13 +2,303 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf, term
 from daecore.cli import exit_codes
+
+_NO_SOURCE_REBUILD_NONCE = object()
+
+
+@contextmanager
+def _profile_transition_authority():
+    """Use the fenced refresh grant or admit the narrow transition grant."""
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.contract import Authority, Effect, Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    current = current_operation_context()
+    if (
+        current is not None
+        and current.descriptor.permits(Authority.RUNTIME, Effect.REPLACE)
+        and current.descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
+    ):
+        yield current
+        return
+    with operation_scope(
+        INTERNAL_OPERATION_TYPES["execution-profile-transition"],
+        initiator=Initiator.INTERNAL,
+    ) as operation:
+        yield operation
+
+
+class _PendingPairActivation:
+    """Commit one candidate runtime and generation as a recoverable pair."""
+
+    def __init__(self, plan, previous_record) -> None:
+        self.plan = plan
+        self.previous_record = previous_record
+        self.journal = None
+        self.daemon_was_running: bool | None = None
+        self.rollback_restart_failed = False
+        self.update_lock_handle = None
+
+    @property
+    def activated(self) -> bool:
+        return self.journal is not None
+
+    def capture_daemon_state(self) -> None:
+        if self.daemon_was_running is not None:
+            return
+        try:
+            from daecore.daemon.status import build_snapshot
+
+            self.daemon_was_running = bool(build_snapshot().get("alive"))
+        except Exception as exc:  # noqa: BLE001 - uncertainty must block a flip
+            raise RuntimeError(
+                f"daemon state could not be inspected before pair activation: {exc}"
+            ) from exc
+
+    def _acquire_update_lock(self) -> None:
+        from daecore.cli import update_commands
+        from daecore.daemon.update import acquire_update_lock
+
+        handle = acquire_update_lock(update_commands._update_lock_path())
+        if handle is None:
+            raise RuntimeError(
+                "another runtime transition is already in progress; retry "
+                "after it finishes"
+            )
+        self.update_lock_handle = handle
+
+    def _release_update_lock(self) -> None:
+        handle = self.update_lock_handle
+        self.update_lock_handle = None
+        if handle is not None:
+            handle.release()
+
+    def activate(
+        self,
+        base: Path,
+        target: Path,
+        encryption_key: bytes | None,
+        *,
+        expected_source_rebuild_nonce=_NO_SOURCE_REBUILD_NONCE,
+        source_drift_validator=None,
+    ):
+        from daecore.cli import update_commands
+        from daecore.daemon import runtime
+        from daecore.inference.profile import state as profile_state
+        from daecore.inference.profile import transition
+        from daecore.storage import index_generations as generations
+        from daecore.testing.crashpoints import crashpoint
+
+        with _profile_transition_authority():
+            self._acquire_update_lock()
+            stopped = False
+            try:
+                self.capture_daemon_state()
+                old_pointer = generations.read_pointer(base)
+                new_record = self.plan.activation_record()
+                old_runtime = runtime.current_target()
+                journal = transition.TransitionJournal(
+                    phase="pair-activation",
+                    owner_pid=os.getpid(),
+                    daemon_was_running=bool(self.daemon_was_running),
+                    old_runtime_target=(
+                        str(old_runtime) if old_runtime is not None else None
+                    ),
+                    new_runtime_target=str(self.plan.candidate),
+                    new_record=new_record.payload(),
+                    previous_record=self.previous_record.payload(),
+                    index_base=str(base),
+                    old_index_target=str(old_pointer.path),
+                    new_index_target=str(target),
+                )
+                transition.write_transition_journal(journal)
+                stopped = update_commands._stop_daemon()
+                self.daemon_was_running = bool(self.daemon_was_running or stopped)
+                for _attempt in range(20):
+                    from daecore.daemon.status import build_snapshot
+
+                    try:
+                        still_alive = bool(build_snapshot().get("alive"))
+                    except Exception as exc:  # noqa: BLE001 - uncertainty blocks a flip
+                        raise RuntimeError(
+                            "daemon shutdown could not be verified before pair "
+                            f"activation: {exc}"
+                        ) from exc
+                    if not still_alive:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(
+                        "the daemon stayed live after the profile transition stop"
+                    )
+                if source_drift_validator is not None:
+                    drift = source_drift_validator()
+                    if drift is not None:
+                        raise RuntimeError(
+                            f"corpus sources changed while the profile index "
+                            f"was being rebuilt ({drift}); the old runtime and "
+                            "index remain active. Rerun `daecore refresh`"
+                        )
+                old_pointer = generations.read_pointer(base)
+                self._verify_source_generation(
+                    base,
+                    old_pointer,
+                    expected_source_rebuild_nonce=expected_source_rebuild_nonce,
+                )
+            except BaseException:
+                # A live refresh stopped the daemon itself; an offline fence
+                # did so earlier and owns reopening it on scope exit.
+                if stopped and bool(self.daemon_was_running):
+                    self._restart_previous_daemon()
+                try:
+                    transition.clear_transition_journal()
+                except OSError:
+                    pass
+                self._release_update_lock()
+                raise
+            self.journal = journal
+            crashpoint("profile-pair-journal-written")
+            try:
+                runtime.flip_to(self.plan.candidate)
+                crashpoint("profile-pair-runtime-flipped")
+                pointer = generations.commit_generation(
+                    base, target, encryption_key=encryption_key,
+                )
+                crashpoint("profile-pair-index-flipped")
+                profile_state.restore_record(new_record)
+                crashpoint("profile-pair-state-recorded")
+            except BaseException:
+                # A live exception has not reached daemon verification, so it
+                # always returns to the previous complete pair. Crash recovery
+                # uses pointer observation because no process remains to make
+                # this explicit choice.
+                self.rollback()
+                raise
+            return pointer
+
+    def _verify_source_generation(
+        self,
+        base: Path,
+        old_pointer,
+        *,
+        expected_source_rebuild_nonce,
+    ) -> None:
+        if old_pointer is None:
+            raise RuntimeError(
+                "pending profile transition has no served generation"
+            )
+        if (
+            self.plan.served_generation is not None
+            and old_pointer.generation != self.plan.served_generation
+        ):
+            raise RuntimeError(
+                "served index changed after profile staging; rerun "
+                "`daecore update --accelerator auto`"
+            )
+        if expected_source_rebuild_nonce is _NO_SOURCE_REBUILD_NONCE:
+            return
+        if not isinstance(expected_source_rebuild_nonce, str) or not (
+            expected_source_rebuild_nonce
+        ):
+            raise RuntimeError(
+                "the served index has no change marker; run "
+                "`daecore refresh --all` before switching profiles"
+            )
+        from daecore import storage
+
+        connection = storage.open_db_readonly(base)
+        try:
+            current_nonce = storage.get_meta(connection, 'rebuild_nonce')
+        finally:
+            connection.close()
+        if current_nonce != expected_source_rebuild_nonce:
+            raise RuntimeError(
+                "the served index changed while its replacement was being "
+                "built; the old runtime and index remain active. Rerun "
+                "`daecore refresh`"
+            )
+
+    def _restart_previous_daemon(self) -> bool:
+        from daecore.subprocesses import no_window_kwargs
+
+        try:
+            return subprocess.run(
+                ["daecore", "restart"],
+                check=False,
+                **no_window_kwargs(),
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def rollback(self) -> bool:
+        """Restore the previous pair and, when needed, its daemon."""
+        from daecore.inference.profile import transition
+
+        journal = self.journal
+        if journal is None:
+            self._release_update_lock()
+            return True
+        try:
+            with _profile_transition_authority():
+                transition.rollback_transition(journal)
+            self.journal = None
+        finally:
+            self._release_update_lock()
+        if not bool(self.daemon_was_running):
+            return True
+        restarted = self._restart_previous_daemon()
+        self.rollback_restart_failed = not restarted
+        return restarted
+
+    def verify_or_rollback(self) -> bool:
+        """Verify a restarted daemon, or restore both previous pointers."""
+        from daecore.cli import update_commands
+        from daecore.inference.profile import transition
+        from daecore.subprocesses import no_window_kwargs
+
+        journal = self.journal
+        if journal is None:
+            self._release_update_lock()
+            return False
+        if not bool(self.daemon_was_running):
+            try:
+                transition.clear_transition_journal()
+            finally:
+                self._release_update_lock()
+            return True
+        new_exe = self.plan.candidate / (
+            "Scripts/daecore.exe" if os.name == "nt" else "bin/daecore"
+        )
+        try:
+            restarted = subprocess.run(
+                [str(new_exe), "restart"],
+                check=False,
+                **no_window_kwargs(),
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            restarted = False
+        verified = restarted and update_commands._verify_activated_daemon(
+            str(new_exe), self.plan.profile_id,
+        )
+        if verified:
+            try:
+                transition.clear_transition_journal()
+            finally:
+                self._release_update_lock()
+            return True
+        self.rollback()
+        return False
 
 
 def _hard_refresh_required(config) -> bool:
@@ -16,6 +306,210 @@ def _hard_refresh_required(config) -> bool:
     from daecore.config.application import hard_refresh_required
 
     return hard_refresh_required(config)
+
+
+def _maybe_complete_pending_profile_transition(*, cold: bool) -> int | None:
+    """Complete a staged execution-profile transition; ``None`` = proceed.
+
+    A recorded pending transition means an accelerator change would alter the
+    corpus embedding execution. A plain refresh launches the staged candidate,
+    which re-embeds the served chunks into an unserved generation. One journal
+    then binds both runtime and index pointers while the daemon is stopped;
+    crash recovery and failed daemon verification restore a complete old pair
+    rather than exposing a mixed one.
+    """
+    from daecore.inference import profile as execution_profile
+    from daecore.inference.profile import transition as profile_transition
+
+    try:
+        journal = profile_transition.read_transition_journal()
+    except execution_profile.ProfileError as exc:
+        term.step(
+            'fail', 'profile transition journal is unreadable', detail=str(exc),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    if journal is not None:
+        if profile_transition.journal_owned_by_live_process(journal):
+            detail = f'owned by live process {journal.owner_pid}; wait for it to finish'
+        else:
+            detail = 'the prior owner stopped; run `daecore restart` to recover it'
+        term.step(
+            'fail', 'an execution-profile transition is already journaled',
+            detail=detail, stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+
+    if execution_profile.active_profile().provenance == 'pending-candidate':
+        # This IS the candidate rebuild leg — build normally.
+        return None
+    try:
+        plan = profile_transition.plan_pending_completion()
+    except execution_profile.ProfileStateError as exc:
+        term.step(
+            'fail', 'execution-profile state is unreadable',
+            detail=str(exc), stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    except execution_profile.ProfileError as exc:
+        term.step(
+            'fail', 'pending profile transition cannot be completed',
+            detail=str(exc), stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    if plan is None:
+        return None
+    if cold:
+        term.step(
+            'fail',
+            '--cold cannot run while a profile transition is pending',
+            detail=(
+                'a cold build would rebuild under the old active profile and '
+                'still leave the transition pending; run `daecore refresh`'
+            ),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    from daecore.subprocesses import no_window_kwargs
+
+    term.step(
+        'info',
+        'completing the pending profile transition',
+        detail=f'{plan.profile_id}: re-embed through the candidate, then switch the pair',
+        stream=sys.stdout,
+    )
+    candidate_python = plan.candidate / (
+        'Scripts/python.exe' if os.name == 'nt' else 'bin/python'
+    )
+    try:
+        from daecore.daemon.status import build_snapshot
+
+        daemon_was_running = bool(build_snapshot().get('alive'))
+    except Exception as exc:  # noqa: BLE001 - recovery needs the prior posture
+        term.step(
+            'fail', 'daemon state could not be inspected', detail=str(exc),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    try:
+        rebuild = subprocess.run(
+            [
+                str(candidate_python), '-m', 'daecore', 'refresh', '--reembed-only',
+                '--_complete-profile-transition',
+            ],
+            check=False,
+            **no_window_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        term.step(
+            'fail', 'candidate rebuild could not start', detail=str(exc),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    if rebuild.returncode not in (exit_codes.OK, exit_codes.DRIFT):
+        recovered, recovery_detail = _recover_failed_candidate_completion(
+            plan,
+            daemon_was_running=daemon_was_running,
+        )
+        if recovered:
+            term.summary(
+                f'profile {plan.profile_id} and its rebuilt index recovered',
+                stream=sys.stdout,
+            )
+            return exit_codes.OK
+        term.step(
+            'fail',
+            'candidate rebuild failed',
+            detail=(
+                f'exit {rebuild.returncode}; {recovery_detail}'
+            ),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    term.summary(
+        f'profile {plan.profile_id} and its rebuilt index are active',
+        stream=sys.stdout,
+    )
+    return rebuild.returncode
+
+
+def _recover_failed_candidate_completion(plan, *, daemon_was_running: bool):
+    """Converge a candidate crash and restore service before reporting it."""
+    from daecore.cli import update_commands
+    from daecore.inference.profile import transition
+    from daecore.subprocesses import no_window_kwargs
+
+    try:
+        journal = transition.read_transition_journal()
+        restart_required = (
+            journal.daemon_was_running
+            if journal is not None
+            else daemon_was_running
+        )
+        if journal is None:
+            outcome = None
+        else:
+            with _profile_transition_authority():
+                outcome = transition.recover_incomplete_transition()
+    except Exception as exc:  # noqa: BLE001 - preserve the journal for Doctor
+        return False, (
+            f'transition recovery failed ({exc}); preserve the journal and '
+            'run `daecore doctor`'
+        )
+    if outcome == 'completed-pair':
+        if not restart_required:
+            return True, 'the complete new pair was recovered'
+        try:
+            restarted = subprocess.run(
+                ['daecore', 'restart'], check=False, **no_window_kwargs(),
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            restarted = False
+        verified = restarted and update_commands._verify_activated_daemon(
+            'daecore', plan.profile_id,
+        )
+        if verified:
+            return True, 'the complete new pair was recovered and verified'
+        try:
+            assert journal is not None
+            with _profile_transition_authority():
+                transition.rollback_transition(journal)
+        except Exception as exc:  # noqa: BLE001 - name the manual repair
+            return False, (
+                'new-pair verification and automatic rollback both failed '
+                f'({exc}); run `daecore doctor`'
+            )
+        try:
+            restarted = subprocess.run(
+                ['daecore', 'restart'], check=False, **no_window_kwargs(),
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            restarted = False
+        if not restarted:
+            return False, (
+                'new-pair verification failed; the previous pair was restored, '
+                'but its daemon did not restart. Run `daecore restart`'
+            )
+        return False, (
+            'new-pair verification failed; the previous pair was restored and '
+            'its daemon restarted'
+        )
+    if restart_required:
+        try:
+            restarted = subprocess.run(
+                ['daecore', 'restart'], check=False, **no_window_kwargs(),
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            restarted = False
+        if not restarted:
+            return False, (
+                f'transition recovery was {outcome or "not needed"}, but the '
+                'previous daemon did not restart; run `daecore restart`'
+            )
+    return False, (
+        f'transition recovery was {outcome or "not needed"}; the previous '
+        'pair remains authoritative and the candidate remains pending'
+    )
 
 
 def _artifact_hygiene_enabled(config) -> bool:
@@ -638,6 +1132,36 @@ def _cmd_refresh(
         config = getattr(args, '_daecore_resolved_config', None)
         if config is None:
             config = _pkg._load_config(args)
+    complete_profile_transition = bool(
+        getattr(args, '_complete_profile_transition', False)
+    )
+    if not reembed_only and not cold and not complete_profile_transition:
+        pending_rc = _maybe_complete_pending_profile_transition(cold=False)
+        if pending_rc is not None:
+            return pending_rc
+    pair_activation = None
+    if complete_profile_transition:
+        from daecore.inference import profile as execution_profile
+        from daecore.inference.profile import transition as profile_transition
+
+        plan = profile_transition.plan_pending_completion()
+        active = execution_profile.active_profile()
+        if (
+            plan is None
+            or active.provenance != 'pending-candidate'
+            or Path(sys.prefix).resolve() != plan.candidate.resolve()
+        ):
+            term.step(
+                'fail',
+                'profile completion was not launched by its staged candidate',
+                detail='rerun `daecore refresh` from the active installation',
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        previous_record = execution_profile.load_state_strict()
+        assert previous_record is not None
+        pair_activation = _PendingPairActivation(plan, previous_record)
+        requested_all = True
     # Install has already approved one exact workspace, authority revision,
     # registry, and source snapshot, and hands them here as overrides. A missing
     # first generation is expected on that path and must not widen the approved
@@ -676,7 +1200,7 @@ def _cmd_refresh(
         gate_rc = _pkg._require_registered_workspace(args)
         if gate_rc is not None:
             return gate_rc
-    if reembed_only and hard_pending:
+    if reembed_only and hard_pending and not complete_profile_transition:
         # Re-embedding only rewrites vectors already present in the served
         # corpus. It cannot apply an index relocation, reranker change, or
         # LoRA geometry swap, so accepting it here would publish a misleading
@@ -689,7 +1213,7 @@ def _cmd_refresh(
         )
         term.fix_hint('daecore refresh', stream=sys.stderr)
         return exit_codes.FAILED
-    if hard_pending:
+    if hard_pending and not complete_profile_transition:
         # The ordinary verb selects the minimum *correct* rebuild.  A hard
         # authority swap cannot reuse the prior generation safely, so promote
         # it internally to the one clean global path; operators need not know
@@ -747,7 +1271,9 @@ def _cmd_refresh(
     from daecore.inference.residency import ResidencyMode
     _residency = getattr(args, '_daecore_residency_decision', None)
     if _residency is not None and _residency.mode is ResidencyMode.OFFLINE_REQUIRED:
-        return _cmd_refresh_offline(
+        if pair_activation is not None:
+            pair_activation.capture_daemon_state()
+        offline_rc = _cmd_refresh_offline(
             args,
             config,
             _residency,
@@ -759,7 +1285,15 @@ def _cmd_refresh(
             connected=connected,
             flow=flow,
             finish_flow=finish_flow,
+            pair_activation=pair_activation,
         )
+        if pair_activation is not None and pair_activation.activated:
+            if offline_rc in (exit_codes.OK, exit_codes.DRIFT):
+                if not pair_activation.verify_or_rollback():
+                    return exit_codes.FAILED
+            else:
+                pair_activation.rollback()
+        return offline_rc
 
     # Crash-after-flip recovery. A generation whose publication never completed
     # is ALREADY SERVED and strictly fresher than the one it replaced, so the
@@ -809,7 +1343,14 @@ def _cmd_refresh(
             # skipping the parser + classifier. Re-embeds every chunk row
             # regardless of workspace.
             from daecore.retrieval.indexer import reembed_index
-            return reembed_index(config)
+            return reembed_index(
+                config,
+                generation_activator=(
+                    pair_activation.activate
+                    if pair_activation is not None
+                    else None
+                ),
+            )
         if refresh_all:
             # `--all` / `--global`: rebuild the full shared index across EVERY
             # registered workspace through the sole build core. The deliberate
@@ -818,6 +1359,8 @@ def _cmd_refresh(
             # mode.
             from daecore.retrieval.indexer import build_global_index
             build_options = {'cold': True} if cold else {}
+            if pair_activation is not None:
+                build_options['generation_activator'] = pair_activation.activate
             if workspace_config_overrides is None:
                 return build_global_index(
                     config,
@@ -864,6 +1407,10 @@ def _cmd_refresh(
         # the operator to rerun — a rerun re-resolves residency and enters
         # offline maintenance automatically.
         return _refuse_live_residency_escalation(exc)
+    except BaseException:
+        if pair_activation is not None and pair_activation.activated:
+            pair_activation.rollback()
+        raise
     # A completed global rebuild proves this host had room for the build the
     # daemon may have deferred, so clear any durable residency-skip marker —
     # otherwise doctor/status nag forever on a host that has since recovered.
@@ -970,7 +1517,27 @@ def _cmd_refresh(
     # immediately — restart is graceful (drain + spawn) and connected hosts
     # reattach through their relay on the next tool call.
     restart_failed = False
-    if chunk_count > 0 and not bool(getattr(args, '_skip_daemon_restart', False)):
+    if pair_activation is not None:
+        if not pair_activation.activated:
+            term.step(
+                'fail',
+                'profile pair was not activated',
+                detail='the candidate remains pending; rerun `daecore refresh`',
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        restart_failed = not pair_activation.verify_or_rollback()
+        if restart_failed:
+            rollback_detail = "the previous runtime and index were restored"
+            if pair_activation.rollback_restart_failed:
+                rollback_detail += "; its daemon restart also failed"
+            term.step(
+                'fail',
+                'profile activation did not verify',
+                detail=rollback_detail,
+                stream=sys.stderr,
+            )
+    elif chunk_count > 0 and not bool(getattr(args, '_skip_daemon_restart', False)):
         alive = False
         try:
             from daecore.daemon.status import build_snapshot as _build_snap
@@ -1125,6 +1692,7 @@ def _run_offline_rebuild(
     cold: bool = False,
     registry_override=None,
     workspace_config_overrides=None,
+    pair_activation=None,
 ):
     """Run the whole-index rebuild inside an active offline fence.
 
@@ -1135,7 +1703,14 @@ def _run_offline_rebuild(
     """
     if reembed_only:
         from daecore.retrieval.indexer import reembed_index
-        return reembed_index(config)
+        return reembed_index(
+            config,
+            generation_activator=(
+                pair_activation.activate
+                if pair_activation is not None
+                else None
+            ),
+        )
     from daecore.retrieval.indexer import build_global_index
     from daecore.workspace.registry import load_registry
     registry = registry_override or load_registry()
@@ -1147,6 +1722,8 @@ def _run_offline_rebuild(
         'precommit_validator': _mark_cutover,
         **({'cold': True} if cold else {}),
     }
+    if pair_activation is not None:
+        build_options['generation_activator'] = pair_activation.activate
     if workspace_config_overrides is None:
         return build_global_index(
             config,
@@ -1174,6 +1751,7 @@ def _cmd_refresh_offline(
     connected: bool = False,
     flow=None,
     finish_flow: bool = False,
+    pair_activation=None,
 ) -> int:
     """Rebuild the index under the exclusive offline maintenance fence.
 
@@ -1236,6 +1814,7 @@ def _cmd_refresh_offline(
                             cold=cold,
                             registry_override=registry_override,
                             workspace_config_overrides=workspace_config_overrides,
+                            pair_activation=pair_activation,
                         )
                 except BaseException as exc:
                     # A failure before cutover (or during rollback) reopens on

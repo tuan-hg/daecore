@@ -360,13 +360,13 @@ def test_offline_branch_reembed_skips_cutover_but_still_reopens(
     _offline_seam, tmp_path, monkeypatch
 ):
     # Behavior: a reembed offline path re-vectors via reembed_index (no precommit
-    # hook) and reopens on the current identity WITHOUT an explicit cutover mark
-    # (FENCED->VERIFYING is a legal reopen). Killing mutation: forcing the
-    # global build core for a reembed, or failing to reopen.
+    # hook) and reopens without a cutover mark (FENCED->VERIFYING is legal).
+    # Killing mutation: forcing the global build core, or failing to reopen.
     called = []
     monkeypatch.setattr(
         "daecore.retrieval.indexer.reembed_index",
-        lambda config: called.append("reembed") or {"chunk_count": 4, "mode": "reembed"},
+        lambda config, **_kwargs: called.append("reembed")
+        or {"chunk_count": 4, "mode": "reembed"},
         raising=False,
     )
     monkeypatch.setattr(
