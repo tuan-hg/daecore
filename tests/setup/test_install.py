@@ -19,6 +19,26 @@ def _public_mcp_tool_names() -> frozenset[str]:
 
     return PUBLIC_MCP_TOOL_NAMES
 
+
+def _probe(*, memory='ready', index='ready', chunk_count=0, health_text='health'):
+    """A verified MCP probe carrying one typed readiness posture.
+
+    Install decides from these three facts; ``health_text`` is carried only so
+    a failure message can quote what the operator saw.
+    """
+    from daecore.health_readiness import HealthReadiness
+    from daecore.setup import install
+
+    return install.McpReadinessProbe(
+        initialized=True,
+        tool_names=tuple(sorted(_public_mcp_tool_names())),
+        health_ok=True,
+        health_text=health_text,
+        readiness=HealthReadiness(
+            memory=memory, index=index, chunk_count=chunk_count,
+        ),
+    )
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -694,22 +714,17 @@ class InstallReadinessTests:
         assert readiness.retry_command is not None
 
     @pytest.mark.parametrize(
-        ('health_text', 'expected'),
+        ('memory', 'index', 'chunk_count', 'expected'),
         [
-            (
-                'daecore health\n  chunk_count:   7\n  index_status:  ready\n'
-                '  memory_path:   C:/tmp/memory\n  memories:      0 records (0 active)',
-                'ready',
-            ),
-            (
-                'index missing at C:/tmp/index.db\ncall refresh_archive() to build it\n'
-                '  memory_path:   C:/tmp/memory\n  memories:      0 records (0 active)',
-                'memory-ready',
-            ),
+            ('ready', 'ready', 7, 'ready'),
+            ('ready', 'missing', 0, 'memory-ready'),
+            ('ready', 'building', 0, 'memory-ready'),
+            # A published generation holding nothing is not a populated corpus.
+            ('ready', 'ready', 0, 'memory-ready'),
         ],
     )
     def test_full_install_classifies_live_mcp_health(
-        self, tmp_path, monkeypatch, health_text, expected,
+        self, tmp_path, monkeypatch, memory, index, chunk_count, expected,
     ):
         from daecore.setup import install
 
@@ -721,13 +736,7 @@ class InstallReadinessTests:
         monkeypatch.setattr(
             install,
             '_probe_mcp_readiness',
-            lambda _url: install.McpReadinessProbe(
-                initialized=True,
-                tool_names=tuple(sorted(_public_mcp_tool_names())),
-                health_ok=True,
-                health_text=health_text,
-                memory_ok=True,
-            ),
+            lambda _url: _probe(memory=memory, index=index, chunk_count=chunk_count),
         )
 
         readiness = install._verify_install_readiness(
@@ -756,17 +765,7 @@ class InstallReadinessTests:
         monkeypatch.setattr(
             install,
             '_probe_mcp_readiness',
-            lambda _url: install.McpReadinessProbe(
-                initialized=True,
-                tool_names=tuple(sorted(_public_mcp_tool_names())),
-                health_ok=True,
-                health_text=(
-                    'index missing\n  chunk_count: 0\n'
-                    '  memory_path: C:/tmp/memory\n'
-                    '  memories: 0 records (0 active)'
-                ),
-                memory_ok=True,
-            ),
+            lambda _url: _probe(memory='ready', index='missing', chunk_count=0),
         )
 
         readiness = install._verify_install_readiness(
@@ -847,13 +846,7 @@ class InstallReadinessTests:
         monkeypatch.setattr(
             install,
             '_probe_mcp_readiness',
-            lambda _url: install.McpReadinessProbe(
-                initialized=True,
-                tool_names=tuple(sorted(_public_mcp_tool_names())),
-                health_ok=True,
-                health_text='index missing\n  chunk_count: 0\n',
-                memory_ok=True,
-            ),
+            lambda _url: _probe(memory='ready', index='missing', chunk_count=0),
         )
 
         readiness = install._verify_install_readiness(
@@ -928,22 +921,16 @@ class InstallReadinessTests:
                 tool_names=('health',),
                 missing_tools=('brief',),
                 health_ok=True,
-                memory_ok=True,
                 error='MCP tools/list is missing required tools: brief',
             ),
-            lambda install: install.McpReadinessProbe(
-                initialized=True,
-                tool_names=tuple(sorted(_public_mcp_tool_names())),
-                health_ok=True,
-                memory_ok=False,
-                error='health did not prove a usable memory plane',
+            lambda _install: _probe(
+                memory='unavailable', index='unavailable', chunk_count=0,
             ),
             lambda install: install.McpReadinessProbe(
                 initialized=True,
                 tool_names=tuple(sorted((*_public_mcp_tool_names(), 'foreign_tool'))),
                 unexpected_tools=('foreign_tool',),
                 health_ok=True,
-                memory_ok=True,
                 error='MCP tools/list contains unexpected tools: foreign_tool',
             ),
         ],

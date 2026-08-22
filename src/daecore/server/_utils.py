@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.config import Config
@@ -69,8 +70,21 @@ def _resource_json(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
 
 
-def _memory_health_block(config: Config) -> str:
-    """Render generated-memory store stats for the `health` tool.
+@dataclass(frozen=True, slots=True)
+class MemoryHealth:
+    """One memory observation, rendered for people and typed for machines.
+
+    Both halves come from this single read. Install decides readiness from
+    ``posture``; a second probe could observe a different store and disagree
+    with the text a person is looking at.
+    """
+
+    text: str
+    posture: str
+
+
+def _memory_health_block(config: Config) -> MemoryHealth:
+    """Observe the generated-memory store once for the `health` tool.
 
     Generated memory lives outside the SQLite retrieval index. These stats
     are kept separate from `chunk_count` so health does not imply memory
@@ -103,16 +117,22 @@ def _memory_health_block(config: Config) -> str:
         )
         attention_summary = _format_counts(by_attention)
         tier_summary = _format_counts(by_tier)
-        return (
-            f"  memory_path:   {store.memory_dir}\n"
-            f"  memories:      {len(records)} records ({current} current, "
-            f"{active} active), "
-            f"{events} events, {edges} edges\n"
-            f"  attention:     {attention_summary or '-'}\n"
-            f"  memory_tiers:  {tier_summary or '-'}\n"
-            f"  outbox_pending: {backlog.count} "
-            f"(failed>={MAX_PROJECTION_ATTEMPTS}: {backlog.failed_at_cap}, "
-            f"oldest: {backlog.oldest_enqueued_at or '-'})"
+        return MemoryHealth(
+            text=(
+                f"  memory_path:   {store.memory_dir}\n"
+                f"  memories:      {len(records)} records ({current} current, "
+                f"{active} active), "
+                f"{events} events, {edges} edges\n"
+                f"  attention:     {attention_summary or '-'}\n"
+                f"  memory_tiers:  {tier_summary or '-'}\n"
+                f"  outbox_pending: {backlog.count} "
+                f"(failed>={MAX_PROJECTION_ATTEMPTS}: {backlog.failed_at_cap}, "
+                f"oldest: {backlog.oldest_enqueued_at or '-'})"
+            ),
+            posture='ready',
         )
     except Exception as exc:  # noqa: BLE001 — health should not fail on memory stats.
-        return f"  memory:       unavailable ({type(exc).__name__}: {exc})"
+        return MemoryHealth(
+            text=f"  memory:       unavailable ({type(exc).__name__}: {exc})",
+            posture='unavailable',
+        )

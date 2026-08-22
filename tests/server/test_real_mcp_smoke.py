@@ -270,7 +270,6 @@ anyio.run(main)
             f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
         )
         assert result.stdout.startswith("OK "), result.stdout
-
     @pytest.mark.smoke
     def test_install_readiness_probe_uses_a_real_http_mcp_session(self, tmp_path):
         """Install readiness must prove initialize + tools/list + health live."""

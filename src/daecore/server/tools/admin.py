@@ -12,6 +12,10 @@ import time
 from mcp.server.mcpserver import Context
 
 from daecore import envconf
+from daecore.health_readiness import (
+    HEALTH_READINESS_META_KEY,
+    HealthReadiness,
+)
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.term import format_duration_ms_with_seconds
@@ -19,6 +23,28 @@ from daecore.term import format_duration_ms_with_seconds
 
 def _format_duration_ms(raw: str | None) -> str:
     return format_duration_ms_with_seconds(raw, placeholder='?')
+
+
+def _with_readiness(body: str, readiness: HealthReadiness):
+    """Return ``body`` carrying ``readiness`` in the MCP result metadata.
+
+    The tool still declares ``-> str``, so ``structured_content`` must keep
+    matching that schema — the SDK validates it against the declared output
+    model and would reject anything else. The machine block rides in ``_meta``
+    instead, where it reaches install without touching the tool's public
+    contract or the text a person reads.
+
+    An SDK too old to express result metadata is not silently tolerated:
+    install validates this block and fails readiness without it, and a
+    readiness answer nobody can verify is worse than a loud one.
+    """
+    from mcp.types import CallToolResult, TextContent
+
+    return CallToolResult(
+        content=[TextContent(type='text', text=body)],
+        structured_content={'result': body},
+        meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()},
+    )
 
 
 def _render_source_counts(
@@ -68,27 +94,40 @@ def health(ctx: Context | None = None) -> str:
             '  recovery:      check the OS keychain, then run `daecore doctor`'
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000
-        return _s._wrap_with_banner(
-            'health', body, 0, elapsed_ms, count_label=('chunk', 'chunks'),
+        # A locked store has no readable memory and cannot speak for its
+        # index either way — the readiness block says exactly that instead of
+        # implying a missing index.
+        return _with_readiness(
+            _s._wrap_with_banner(
+                'health', body, 0, elapsed_ms, count_label=('chunk', 'chunks'),
+            ),
+            HealthReadiness(memory='locked', index='unavailable', chunk_count=0),
         )
     building = _s.index_build_in_progress()
     profile = storage.read_index_profile(config.index_path)
     resolved_index_path = profile.resolved_index_path
     if not profile.exists:
-        memory_block = _s._memory_health_block(config)
+        memory = _s._memory_health_block(config)
         body = (
             f"index missing at {resolved_index_path}\n"
             + ("first build in progress — serving empty until ready\n" if building
                else "call refresh_archive() to build it\n")
-            + memory_block
+            + memory.text
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000
-        return _s._wrap_with_banner(
-            'health',
-            body,
-            0,
-            elapsed_ms,
-            count_label=('chunk', 'chunks'),
+        return _with_readiness(
+            _s._wrap_with_banner(
+                'health',
+                body,
+                0,
+                elapsed_ms,
+                count_label=('chunk', 'chunks'),
+            ),
+            HealthReadiness(
+                memory=memory.posture,
+                index='building' if building else 'missing',
+                chunk_count=0,
+            ),
         )
     chunk_count = profile.chunk_count
     embedder_model = profile.embedder_model or '?'
@@ -113,7 +152,7 @@ def health(ctx: Context | None = None) -> str:
     else:
         human = '?'
 
-    memory_block = _s._memory_health_block(config)
+    memory = _s._memory_health_block(config)
     index_base_line = (
         f"  index_base:    {config.index_path}\n"
         if profile.generation is not None
@@ -141,16 +180,28 @@ def health(ctx: Context | None = None) -> str:
         f"  indexed_at:    {human}\n"
         f"  last_index_duration: {_format_duration_ms(last_index_duration_ms)}\n"
         f"{scale_line}"
-        f"{memory_block}\n"
+        f"{memory.text}\n"
         f"  per source:\n{per_source}"
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    return _s._wrap_with_banner(
-        'health',
-        body,
-        chunk_count,
-        elapsed_ms,
-        count_label=('chunk', 'chunks'),
+    return _with_readiness(
+        _s._wrap_with_banner(
+            'health',
+            body,
+            chunk_count,
+            elapsed_ms,
+            count_label=('chunk', 'chunks'),
+        ),
+        HealthReadiness(
+            memory=memory.posture,
+            index='building' if building else 'ready',
+            # The same count the text above prints. A first build still serves
+            # empty, but that is what the `building` posture says; zeroing the
+            # count here would make the two surfaces of one observation
+            # disagree, and `index_populated` already refuses to call a
+            # building index a corpus.
+            chunk_count=chunk_count,
+        ),
     )
 
 

@@ -135,9 +135,27 @@ def _ensure_install_daemon(
         return None, f'{type(exc).__name__}: {exc}'
 
 
+def _result_metadata(result) -> object | None:
+    """Read the readiness block from an MCP call result's metadata.
+
+    The SDK exposes the wire's ``_meta`` as ``meta`` on the parsed model;
+    both spellings are accepted so the probe does not depend on which one a
+    given client version surfaces.
+    """
+    from daecore.health_readiness import HEALTH_READINESS_META_KEY
+
+    meta = getattr(result, 'meta', None)
+    if meta is None:
+        meta = getattr(result, '_meta', None)
+    if not isinstance(meta, dict):
+        return None
+    return meta.get(HEALTH_READINESS_META_KEY)
+
+
 def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
     """Initialize MCP, list tools, and call health over one live session."""
     import daecore.setup.install as _install
+    from daecore.health_readiness import parse_health_readiness
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 
     async def _probe() -> McpReadinessProbe:
@@ -176,11 +194,6 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
                         if getattr(item, 'text', None) is not None
                     ]
                     health_text = '\n'.join(text_parts)
-                    memory_ok = bool(
-                        re.search(r'(?m)^\s*memory_path:\s*\S+', health_text)
-                        and re.search(r'(?m)^\s*memories:\s*\d+\s+records', health_text)
-                        and not re.search(r'(?m)^\s*memory:\s*unavailable', health_text)
-                    )
                     errors: list[str] = []
                     if missing:
                         errors.append(
@@ -194,8 +207,17 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
                         )
                     if is_error:
                         errors.append('health tool returned an error')
-                    if not memory_ok:
-                        errors.append('health did not prove a usable memory plane')
+                    # Readiness comes from the typed block this same call
+                    # returned, never from the wording beside it. A missing,
+                    # unknown-version, or internally inconsistent block is a
+                    # failure with an actionable detail — install has already
+                    # replaced a stale daemon by this point, so there is
+                    # nothing older to stay compatible with.
+                    readiness = None
+                    try:
+                        readiness = parse_health_readiness(_result_metadata(result))
+                    except ValueError as exc:
+                        errors.append(str(exc))
                     return _install.McpReadinessProbe(
                         initialized=True,
                         tool_names=names,
@@ -203,7 +225,7 @@ def _probe_mcp_readiness(url: str) -> McpReadinessProbe:
                         unexpected_tools=unexpected,
                         health_ok=not is_error,
                         health_text=health_text,
-                        memory_ok=memory_ok,
+                        readiness=readiness,
                         error='; '.join(errors) if errors else None,
                     )
 
@@ -343,7 +365,11 @@ def _verify_install_readiness(
     with term.task('Verifying MCP initialization, tools, and health', stream=sys.stdout) as task:
         probe = _install._probe_mcp_readiness(url)
         if not probe.verified:
-            detail = probe.error or 'incomplete MCP readiness evidence'
+            detail = (
+                probe.error
+                or probe.readiness_error
+                or 'incomplete MCP readiness evidence'
+            )
             task.stop('fail', detail=detail)
             return _install.InstallReadiness(
                 'failed', False, 1, detail, _install_retry_command(opts),
@@ -368,12 +394,18 @@ def _verify_install_readiness(
                 )
             task.stop(detail=detail)
 
-    match = re.search(r'(?m)^\s*chunk_count:\s*(\d+)\s*$', probe.health_text)
-    chunk_count = int(match.group(1)) if match else 0
-    index_ready = bool(
-        chunk_count > 0
-        and re.search(r'(?m)^\s*index_status:\s*ready\s*$', probe.health_text)
-    )
+    # `probe.verified` already required a valid readiness block, so these are
+    # typed facts from the same observation that produced the text above.
+    readiness = probe.readiness
+    if readiness is None:
+        # Keep this invariant explicit even if a future probe changes the
+        # definition of `verified` without updating this consumer.
+        detail = 'verified MCP readiness probe has no structured readiness block'
+        return _install.InstallReadiness(
+            'failed', False, 1, detail, _install_retry_command(opts),
+        )
+    chunk_count = readiness.chunk_count
+    index_ready = readiness.index_populated
     if index_ready:
         if unfinished_note:
             # Live-proven on the CPU floor with acceleration unfinished:

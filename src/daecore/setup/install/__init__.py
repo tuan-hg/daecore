@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import term
+from daecore.health_readiness import HealthReadiness
 
 # Patch seam owned by this namespace: the fs-safety module resolves it back
 # through ``daecore.setup.install`` at call time.
@@ -166,8 +167,24 @@ class McpReadinessProbe:
     unexpected_tools: tuple[str, ...] = ()
     health_ok: bool = False
     health_text: str = ''
-    memory_ok: bool = False
+    readiness: HealthReadiness | None = None
     error: str | None = None
+
+    @property
+    def readiness_error(self) -> str | None:
+        if self.readiness is None:
+            return 'health did not provide a valid structured readiness block'
+        if self.readiness.memory == 'locked':
+            return (
+                'health reports that the memory plane is locked; check the '
+                'OS keychain, then run `daecore doctor`'
+            )
+        if not self.readiness.memory_usable:
+            return (
+                'health reports that the memory plane is unavailable; '
+                'run `daecore doctor`'
+            )
+        return None
 
     @property
     def verified(self) -> bool:
@@ -176,7 +193,7 @@ class McpReadinessProbe:
             and not self.missing_tools
             and not self.unexpected_tools
             and self.health_ok
-            and self.memory_ok
+            and self.readiness_error is None
             and self.error is None
         )
 

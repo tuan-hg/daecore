@@ -75,7 +75,7 @@ def test_timed_out_worker_remains_in_maintenance_quiescence_until_it_finishes(
     release = threading.Event()
 
     def _blocked(ctx=None):
-        release.wait(timeout=1.0)
+        release.wait(timeout=5.0)
         return 'late'
 
     wrapped = tool_runtime.mcp_tool_guard('recall')(_blocked)

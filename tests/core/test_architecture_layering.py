@@ -29,7 +29,7 @@ ROOT_LEAVES = {
     "document_formats",
     "envconf",
     "filesystem_walk",
-    "json_records",
+    "health_readiness", "json_records",
     "paths",
     "schema_versions",
     "sqlite_identity",

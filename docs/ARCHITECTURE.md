@@ -89,7 +89,7 @@ dependencies.
 
 ```
 root leaves   paths · envconf · document_formats · filesystem_walk · json_records
-              · sqlite_identity · time_utils · term · _version · _branding
+              · health_readiness · sqlite_identity · time_utils · term · _version · _branding
               · subprocesses · _atomic_file · _exclusive_lock · _integrity
               (import zero daecore code; freely importable by anyone)
 
@@ -149,6 +149,8 @@ Placement rules:
 
 - A generic helper becomes a **root leaf module** only if it imports zero
   daecore code; otherwise it belongs to the package that owns its domain.
+- `health_readiness` is the user-content-free wire contract shared by the
+  health producer and install consumer; it imports no server or setup code.
 - When one domain grows multiple same-prefix modules, place them in a named
   subpackage and use responsibility names inside it (for example,
   `retrieval/build/contract.py` and `retrieval/build/state.py`, not sibling

@@ -226,16 +226,8 @@ def test_unfinished_acceleration_is_a_verified_partial(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         install, '_probe_mcp_readiness',
-        lambda _url: install.McpReadinessProbe(
-            initialized=True,
-            tool_names=tuple(sorted(install_tests._public_mcp_tool_names())),
-            health_ok=True,
-            health_text=(
-                'index missing at C:/tmp/index.db\n'
-                '  memory_path:   C:/tmp/memory\n'
-                '  memories:      0 records (0 active)'
-            ),
-            memory_ok=True,
+        lambda _url: install_tests._probe(
+            memory='ready', index='missing', chunk_count=0,
         ),
     )
     note, results = _unfinished_results()
