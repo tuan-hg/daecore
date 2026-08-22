@@ -473,6 +473,21 @@ def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
                             ),
                             'error_type': type(exc).__name__,
                         })
+                    elif fence.manifest.phase is MaintenancePhase.CUTOVER:
+                        # Both mutation owners roll back their open
+                        # transaction on BaseException. A failure may follow a
+                        # completed memory commit and precede corpus/anchor
+                        # publication, but that current state is servable and
+                        # the idempotent rerun converges it. Prove and reopen
+                        # it instead of stranding the installation behind the
+                        # maintenance fence.
+                        fence.verify_current_and_reopen(evidence={
+                            'schema_version': 1,
+                            'operation_type': operation_type,
+                            'journal_id': journal_id,
+                            'outcome': 'restamp-publication-owed',
+                            'error_type': type(exc).__name__,
+                        })
                     raise
                 if rc == exit_codes.OK:
                     evidence = {
@@ -573,8 +588,9 @@ def _cmd_reclassify_locked(
     the corpus side to every workspace, including unattributed rows. The
     command is single-writer, backup-first (the memory store; corpus facet
     columns are a plain idempotent UPDATE with no separate backup), and
-    idempotent in effect. ``--dry-run`` reports both populations and exits
-    without mutating anything.
+    idempotent in effect. ``--dry-run`` performs no classifier, corpus, or
+    anchor write; the ordinary store read may still isolate malformed bytes
+    under the record-hold integrity contract.
     """
     import time
     from datetime import datetime
@@ -596,7 +612,6 @@ def _cmd_reclassify_locked(
     # side must read it, so resolve once and thread it into `_memory_store`.
     config = config_override if config_override is not None else _pkg._load_config(args)
     store = store_override if store_override is not None else _pkg._memory_store(args, config)
-    records = store.list_records(include_inactive=True)
     cutover_started = False
 
     def begin_authoritative_restamp() -> None:
@@ -613,6 +628,14 @@ def _cmd_reclassify_locked(
         ):
             fence.operation_context.require(authority, effect)
         cutover_started = True
+
+    # Reading can isolate malformed bytes into a durable record hold. That is
+    # a protective mutation, so the maintenance manifest must cross cutover
+    # before the scan rather than later before the classifier write. A scan or
+    # preflight failure can then verify and reopen the actual current state
+    # instead of falsely demanding the pre-hold frozen identity.
+    begin_authoritative_restamp()
+    records = store.list_records(include_inactive=True)
 
     # Store-owned memory is installation-global. Reclassification must never
     # interpret provenance workspace_id as a membership boundary, or a bare
@@ -722,7 +745,8 @@ def _cmd_reclassify_locked(
             )
         term.summary(
             f'{len(memory_records)} record(s) and {len(corpus_rows)} corpus row(s) would be '
-            f're-stamped ({stale} restamp-pending) -- dry-run, nothing mutated',
+            f're-stamped ({stale} restamp-pending) -- dry-run, no classifier '
+            'or anchor changes',
             ok=True, stream=sys.stdout,
         )
         return exit_codes.OK

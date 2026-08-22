@@ -15,7 +15,7 @@ def test_restamp_refuses_a_direct_live_mutation(tmp_path) -> None:
     try:
         record = store.remember('The classifier input must stay stable.')
         change = FacetRestamp(
-            record_id=record.id,
+            record_id=record.id, classified_content_sha256='0' * 64,
             content_types=('constraint',),
             posteriors={'constraint': 0.9},
             classifier_version='classifier-test',

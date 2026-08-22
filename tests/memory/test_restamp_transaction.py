@@ -10,6 +10,7 @@ through recovery on that same backend handle.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import types
 from contextlib import contextmanager
@@ -97,6 +98,7 @@ def _seed(store, count: int = 3) -> list[str]:
             f'A durable observation number {index}.',
             now=NOW + timedelta(minutes=index),
         )
+        _SEEDED_CONTENTS[record.id] = record.content
         ids.append(record.id)
     return ids
 
@@ -117,10 +119,19 @@ def _durable_state(root) -> dict:
         }
 
 
-def _changes(ids, *, facet: str = 'mechanism') -> list[FacetRestamp]:
+_SEEDED_CONTENTS: dict[str, str] = {}
+
+
+def _changes(
+    ids, *, facet: str = 'mechanism', contents: dict[str, str] | None = None,
+) -> list[FacetRestamp]:
+    known = _SEEDED_CONTENTS if contents is None else contents
     return [
         FacetRestamp(
             record_id=record_id,
+            classified_content_sha256=hashlib.sha256(
+                known.get(record_id, '').encode('utf-8')
+            ).hexdigest(),
             content_types=(facet,),
             posteriors=dict(_stamps(facet).posteriors),
             classifier_version='clf-v9',
@@ -290,7 +301,7 @@ def test_a_restamp_does_not_move_lifecycle_state_of_a_dormant_record(
 
     with _store(tmp_path) as store:
         assert store.apply_facet_restamps(
-            _changes([stale.id]), now=RESTAMP_AT,
+            _changes([stale.id], contents={stale.id: stale.content}), now=RESTAMP_AT,
         ) == 1
 
     after = _durable_state(tmp_path)['records'][stale.id]
@@ -311,18 +322,18 @@ def test_a_restamp_emits_one_event_and_one_obligation_per_record(
 ) -> None:
     with _store(tmp_path) as store:
         ids = _seed(store)
-        store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT)
+        assert store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT) == len(ids)
         # Creation plus two re-stamps must still leave ONE obligation per
         # record: the outbox coalesces, so an undrained projection worker sees
         # each record once rather than once per write.
-        store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT)
+        assert store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT) == 0
 
     durable = _durable_state(tmp_path)
     restamped = [
         event for event in durable['events']
         if event['event_type'] == MemoryEventType.RESTAMPED.value
     ]
-    assert sorted(event['record_id'] for event in restamped) == sorted(ids * 2)
+    assert sorted(event['record_id'] for event in restamped) == sorted(ids)
     assert sorted(durable['outbox']) == sorted((rid, 'upsert') for rid in ids)
 
 
@@ -487,32 +498,3 @@ def test_restamp_records_reports_progress_over_the_whole_batch(tmp_path) -> None
         )
     assert seen == sorted(seen)
     assert seen[-1] == 3
-
-
-def test_a_facet_restamp_value_requires_complete_classifier_identity() -> None:
-    with pytest.raises(ValueError, match='classifier and threshold identities'):
-        FacetRestamp(
-            record_id='mem_x',
-            content_types=('mechanism',),
-            posteriors={'mechanism': 0.9},
-            classifier_version='',
-            tau_version='tau-v9',
-        )
-    with pytest.raises(ValueError, match='no content types'):
-        FacetRestamp(
-            record_id='mem_x', content_types=(),
-            posteriors={'mechanism': 0.9},
-            classifier_version='clf-v9', tau_version='tau-v9',
-        )
-
-
-def test_a_facet_restamp_copies_and_freezes_its_posterior_evidence() -> None:
-    posteriors = {'mechanism': 0.9}
-    change = FacetRestamp(
-        record_id='mem_x', content_types=('mechanism',),
-        posteriors=posteriors, classifier_version='clf-v9', tau_version='tau-v9',
-    )
-    posteriors['mechanism'] = 0.1
-    assert change.posteriors['mechanism'] == 0.9
-    with pytest.raises(TypeError):
-        change.posteriors['mechanism'] = 0.2

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -24,6 +26,7 @@ class FacetRestamp:
     """
 
     record_id: str
+    classified_content_sha256: str
     content_types: tuple[str, ...]
     posteriors: Mapping[str, float]
     classifier_version: str
@@ -35,6 +38,13 @@ class FacetRestamp:
         )
         if not self.record_id:
             raise ValueError('a facet re-stamp requires a record id')
+        if (
+            len(self.classified_content_sha256) != 64
+            or any(c not in '0123456789abcdef' for c in self.classified_content_sha256)
+        ):
+            raise ValueError(
+                f're-stamp for {self.record_id!r} has an invalid content digest'
+            )
         if not self.content_types:
             raise ValueError(
                 f're-stamp for {self.record_id!r} carries no content types'
@@ -45,12 +55,19 @@ class FacetRestamp:
                 'threshold identities'
             )
 
+    def matches_content(self, content: str | None) -> bool:
+        current = hashlib.sha256((content or '').encode('utf-8')).hexdigest()
+        return hmac.compare_digest(current, self.classified_content_sha256)
 
-def restamp_from_stamps(record_id: str, stamps) -> FacetRestamp:
+
+def restamp_from_stamps(record, stamps) -> FacetRestamp:
     """Normalize one classifier result into the memory-owned re-stamp value."""
 
     return FacetRestamp(
-        record_id=record_id,
+        record_id=record.id,
+        classified_content_sha256=hashlib.sha256(
+            (record.content or '').encode('utf-8')
+        ).hexdigest(),
         content_types=tuple(stamps.content_types),
         posteriors=dict(stamps.posteriors),
         classifier_version=stamps.classifier_version,
@@ -132,21 +149,28 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
         )
 
     total_records = len(records)
+    precommit_progress = max(0, total_records - 1)
 
     def _classifier_progress(done_units: int, total_units: int) -> None:
-        if on_progress is not None and total_units:
-            on_progress(min(total_records, int(done_units / total_units * total_records)))
+        if on_progress is not None and total_units and precommit_progress:
+            on_progress(min(
+                precommit_progress,
+                int(done_units / total_units * precommit_progress),
+            ))
 
     stamps_list = classifier.classify_batch(
         [record.content or '' for record in records],
         on_progress=_classifier_progress,
     )
     changes = [
-        restamp_from_stamps(record.id, stamps)
+        restamp_from_stamps(record, stamps)
         for record, stamps in zip(records, stamps_list, strict=True)
     ]
 
-    return store.apply_facet_restamps(changes, now=utc_now())
+    applied = store.apply_facet_restamps(changes, now=utc_now())
+    if on_progress is not None:
+        on_progress(total_records)
+    return applied
 
 
 __all__ = [

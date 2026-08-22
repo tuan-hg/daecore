@@ -233,6 +233,19 @@ def _apply_facet_restamp(record: MemoryRecord, change: FacetRestamp) -> None:
     record.content_type = _primary_content_type(record.content_types)
 
 
+def _facet_restamp_state(record: MemoryRecord) -> tuple[Any, ...]:
+    """Every field the classifier re-stamp is allowed to change."""
+    return (
+        record.content_type,
+        tuple(record.content_types),
+        tuple(record.declared_types or ()),
+        record.facet_confidence,
+        dict(record.facet_posteriors or {}),
+        record.classifier_version,
+        record.tau_version,
+    )
+
+
 class Engine:
     """Lifecycle engine.
 
@@ -1242,10 +1255,14 @@ class Engine:
         tier pin re-stamp-safe.
 
         The surrounding offline fence keeps record content stable between
-        classification and commit. The in-lock re-read separately preserves
-        every non-classifier field from the authoritative record. A missing or
-        held requested record refuses the whole batch rather than publishing a
-        classifier anchor over silently skipped state.
+        classification and commit. The classified content digest makes that
+        guarantee structural for every caller: a changed record refuses the
+        whole batch. The in-lock re-read separately preserves every
+        non-classifier field from the authoritative record. A missing or held
+        requested record likewise refuses the batch rather than publishing a
+        classifier anchor over silently skipped state. Records whose complete
+        classifier state already matches are processed but not rewritten,
+        re-evented, or re-projected.
         """
         by_id: dict[str, FacetRestamp] = {}
         for change in changes:
@@ -1265,7 +1282,14 @@ class Engine:
                     raise ValueError(
                         f'memory {record_id!r} became unavailable during re-stamp'
                     )
+                if not change.matches_content(record.content):
+                    raise ValueError(
+                        f'memory {record_id!r} content changed after classification'
+                    )
+                before = _facet_restamp_state(record)
                 _apply_facet_restamp(record, change)
+                if _facet_restamp_state(record) == before:
+                    continue
                 record.updated_at = now
                 _validate_record(record)
                 restamped.append(record)

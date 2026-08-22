@@ -217,6 +217,7 @@ class SqlcipherBackend:
             runtime_identity,
             stale_holds,
         )
+        from daecore.memory.schema import has_complete_facet_stamp
         from daecore.operations.runtime import domain_authority_scope
 
         current_runtime = runtime_identity()
@@ -242,7 +243,11 @@ class SqlcipherBackend:
                 # Re-read under the write transaction so a concurrent recovery
                 # cannot replace bytes between proof and release.
                 rows = stale_holds(conn, current_runtime_identity=current_runtime)
-                released = False
+                anchor_row = conn.execute(
+                    "SELECT value FROM daecore_meta WHERE key = 'classifier_version'"
+                ).fetchone()
+                current_anchor = str(anchor_row[0]) if anchor_row is not None else None
+                classifier_anchor_invalid = False
                 for held in rows:
                     record_id = str(held['record_id'])
                     raw_payload = held['payload']
@@ -294,11 +299,21 @@ class SqlcipherBackend:
                         record_id,
                         'upsert' if record.is_current else 'delete',
                     )
-                    released = True
-                if released:
-                    # A quarantined row was outside the population covered by
-                    # the store-wide classifier anchor. Once it can serve
-                    # again, force the reconciliation owner to re-stamp it.
+                    if current_anchor is not None:
+                        classifier_anchor_invalid |= not (
+                            record.classifier_version == current_anchor
+                            and has_complete_facet_stamp(
+                                record.content_types,
+                                record.facet_posteriors,
+                                record.classifier_version,
+                                record.tau_version,
+                            )
+                        )
+                if classifier_anchor_invalid:
+                    # A released row whose exact stamp does not match the
+                    # store-wide anchor was outside the proven population.
+                    # Current, complete rows preserve the anchor instead of
+                    # forcing an unnecessary full-store reclassification.
                     conn.execute(
                         "DELETE FROM daecore_meta WHERE key = 'classifier_version'"
                     )
