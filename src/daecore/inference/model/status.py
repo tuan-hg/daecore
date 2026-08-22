@@ -104,8 +104,8 @@ def reranker_applicable(model_id: str) -> bool:
     """Whether this runtime can serve a registered reranker realization.
 
     Applicability follows the SAME provider chain the serving path selects
-    realizations from (``rerank_providers``, which honors the operator's
-    ``DAECORE_USE_GPU`` intent) — deriving it from a different provider
+    realizations from (``rerank_providers``, the active execution profile's
+    reranking placement) — deriving it from a different provider
     snapshot would let status report a role both "not applicable" and "still
     required", a contradiction the assurance ledger can never repair. Fails
     closed to ``True`` when the provider chain itself raises: an unknown

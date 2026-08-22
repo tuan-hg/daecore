@@ -56,33 +56,6 @@ class RegisteredRerankerBoundaryTests(unittest.TestCase):
         self.assertEqual(passages, ['registered long-shape passage'] * 4)
         self.assertEqual(batch_size, 4)
 
-    def test_cuda_unavailable_warns_and_keeps_fusion_order(self):
-        from daecore.inference.lora_reranker import RerankerProviderUnavailable
-
-        instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
-        instance._reranker = None
-        instance._reranker_warmed = False
-        instance._reranker_init_attempted = False
-        instance._reranker_failed_at = None
-        instance._effective_reranker_model = (
-            lambda: 'daecore/gte-reranker-modernbert'
-        )
-
-        with mock.patch(
-            'daecore.inference.lora_reranker.make_reranker',
-            side_effect=RerankerProviderUnavailable(
-                'CUDAExecutionProvider is unavailable'
-            ),
-        ), mock.patch(
-            'daecore.inference.providers.rerank_providers',
-            return_value=['CPUExecutionProvider'],
-        ), mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
-            instance._init_reranker()
-
-        self.assertIsNone(instance._reranker)
-        self.assertIn('reranker skipped', stderr.getvalue())
-        self.assertIn('fusion-only', stderr.getvalue())
-
     def test_query_overflow_bypasses_only_the_reranker(self):
         instance = self._searcher_with_overflow('bypass')
         with mock.patch.object(searcher, '_profile_recall') as profile, \

@@ -5,9 +5,7 @@ Covers:
   - _resolve_watch_specs: one recursive root per registered workspace
   - _enqueue_event: bounded path coalescing and domain routing
   - _drain_pending_events: force-flush of bounded queues
-  - _apply_delta_event: searcher cache-invalidation on insert/delete/facet
-    restamp (and NOT on a no-op delta); outside-repo skip; exclude_globs
-    pre-filter; error path
+  - _apply_delta_event: cache invalidation, skips, filters, and error handling
 """
 from __future__ import annotations
 
@@ -21,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests._helpers.execution_profile import stamp_embedding_execution
 from tests._server_test_helpers import (  # noqa: E402
     _cancel_debounce,
     _load_server_with_config,
@@ -808,6 +807,7 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 )
                 geometry = character_geometry()
                 stamp_geometry_meta(conn, geometry)
+                stamp_embedding_execution(conn)
                 for repo, wsid, head in (
                     (self.repo_a, ids[self.repo_a], 'Alpha'),
                     (self.repo_b, ids[self.repo_b], 'Beta'),
@@ -857,11 +857,9 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
                 "## Alpha2\n\nReplacement body content long enough to clear the "
                 "chunking threshold after the edit."
             )
-            with patch.object(
-                indexer, '_embedder_providers',
-                return_value=['CPUExecutionProvider'],
-            ), patch.object(
-                indexer, 'make_embedder', return_value=_FakeEmbedder(),
+            with patch(
+                'daecore.server.lifecycle._resident_delta_embedder',
+                return_value=_FakeEmbedder(),
             ), patch.object(
                 indexer, '_load_ingest_classifier', return_value=None,
             ), patch(

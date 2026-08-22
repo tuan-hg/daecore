@@ -12,7 +12,7 @@ import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
-BUILD_STATE_VERSION = 4
+BUILD_STATE_VERSION = 5
 
 
 def _is_sha256(value: str) -> bool:
@@ -40,8 +40,17 @@ def embedding_semantic_sha256(
     artifacts: Iterable[ArtifactDigest],
     tokenizer_artifacts: Iterable[ArtifactDigest],
     precision: str,
+    corpus_provider: str,
+    corpus_realization: str,
 ) -> str:
-    """Return the exact compatibility key for stored dense vectors."""
+    """Return the exact cache-reuse key for stored dense vectors.
+
+    Compatibility permits a recorded corpus/query pairing to be searched. It
+    does not prove that vectors produced by two execution realizations are
+    byte-for-byte interchangeable. Provider and realization therefore belong
+    in the reuse identity: a profile switch rebuilds corpus vectors instead of
+    mixing old and new realizations in one generation.
+    """
     return _sha256_text(
         _canonical_json(
             {
@@ -51,6 +60,8 @@ def embedding_semantic_sha256(
                 "max_sequence": max_sequence,
                 "model": model,
                 "precision": precision,
+                "corpus_provider": corpus_provider,
+                "corpus_realization": corpus_realization,
                 "tokenizer_artifacts": [
                     asdict(item) for item in tokenizer_artifacts
                 ],
@@ -95,8 +106,22 @@ class BuildSemanticContract:
     classifier_version: str | None
     classifier_artifacts: tuple[ArtifactDigest, ...]
     tau_version: str | None
+    # Byte encoding of the STORED vectors (little-endian float32), not model
+    # execution precision — that lives in the realization identity below.
     precision: str
     encrypted_index: bool
+    # Execution identity of the vectors this build produces: the release
+    # compatibility contract joining corpus and query realizations, the exact
+    # corpus realization/provider that embedded the stored vectors, the
+    # approved query realization, and the profile responsible. Corpus provider
+    # and realization also enter ``embedding_sha256``: compatibility permits
+    # querying a pairing, but only identical corpus execution may reuse stored
+    # vector bytes during a rebuild.
+    embed_compat_contract: str
+    corpus_embed_provider: str
+    corpus_embed_realization: str
+    query_embed_realization: str
+    execution_profile: str
 
     def __post_init__(self) -> None:
         if self.build_state_version != BUILD_STATE_VERSION:
@@ -127,6 +152,14 @@ class BuildSemanticContract:
             raise ValueError("passage counter sha256 must be a SHA-256 digest")
         if not self.index_schema_version or not self.embedder_model or not self.precision:
             raise ValueError("schema, embedder model, and precision must not be empty")
+        if not all((
+            self.embed_compat_contract,
+            self.corpus_embed_provider,
+            self.corpus_embed_realization,
+            self.query_embed_realization,
+            self.execution_profile,
+        )):
+            raise ValueError("embedding execution identity fields must not be empty")
 
     @property
     def canonical_json(self) -> str:
@@ -147,6 +180,8 @@ class BuildSemanticContract:
             artifacts=self.embedder_artifacts,
             tokenizer_artifacts=self.tokenizer_artifacts,
             precision=self.precision,
+            corpus_provider=self.corpus_embed_provider,
+            corpus_realization=self.corpus_embed_realization,
         )
 
     @property

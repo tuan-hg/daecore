@@ -62,6 +62,40 @@ def _classifier_package_fp(config=None) -> str:
     return CLASSIFIER_BUNDLE.classifier_version
 
 
+def _embed_compat_package_fp(config=None) -> str:
+    # The expected value is installation state (the active execution
+    # profile's registered compatibility contract), not a pure package
+    # constant: a pending profile transition changes what the stored vectors
+    # must converge to, and this same rule is what plans that rebuild.
+    from daecore.inference.profile import active_profile
+
+    return active_profile().profile.embedding_compatibility.contract_id
+
+
+def _corpus_provider_package_fp(config=None) -> str:
+    from daecore.inference.profile import ModelRole, active_profile
+
+    return str(
+        active_profile().profile.placement(ModelRole.CORPUS_EMBEDDING).provider
+    )
+
+
+def _corpus_realization_package_fp(config=None) -> str:
+    from daecore.inference.profile import ModelRole, active_profile
+
+    return str(
+        active_profile().profile.placement(ModelRole.CORPUS_EMBEDDING).realization
+    )
+
+
+def _query_realization_package_fp(config=None) -> str:
+    from daecore.inference.profile import ModelRole, active_profile
+
+    return str(
+        active_profile().profile.placement(ModelRole.QUERY_EMBEDDING).realization
+    )
+
+
 # The registry. Extensible: a future fingerprint is picked up by adding a
 # row here, never by editing `update`'s control flow. Order is the
 # fixed dependency rank: refresh-class rules (0) always precede
@@ -80,6 +114,42 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         name='embedder',
         meta_key='embedder_fingerprint',
         package_fp=_embedder_package_fp,
+        command=['refresh', '--all'],
+        cost='expensive',
+        order=0,
+        subject='index',
+    ),
+    ReconcileRule(
+        name='embedding-compatibility',
+        meta_key='embed_compat_contract',
+        package_fp=_embed_compat_package_fp,
+        command=['refresh', '--all'],
+        cost='expensive',
+        order=0,
+        subject='index',
+    ),
+    ReconcileRule(
+        name='corpus-embedding-provider',
+        meta_key='corpus_embed_provider',
+        package_fp=_corpus_provider_package_fp,
+        command=['refresh', '--all'],
+        cost='expensive',
+        order=0,
+        subject='index',
+    ),
+    ReconcileRule(
+        name='corpus-embedding-realization',
+        meta_key='corpus_embed_realization',
+        package_fp=_corpus_realization_package_fp,
+        command=['refresh', '--all'],
+        cost='expensive',
+        order=0,
+        subject='index',
+    ),
+    ReconcileRule(
+        name='query-embedding-realization',
+        meta_key='query_embed_realization',
+        package_fp=_query_realization_package_fp,
         command=['refresh', '--all'],
         cost='expensive',
         order=0,

@@ -77,6 +77,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     models_warm = None
     model_residency = None
     accelerator = None
+    execution_profile = None
     idle_countdown_sec = None
     locked = None
     live_updates = None
@@ -134,6 +135,9 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         _accel_raw = health.get('accelerator')
         if isinstance(_accel_raw, dict):
             accelerator = _accel_raw
+        _profile_raw = health.get('execution_profile')
+        if isinstance(_profile_raw, dict):
+            execution_profile = _profile_raw
         _idle_timeout = health.get('idle_timeout_sec')
         if _idle_timeout is not None and last_request_at is not None:
             try:
@@ -146,6 +150,17 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         _live_updates_raw = health.get('live_updates')
         if isinstance(_live_updates_raw, dict):
             live_updates = _live_updates_raw
+
+    if execution_profile is None:
+        # The daemon is down or predates the field: the persisted record is
+        # still the authority and status must keep showing it (without any
+        # live breaker state, which only the serving process knows).
+        try:
+            from daecore.inference.profile import status_snapshot
+
+            execution_profile = status_snapshot(home, include_live=False)
+        except Exception:  # noqa: BLE001 — status must not crash on state faults
+            execution_profile = None
 
     return {
         'version': version,
@@ -170,6 +185,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'models_warm': models_warm,
         'model_residency': model_residency,
         'accelerator': accelerator,
+        'execution_profile': execution_profile,
         'idle_countdown_sec': idle_countdown_sec,
         'locked': locked,
         'live_updates': live_updates,
@@ -354,6 +370,10 @@ def render_snapshot(snapshot: dict) -> Any:
     rows.append(('recall path', 'ready' if _mw else ('cold' if _mw is not None else '-')))
     rows.append(('model residency', _fmt_model_residency(snapshot.get('model_residency'))))
     rows.append(('accelerator', _fmt_accelerator(snapshot.get('accelerator'))))
+    rows.append((
+        'execution profile',
+        _fmt_execution_profile(snapshot.get('execution_profile')),
+    ))
     rows.append(('idle shutdown in', _fmt_duration(snapshot.get('idle_countdown_sec'))))
     locked = snapshot.get('locked')
     if isinstance(locked, dict) and locked.get('active'):
@@ -413,6 +433,50 @@ def _fmt_model_residency(mr: Any) -> str:
     if len(warm) == total:
         return f'{total}/{total} (all warm)'
     return f'{len(warm)}/{total} ({", ".join(warm)})'
+
+
+def _fmt_execution_profile(profile: Any) -> str:
+    """One-line profile summary: identity, then anything demanding attention.
+
+    Healthy record: just the label and id. Floor provenances, a pending
+    rebuild, a suspect marker, or unfinished acceleration append their state
+    so degradation is never hidden behind a green-looking identity.
+    """
+    if not isinstance(profile, dict):
+        return '-'
+    label = str(profile.get('label') or profile.get('active_profile') or '-')
+    identity = str(profile.get('active_profile') or '')
+    line = f'{label} ({identity})' if identity and identity != label else label
+    flags = []
+    provenance = profile.get('provenance')
+    if provenance and provenance != 'record':
+        flags.append(f'{provenance}: serving the CPU floor')
+    if profile.get('pending'):
+        flags.append('pending rebuild — run `daecore refresh`')
+    suspect = profile.get('suspect')
+    if isinstance(suspect, dict) and suspect:
+        # One entry per degraded scope (roles and/or the whole profile).
+        flags.extend(
+            f"suspect {scope}: {(marker or {}).get('reason')}"
+            for scope, marker in sorted(suspect.items())
+        )
+    unfinished = profile.get('acceleration_unfinished')
+    if isinstance(unfinished, dict):
+        flags.append(
+            f"acceleration unfinished — {unfinished.get('repair')}"
+        )
+    live = profile.get('live')
+    if isinstance(live, dict) and live:
+        degraded = ', '.join(
+            f"{role} {entry.get('state')}" for role, entry in live.items()
+        )
+        flags.append(f'degraded roles: {degraded}')
+    if flags:
+        from daecore import term
+
+        detail = term.escape_markup(f"{line} — {'; '.join(flags)}")
+        return f"[yellow]{detail}[/yellow]"
+    return line
 
 
 def _fmt_accelerator(accel: Any) -> str:

@@ -218,9 +218,8 @@ class ReembedOnlyTests(unittest.TestCase):
                          embedder_model: str) -> list[str]:
         """Build a real index (init_schema + insert_chunk) with N chunks at
         `dim`, stamp a facet on the first, and set embedder meta. Returns the
-        chunk contents in rowid order. Fixtures go through the shared
-        projected-chunk helper because the writer accepts only fully
-        projected rows."""
+        chunk contents in rowid order. Fixtures use the shared projected-chunk
+        helper because the writer accepts only fully projected rows."""
         from daecore import storage
         from tests._helpers.chunk_geometry import stamp_geometry_meta
         from tests._helpers.chunks import make_chunk, project_chunks
@@ -263,6 +262,7 @@ class ReembedOnlyTests(unittest.TestCase):
             )
             storage.set_meta(conn, 'embedder_model', embedder_model)
             storage.set_meta(conn, 'embedder_dim', str(dim))
+            storage.set_meta(conn, 'rebuild_nonce', 'test-seed')
             stamp_geometry_meta(conn, self._geometry)
             conn.commit()
         finally:

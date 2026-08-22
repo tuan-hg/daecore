@@ -401,6 +401,80 @@ def _get_model():
             return _state._model
 
 
+def _resident_delta_embedder():
+    """Daemon-resident corpus-embedding session for watched-file deltas.
+
+    One reusable session serves every incremental file change instead of a
+    multi-second cold load per changed file. Keyed by the active profile's
+    corpus placement, so a placement change rebuilds it; gated by the shared
+    circuit breaker, so a suspect corpus-embedding role refuses the session
+    (the watcher defers the work) instead of re-running a failing device.
+    Raises when construction fails or the breaker is open; the caller treats
+    that as a deferred delta, never a crash.
+    """
+    from daecore.inference.profile import ModelRole, circuit, placement
+    from daecore.inference.providers import _embedder_providers
+
+    corpus = placement(ModelRole.CORPUS_EMBEDDING)
+    key = (corpus.realization, tuple(corpus.provider_chain))
+    if not circuit.should_attempt(ModelRole.CORPUS_EMBEDDING):
+        snapshot = circuit.snapshot(ModelRole.CORPUS_EMBEDDING)
+        with _state._singleton_lock:
+            _state._delta_embedder = None
+            _state._delta_embedder_key = None
+        raise circuit.ResidencyRefused(
+            f'corpus embedding is {snapshot.state} '
+            f'({snapshot.last_failure_reason}); deferring live updates'
+        )
+    with _state._singleton_lock:
+        if _state._delta_embedder is not None and _state._delta_embedder_key == key:
+            return _state._delta_embedder
+    cfg = _get_config()
+    with _state._model_build_lock:
+        with _state._singleton_lock:
+            if (
+                _state._delta_embedder is not None
+                and _state._delta_embedder_key == key
+            ):
+                return _state._delta_embedder
+        try:
+            model = make_embedder(
+                providers=_embedder_providers(),
+                model_id=cfg.embedder_model,
+            )
+        except Exception as exc:
+            circuit.note_failure(
+                ModelRole.CORPUS_EMBEDDING,
+                f'resident session construction failed: '
+                f'{type(exc).__name__}: {exc}',
+            )
+            # ResidencyRefused = "already fed the breaker": the embed path
+            # re-raises it without a second note_failure.
+            raise circuit.ResidencyRefused(
+                f'resident session construction failed: '
+                f'{type(exc).__name__}: {exc}'
+            ) from exc
+        with _state._singleton_lock:
+            _state._delta_embedder = model
+            _state._delta_embedder_key = key
+            return _state._delta_embedder
+
+
+class ResidentDeltaEmbedderHandle:
+    """Lazy handle to the daemon's resident corpus-embedding session.
+
+    The watcher hands this to every delta so the session — a multi-second
+    cold model load — is resolved only when a delta actually has chunks to
+    embed. A deletion, rename, or unchanged-content event never constructs
+    a session and never touches the circuit breaker. Resolution happens per
+    embed call, so a placement change or a breaker-retired session between
+    batches picks up the current residency decision.
+    """
+
+    def embed(self, texts, **kwargs):
+        return _resident_delta_embedder().embed(texts, **kwargs)
+
+
 def _get_searcher() -> SemanticSearcher:
     """Singleton searcher; auto-build on first access if missing.
 

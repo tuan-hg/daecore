@@ -331,6 +331,7 @@ def embedding_semantic_sha256_for_config(
     """Compute the cache key used by every generation producer."""
     from daecore.config.schema import _effective_embedder_max_seq
     from daecore.inference import EMBEDDING_CONTRACT_VERSION
+    from daecore.inference.profile import ModelRole, active_profile
 
     model_id = str(config.embedder_model)
     bundle = (
@@ -339,6 +340,7 @@ def embedding_semantic_sha256_for_config(
         else resolve_staged_embedder_bundle(model_id)
     )
     artifacts, tokenizer_artifacts = _embedder_artifact_sets(model_id, bundle)
+    corpus = active_profile().profile.placement(ModelRole.CORPUS_EMBEDDING)
     return embedding_semantic_sha256(
         contract_version=EMBEDDING_CONTRACT_VERSION,
         model=model_id,
@@ -347,6 +349,8 @@ def embedding_semantic_sha256_for_config(
         artifacts=artifacts,
         tokenizer_artifacts=tokenizer_artifacts,
         precision="float32-le",
+        corpus_provider=str(corpus.provider),
+        corpus_realization=str(corpus.realization),
     )
 
 
@@ -364,6 +368,7 @@ def semantic_contract_for_build(
     from daecore.chunking import CHUNKING_CONTRACT_VERSION
     from daecore.config.schema import _effective_embedder_max_seq
     from daecore.inference import EMBEDDING_CONTRACT_VERSION
+    from daecore.inference.profile import ModelRole, active_profile
     from daecore.memory.index_projection import PROJECTION_CONTRACT_VERSION
     from daecore.parsers import PARSER_CONTRACT_VERSION
     from daecore.retrieval.recall_policy import FACET_CONTRACT_VERSION
@@ -378,6 +383,10 @@ def semantic_contract_for_build(
         model_id,
         bundle,
     )
+
+    _active = active_profile()
+    _corpus = _active.profile.placement(ModelRole.CORPUS_EMBEDDING)
+    _query = _active.profile.placement(ModelRole.QUERY_EMBEDDING)
 
     classifier_artifacts: tuple[ArtifactDigest, ...] = ()
     classifier_version = None
@@ -410,6 +419,17 @@ def semantic_contract_for_build(
         tau_version=tau_version,
         precision="float32-le",
         encrypted_index=bool(encrypted_index),
+        # The profile authority names the realization pair this build's
+        # vectors belong to; the served generation republishes it so query
+        # and delta paths can verify contract membership without guessing
+        # from whatever provider the serving process prefers.
+        embed_compat_contract=(
+            _active.profile.embedding_compatibility.contract_id
+        ),
+        corpus_embed_provider=str(_corpus.provider),
+        corpus_embed_realization=str(_corpus.realization),
+        query_embed_realization=str(_query.realization),
+        execution_profile=_active.profile.profile_id,
     )
 
 

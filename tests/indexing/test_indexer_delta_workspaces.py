@@ -13,6 +13,7 @@ from daecore import storage
 from daecore.config import Config
 from daecore.retrieval import indexer
 from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.execution_profile import stamp_embedding_execution
 from tests._helpers.model_stubs import model_free_release_stack as _stub_embedder
 from tests.indexing.test_indexer_delta import (
     _EMBED_DIM,
@@ -43,7 +44,6 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         self.file_a.write_text(f"## Alpha A\n\n{BODY_A}\n")
         self.file_b.write_text(f"## Beta B\n\n{BODY_B}\n")
         self._seed_shared_index()
-
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
@@ -62,6 +62,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         try:
             storage.init_schema(conn, embed_dim=_EMBED_DIM)
             stamp_geometry_meta(conn, character_geometry())
+            stamp_embedding_execution(conn)
             for repo, workspace_id, body, heading in (
                 (self.repo_a, self._WS_A, BODY_A, "Alpha A"),
                 (self.repo_b, self._WS_B, BODY_B, "Beta B"),
@@ -121,7 +122,6 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
             ]
         finally:
             conn.close()
-
     def test_modify_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
         b_before = self._ws_rows(self._WS_B)
         self.assertEqual(len(b_before), 1)

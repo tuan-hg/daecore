@@ -73,6 +73,23 @@ def empty_result_metadata(
 _CORPUS_EMBEDDER_DEGRADATION = 'corpus_embedder_unavailable'
 _MEMORY_EMBEDDER_DEGRADATION = 'memory_embedder_unavailable'
 _DENSE_POOL_TRUNCATED = 'dense_pool_truncated'
+_RERANK_DEGRADED = 'rerank_degraded'
+
+
+def _rerank_degradation_record():
+    """The searcher's live rerank degradation, or None.
+
+    None also covers the DESIGNED fusion-only posture (a profile with no
+    rerank realization) — only a realization that should serve but failed
+    marks the response. Never raises, for the same reason as the dense
+    caveat.
+    """
+    import daecore.server as _s
+
+    try:
+        return getattr(_s._get_searcher(), 'rerank_degradation', None)
+    except Exception:  # noqa: BLE001 — a caveat must never break a recall
+        return None
 
 
 def _dense_pool_degradation():
@@ -355,6 +372,7 @@ def recall(
     )
     expansion_metadata = getattr(corpus_results, 'expansion_metadata', None)
     dense_truncation = _dense_pool_degradation()
+    rerank_degraded = _rerank_degradation_record()
     from daecore.server.search import MEMORY_STORE_UNAVAILABLE
     if memory_hits is MEMORY_STORE_UNAVAILABLE:
         # The fused pass ranked memory rows but hydration could not open the
@@ -487,6 +505,11 @@ def recall(
         bundle['corpus_workspace_unresolved'] = True
     if dense_truncation is not None:
         bundle[_DENSE_POOL_TRUNCATED] = _dense_pool_status(dense_truncation)
+    if rerank_degraded is not None:
+        bundle[_RERANK_DEGRADED] = {
+            'code': str(getattr(rerank_degraded, 'code', _RERANK_DEGRADED)),
+            'reason': str(getattr(rerank_degraded, 'reason', '')),
+        }
     if embedder_degradation is not None:
         bundle[_CORPUS_EMBEDDER_DEGRADATION] = True
     if as_of_status is not None:
@@ -531,6 +554,11 @@ def recall(
         )
     if dense_truncation is not None:
         body += _dense_pool_note(dense_truncation)
+    if rerank_degraded is not None:
+        body += (
+            f'\n\n{getattr(rerank_degraded, "message", _RERANK_DEGRADED)} '
+            'The results shown are valid hybrid-fusion rankings.'
+        )
     if as_of_status is not None:
         if as_of_status.get('applied'):
             body += (

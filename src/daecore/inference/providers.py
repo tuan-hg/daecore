@@ -1,20 +1,22 @@
-"""ONNX execution-provider selection.
+"""ONNX execution-provider selection, backed by the execution-profile authority.
 
-Shared by both write-side (indexer warm-rebuild) and read-side (searcher
-reranker init). Lives in the inference package because indexer and searcher
-both depend on it and importing one from the other inverts the layering.
+Shared by both write-side (indexer bulk embedding) and read-side (searcher
+reranker init) callers. Lives in the inference package because indexer and
+searcher both depend on it and importing one from the other inverts the
+layering.
 
-``_embedder_providers`` is GPU-first (bulk inference dominates).
-``query_path_providers`` is always CPU (single-query dispatch overhead
-outweighs GPU compute). Embedding and reranking share the same
-CUDA-before-DirectML auto-selection; registered models validate their exact
-serving realization separately.
+Every selector answers from the active release-registered execution profile
+(``daecore.inference.profile``) — the persisted record install/update wrote —
+never from ``onnxruntime.get_available_providers()`` or install-order
+precedence. An installation without a healthy record serves the CPU floor
+with the corruption visible in status, health, and Doctor. Registered models
+still validate their exact serving realization separately.
 """
 from __future__ import annotations
 
 import threading
 
-from daecore import envconf
+from daecore.inference.profile import ModelRole, placement
 
 _cuda_dlls_preloaded = False
 _cuda_preload_lock = threading.Lock()
@@ -55,87 +57,66 @@ def _ensure_cuda_ready(providers: list[str]) -> list[str]:
     return providers
 
 
-def _detect_best_providers() -> list[str]:
-    """Auto-detect the best available ONNX Runtime execution provider.
-
-    Preference order: CUDA > DML > CPU. The CUDA runtime is only ever
-    present deliberately (the accelerator switch installs it), so its
-    presence outranks DirectML; DML remains the broad Windows option because
-    it works on any DX12 GPU (NVIDIA, AMD, Intel) with no driver-version
-    coupling. CUDA-first also prevents a second installed ONNX distribution
-    from shadowing an explicit CUDA selection.
-
-    Trusts ``ort.get_available_providers()`` — if the runtime advertises
-    a provider, the corresponding wheel was installed deliberately and
-    the hardware is presumed functional. Failures at session-create
-    time fall back to CPU silently in fastembed, so the worst-case is
-    "no faster than the explicit-CPU default."
-    """
-    try:
-        import onnxruntime as ort
-        available = set(ort.get_available_providers())
-    except ImportError:
-        return ['CPUExecutionProvider']
-    if 'CUDAExecutionProvider' in available:
-        return _ensure_cuda_ready(['CUDAExecutionProvider', 'CPUExecutionProvider'])
-    if 'DmlExecutionProvider' in available:
-        return ['DmlExecutionProvider', 'CPUExecutionProvider']
-    return ['CPUExecutionProvider']
+def _role_chain(role: ModelRole) -> list[str]:
+    return _ensure_cuda_ready(list(placement(role).provider_chain))
 
 
 def _embedder_providers() -> list[str]:
-    """ONNX execution providers for the indexer (bulk) path.
+    """Providers for bulk corpus/document embedding (indexer and deltas).
 
-    **Default is GPU** — when ``DAECORE_USE_GPU`` is unset, picks the best
-    available provider (CUDA > DML > CPU) via ``_detect_best_providers()``.
-    Indexer uses GPU because it embeds 1000+ chunks at once; bulk
-    inference is where GPU dominates. Query path stays on CPU.
-
-    ``DAECORE_USE_GPU`` accepted values (case-insensitive):
-      *unset* / ``gpu`` / ``auto`` / ``1`` / ``on`` / ``true`` → auto-detect best GPU,
-                                                                 fall back to CPU
-      ``dml``  / ``directml``                            → force DirectML
-      ``cuda``                                           → force CUDA
-      ``cpu``  / ``0`` / ``off`` / ``false`` / ``no``    → force CPU
-
-    Override at the user level via ``.mcp.json`` env block or shell. The
-    auto-detect path is silent on success (no log spam); failures at
-    session-create time fall back to CPU inside fastembed.
+    The active profile's corpus-embedding placement: DirectML-first under the
+    DirectML profile, CPU under the CPU and CUDA-hybrid profiles (the
+    registered int8 embedder graph has no CUDA realization). The registered
+    model's own provider exclusions still apply at construction.
     """
-    mode = envconf.get('DAECORE_USE_GPU').lower()
-    if mode in ('cpu', '0', 'off', 'false', 'no'):
-        return ['CPUExecutionProvider']
-    if mode in ('dml', 'directml'):
-        return ['DmlExecutionProvider', 'CPUExecutionProvider']
-    if mode == 'cuda':
-        return _ensure_cuda_ready(['CUDAExecutionProvider', 'CPUExecutionProvider'])
-    return _detect_best_providers()
+    return _role_chain(ModelRole.CORPUS_EMBEDDING)
 
 
 def query_path_providers() -> list[str]:
     """Providers for query-time embedding (single-shot inference).
 
-    Always CPU. DML/CUDA add ~50ms per-call dispatch overhead that
-    outweighs their compute speedup at single-query batch size.
+    CPU under every registered profile: the release embedding-compatibility
+    contract pairs CPU query vectors with CPU/DirectML corpus vectors, and
+    single-query dispatch overhead outweighs accelerator compute anyway.
     """
-    return ['CPUExecutionProvider']
+    return _role_chain(ModelRole.QUERY_EMBEDDING)
 
 
 def rerank_providers() -> list[str]:
     """Providers for query-time cross-encoder reranking (batched inference).
 
-    Distinct from ``query_path_providers()``: the embedder runs one query,
-    while the reranker cross-encodes as many as 50 long query/passage pairs.
-
-    Provider selection is identical to the bulk embedder path; the registered
-    reranker then validates the exact realized provider and never accepts a
-    silent CPU fallback.
+    The active profile's reranking placement chain. Empty when the profile
+    serves no reranking realization (the CPU profile) — callers consult
+    ``placement(ModelRole.RERANKING).served`` before constructing, and the
+    registered reranker never accepts a silent CPU fallback.
     """
-    return _embedder_providers()
+    return _role_chain(ModelRole.RERANKING)
+
+
+def bulk_classifier_providers() -> list[str]:
+    """Providers for bulk-ingest facet classification.
+
+    The active profile's bulk-classification placement. Distinct from the
+    asynchronous write classifier, which stays on CPU under every profile
+    because accelerator sessions are thread-affine on the write path.
+    """
+    return _role_chain(ModelRole.BULK_CLASSIFICATION)
+
+
+def write_classifier_providers() -> list[str]:
+    """Providers for asynchronous durable-memory classification.
+
+    This route is separate from bulk ingest because the long-lived write
+    classifier crosses worker threads. The release profile keeps it on CPU;
+    callers ask the named role instead of borrowing another CPU-shaped route.
+    """
+    return _role_chain(ModelRole.WRITE_CLASSIFICATION)
 
 
 def _configured_intra_op_threads() -> int | None:
     """Return the positive global ORT override, or ``None`` for auto."""
+    from daecore import envconf
+
     try:
         override = int(envconf.get('DAECORE_ORT_INTRA_OP_THREADS') or 0)
     except (TypeError, ValueError):
@@ -149,10 +130,10 @@ def resident_intra_op_threads() -> int:
     ``DAECORE_ORT_INTRA_OP_THREADS`` overrides; 0/unset means auto —
     ``min(4, cpu_count)``. Resident sessions serve small batches (single write
     classifies, query embeds) where four workers cover the latency need; the
-    bulk paths run GPU-first (see the provider selectors above), where the CPU
-    pool only executes fallback nodes, so the cap does not gate ingest
-    throughput on GPU machines. CPU-only bulk work can raise the cap via the
-    env var.
+    bulk paths follow the active profile (see the provider selectors above),
+    where under an accelerated placement the CPU pool only executes declared
+    control nodes, so the cap does not gate ingest throughput on GPU
+    machines. CPU-only bulk work can raise the cap via the env var.
     """
     import os
 
@@ -226,11 +207,12 @@ def resident_session_options(
 
 
 __all__ = [
-    '_detect_best_providers',
     '_embedder_providers',
     'admission_intra_op_threads',
+    'bulk_classifier_providers',
     'query_path_providers',
     'rerank_providers',
     'resident_intra_op_threads',
     'resident_session_options',
+    'write_classifier_providers',
 ]

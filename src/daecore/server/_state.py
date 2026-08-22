@@ -21,6 +21,16 @@ _model = None
 _searcher: SemanticSearcher | None = None
 _stale_check_done: bool = False
 
+# Daemon-resident document-embedding session for watched-file deltas, keyed by
+# the corpus-embedding placement it was built for. Distinct from `_model` (the
+# CPU query-path embedder): incremental file changes embed on the profile's
+# corpus placement, and rebuilding this session per changed file was the
+# repeated multi-second cold load the residency exists to remove. Guarded by
+# _singleton_lock; invalidated when the placement changes or the corpus
+# embedding role trips the shared circuit breaker.
+_delta_embedder = None
+_delta_embedder_key: tuple | None = None
+
 # Pointer-file change token captured when `_searcher` was published (see
 # storage.index_generations.generation_token). None means "no token recorded"
 # — e.g. a test injected a searcher directly — and disables the reopen check

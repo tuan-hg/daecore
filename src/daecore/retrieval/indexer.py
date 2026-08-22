@@ -34,6 +34,9 @@ from daecore.inference.providers import (
 from daecore.inference.providers import (
     rerank_providers as rerank_providers,
 )
+from daecore.inference.providers import (
+    write_classifier_providers as write_classifier_providers,
+)
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.retrieval.ingest_governor import (
@@ -1992,7 +1995,8 @@ def _load_ingest_classifier(config: Config, *, providers=None):
 
     `providers` pins the classifier's ONNX execution providers; the build passes
     the CPU list under sequential-cpu-classifier residency so the classifier
-    yields the accelerator to the embedder. None keeps the bulk GPU-first default.
+    yields the accelerator to the embedder. None keeps the active profile's
+    bulk-classification placement.
     """
     if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
         return None
@@ -2517,6 +2521,128 @@ def _geometry_meta_mismatches(conn, geometry) -> dict[str, tuple[str | None, str
     }
 
 
+def _embed_delta_texts(texts, *, document_embedder, model_id):
+    """Embed one file's inserted chunks in bounded, device-yielding batches.
+
+    A caller-provided resident session (the daemon watcher's) removes the
+    per-file cold load; without one a dedicated session is constructed and
+    released, the reconcile/CLI posture. Batches are bounded by
+    ``EMBED_BATCH_SIZE`` and, when the corpus placement's provider requires
+    device serialization (DirectML), the shared device lock is held per batch
+    and released between batches so interactive reranking on the same device
+    is never parked behind a long file update. ``parallel=None`` → in-process;
+    fastembed's spawn workers can't see a runtime-registered custom encoder
+    (gte) and one worker gives no parallelism.
+
+    Resident-session outcomes feed the shared circuit breaker: a failure
+    retires the residency (the daemon getter refuses to hand the session out
+    again until the breaker allows a retry), a success closes it. A
+    :class:`~daecore.inference.profile.circuit.ResidencyRefused` from a lazy
+    resident handle passes through un-recounted — its owner already fed the
+    breaker, and a cooldown deferral must not masquerade as a fresh failure.
+    """
+    if not texts:
+        # Deletions, renames, and unchanged-content events embed nothing:
+        # they must not resolve a resident session or touch the breaker.
+        return []
+    providers = _embedder_providers()
+    owned = None
+    model = document_embedder
+    if model is None:
+        # Spin on stderr so the wait is legible. On a non-TTY stream this
+        # degrades to a single `label …` line then the result.
+        with _term_task('loading embedder', stream=sys.stderr) as _t:
+            owned = make_embedder(providers=providers, model_id=model_id)
+            _t.stop(detail=model_id)
+        model = owned
+    from daecore.inference._locked_session import device_serialization
+    from daecore.inference.profile.circuit import ResidencyRefused
+
+    out = []
+    try:
+        for start in range(0, len(texts), EMBED_BATCH_SIZE):
+            batch = texts[start:start + EMBED_BATCH_SIZE]
+            with device_serialization(providers):
+                out.extend(
+                    model.embed(batch, batch_size=EMBED_BATCH_SIZE, parallel=None)
+                )
+    except ResidencyRefused:
+        raise
+    except Exception as exc:
+        if owned is None:
+            from daecore.inference.profile import ModelRole, circuit
+
+            circuit.note_failure(
+                ModelRole.CORPUS_EMBEDDING,
+                f'{type(exc).__name__}: {exc}',
+            )
+        raise
+    else:
+        if owned is None and texts:
+            from daecore.inference.profile import ModelRole, circuit
+
+            circuit.note_success(ModelRole.CORPUS_EMBEDDING)
+    finally:
+        if owned is not None:
+            del owned
+    return out
+
+
+def _embed_compat_mismatch(conn) -> str | None:
+    """Why live chunk inserts may not embed into this index, or ``None``.
+
+    The delta path embeds with the ACTIVE profile's corpus realization; those
+    vectors may enter the served generation only when its complete execution
+    identity matches the active corpus writer. Compatibility alone permits a
+    query/corpus pairing; it does not permit mixing corpus realizations inside
+    one generation.
+    """
+    stored = storage.get_meta(conn, "embed_compat_contract")
+    stored_provider = storage.get_meta(conn, "corpus_embed_provider")
+    stored_corpus = storage.get_meta(conn, "corpus_embed_realization")
+    stored_query = storage.get_meta(conn, "query_embed_realization")
+    if not all((stored, stored_provider, stored_corpus, stored_query)):
+        return (
+            "index has no complete embedding execution identity; live updates "
+            "are paused until `daecore refresh --all` rebuilds it"
+        )
+    from daecore.inference.profile import (
+        ModelRole,
+        active_profile,
+        get_compatibility_contract,
+    )
+
+    active = active_profile()
+    contract = active.profile.embedding_compatibility
+    corpus_placement = active.profile.placement(ModelRole.CORPUS_EMBEDDING)
+    corpus = corpus_placement.realization
+    query = active.profile.placement(ModelRole.QUERY_EMBEDDING).realization
+    if stored != contract.contract_id:
+        return (
+            f"index vectors record embedding-compatibility contract {stored!r} "
+            f"but the active profile serves {contract.contract_id!r}; live "
+            "updates are paused until `daecore refresh --all` rebuilds the index"
+        )
+    registered = get_compatibility_contract(stored)
+    if registered is None or not registered.approves_corpus(corpus):
+        return (
+            f"the active corpus-embedding realization {corpus!r} is not "
+            f"approved by compatibility contract {stored!r}; run "
+            "`daecore refresh --all`"
+        )
+    if (
+        stored_provider != corpus_placement.provider
+        or stored_corpus != corpus
+        or stored_query != query
+    ):
+        return (
+            "the active embedding execution does not match the realization "
+            "that produced this index; live updates are paused until "
+            "`daecore refresh --all` rebuilds the runtime/index pair"
+        )
+    return None
+
+
 def _reembed_layout_drift(db_path: str) -> str | None:
     """Return why vector-only reuse cannot trust the stored structural layout."""
 
@@ -2613,6 +2739,7 @@ def delta_update_for_file(
     *,
     bump_watermark: bool = True,
     refresh_discovered_admission: bool = False,
+    document_embedder=None,
 ) -> dict:
     """Apply a chunk-level diff for a single source file.
 
@@ -2639,6 +2766,11 @@ def delta_update_for_file(
     which supplies a config carrying a freshly approved receipt for this path.
     Ordinary watcher calls keep the default and therefore cannot inherit a
     stale admission decision.
+
+    `document_embedder`: an already-resident corpus-embedding session (the
+    daemon's watcher passes its singleton so each changed file stops paying a
+    cold model load). None constructs and releases a dedicated session, the
+    reconcile/CLI posture.
 
     Caller responsibility:
       - Hold `_rebuild_lock` to serialize against full rebuilds.
@@ -2749,6 +2881,9 @@ def delta_update_for_file(
                 "index passage geometry does not match the active tokenizer "
                 f"contract ({mismatched_geometry}); run `daecore refresh --all`"
             )
+        compat_fault = _embed_compat_mismatch(conn)
+        if compat_fault:
+            raise storage.EmbeddingCompatibilityMismatchError(compat_fault)
         # Scope the existing-row lookup by workspace when this is a global-index
         # delta. A bare `WHERE source_path = ?` would match a SIBLING workspace's
         # same-relative-path rows. The `AND workspace_id = ?` clause is added ONLY
@@ -2862,32 +2997,23 @@ def delta_update_for_file(
         # SQLite write locks longer than necessary.
         new_embeddings: dict[str, bytes] = {}
         if to_insert:
-            providers = _embedder_providers()
-            # Watcher-driven sync reaches this per-file delta path; the
-            # embedder cold-load here is the same multi-second wait as a full
-            # rebuild. Spin on stderr so the wait is legible. On the daemon
-            # watcher's non-TTY stream this degrades to a single `label …`
-            # line then the result — no carriage-return animation.
-            with _term_task('loading embedder', stream=sys.stderr) as _t:
-                model = make_embedder(providers=providers, model_id=effective_embedder)
-                _t.stop(detail=effective_embedder)
             texts = [c['content'] for c in to_insert]
             insert_ids = [
                 storage.resolve_chunk_id(c, workspace_id=workspace_id)
                 for c in to_insert
             ]
-            # parallel=None → in-process; fastembed's spawn workers can't see
-            # a runtime-registered custom encoder (gte) and 1 worker gives no
-            # parallelism (the full-build vector stage uses the same posture).
             # strict: ids and embeddings derive from the same to_insert list; a
             # short embed batch must raise, not mispair vectors against ids.
             for cid, emb in zip(
                 insert_ids,
-                model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None),
+                _embed_delta_texts(
+                    texts,
+                    document_embedder=document_embedder,
+                    model_id=effective_embedder,
+                ),
                 strict=True,
             ):
                 new_embeddings[cid] = storage.pack_float32(emb)
-            del model
 
         # Single transaction: apply all deletes + inserts atomically.
         cur = conn.cursor()
@@ -3093,6 +3219,7 @@ def delta_update_discovered_file(
     abs_path: Path,
     *,
     bump_watermark: bool = True,
+    document_embedder=None,
 ) -> tuple[dict, Config]:
     """Re-admit and apply one convention-discovered filesystem event.
 
@@ -3137,6 +3264,7 @@ def delta_update_discovered_file(
         abs_path,
         bump_watermark=bump_watermark,
         refresh_discovered_admission=True,
+        document_embedder=document_embedder,
     )
     return result, updated
 
@@ -3534,7 +3662,13 @@ def build_index(config: Config) -> dict:
     return result
 
 
-def reembed_index(config: Config) -> dict:
+def reembed_index(
+    config: Config,
+    *,
+    generation_activator: (
+        Callable[..., object] | None
+    ) = None,
+) -> dict:
     """Re-embed every existing chunk's stored content with the configured
     embedder, swapping ONLY the dense vectors + embedder meta.
 
@@ -3574,7 +3708,7 @@ def reembed_index(config: Config) -> dict:
             detail='no populated index exists to re-embed',
             stream=sys.stderr,
         )
-        return build_index(config)
+        return _reembed_full_fallback(config, generation_activator)
 
     layout_drift = _reembed_layout_drift(db_path)
     if layout_drift is not None:
@@ -3584,7 +3718,7 @@ def reembed_index(config: Config) -> dict:
             detail=str(layout_drift),
             stream=sys.stderr,
         )
-        return build_index(config)
+        return _reembed_full_fallback(config, generation_activator)
 
     # Content-drift guard: reembed re-vectors the EXISTING chunks and never
     # re-reads sources. If the corpus changed since the last build, advancing
@@ -3600,7 +3734,7 @@ def reembed_index(config: Config) -> dict:
             detail=f'{drift}; re-embed-only does not re-read sources',
             stream=sys.stderr,
         )
-        return build_index(config)
+        return _reembed_full_fallback(config, generation_activator)
 
     # Residency gate — after the two full-build fallbacks (which re-gate as
     # FULL inside build_index) and before this path's own embedder load. A
@@ -3628,7 +3762,7 @@ def reembed_index(config: Config) -> dict:
             detail=str(geometry_drift),
             stream=sys.stderr,
         )
-        return build_index(config)
+        return _reembed_full_fallback(config, generation_activator)
     embedding_fingerprint = embedding_semantic_sha256_for_config(
         config,
         embedder_bundle_path=staged_bundle,
@@ -3645,7 +3779,19 @@ def reembed_index(config: Config) -> dict:
                 effective_dim,
                 embedding_fingerprint=embedding_fingerprint,
             )
-            gens.commit_generation(base_path, target)  # quick_check + atomic pointer flip
+            source_rebuild_nonce = result.pop('_source_rebuild_nonce', None)
+            if generation_activator is None:
+                gens.commit_generation(
+                    base_path, target,
+                )  # quick_check + atomic pointer flip
+            else:
+                generation_activator(
+                    base_path,
+                    target,
+                    None,
+                    expected_source_rebuild_nonce=source_rebuild_nonce,
+                    source_drift_validator=lambda: _reembed_content_drift(config),
+                )
         except BaseException as exc:
             # A commit failure at or after the pointer replacement may leave
             # the pointer naming this generation; deleting it then strands
@@ -3660,6 +3806,24 @@ def reembed_index(config: Config) -> dict:
     result[LAST_INDEX_DURATION_MS_META] = duration_ms
     _record_last_index_duration(str(target), duration_ms)
     return result
+
+
+def _reembed_full_fallback(config: Config, generation_activator) -> dict:
+    """Keep paired activation when re-embed must widen to a full rebuild."""
+    if generation_activator is None:
+        return build_index(config)
+    from daecore.workspace.registry import load_registry
+
+    registry = load_registry()
+    if registry is None or not registry.workspaces:
+        raise EmptyRebuildError(
+            "no workspace registered — nothing to rebuild for profile activation"
+        )
+    return build_global_index(
+        config,
+        registry,
+        generation_activator=generation_activator,
+    )
 
 
 def _reembed_core(
@@ -3680,6 +3844,7 @@ def _reembed_core(
         ).fetchall()
         rowids = [r['rid'] for r in rows]
         texts = [r['content'] for r in rows]
+        source_rebuild_nonce = storage.get_meta(conn, 'rebuild_nonce')
 
         # Filtered so the printed list is what embedding actually runs on —
         # a demoted provider printed as active is a silent-downgrade report.
@@ -3737,6 +3902,22 @@ def _reembed_core(
                 'embedding_semantic_sha256',
                 embedding_fingerprint,
             )
+            from daecore.inference.profile import ModelRole, active_profile
+
+            active = active_profile().profile
+            corpus = active.placement(ModelRole.CORPUS_EMBEDDING)
+            query = active.placement(ModelRole.QUERY_EMBEDDING)
+            for key, value in (
+                (
+                    'embed_compat_contract',
+                    active.embedding_compatibility.contract_id,
+                ),
+                ('corpus_embed_provider', corpus.provider),
+                ('corpus_embed_realization', corpus.realization),
+                ('query_embed_realization', query.realization),
+                ('execution_profile', active.profile_id),
+            ):
+                storage.set_meta(conn, key, str(value))
             storage.set_meta(conn, 'indexed_at', str(now_epoch))
             storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
             storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
@@ -3761,6 +3942,7 @@ def _reembed_core(
             'cached': 0,
             'embedded': len(texts),
             'mode': 'reembed',
+            '_source_rebuild_nonce': source_rebuild_nonce,
         }
     finally:
         try:
@@ -4372,6 +4554,9 @@ def build_global_index(
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
+    generation_activator: (
+        Callable[..., object] | None
+    ) = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
 ) -> dict:
@@ -4395,6 +4580,7 @@ def build_global_index(
             workspace_config_overrides=workspace_config_overrides,
             workspace_source_preimages=workspace_source_preimages,
             precommit_validator=precommit_validator,
+            generation_activator=generation_activator,
             target_encryption_key=target_encryption_key,
             yield_to_manual_priority=yield_to_manual_priority,
         )
@@ -4423,6 +4609,15 @@ def _resolve_rebuild_source(index_path: str | Path) -> tuple[Path, bool]:
         return base, True
 
 
+def _served_rebuild_nonce(index_path: str | Path) -> str | None:
+    """The current generation's narrow-gap mutation token, read-only."""
+    connection = storage.open_db_readonly(index_path)
+    try:
+        return storage.get_meta(connection, 'rebuild_nonce')
+    finally:
+        connection.close()
+
+
 def _build_global_index_leased(
     config: Config,
     registry,
@@ -4433,6 +4628,9 @@ def _build_global_index_leased(
         dict[str, tuple[tuple[Path, str], ...]] | None
     ) = None,
     precommit_validator: Callable[[Path], None] | None = None,
+    generation_activator: (
+        Callable[..., object] | None
+    ) = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
 ) -> dict:
@@ -4495,7 +4693,7 @@ def _build_global_index_leased(
         embedder_providers=embedder_providers,
     )
     classifier_providers = (
-        query_path_providers()
+        write_classifier_providers()
         if residency_decision.mode
         is residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
         else None
@@ -4821,11 +5019,21 @@ def _build_global_index_leased(
                     result['publication_incomplete'] = config_withheld
                     return result
             with build_metrics.measure("commit"):
-                pointer = gens.commit_generation(
-                    src_path,
-                    target,
-                    encryption_key=target_encryption_key,
-                )  # quick_check + atomic pointer flip
+                if generation_activator is None:
+                    pointer = gens.commit_generation(
+                        src_path,
+                        target,
+                        encryption_key=target_encryption_key,
+                    )  # quick_check + atomic pointer flip
+                else:
+                    pointer = generation_activator(
+                        src_path,
+                        target,
+                        target_encryption_key,
+                        expected_source_rebuild_nonce=(
+                            _served_rebuild_nonce(src_path)
+                        ),
+                    )
             from daecore.testing.crashpoints import crashpoint
 
             crashpoint('post-flip-before-reconcile')

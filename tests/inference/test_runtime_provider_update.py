@@ -1,5 +1,4 @@
 """Provider preservation is one fail-closed candidate gate."""
-
 from __future__ import annotations
 
 import json
@@ -21,6 +20,7 @@ def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
                     "CUDAExecutionProvider",
                     "CPUExecutionProvider",
                 ],
+                "version": "1.24.4",
             }
         ),
         stderr="",

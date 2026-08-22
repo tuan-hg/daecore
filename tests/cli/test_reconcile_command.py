@@ -9,6 +9,11 @@ import pytest
 from daecore.cli import drift_commands as rc
 from daecore.cli.drift_planner import ReconcileRule, plan_reconciliations
 
+_EMPTY_INDEX_FINGERPRINTS = dict.fromkeys((
+    'schema_version', 'embedder_fingerprint', 'embed_compat_contract',
+    'corpus_embed_provider', 'corpus_embed_realization',
+    'query_embed_realization', 'classifier_version',
+))
 
 @pytest.fixture(autouse=True)
 def _isolate_home(tmp_path, monkeypatch):
@@ -37,9 +42,9 @@ def test_run_rule_schema_runs_refresh_all_directly():
     assert called_args.rebuild_global is True
 
 
-def test_run_rule_embedder_runs_refresh_all_directly():
+def test_run_rule_profile_identity_runs_refresh_all_directly():
     with mock.patch('daecore.cli.retrieval_commands.cmd_refresh', return_value=0) as refresh:
-        result = rc._run_rule(_rule('embedder', ['refresh', '--all']), _args())
+        result = rc._run_rule(_rule('embedding-compatibility', ['refresh', '--all']), _args())
     assert result == 0
     called_args = refresh.call_args[0][0]
     assert called_args.rebuild_global is True
@@ -47,7 +52,7 @@ def test_run_rule_embedder_runs_refresh_all_directly():
 
 def test_run_rule_classifier_refuses_implicit_restamp():
     with pytest.raises(ValueError, match='explicit offline operation'):
-        rc._run_rule(_rule('classifier', ['reclassify', '--all']), _args())
+        rc._run_rule(_rule('classifier', ['memory', 'reclassify', '--all']), _args())
 
 
 def test_run_rule_unknown_name_raises():
@@ -112,9 +117,7 @@ def _seed_store_meta(config, key, value):
 def test_stored_fingerprints_no_index_yields_none_fingerprints(tmp_path, monkeypatch):
     args = _fp_args(tmp_path, monkeypatch)
     fp = rc._stored_fingerprints(args)
-    assert fp == {'schema_version': None, 'embedder_fingerprint': None, 'classifier_version': None}
-    # Zero-state pin: reading fingerprints on a never-installed home is a pure
-    # probe — it must not lazily provision a memory store to answer.
+    assert fp == _EMPTY_INDEX_FINGERPRINTS
     assert not (tmp_path / 'mem').exists()
     assert not (tmp_path / 'index.db').exists()
 
@@ -137,11 +140,7 @@ def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
 
     fingerprints = rc._stored_fingerprints(args)
 
-    assert fingerprints == {
-        'schema_version': None,
-        'embedder_fingerprint': None,
-        'classifier_version': None,
-    }
+    assert fingerprints == _EMPTY_INDEX_FINGERPRINTS
 
 
 def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeypatch):
@@ -163,6 +162,7 @@ def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeyp
 
     fp = rc._stored_fingerprints(args)
     assert fp == {
+        **_EMPTY_INDEX_FINGERPRINTS,
         'schema_version': str(storage.SCHEMA_VERSION),
         'embedder_fingerprint': 'embed-fp',
         'classifier_version': 'clf-v1',
@@ -243,7 +243,7 @@ def test_eligible_rules_index_only_excludes_classifier(tmp_path, monkeypatch):
     finally:
         conn.close()
     names = [r.name for r in rc._eligible_rules(config)]
-    assert names == ['schema', 'embedder']
+    assert names == ['schema', 'embedder', 'embedding-compatibility', 'corpus-embedding-provider', 'corpus-embedding-realization', 'query-embedding-realization']
 
 
 def test_eligible_rules_store_only_excludes_index_rules(tmp_path, monkeypatch):

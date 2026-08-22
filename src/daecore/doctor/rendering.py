@@ -53,7 +53,7 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     ),
     "model_functional_probe_failed": (
         ("failed_model_probes", "failed model probe", "failed model probes", False),
-        ("probed_models", "model tested", "models tested", False),
+        ("probed_models", "execution route tested", "execution routes tested", False),
     ),
     "recovery_checkpoint_attempt_failed": (
         ("failed_attempts", "failed attempt", "failed attempts", False),
@@ -117,6 +117,10 @@ def area_line(name: str, verdict: DoctorVerdict, *, stream) -> str:
 
 
 _REASON_MESSAGES = {
+    "acceleration_declined": (
+        "The operator explicitly selected the CPU profile; acceleration is "
+        "intentionally not in use."
+    ),
     "acceleration_hardware_unavailable": "No supported accelerator hardware was detected.",
     "acceleration_not_active": "Accelerator hardware is present, but inference is using CPU.",
     "assurance_integrity_failed": "The encrypted health history failed its integrity check.",
@@ -156,6 +160,22 @@ _REASON_MESSAGES = {
     "operator_interrupted": "The diagnostic scan was interrupted by the operator.",
     "plaintext_residue_detected": "Unsupported plaintext storage residue was found.",
     "plaintext_residue_unverified": "Plaintext residue could not be compared with encrypted state.",
+    "profile_rebuild_pending": (
+        "A staged execution-profile transition is waiting for its index "
+        "rebuild; run `daecore refresh`."
+    ),
+    "profile_activation_unfinished": (
+        "The requested execution profile did not finish activating; see "
+        "status for the recorded repair command."
+    ),
+    "profile_state_invalid": (
+        "The persisted execution-profile record is unreadable; serving the "
+        "CPU floor. Run `daecore update --accelerator auto`."
+    ),
+    "profile_suspect_degraded": (
+        "The execution profile is marked suspect after a runtime or "
+        "accelerator failure; see status for the repair."
+    ),
     "proof_checkpoint_failed": "The scan could not seal its recovery checkpoint.",
     "proof_persistence_failed": "The completed proof could not be written durably.",
     "provider_crashed": "The health proof could not complete.",

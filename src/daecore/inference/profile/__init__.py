@@ -1,0 +1,180 @@
+"""Execution-profile authority for the three release-fixed model roles.
+
+One deep module answers, for install, update, indexing, watched-file deltas,
+query embedding, reranking, classification, health, Doctor, repair, and
+status alike: which release-registered profile is active, where each role
+executes, which embedding pairings are compatible, what is pending or
+suspect, and how a broken state is repaired. Product callers ask this
+authority instead of inferring behavior from
+``onnxruntime.get_available_providers()`` or first-provider-wins ordering.
+
+Interface map (each name re-exported here):
+
+- registration:  :mod:`~daecore.inference.profile.registry` — the fixed
+  release profiles, realization keys, and embedding-compatibility contracts.
+- resolution:    :mod:`~daecore.inference.profile.resolve` — deterministic
+  hardware rules for ``auto`` plus explicit-override validation.
+- state:         :mod:`~daecore.inference.profile.state` — the persisted
+  operating record, its fail-safe interpretation (:func:`active_profile`,
+  :func:`placement`), and activation/pending/suspect writers.
+- degradation:   :mod:`~daecore.inference.profile.circuit` — the one bounded
+  retry/circuit-breaker policy shared by accelerated sessions.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from daecore.inference.profile import circuit
+from daecore.inference.profile.contracts import (
+    CPU_PROVIDER,
+    CUDA_PROVIDER,
+    DML_PROVIDER,
+    PROFILE_STATE_REPAIR,
+    EmbeddingCompatibilityContract,
+    ExecutionProfile,
+    HardwareSnapshot,
+    ModelRole,
+    ProfileError,
+    ProfileNotSupported,
+    ProfileStateError,
+    Resolution,
+    RolePlacement,
+)
+from daecore.inference.profile.registry import (
+    COMPATIBILITY_CONTRACTS,
+    FLOOR_PROFILE,
+    RELEASE_PROFILES,
+    SUPPORTED_MODES,
+    get_compatibility_contract,
+    get_profile,
+    profile_for_mode,
+)
+from daecore.inference.profile.resolve import (
+    classify_gpu_vendor,
+    probe_hardware,
+    resolve_auto,
+    resolve_requested,
+    supported_modes,
+)
+from daecore.inference.profile.state import (
+    ActiveProfile,
+    ProfileRecord,
+    StateView,
+    active_profile,
+    build_activation_record,
+    clear_pending,
+    clear_suspect,
+    distribution_for_mode,
+    invalidate_cache,
+    load_state,
+    load_state_strict,
+    placement,
+    record_from_payload,
+    record_pending,
+    record_suspect,
+    remove_state,
+    restore_record,
+    roles_payload,
+    state_path,
+    write_activation,
+)
+
+
+def status_snapshot(
+    home: Path | None = None,
+    *,
+    include_live: bool = True,
+) -> dict:
+    """One bounded, content-free view of the realized system.
+
+    Cheap by construction — one file stat against a parsed-record memo plus
+    in-memory breaker state — so health surfaces may call it per request.
+    ``include_live=False`` drops the process-local breaker block for callers
+    outside the daemon, whose breaker history is not the serving truth.
+    """
+    active = active_profile(home)
+    record = active.record
+    return {
+        "schema": 1,
+        "active_profile": active.profile.profile_id,
+        "label": active.profile.label,
+        "mode": active.profile.mode,
+        "provenance": active.provenance,
+        "detail": active.detail,
+        "repair": active.repair,
+        "requested_mode": record.requested_mode if record else None,
+        "requested_source": record.requested_source if record else None,
+        "selection_reason": record.selection_reason if record else None,
+        "embedding_compatibility": (
+            active.profile.embedding_compatibility.contract_id
+        ),
+        "roles": {
+            entry.role.value: {
+                "provider": entry.provider,
+                "realization": entry.realization,
+                "served": entry.served,
+            }
+            for entry in active.profile.placements
+        },
+        "runtime": dict(record.active_runtime) if record else None,
+        "verification": dict(record.verification) if record else None,
+        "acceleration_unfinished": (
+            dict(record.acceleration_unfinished)
+            if record and record.acceleration_unfinished
+            else None
+        ),
+        "pending": dict(record.pending) if record and record.pending else None,
+        "suspect": dict(record.suspect) if record and record.suspect else None,
+        "live": circuit.snapshot_all() if include_live else None,
+    }
+
+
+__all__ = [
+    "CPU_PROVIDER",
+    "CUDA_PROVIDER",
+    "DML_PROVIDER",
+    "COMPATIBILITY_CONTRACTS",
+    "FLOOR_PROFILE",
+    "PROFILE_STATE_REPAIR",
+    "RELEASE_PROFILES",
+    "SUPPORTED_MODES",
+    "ActiveProfile",
+    "EmbeddingCompatibilityContract",
+    "ExecutionProfile",
+    "HardwareSnapshot",
+    "ModelRole",
+    "ProfileError",
+    "ProfileNotSupported",
+    "ProfileRecord",
+    "ProfileStateError",
+    "Resolution",
+    "RolePlacement",
+    "StateView",
+    "active_profile",
+    "build_activation_record",
+    "circuit",
+    "classify_gpu_vendor",
+    "record_from_payload",
+    "clear_pending",
+    "clear_suspect",
+    "distribution_for_mode",
+    "get_compatibility_contract",
+    "get_profile",
+    "invalidate_cache",
+    "load_state",
+    "load_state_strict",
+    "placement",
+    "probe_hardware",
+    "profile_for_mode",
+    "record_pending",
+    "record_suspect",
+    "remove_state",
+    "restore_record",
+    "resolve_auto",
+    "resolve_requested",
+    "roles_payload",
+    "state_path",
+    "status_snapshot",
+    "supported_modes",
+    "write_activation",
+]

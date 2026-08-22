@@ -136,15 +136,35 @@ def cmd_models_status(args) -> int:
         for record in records
     )
     actionable = bool(cache.blockers) or preparation_owed
+    # Additive on schema 2: the execution-profile snapshot that governed the
+    # per-role realizations above. None only when the snapshot itself fails.
+    try:
+        from daecore.inference.profile import status_snapshot
+
+        profile_snapshot = status_snapshot(include_live=False)
+    except Exception:  # noqa: BLE001 — role evidence stands on its own
+        profile_snapshot = None
     if as_json:
         machine.emit_success(
             {
                 'roles': [_role_payload(record) for record in records],
                 'cache': cache.as_dict(),
+                'execution_profile': profile_snapshot,
             },
             schema_version=_MODELS_STATUS_JSON_SCHEMA,
         )
         return exit_codes.DRIFT if actionable else exit_codes.OK
+    if profile_snapshot is not None:
+        profile_detail = (
+            f"{profile_snapshot.get('label')} "
+            f"({profile_snapshot.get('active_profile')})"
+        )
+        if profile_snapshot.get('provenance') != 'record':
+            profile_detail += (
+                f" — {profile_snapshot.get('provenance')}: "
+                f"{profile_snapshot.get('repair')}"
+            )
+        term.step('info', 'execution profile', detail=profile_detail, stream=sys.stdout)
     for record in records:
         status, detail = _status_row(record)
         term.step(status, record.role, detail=detail, stream=sys.stdout)

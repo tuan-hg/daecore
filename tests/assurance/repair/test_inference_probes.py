@@ -68,7 +68,7 @@ class RerankerNoFalseWarnTests:
 
     def test_skip_when_the_chain_serves_no_realization(self, monkeypatch):
         # No realization's provider exists in the active serving chain (CPU-only
-        # hardware, or an operator DAECORE_USE_GPU override), so the bundle can
+        # hardware, or an explicit CPU execution profile), so the bundle can
         # never stage or serve: `models prepare` reports the same degradation,
         # so a prepare hint would loop forever. The check steps aside and
         # defers to the gpu check.

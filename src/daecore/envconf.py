@@ -272,11 +272,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_ADAPTIVE_TOPK', str, 'on',
         'Adaptive retrieval expansion: on | off', OwnerCategory.SEARCH,
     ),
-    'DAECORE_USE_GPU': EnvVar(
-        'DAECORE_USE_GPU', str, '',
-        'Provider override: "" (auto) | cuda | dml | directml | cpu | off',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_ORT_INTRA_OP_THREADS': EnvVar(
         'DAECORE_ORT_INTRA_OP_THREADS', int, 0,
         'Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count))',

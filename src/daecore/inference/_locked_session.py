@@ -43,6 +43,23 @@ _CONCURRENT_SAFE_PROVIDERS = frozenset({
 _NONCONCURRENT_RUN_LOCK = threading.Lock()
 
 
+def device_serialization(providers):
+    """The shared device lock when any of ``providers`` is not concurrent-safe;
+    a no-op context otherwise.
+
+    For engines whose ONNX sessions cannot be wrapped in
+    :class:`LockedSession` (fastembed owns its own ``InferenceSession``):
+    callers hold this around each bounded inference batch, releasing it
+    between batches so interactive work on the same device interleaves
+    instead of waiting out a whole bulk update.
+    """
+    import contextlib
+
+    if any(str(p) not in _CONCURRENT_SAFE_PROVIDERS for p in providers):
+        return _NONCONCURRENT_RUN_LOCK
+    return contextlib.nullcontext()
+
+
 def _needs_run_lock(session: Any) -> bool:
     try:
         providers = set(session.get_providers())

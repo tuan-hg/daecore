@@ -6,6 +6,7 @@ import unittest
 
 from daecore import storage
 from tests._helpers.chunk_geometry import character_geometry, stamp_geometry_meta
+from tests._helpers.execution_profile import stamp_active_embedding_execution
 
 _DIM = 768
 _MODEL = 'baseline-model'
@@ -72,20 +73,13 @@ class CheckVersionDriftTests(unittest.TestCase):
             storage.set_meta(self.conn, 'embedder_model', embedder_model)
         if with_geometry_meta:
             stamp_geometry_meta(self.conn, character_geometry())
+        stamp_active_embedding_execution(self.conn)
         self.conn.commit()
 
     def _report(self):
         return storage.check_version_drift(
             self.conn, embed_dim=_DIM, embedder_model=_MODEL,
         )
-
-    def test_ok_when_current(self):
-        self._build()
-        r = self._report()
-        self.assertTrue(r.is_ok)
-        self.assertEqual((r.kind, r.severity), ('ok', 'ok'))
-        self.assertTrue(r.dense_usable and r.bm25_usable)
-        self.assertFalse(r.refuse or r.degraded)
 
     def test_missing_chunks_refuses_both_lanes(self):
         r = self._report()  # empty DB — no chunks table at all

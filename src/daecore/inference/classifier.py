@@ -779,6 +779,11 @@ class ClassifierBundleSpec:
     onnx_file: str         # name within the HF repo; copied flat to model.onnx
     artifacts: tuple[ArtifactFile, ...] = field(default_factory=tuple)
     classifier_version: str = ''
+    # Execution providers registered as serving realizations for THIS exact
+    # artifact. Provider qualification is per-graph evidence, not a property
+    # of ONNX files in general: an unlisted provider is filtered before
+    # session construction rather than trusted to execute the graph.
+    qualified_providers: tuple[str, ...] = ('CPUExecutionProvider',)
 
     def managed_bundle(self) -> ManagedBundle:
         return ManagedBundle(
@@ -823,7 +828,26 @@ CLASSIFIER_BUNDLE = ClassifierBundleSpec(
         ),
     ),
     classifier_version='mb5-v0-interim',
+    # Only providers with release evidence are admitted. CUDA is deliberately
+    # absent until its exact graph and production shapes are qualified; a
+    # standard-operator graph is not evidence that every provider serves it.
+    qualified_providers=(
+        'CPUExecutionProvider',
+        'DmlExecutionProvider',
+    ),
 )
+
+
+def filter_classifier_providers(providers) -> list[str]:
+    """Restrict a provider chain to the release classifier's registered set.
+
+    Pure data policy mirroring the embedder's ``filter_embed_providers``:
+    unqualified providers are dropped, and the result can never be empty —
+    CPU is every graph's floor realization.
+    """
+    qualified = set(CLASSIFIER_BUNDLE.qualified_providers)
+    filtered = [p for p in providers if p in qualified]
+    return filtered or ['CPUExecutionProvider']
 
 # Stable display/version tag for the managed classifier bundle. The bundle
 # DIRECTORY name now carries revision + manifest identity, so the stamped
@@ -974,8 +998,8 @@ class FacetClassifier:
         # An explicit backend pins the engine (parity harnesses compare both
         # over one bundle); None auto-detects at first load.
         self._backend: str | None = backend
-        # Explicit ONNX execution providers, or None for the bulk (GPU-first)
-        # default. The shared write-path classifier pins CPU: DirectML sessions
+        # Explicit ONNX execution providers, or None for the active profile's
+        # bulk-classification placement. The shared write-path classifier pins CPU:
         # are thread-affine + device-serialized, so a singleton constructed on
         # one thread (the daemon warmup) and run on another (the WAL drainer /
         # a test main thread) crashes the GPU (0xc0000374). CPU has neither
@@ -1050,7 +1074,7 @@ class FacetClassifier:
         from tokenizers import Tokenizer
 
         from daecore.inference.providers import (
-            _embedder_providers,
+            bulk_classifier_providers,
             resident_session_options,
         )
 
@@ -1099,10 +1123,12 @@ class FacetClassifier:
         )
         self._tok = tok
         # Explicit `providers` (the write path pins CPU) wins; otherwise the
-        # bulk default (DML > CUDA > CPU, DAECORE_USE_GPU override) — corpus
-        # ingest batches like the embedder, constructed+run on the same build
-        # thread (no cross-thread DML hazard). LockedSession serializes run()
-        # for non-concurrency-safe EPs.
+        # active profile's bulk-classification placement — corpus ingest
+        # batches like the embedder, constructed+run on the same build thread
+        # (no cross-thread DML hazard). Either way the chain is filtered to
+        # the providers registered for this exact classifier artifact; an
+        # unqualified provider never reaches session construction.
+        # LockedSession serializes run() for non-concurrency-safe EPs.
         # The log floor stays at ERROR: the previous DeBERTa-v3 bundle emitted
         # ~70 benign constant-folding WARNINGs per session build, and quieting
         # remains harmless for any bundle. Scoped to this session only; the
@@ -1115,7 +1141,9 @@ class FacetClassifier:
         session = ort.InferenceSession(
             str(self.model_dir / 'model.onnx'),
             sess_options=so,
-            providers=self._providers or _embedder_providers(),
+            providers=filter_classifier_providers(
+                self._providers or bulk_classifier_providers(),
+            ),
         )
         if self._architecture in {
             ARCHITECTURE_DIRECT_MULTILABEL,
@@ -1426,8 +1454,8 @@ def load_default(
     behavior, never an error. Resolution is offline: staging the bundle is a
     preparation-time concern, never paid on the load path.
 
-    `providers` pins the ONNX execution providers; None keeps the bulk
-    (GPU-first) default. The async write path passes CPU (see
+    `providers` pins the ONNX execution providers; None uses the active
+    profile's bulk-classification placement. The async write path passes CPU (see
     `engine._get_write_classifier`); batched corpus ingest keeps the default."""
     if not available():
         return None

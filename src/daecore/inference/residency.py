@@ -324,8 +324,8 @@ def embedder_target_for_providers(providers) -> str:
 def _normalize_override(override: str | None) -> str | None:
     """Map a raw DAECORE_RESIDENCY token to a forced key, or None for auto.
 
-    Unknown tokens fall through to auto (matching how DAECORE_USE_GPU treats an
-    unrecognized mode) rather than raising — decide() never raises.
+    Unknown tokens fall through to auto rather than raising — decide() never
+    raises.
     """
     if not override:
         return None

@@ -11,7 +11,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda():
+def test_windows_nvidia_hardware_with_cpu_runtime_recommends_directml():
     from daecore.inference.accelerator import (
         AcceleratorStatus,
         choose_runtime_install,
@@ -27,10 +27,10 @@ def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda():
     plan = choose_runtime_install(status)
 
     assert plan is not None
-    assert plan.provider == "CUDAExecutionProvider"
-    assert plan.install_requirements[-1] == "onnxruntime-gpu[cuda,cudnn]==1.24.4"
-    assert plan.provider_mode == "cuda"
-    assert "CUDA" in plan.label
+    assert plan.provider == "DmlExecutionProvider"
+    assert plan.install_requirements[-1] == "onnxruntime-directml==1.24.4"
+    assert plan.provider_mode == "dml"
+    assert "DirectML" in plan.label
 
 
 def test_linux_nvidia_cpu_runtime_recommends_cuda():
@@ -104,7 +104,7 @@ def test_install_hint_names_only_the_managed_provider_switch():
 
     hint = format_runtime_install_hint(plan)
 
-    assert hint == 'run `daecore update --accelerator cuda`'
+    assert hint == 'run `daecore update --accelerator dml`'
 
 
 def test_azure_stub_provider_is_not_counted_as_acceleration():
@@ -123,7 +123,7 @@ def test_azure_stub_provider_is_not_counted_as_acceleration():
     assert status.accelerated_providers == ()
     assert status.cpu_only_runtime is True
     plan = choose_runtime_install(status)
-    assert plan is not None and plan.provider == "CUDAExecutionProvider"
+    assert plan is not None and plan.provider == "DmlExecutionProvider"
 
 
 def test_real_accelerator_still_counts():
@@ -222,8 +222,8 @@ def test_gpu_ready_notice_names_embedder_demotion_on_cuda():
     ))
 
     assert notice is not None
-    assert "GPU acceleration ready (CUDA)" in notice
-    assert "no CUDA realization" in notice
+    assert "required DirectML runtime is unavailable" in notice
+    assert "Current providers: ['CUDAExecutionProvider']" in notice
     assert "daecore update --accelerator dml" in notice
 
 

@@ -52,6 +52,17 @@ class PassageGeometryMismatchError(SchemaMismatchError):
     """
 
 
+class EmbeddingCompatibilityMismatchError(SchemaMismatchError):
+    """The serving index and the active embedding realization cannot be mixed.
+
+    The stored vectors record the compatibility contract they were embedded
+    under; the active profile's realization is not approved by it (or the
+    contract changed). Live per-file updates cannot repair this whole-index
+    condition — the distinct type lets the watcher pause once and request an
+    authoritative full refresh, exactly like a geometry contract change.
+    """
+
+
 class EmbedderMismatchError(RuntimeError):
     """Raised when query embedder differs from the embedder that built the index.
 
@@ -425,7 +436,91 @@ def check_version_drift(
                 f'release model.'
             )
 
-    dense_usable = has_vec and dim_ok and model_ok
+    # The query path must resolve against the SERVED generation's recorded
+    # embedding execution identity, not this process's preferred provider:
+    # dense math is only meaningful when the active query is approved and the
+    # active corpus writer exactly matches the realization that produced the
+    # stored vectors. Missing identity is hard drift; this unreleased schema
+    # has no legacy serving mode.
+    compat_ok = True
+    compat_message = None
+    stored_contract = get_meta(conn, 'embed_compat_contract')
+    from daecore.inference.profile import (
+        ModelRole,
+        active_profile,
+        get_compatibility_contract,
+    )
+
+    active = active_profile()
+    active_contract = active.profile.embedding_compatibility
+    corpus = active.profile.placement(ModelRole.CORPUS_EMBEDDING)
+    query_realization = active.profile.placement(
+        ModelRole.QUERY_EMBEDDING,
+    ).realization
+    stored_corpus_provider = get_meta(conn, 'corpus_embed_provider')
+    stored_corpus_realization = get_meta(conn, 'corpus_embed_realization')
+    stored_query_realization = get_meta(conn, 'query_embed_realization')
+    if not all((
+        stored_contract,
+        stored_corpus_provider,
+        stored_corpus_realization,
+        stored_query_realization,
+    )):
+        compat_ok = False
+        compat_message = (
+            'Index has no complete embedding execution identity; dense '
+            'suppressed, serving BM25-only. Run `daecore refresh --all` to '
+            'rebuild.'
+        )
+    else:
+        registered = get_compatibility_contract(stored_contract)
+        if registered is None:
+            compat_ok = False
+            compat_message = (
+                f'Index vectors record embedding-compatibility contract '
+                f'{stored_contract!r}, which this release does not register; '
+                f'dense suppressed, serving BM25-only. Run `daecore refresh --all` '
+                f'to rebuild under the active profile.'
+            )
+        elif stored_contract != active_contract.contract_id:
+            compat_ok = False
+            compat_message = (
+                f'Index vectors were embedded under compatibility contract '
+                f'{stored_contract!r} but the active profile serves '
+                f'{active_contract.contract_id!r}; dense suppressed, serving '
+                f'BM25-only until the pending rebuild. Run `daecore refresh --all` '
+                f'to rebuild under the active profile.'
+            )
+        elif (
+            stored_corpus_provider != corpus.provider
+            or stored_corpus_realization != corpus.realization
+        ):
+            compat_ok = False
+            compat_message = (
+                'Index vectors were produced by corpus realization '
+                f'{stored_corpus_realization!r} on {stored_corpus_provider!r}, '
+                'but the active profile writes with '
+                f'{corpus.realization!r} on {corpus.provider!r}; dense '
+                'suppressed until `daecore refresh --all` rebuilds the pair.'
+            )
+        elif stored_query_realization != query_realization:
+            compat_ok = False
+            compat_message = (
+                f'Index expects query realization {stored_query_realization!r} '
+                f'but the active profile uses {query_realization!r}; dense '
+                'suppressed until `daecore refresh --all` rebuilds the pair.'
+            )
+        elif not registered.approves_query(query_realization):
+            compat_ok = False
+            compat_message = (
+                f'The active query-embedding realization '
+                f'{query_realization!r} is not approved by the index\'s '
+                f'compatibility contract {stored_contract!r}; dense '
+                f'suppressed, serving BM25-only. Run `daecore refresh --all` to '
+                f'rebuild.'
+            )
+
+    dense_usable = has_vec and dim_ok and model_ok and compat_ok
     bm25_usable = has_fts
 
     if not dense_usable and not bm25_usable:
@@ -438,13 +533,15 @@ def check_version_drift(
             reasons.append('embedder_dim mismatch')
         if not model_ok:
             reasons.append('embedder_model mismatch')
+        if not compat_ok:
+            reasons.append('embedding compatibility contract mismatch')
         return DriftReport(
             'unusable', 'fail', False, False, True,
             f'Index is present but neither retrieval lane is serviceable '
             f'({"; ".join(reasons)}). Run `daecore refresh --all` to rebuild.',
         )
 
-    if has_vec and has_fts and dim_ok and model_ok:
+    if has_vec and has_fts and dim_ok and model_ok and compat_ok:
         return _OK_REPORT
 
     # Current-schema lane degradation: the payload layout is known and exact,
@@ -463,7 +560,11 @@ def check_version_drift(
         )
     if not dim_ok:
         return DriftReport('embedder-dim', 'warn', dense_usable, bm25_usable, False, dim_message)
-    return DriftReport('embedder-model', 'warn', dense_usable, bm25_usable, False, model_message)
+    if not model_ok:
+        return DriftReport(
+            'embedder-model', 'warn', dense_usable, bm25_usable, False, model_message,
+        )
+    return DriftReport('embed-compat', 'warn', dense_usable, bm25_usable, False, compat_message)
 
 
 def get_chunk_count(conn: sqlite3.Connection) -> int:

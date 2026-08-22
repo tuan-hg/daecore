@@ -160,7 +160,7 @@ def test_write_classifier_is_cpu_routed():
     from the drainer / public store.remember() on other threads, and DML
     sessions are thread-affine (cross-thread run crashes the GPU). CPU is
     thread-safe; the async write path makes its latency invisible."""
-    from daecore.inference.providers import query_path_providers
+    from daecore.inference.providers import write_classifier_providers
 
     captured: dict = {}
 
@@ -174,7 +174,7 @@ def test_write_classifier_is_cpu_routed():
     ):
         _engine._get_write_classifier()
 
-    assert captured['providers'] == query_path_providers()
+    assert captured['providers'] == write_classifier_providers()
     assert captured['providers'] == ['CPUExecutionProvider']
 
 

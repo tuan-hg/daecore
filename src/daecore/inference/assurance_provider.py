@@ -1,6 +1,8 @@
 """Feature-owned assurance providers for inference and acceleration."""
 from __future__ import annotations
 
+import json
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +16,20 @@ from daecore.assurance.providers import (
     digest_evidence,
 )
 from daecore.time_utils import utc_now
+
+_DML_CPU_CONTROL_OPS = frozenset({
+    'Cast',
+    'Concat',
+    'ConstantOfShape',
+    'Expand',
+    'Identity',
+    'Reshape',
+    'Shape',
+    'Size',
+    'Slice',
+    'Squeeze',
+    'Unsqueeze',
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,31 +92,113 @@ def _reranker_anchor(config: Any, record: Any | None = None) -> Path | None:
     return None
 
 
-def _model_graphs(config: Any, inventory: ModelInventory) -> tuple[tuple[str, Path | None], ...]:
-    from daecore.inference.classifier import _resolve_model_dir
+def _model_graphs(
+    config: Any, inventory: ModelInventory,
+) -> tuple[tuple[str, Path | None, tuple[str, ...]], ...]:
+    """(role, graph path, provider chain) for every locally probeable role.
+
+    Chains follow the active execution profile's per-role placements — the
+    deep proof must execute the route serving actually uses, not a CPU
+    stand-in — filtered by each artifact's own registered exclusions.
+    """
+    from daecore.inference.classifier import (
+        _resolve_model_dir,
+        filter_classifier_providers,
+    )
+    from daecore.inference.model.registry import filter_embed_providers
+    from daecore.inference.providers import (
+        _embedder_providers,
+        bulk_classifier_providers,
+        query_path_providers,
+        rerank_providers,
+        write_classifier_providers,
+    )
 
     embedder = str(config.embedder_model)
+    embedder_graph = _resolve_onnx_graph(_embedder_anchor(embedder))
+    classifier_graph = _resolve_onnx_graph(_resolve_model_dir())
     reranker_anchor = _reranker_anchor(config)
-    graphs: list[tuple[str, Path | None]] = [(
-        "embedder",
-        _resolve_onnx_graph(_embedder_anchor(embedder)),
-    )]
+    graphs: list[tuple[str, Path | None, tuple[str, ...]]] = []
+
+    def add(role: str, path: Path | None, providers) -> None:
+        chain = tuple(providers)
+        if not any(existing[1:] == (path, chain) for existing in graphs):
+            graphs.append((role, path, chain))
+
+    add(
+        "corpus-embedder",
+        embedder_graph,
+        filter_embed_providers(embedder, _embedder_providers()),
+    )
+    add(
+        "query-embedder",
+        embedder_graph,
+        filter_embed_providers(embedder, query_path_providers()),
+    )
     if inventory.reranker_applicable:
-        graphs.append(("reranker", _resolve_onnx_graph(reranker_anchor)))
+        add(
+            "reranker",
+            _resolve_onnx_graph(reranker_anchor),
+            tuple(rerank_providers()) or ("CPUExecutionProvider",),
+        )
     if inventory.classifier_ready:
-        graphs.append(("classifier", _resolve_onnx_graph(_resolve_model_dir())))
+        add(
+            "bulk-classifier",
+            classifier_graph,
+            filter_classifier_providers(bulk_classifier_providers()),
+        )
+        add(
+            "write-classifier",
+            classifier_graph,
+            filter_classifier_providers(write_classifier_providers()),
+        )
     return tuple(graphs)
 
 
-def _probe_onnx_graph(path: Path) -> bool:
-    """Execute one graph with shape-compatible synthetic inputs, without staging."""
+def _probe_onnx_graph(
+    path: Path,
+    providers: tuple[str, ...] | list[str] | None = None,
+) -> bool:
+    """Execute one graph with shape-compatible synthetic inputs, without staging.
+
+    ``providers`` defaults to CPU; deep probes pass the active profile's
+    per-role chain so the proof covers the realized route. The WHOLE probe —
+    session construction included — holds the shared device serialization,
+    so an in-daemon DirectML probe never overlaps a live serving session's
+    ``Run()``; the raw session is used inside the held lock because
+    :class:`LockedSession` would re-acquire the same non-reentrant lock.
+    """
     try:
         import numpy as np
         import onnxruntime as ort
 
+        from daecore.inference._locked_session import device_serialization
+
+        chain = list(providers) if providers else ["CPUExecutionProvider"]
+        with device_serialization(chain):
+            return _execute_probe_graph(ort, np, path, chain)
+    except Exception:  # runtime/provider exceptions are the failed proof
+        return False
+
+
+def _execute_probe_graph(ort, np, path: Path, chain: list[str]) -> bool:
+    profile_dir = None
+    try:
+        dml_profile = bool(chain and chain[0] == 'DmlExecutionProvider')
+        options = None
+        if dml_profile:
+            from daecore.inference.providers import resident_session_options
+
+            profile_dir = tempfile.TemporaryDirectory(prefix='daecore-placement-')
+            options = resident_session_options()
+            options.enable_profiling = True
+            options.profile_file_prefix = str(
+                Path(profile_dir.name) / 'onnxruntime-profile'
+            )
         session = ort.InferenceSession(
             str(path),
-            providers=["CPUExecutionProvider"],
+            sess_options=options,
+            providers=chain,
         )
         dtypes = {
             "tensor(bool)": np.bool_,
@@ -128,39 +226,107 @@ def _probe_onnx_graph(path: Path) -> bool:
             fill = 1 if "attention_mask" in item.name.casefold() else 0
             inputs[item.name] = np.full(shape, fill, dtype=dtype)
         outputs = session.run(None, inputs)
-        return bool(outputs) and all(
+        outputs_ok = bool(outputs) and all(
             np.asarray(output).size > 0
             and np.isfinite(np.asarray(output, dtype=np.float64)).all()
             for output in outputs
         )
+        if not outputs_ok:
+            return False
+        if not dml_profile:
+            return True
+        profile_path = Path(session.end_profiling())
+        try:
+            events = json.loads(profile_path.read_text(encoding='utf-8'))
+        finally:
+            if profile_dir is not None:
+                profile_dir.cleanup()
+        return _dml_profile_has_only_control_cpu_ops(events)
     except Exception:  # runtime/provider exceptions are the failed proof
+        if profile_dir is not None:
+            profile_dir.cleanup()
         return False
+
+
+def _dml_profile_has_only_control_cpu_ops(events: object) -> bool:
+    """Require real DML work and allow only named control ops on CPU."""
+    if not isinstance(events, list):
+        return False
+    dml_nodes = 0
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        args = event.get('args')
+        if not isinstance(args, dict):
+            continue
+        provider = str(args.get('provider') or '')
+        op_name = str(args.get('op_name') or '')
+        if not provider or not op_name:
+            continue
+        if provider == 'DmlExecutionProvider':
+            dml_nodes += 1
+        elif (
+            provider == 'CPUExecutionProvider'
+            and op_name not in _DML_CPU_CONTROL_OPS
+        ):
+            return False
+    return dml_nodes > 0
 
 
 def inspect_model_execution(config: Any, inventory: ModelInventory) -> ModelExecutionReport:
     """Run every locally ready configured graph without downloading artifacts."""
     graphs = _model_graphs(config, inventory)
-    failures = sum(path is None or not _probe_onnx_graph(path) for _role, path in graphs)
+    failures = sum(
+        path is None or not _probe_onnx_graph(path, providers)
+        for _role, path, providers in graphs
+    )
     return ModelExecutionReport(probed_models=len(graphs), failed_models=failures)
 
 
+def _active_runtime_python() -> str | None:
+    """Interpreter of the active managed runtime, or ``None`` for this process.
+
+    The console-script stub re-execs production commands into
+    ``runtime/current`` already, but Doctor may also run from a source tree or
+    survive a pointer flip mid-process — probing the pointer's own interpreter
+    keeps the route check bound to the runtime that actually serves.
+    """
+    import os
+
+    try:
+        from daecore.daemon.runtime import current_target
+
+        target = current_target()
+    except Exception:  # noqa: BLE001 - fall back to this interpreter
+        return None
+    if target is None:
+        return None
+    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return str(python) if python.exists() else None
+
+
 def verify_active_runtime_route(status: Any) -> bool:
-    """Execute the provider route selected by a fresh process."""
+    """Execute the provider route of the active execution profile.
+
+    The probed mode comes only from a healthy persisted profile record. A raw
+    provider list cannot invent operating authority for an unconfigured or
+    corrupt installation. The probe targets the active managed runtime's
+    interpreter when the pointer resolves.
+    """
     from daecore.inference.accelerator import (
         runtime_install_plan,
         verify_runtime_provider,
     )
+    from daecore.inference.profile import active_profile
 
-    providers = tuple(str(value) for value in status.providers)
-    if "CUDAExecutionProvider" in providers:
-        mode = "cuda"
-    elif "DmlExecutionProvider" in providers:
-        mode = "dml"
-    elif "CPUExecutionProvider" in providers:
-        mode = "cpu"
-    else:
+    active = active_profile()
+    if active.provenance != "record":
         return False
-    verified, _detail = verify_runtime_provider(runtime_install_plan(mode))
+    mode = active.profile.mode
+    verified, _detail = verify_runtime_provider(
+        runtime_install_plan(mode),
+        python_executable=_active_runtime_python(),
+    )
     return verified
 
 
@@ -350,7 +516,7 @@ class ModelInferenceProvider:
         inventory = self._inventory_supplier()
         graph_identities = {
             role: path_identity(path) if path is not None else {"state": "absent"}
-            for role, path in _model_graphs(self._config, inventory)
+            for role, path, _providers in _model_graphs(self._config, inventory)
         }
         work = sum(
             int(identity.get("size", 0))
@@ -429,32 +595,91 @@ class AccelerationProvider:
         return self._result(base.verdict, base.reason_code, counts)
 
     def _result_for(self, status: Any) -> ProviderResult:
+        from daecore.inference.accelerator import accelerated_provider_names
+        from daecore.inference.profile import active_profile
+
         providers = tuple(str(value) for value in status.providers)
-        accelerated = sum(
-            provider != "CPUExecutionProvider" for provider in providers
-        )
+        # Whitelisted local-compute providers only: ONNX Runtime ships
+        # non-compute stubs (AzureExecutionProvider) in the default list, and
+        # counting them as acceleration both fakes a GPU pass and suppresses
+        # the acceleration_not_active finding that drives the promote repair.
+        accelerated = len(accelerated_provider_names(providers))
+        active = active_profile()
+        record = active.record
         counts = {
             "available_providers": len(providers),
             "accelerated_providers": accelerated,
             "gpu_hardware": int(bool(status.gpu_hardware_detected)),
+            "profile_recorded": int(active.provenance == "record"),
+            "profile_pending": int(bool(record and record.pending)),
+            "profile_unfinished": int(
+                bool(record and record.acceleration_unfinished)
+            ),
+            "profile_suspect": len(record.suspect) if record and record.suspect else 0,
         }
         if status.import_error:
             return self._result(ObservationVerdict.FAIL, "runtime_provider_unavailable", counts)
         if status.shadowed_provider_package:
             return self._result(ObservationVerdict.FAIL, "runtime_provider_shadowed", counts)
+        if (
+            not status.gpu_hardware_detected
+            and active.profile.mode == "cpu"
+            and not (record and record.pending)
+            and not (record and record.acceleration_unfinished)
+        ):
+            return self._result(
+                ObservationVerdict.NOT_APPLICABLE,
+                "acceleration_hardware_unavailable",
+                counts,
+            )
+        if active.provenance != "record":
+            return self._result(ObservationVerdict.WARN, "profile_state_invalid", counts)
+        if record is not None and record.pending is not None:
+            return self._result(ObservationVerdict.WARN, "profile_rebuild_pending", counts)
+        if record is not None and record.acceleration_unfinished is not None:
+            return self._result(
+                ObservationVerdict.WARN, "profile_activation_unfinished", counts,
+            )
+        if record is not None and record.suspect is not None:
+            return self._result(ObservationVerdict.WARN, "profile_suspect_degraded", counts)
+        if (
+            record is not None
+            and record.requested_source == "explicit"
+            and record.requested_mode == "cpu"
+        ):
+            return self._result(
+                ObservationVerdict.NOT_APPLICABLE,
+                "acceleration_declined",
+                counts,
+            )
+        required = {
+            "dml": "DmlExecutionProvider",
+            "cuda": "CUDAExecutionProvider",
+        }.get(active.profile.mode)
+        if required is not None:
+            if required in providers and accelerated:
+                return self._result(
+                    ObservationVerdict.PASS, "acceleration_verified", counts,
+                )
+            return self._result(
+                ObservationVerdict.WARN,
+                "acceleration_not_active",
+                counts,
+            )
         if not status.gpu_hardware_detected:
             return self._result(
                 ObservationVerdict.NOT_APPLICABLE,
                 "acceleration_hardware_unavailable",
                 counts,
             )
-        if not accelerated:
-            return self._result(ObservationVerdict.WARN, "acceleration_not_active", counts)
-        return self._result(ObservationVerdict.PASS, "acceleration_verified", counts)
+        return self._result(ObservationVerdict.WARN, "acceleration_not_active", counts)
 
     def deep_estimate(self, health: HealthContract) -> DeepEstimate:
         self._require_health(health)
         status = self._status_supplier()
+        from daecore.inference.profile import active_profile
+
+        active = active_profile()
         material = {
             "schema": "daecore.acceleration-assurance.v1",
             "providers": sorted(str(value) for value in status.providers),
@@ -462,6 +687,8 @@ class AccelerationProvider:
             "platform": str(status.platform),
             "import_error": bool(status.import_error),
             "shadowed": bool(status.shadowed_provider_package),
+            "profile": active.profile.profile_id,
+            "profile_provenance": active.provenance,
         }
         return DeepEstimate(
             identity_digest=digest_identity(material),

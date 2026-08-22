@@ -576,35 +576,65 @@ def _apply_delta_event(abs_path: Path, config: Config | None = None) -> bool:
 
     try:
         with _state._rebuild_lock:
+            # One daemon-owned resident session embeds every incremental
+            # change. The handle is lazy: only a delta that actually inserts
+            # chunks resolves (and, cold, constructs) the session — a
+            # deletion or unchanged-content event stays model-free. A
+            # suspended corpus-embedding role raises at that first embed and
+            # the generic failure path defers this event for retry.
+            from daecore.server.lifecycle import ResidentDeltaEmbedderHandle
+
+            document_embedder = ResidentDeltaEmbedderHandle()
             if route == "discovered":
-                result, config = delta_update_discovered_file(config, abs_path)
+                result, config = delta_update_discovered_file(
+                    config, abs_path, document_embedder=document_embedder,
+                )
                 workspace_id = str(config.workspace_id or "")
                 if workspace_id:
                     with _state._singleton_lock:
                         if _state._watcher_workspace_configs is not None:
                             _state._watcher_workspace_configs[workspace_id] = config
             else:
-                result = delta_update_for_file(config, abs_path)
-    except storage.PassageGeometryMismatchError as e:
+                result = delta_update_for_file(
+                    config, abs_path, document_embedder=document_embedder,
+                )
+    except (
+        storage.PassageGeometryMismatchError,
+        storage.EmbeddingCompatibilityMismatchError,
+    ) as e:
+        # Both are whole-index contract changes a per-file delta can never
+        # repair: the stored passage layout or the stored vectors' embedding
+        # compatibility no longer matches the active runtime. Pause once and
+        # require the authoritative rebuild.
+        drift_reason = (
+            'embedding_compatibility_drift'
+            if isinstance(e, storage.EmbeddingCompatibilityMismatchError)
+            else 'passage_geometry_drift'
+        )
         pause_scope = str(config.workspace_id or Path(config.repo_root).resolve())
         newly_latched = _latch_corpus_pause_guarded(
             scope=pause_scope,
-            reason='passage_geometry_drift',
+            reason=drift_reason,
             detail=str(e),
             required_action='daecore refresh --all',
         )
         if newly_latched is None:
             return False
         if newly_latched:
+            changed = (
+                'embedding compatibility changed'
+                if drift_reason == 'embedding_compatibility_drift'
+                else 'passage geometry changed'
+            )
             print(
-                'daecore live-reindex: passage geometry changed; automatic '
+                f'daecore live-reindex: {changed}; automatic '
                 'updates paused until `daecore refresh --all` completes',
                 file=sys.stderr,
             )
             _append_reindex_event({
                 'kind': 'watcher_paused',
                 'scope': pause_scope,
-                'reason': 'passage_geometry_drift',
+                'reason': drift_reason,
                 'detail': str(e),
                 'required_action': 'daecore refresh --all',
                 'pid': os.getpid(),

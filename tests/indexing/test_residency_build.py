@@ -1,12 +1,4 @@
-"""Residency integration into the index build kernel.
-
-Behavioral oracles for the gate, the shared build-local embedder lease, the
-sequential-residency session dance, the CPU-classifier pin, the persisted
-decision, sequential/coresident equivalence, and the measured coresidency
-profile write. Every test drives stub models only — never a real model, never a
-GPU — and pins the live probe in-body (overriding the conftest roomy default)
-when it needs a specific residency mode.
-"""
+"""Residency decisions and model lifetime inside the index build kernel."""
 from __future__ import annotations
 
 import os
@@ -47,6 +39,14 @@ def _authority(index_and_store_write_authority):
     posture), the production surface that both mutates the store and replaces
     index generations — the same posture that makes the gate escalate."""
     yield
+
+
+@pytest.fixture(autouse=True)
+def _accelerated_embedder(monkeypatch):
+    monkeypatch.setattr(
+        indexer, "_embedder_providers",
+        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+    )
 
 
 class _StubTokenizer:

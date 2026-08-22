@@ -34,7 +34,8 @@ def _index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool
     """Read the index-side anchors with pure reads that never open the store.
 
     Returns ``(fingerprints, index_classifier_version, has_index)`` where
-    ``fingerprints`` holds ``schema_version`` + ``embedder_fingerprint``. The index's
+    ``fingerprints`` holds ``schema_version`` + ``embedder_fingerprint`` +
+    the complete embedding execution identity. The index's
     classifier anchor is returned SEPARATELY (not folded in) because the final
     classifier fingerprint also depends on the store side -- see
     :func:`_resolve_classifier_fingerprint`. On a memory-only workspace (no
@@ -49,6 +50,10 @@ def _index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool
     fingerprints: dict[str, str | None] = {
         'schema_version': None,
         'embedder_fingerprint': None,
+        'embed_compat_contract': None,
+        'corpus_embed_provider': None,
+        'corpus_embed_realization': None,
+        'query_embed_realization': None,
     }
     if not index_exists(config.index_path):
         return fingerprints, None, False
@@ -58,6 +63,19 @@ def _index_fingerprints(config) -> tuple[dict[str, str | None], str | None, bool
         fingerprints['embedder_fingerprint'] = storage.get_meta(
             conn,
             'embedder_fingerprint',
+        )
+        fingerprints['embed_compat_contract'] = storage.get_meta(
+            conn,
+            'embed_compat_contract',
+        )
+        fingerprints['corpus_embed_provider'] = storage.get_meta(
+            conn, 'corpus_embed_provider',
+        )
+        fingerprints['corpus_embed_realization'] = storage.get_meta(
+            conn, 'corpus_embed_realization',
+        )
+        fingerprints['query_embed_realization'] = storage.get_meta(
+            conn, 'query_embed_realization',
         )
         index_classifier_version = storage.get_meta(conn, 'classifier_version')
     finally:
@@ -261,14 +279,14 @@ def _run_rule(rule: ReconcileRule, args, config=None, *, flow=None) -> int:
     """
     from daecore.cli.retrieval_commands import cmd_refresh
 
-    if rule.name in {'schema', 'embedder'}:
+    if rule.command == ['refresh', '--all']:
         return cmd_refresh(
             _args_for(args, rebuild_global=True, reembed_only=False),
             config_override=config,
             connected=True,
             flow=flow,
         )
-    if rule.name == 'classifier':
+    if rule.command == ['memory', 'reclassify', '--all']:
         raise ValueError(
             'classifier restamp is an explicit offline operation; run '
             '`daecore memory reclassify --all`'

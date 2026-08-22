@@ -938,6 +938,31 @@ def run_candidate_pipeline(
             )
             storage.set_meta(
                 conn,
+                "embed_compat_contract",
+                contract.embed_compat_contract,
+            )
+            storage.set_meta(
+                conn,
+                "corpus_embed_provider",
+                contract.corpus_embed_provider,
+            )
+            storage.set_meta(
+                conn,
+                "corpus_embed_realization",
+                contract.corpus_embed_realization,
+            )
+            storage.set_meta(
+                conn,
+                "query_embed_realization",
+                contract.query_embed_realization,
+            )
+            storage.set_meta(
+                conn,
+                "execution_profile",
+                contract.execution_profile,
+            )
+            storage.set_meta(
+                conn,
                 "chunking_contract_version",
                 str(contract.chunking_contract_version),
             )

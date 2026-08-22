@@ -28,6 +28,11 @@ def make_build_semantic_contract(**overrides: Any) -> BuildSemanticContract:
         "tau_version": None,
         "precision": "float32-le",
         "encrypted_index": False,
+        "embed_compat_contract": "gte-modernbert-int8.query-cpu.v1",
+        "corpus_embed_provider": "CPUExecutionProvider",
+        "corpus_embed_realization": "int8-cpu",
+        "query_embed_realization": "int8-cpu",
+        "execution_profile": "cpu.v1",
     }
     values.update(overrides)
     return BuildSemanticContract(**values)

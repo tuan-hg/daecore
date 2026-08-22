@@ -142,7 +142,7 @@ def _get_write_classifier():
         if _write_classifier_loaded:
             return _write_classifier
         from daecore.inference import classifier as _cc
-        from daecore.inference.providers import query_path_providers
+        from daecore.inference.providers import write_classifier_providers
         # Pin CPU. DML is ~4x faster per classify (≈25ms vs ≈103ms), but this
         # singleton is built on the warmup thread and run from the drainer / the
         # public store.remember() API on other threads; DML sessions are
@@ -152,7 +152,7 @@ def _get_write_classifier():
         # invisible, and CPU keeps the GPU free for the heavy index build.
         clf = None
         try:
-            clf = _cc.load_default(providers=query_path_providers())
+            clf = _cc.load_default(providers=write_classifier_providers())
             if clf is not None:
                 clf.classify('warmup')  # force the ONNX session build here,
                                         # under the lock, on the warming thread

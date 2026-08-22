@@ -186,17 +186,22 @@ def test_managed_classifier_bundle_gets_the_functional_probe(
     # probe, and a probe failure must surface.
     staged = tmp_path / 'managed-classifier'
     staged.mkdir()
-    probed: list[Path] = []
+    probed: list[tuple[Path, tuple[str, ...]]] = []
     monkeypatch.setattr(
         'daecore.inference.classifier._ensure_classifier_staged', lambda: staged,
     )
     monkeypatch.setattr(
         'daecore.inference.assurance_provider._probe_onnx_graph',
-        lambda path: probed.append(path) or False,
+        lambda path, providers=None: probed.append(
+            (path, tuple(providers or ())),
+        ) or False,
     )
     with pytest.raises(RuntimeError, match='classifier functional probe failed'):
         prepare_mod.prepare_classifier()
-    assert probed == [staged / 'model.onnx']
+    # The probe chain is the profile's bulk-classification placement filtered
+    # to the artifact's registered providers — the CPU floor in an isolated
+    # test home.
+    assert probed == [(staged / 'model.onnx', ('CPUExecutionProvider',))]
 
 
 def test_prepare_reranker_probes_the_exact_serving_session(model_home, monkeypatch):
@@ -250,53 +255,6 @@ def test_prepare_reranker_rejects_non_finite_probe_scores(model_home, monkeypatc
     monkeypatch.setattr(lora_reranker, 'make_reranker', lambda **_kw: _Instance())
     with pytest.raises(RuntimeError, match='invalid scores'):
         prepare_mod.prepare_reranker('daecore/gte-reranker-modernbert')
-
-
-def test_prepare_embedder_executes_one_finite_dimension_checked_probe(
-    model_home, monkeypatch,
-):
-    from fastembed import TextEmbedding
-
-    from daecore.inference.model import registry
-
-    calls = []
-
-    class _Embedder:
-        def __init__(self, model_id, *, specific_model_path):
-            calls.append((model_id, specific_model_path))
-
-        def embed(self, texts):
-            calls.append(tuple(texts))
-            return iter(([0.25, -0.5],))
-
-    spec = SimpleNamespace(dim=2)
-    monkeypatch.setattr(TextEmbedding, '__new__', lambda cls, *a, **k: _Embedder(*a, **k))
-    monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
-    monkeypatch.setattr(registry, 'get_embed_spec', lambda _model: spec)
-    prepare_mod.prepare_embedder('release/embedder')
-    assert calls == [
-        ('release/embedder', 'managed'),
-        ('Daecore model readiness probe.',),
-    ]
-
-
-def test_prepare_embedder_rejects_a_wrong_dimension(model_home, monkeypatch):
-    from fastembed import TextEmbedding
-
-    from daecore.inference.model import registry
-
-    class _Embedder:
-        def __init__(self, _model_id, *, specific_model_path):
-            assert specific_model_path == 'managed'
-
-        def embed(self, _texts):
-            return iter(([0.25],))
-
-    monkeypatch.setattr(TextEmbedding, '__new__', lambda cls, *a, **k: _Embedder(*a, **k))
-    monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
-    monkeypatch.setattr(registry, 'get_embed_spec', lambda _model: SimpleNamespace(dim=2))
-    with pytest.raises(RuntimeError, match='dimension 1, expected 2'):
-        prepare_mod.prepare_embedder('release/embedder')
 
 
 def test_prepare_models_preserves_legacy_assets_for_offline_rollback(

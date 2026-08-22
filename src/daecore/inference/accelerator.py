@@ -552,6 +552,17 @@ def _detect_shadowed_provider_package(
     return None
 
 
+def accelerated_provider_names(providers) -> tuple[str, ...]:
+    """Whitelist filter: the providers that run local GPU/NPU compute.
+
+    The one shared classification of "accelerated" — ONNX Runtime >= 1.20
+    ships non-compute stubs (AzureExecutionProvider is a cloud endpoint
+    client) in the default provider list, so anything counting
+    "provider != CPU" mislabels those as GPU acceleration.
+    """
+    return tuple(p for p in providers if str(p) in _ACCEL_PROVIDER_LABELS)
+
+
 def detect_accelerator_status() -> AcceleratorStatus:
     """Return the current ONNX provider + hardware state."""
 
@@ -569,8 +580,8 @@ def detect_accelerator_status() -> AcceleratorStatus:
     )
 
 
-def detect_runtime_mode(python_executable: str) -> str:
-    """Return the provider mode a fresh process would actually select.
+def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
+    """Return the provider mode and ONNX version a fresh process realizes.
 
     Distribution metadata is deliberately ignored. The ONNX packages share an
     import namespace, so installed metadata can describe a wheel that a later
@@ -580,7 +591,10 @@ def detect_runtime_mode(python_executable: str) -> str:
     probe = (
         "import json\n"
         "import onnxruntime as ort\n"
-        "print(json.dumps({'providers': ort.get_available_providers()}))\n"
+        "print(json.dumps({\n"
+        "    'providers': ort.get_available_providers(),\n"
+        "    'version': ort.__version__,\n"
+        "}))\n"
     )
     try:
         completed = subprocess.run(
@@ -602,39 +616,69 @@ def detect_runtime_mode(python_executable: str) -> str:
     try:
         payload = json.loads(completed.stdout)
         providers = payload["providers"]
+        version = payload["version"]
         if not isinstance(providers, list) or not all(
             isinstance(provider, str) for provider in providers
         ):
             raise TypeError("providers must be a list of strings")
+        if not isinstance(version, str) or not version:
+            raise TypeError("version must be a non-empty string")
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError("active ONNX runtime returned an invalid provider list") from exc
     if "CUDAExecutionProvider" in providers:
-        return "cuda"
+        return "cuda", version
     if "DmlExecutionProvider" in providers:
-        return "dml"
+        return "dml", version
     if _CPU_PROVIDER in providers:
-        return "cpu"
+        return "cpu", version
     raise RuntimeError(f"active ONNX runtime exposes no supported provider: {providers}")
 
 
+def detect_runtime_mode(python_executable: str) -> str:
+    """Return only the provider mode from :func:`inspect_runtime_identity`."""
+    return inspect_runtime_identity(python_executable)[0]
+
+
 def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
-    """Return the recommended runtime install for this hardware/provider state.
+    """Return the runtime plan selected by the execution-profile authority."""
+    import platform
 
-    A working accelerated provider is preserved. Choosing a different provider
-    is an explicit update action, not automatic remediation.
-    """
+    from daecore.inference import profile as execution_profile
 
-    if status.accelerated_providers:
+    active = execution_profile.active_profile()
+    requested = (
+        active.record.requested_mode
+        if active.provenance == "record" and active.record is not None
+        else "auto"
+    )
+    snapshot = execution_profile.HardwareSnapshot(
+        platform=str(status.platform),
+        machine=platform.machine().upper(),
+        gpu_detected=bool(status.gpu_hardware_detected),
+        gpu_detail=status.gpu_hardware_detail,
+        gpu_vendor=execution_profile.classify_gpu_vendor(
+            status.gpu_hardware_detail
+        ) if status.gpu_hardware_detected else None,
+    )
+    try:
+        selected = execution_profile.resolve_requested(requested, snapshot).profile
+    except execution_profile.ProfileError:
         return None
-    if not status.gpu_hardware_detected:
+    plan = runtime_install_plan(selected.mode)
+    providers = tuple(status.providers)
+    realized = (
+        "CUDAExecutionProvider" if "CUDAExecutionProvider" in providers
+        else "DmlExecutionProvider" if "DmlExecutionProvider" in providers
+        else "CPUExecutionProvider" if "CPUExecutionProvider" in providers
+        else None
+    )
+    if (
+        status.import_error is None
+        and status.shadowed_provider_package is None
+        and realized == plan.provider
+    ):
         return None
-    detail = (status.gpu_hardware_detail or "").lower()
-    if "nvidia" in detail or "geforce" in detail or "tesla" in detail or "quadro" in detail:
-        return runtime_install_plan("cuda")
-    if status.platform == "win32":
-        return runtime_install_plan("dml")
-    # Non-Windows AMD/Intel detection is not portable enough to automate.
-    return None
+    return plan
 
 
 def format_runtime_install_hint(plan: RuntimeInstallPlan | None) -> str:
@@ -915,12 +959,14 @@ __all__ = [
     "ONNX_RUNTIME_VERSION",
     "MemorySnapshot",
     "RuntimeInstallPlan",
+    "accelerated_provider_names",
     "accelerator_notice",
     "choose_runtime_install",
     "detect_accelerator_status",
     "detect_gpu_hardware",
     "detect_gpu_vram_gb",
     "detect_runtime_mode",
+    "inspect_runtime_identity",
     "ensure_runtime_provider",
     "format_runtime_install_hint",
     "probe_graph_native_placement",

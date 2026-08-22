@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 from daecore.inference.model.assets import quiet_hub_download
 from daecore.inference.model.cache import CacheCollectionReport
@@ -96,19 +97,55 @@ def _probe_reranker(instance, *, batch_size: int | None = None) -> None:
 
 
 def prepare_embedder(model_id: str) -> None:
-    """Deliver the release embedder's bytes and prove they load and serve."""
+    """Deliver the release embedder's bytes and prove they load and serve.
+
+    Probes the active profile's corpus-embedding placement — the realization
+    bulk indexing actually runs — and, when that placement is accelerated,
+    additionally the CPU realization the query path serves, so both sides of
+    the release embedding-compatibility contract have executed on this
+    machine before the installation reports ready.
+    """
     quiet_hub_download()
     from fastembed import TextEmbedding
 
-    from daecore.inference.model.registry import get_embed_spec, register_embed_model
+    from daecore.inference.model.registry import (
+        filter_embed_providers,
+        get_embed_spec,
+        register_embed_model,
+    )
+    from daecore.inference.providers import _embedder_providers
     specific_path = register_embed_model(model_id)
     spec = get_embed_spec(model_id)
     if spec is None:  # defense in depth; register_embed_model already refuses
         raise ValueError(f'unregistered Daecore embedder: {model_id!r}')
+    corpus_providers = filter_embed_providers(model_id, _embedder_providers())
     _probe_embedder(
-        TextEmbedding(model_id, specific_model_path=specific_path),
+        TextEmbedding(
+            model_id,
+            providers=corpus_providers,
+            specific_model_path=specific_path,
+        ),
         expected_dim=spec.dim,
     )
+    if corpus_providers[0] == 'DmlExecutionProvider':
+        from daecore.inference.assurance_provider import _probe_onnx_graph
+
+        if not _probe_onnx_graph(
+            Path(specific_path) / spec.onnx_file,
+            corpus_providers,
+        ):
+            raise RuntimeError(
+                'embedder DirectML placement probe found substantive CPU work'
+            )
+    if corpus_providers != ['CPUExecutionProvider']:
+        _probe_embedder(
+            TextEmbedding(
+                model_id,
+                providers=['CPUExecutionProvider'],
+                specific_model_path=specific_path,
+            ),
+            expected_dim=spec.dim,
+        )
 
 
 def prepare_reranker(model_id: str) -> None:
@@ -130,21 +167,43 @@ def prepare_reranker(model_id: str) -> None:
         providers=rerank_providers(),
     )
     _probe_reranker(instance)
+    if getattr(instance, 'required_provider', None) == 'DmlExecutionProvider':
+        from daecore.inference.assurance_provider import _probe_onnx_graph
+
+        if not _probe_onnx_graph(
+            Path(str(instance.weights_path)),
+            ['DmlExecutionProvider', 'CPUExecutionProvider'],
+        ):
+            raise RuntimeError(
+                'reranker DirectML placement probe found substantive CPU work'
+            )
 
 
 def prepare_classifier() -> None:
-    """Deliver the classifier bundle and execute one CPU functional probe.
+    """Deliver the classifier bundle and probe its bulk serving placement.
 
-    Raises on staging or probe failure; the CALLER decides whether that is a
-    failure or the documented deterministic-stamping degradation — this
-    function never swallows the evidence."""
+    The probe chain is the active profile's bulk-classification placement
+    filtered to the providers registered for this exact artifact (the
+    asynchronous write path's CPU realization is the same graph's registered
+    floor). Raises on staging or probe failure; the CALLER decides whether
+    that is a failure or the documented deterministic-stamping degradation —
+    this function never swallows the evidence."""
     from daecore.inference.assurance_provider import _probe_onnx_graph
-    from daecore.inference.classifier import _ensure_classifier_staged
+    from daecore.inference.classifier import (
+        _ensure_classifier_staged,
+        filter_classifier_providers,
+    )
+    from daecore.inference.providers import bulk_classifier_providers
 
     quiet_hub_download()
     staged = _ensure_classifier_staged()
-    if not _probe_onnx_graph(staged / 'model.onnx'):
+    providers = filter_classifier_providers(bulk_classifier_providers())
+    if not _probe_onnx_graph(staged / 'model.onnx', providers):
         raise RuntimeError('classifier functional probe failed')
+    if providers != ['CPUExecutionProvider'] and not _probe_onnx_graph(
+        staged / 'model.onnx', ['CPUExecutionProvider'],
+    ):
+        raise RuntimeError('classifier CPU write-path probe failed')
 
 
 @contextlib.contextmanager

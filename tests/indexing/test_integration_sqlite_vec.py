@@ -119,7 +119,7 @@ class SqliteVecIntegrationTests(unittest.TestCase):
             character_geometry,
             stamp_geometry_meta,
         )
-
+        from tests._helpers.execution_profile import stamp_embedding_execution
         conn = storage.open_db(str(self.db_path))
         try:
             storage.init_schema(conn, embed_dim=EMBED_DIM)
@@ -128,7 +128,7 @@ class SqliteVecIntegrationTests(unittest.TestCase):
             storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
             storage.set_meta(conn, "indexed_at", str(int(time.time())))
             stamp_geometry_meta(conn, character_geometry())
-
+            stamp_embedding_execution(conn)
             now = int(time.time())
             from tests._helpers.chunks import make_chunk, project_chunks
 

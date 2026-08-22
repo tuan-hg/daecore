@@ -308,6 +308,29 @@ class DenseDegradation:
         )
 
 
+@dataclass(frozen=True)
+class RerankDegradation:
+    """A recall that served fusion order because the reranker is degraded.
+
+    Distinct from the designed fusion-only posture (a profile with no rerank
+    realization is not degraded — it is the registered serving behavior):
+    this records a realization that SHOULD serve but failed, with the shared
+    circuit breaker's live state. Exposed as `rerank_degradation` so the
+    response, health, and Doctor can mark the degradation instead of leaving
+    it to a stderr line.
+    """
+
+    code: str  # 'rerank-failed' | 'rerank-suspended'
+    reason: str
+
+    @property
+    def message(self) -> str:
+        return (
+            f'{self.code}: reranking is degraded ({self.reason}); results '
+            'keep hybrid fusion order.'
+        )
+
+
 def _is_finite_distance(value) -> bool:
     """Whether a raw cosine distance can become a similarity at all.
 
@@ -393,11 +416,16 @@ def _fetchall_or_degrade(searcher, sql: str, params=()):
 class SemanticSearcher:
     """Hybrid retrieval over a Daecore SQLite index."""
 
-    # Minimum seconds between reranker init attempts after a failure.
-    # Without backoff a single transient init failure (ONNX provider
-    # blip, transformers import race, model cache miss) would
-    # permanently disable reranking for the process lifetime.
-    _RERANKER_RETRY_SECONDS = 60.0
+    # Retry pacing after a reranker failure belongs to the ONE shared
+    # circuit-breaker policy (`daecore.inference.profile.circuit`): bounded
+    # cooldown between attempts, latched suspect after repeated consecutive
+    # failures — never a caller-specific constant, and never a permanent
+    # silent disable after one transient blip.
+
+    # Class-level defaults so a searcher built without __init__ (test doubles
+    # via __new__) still answers safely.
+    _fusion_only_noted = False
+    _rerank_degradation: RerankDegradation | None = None
 
     # Class-level dense floors so a searcher built without __init__ (test
     # doubles via __new__) still has safe values; __init__ overrides these
@@ -459,6 +487,8 @@ class SemanticSearcher:
         self._reranker_warmed = False
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
+        self._fusion_only_noted = False
+        self._rerank_degradation: RerankDegradation | None = None
         self._drift: storage.DriftReport | None = None
         self._parent_geometry_available = False
         self._announce_drift = announce_drift
@@ -487,6 +517,13 @@ class SemanticSearcher:
     def parent_geometry_available(self) -> bool:
         """Whether this generation has the schema-17 parent passage contract."""
         return bool(getattr(self, '_parent_geometry_available', True))
+
+    @property
+    def rerank_degradation(self) -> RerankDegradation | None:
+        """The live rerank degradation, or None when reranking is healthy or
+        fusion-only is the profile's designed posture. Sticky while the shared
+        breaker holds failures; cleared by the next successful rerank."""
+        return self._rerank_degradation
 
     @property
     def dense_degradation(self) -> DenseDegradation | None:
@@ -705,19 +742,47 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def _init_reranker(self):
-        # Gated retry. If a prior attempt failed, allow a fresh try
-        # after `_RERANKER_RETRY_SECONDS`. Long-lived MCP server
-        # processes shouldn't degrade silently after one transient blip.
+        # Retry pacing and suspect latching live in the shared breaker; this
+        # method only distinguishes the DESIGNED fusion-only posture (the
+        # active profile registers no rerank realization) from a degraded one.
         import time as _time
+
+        from daecore.inference.profile import ModelRole, circuit, placement
         if self._reranker_init_attempted:
             if self._reranker is not None:
                 return
             if self._reranker_failed_at is None:
                 return
-            if _time.monotonic() - self._reranker_failed_at < self._RERANKER_RETRY_SECONDS:
+            if not circuit.should_attempt(ModelRole.RERANKING):
                 return
-            # Past backoff — fall through and retry once more.
+            # Breaker allows a fresh attempt — fall through and retry.
         self._reranker_init_attempted = True
+        rerank_placement = placement(ModelRole.RERANKING)
+        if not rerank_placement.served:
+            # The registered serving behavior, not a failure: no breaker
+            # accounting, no retry churn, no degradation record.
+            if not self._fusion_only_noted:
+                self._fusion_only_noted = True
+                import sys as _sys
+                detail = rerank_placement.detail
+                print(
+                    f"daecore: reranking is not served by the active "
+                    f"execution profile ({detail}); serving fusion order",
+                    file=_sys.stderr,
+                )
+            self._reranker = None
+            self._reranker_warmed = False
+            self._reranker_failed_at = None
+            return
+        if not circuit.should_attempt(ModelRole.RERANKING):
+            snapshot = circuit.snapshot(ModelRole.RERANKING)
+            self._reranker = None
+            self._reranker_warmed = False
+            self._rerank_degradation = RerankDegradation(
+                code='rerank-suspended',
+                reason=snapshot.last_failure_reason or snapshot.state,
+            )
+            return
         try:
             # Use fully-qualified `daecore.*` imports. Bare `from indexer
             # import ...` works in editable / source-tree mode (cwd is on
@@ -738,25 +803,29 @@ class SemanticSearcher:
             # a failed reranker init is invisible — fusion-only recall
             # measurably degrades but the failure mode is subtle.
             import sys as _sys
+            reason = f'{type(e).__name__}: {e}'
+            snapshot = circuit.note_failure(ModelRole.RERANKING, reason)
             if getattr(e, 'degradation_code', None) == (
                 'reranker-provider-unavailable'
             ):
                 print(
                     f"daecore: reranker skipped ({e}); serving fusion-only "
-                    f"retrieval (will retry in "
-                    f"{int(self._RERANKER_RETRY_SECONDS)}s)",
+                    f"retrieval (breaker {snapshot.state})",
                     file=_sys.stderr,
                 )
             else:
                 print(
-                    f"daecore: reranker init failed ({type(e).__name__}: {e}); "
-                    f"falling back to fusion-only retrieval (will retry in "
-                    f"{int(self._RERANKER_RETRY_SECONDS)}s)",
+                    f"daecore: reranker init failed ({reason}); "
+                    f"falling back to fusion-only retrieval "
+                    f"(breaker {snapshot.state})",
                     file=_sys.stderr,
                 )
             self._reranker = None
             self._reranker_warmed = False
             self._reranker_failed_at = _time.monotonic()
+            self._rerank_degradation = RerankDegradation(
+                code='rerank-failed', reason=reason,
+            )
 
     def _warm_reranker(self) -> bool:
         """Initialize and execute one representative reranker batch.
@@ -791,15 +860,22 @@ class SemanticSearcher:
             import sys as _sys
             import time as _time
 
+            from daecore.inference.profile import ModelRole, circuit
+
             # A session whose representative probe failed must not stay
             # installed: `_rerank` invokes any non-None session, so the next
             # recall would pay the deferred first-inference work inline — the
             # exact cold cost warmup exists to absorb. Tear down into the
             # failed/backoff state (`_init_reranker` owns the retry), which
             # also reads as "serve fusion-only" to the warm-admission gate.
+            reason = f'warmup probe failed: {type(exc).__name__}: {exc}'
+            circuit.note_failure(ModelRole.RERANKING, reason)
             self._reranker = None
             self._reranker_warmed = False
             self._reranker_failed_at = _time.monotonic()
+            self._rerank_degradation = RerankDegradation(
+                code='rerank-failed', reason=reason,
+            )
             print(
                 f'daecore: reranker warmup probe failed '
                 f'({type(exc).__name__}: {exc}); serving fusion-only until '
@@ -808,16 +884,27 @@ class SemanticSearcher:
             )
             return False
         if len(scores) == len(passages):
+            from daecore.inference.profile import ModelRole, circuit
+
+            circuit.note_success(ModelRole.RERANKING)
             self._reranker_warmed = True
+            self._rerank_degradation = None
             return True
         # A wrong-shape probe result is a failed probe: same teardown, same
         # backoff, so the warm-admission gate cannot wedge on a session that
         # will never report warm.
         import time as _time
 
+        from daecore.inference.profile import ModelRole, circuit
+
+        reason = 'warmup probe returned the wrong score count'
+        circuit.note_failure(ModelRole.RERANKING, reason)
         self._reranker = None
         self._reranker_warmed = False
         self._reranker_failed_at = _time.monotonic()
+        self._rerank_degradation = RerankDegradation(
+            code='rerank-failed', reason=reason,
+        )
         return False
 
     # ------------------------------------------------------------------
@@ -1236,17 +1323,54 @@ class SemanticSearcher:
             return None, {}
         except Exception as e:
             import sys as _sys
+            import time as _time
+
+            from daecore.inference.profile import ModelRole, circuit
+
+            # A mid-serving accelerator failure retires the session — its
+            # device state is unknown after an OOM/driver reset — and counts
+            # against the ONE shared breaker; the response carries the
+            # degradation record instead of only a stderr line. Remaining
+            # retrieval stages continue on fused order; no profile change and
+            # no rebuild happens here.
+            reason = f'{type(e).__name__}: {e}'
+            snapshot = circuit.note_failure(ModelRole.RERANKING, reason)
+            self._reranker = None
+            self._reranker_warmed = False
+            self._reranker_failed_at = _time.monotonic()
+            self._rerank_degradation = RerankDegradation(
+                code='rerank-failed', reason=reason,
+            )
             print(
-                f"daecore: reranker failed mid-rerank ({type(e).__name__}: {e}); "
-                f"returning fusion-order candidates",
+                f"daecore: reranker failed mid-rerank ({reason}); "
+                f"returning fusion-order candidates (breaker {snapshot.state})",
                 file=_sys.stderr,
             )
             return None, {}
         # Defensive: if reranker returned the wrong count, fall back to avoid
         # silently dropping candidates by zip-truncation.
         if len(scores) != len(passages):
+            import time as _time
+
+            from daecore.inference.profile import ModelRole, circuit
+
+            reason = (
+                f'rerank returned {len(scores)} score(s) for '
+                f'{len(passages)} passage(s)'
+            )
+            circuit.note_failure(ModelRole.RERANKING, reason)
+            self._reranker = None
+            self._reranker_warmed = False
+            self._reranker_failed_at = _time.monotonic()
+            self._rerank_degradation = RerankDegradation(
+                code='rerank-failed', reason=reason,
+            )
             return None, {}
+        from daecore.inference.profile import ModelRole, circuit
+
+        circuit.note_success(ModelRole.RERANKING)
         self._reranker_warmed = True
+        self._rerank_degradation = None
         return dict(zip(kept_rowids, scores, strict=True)), chunk_ids
 
     @staticmethod

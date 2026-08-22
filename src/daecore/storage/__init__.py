@@ -108,6 +108,7 @@ from daecore.storage.profiles import (  # noqa: F401
     PARENT_GEOMETRY_COLUMNS,
     DriftReport,
     EmbedderMismatchError,
+    EmbeddingCompatibilityMismatchError,
     IndexProfile,
     PassageGeometryMismatchError,
     SchemaMismatchError,
@@ -139,5 +140,6 @@ from daecore.storage.schema import (  # noqa: F401
 # back to `cls.__module__ == 'daecore.storage'` string identity when
 # `isinstance` fails after a module reload.
 EmbedderMismatchError.__module__ = __name__
+EmbeddingCompatibilityMismatchError.__module__ = __name__
 PassageGeometryMismatchError.__module__ = __name__
 SchemaMismatchError.__module__ = __name__

@@ -338,6 +338,25 @@ def _isolate_external_control_state(
         monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
         monkeypatch.setenv('XDG_STATE_HOME', str(external / 'xdg-state'))
 
+
+@pytest.fixture(autouse=True)
+def _reset_execution_profile_process_state():
+    """Clear execution-profile process globals around every test.
+
+    The circuit breaker (`profile.circuit`) and the profile-state stat memo
+    are process-wide by design — a serving daemon wants exactly that — but a
+    test that latches a role (five reranker failures) or seeds a temp-home
+    record would otherwise leak into every later test in the process: an
+    order-dependent failure no per-test home isolation can prevent. Both
+    resets are dictionary clears, so the whole-suite cost is negligible."""
+    from daecore.inference.profile import circuit, invalidate_cache
+
+    circuit.reset_all_for_tests()
+    invalidate_cache()
+    yield
+    circuit.reset_all_for_tests()
+    invalidate_cache()
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SRC = str(_ROOT / 'src')
 if _SRC in sys.path:

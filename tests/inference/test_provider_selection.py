@@ -124,21 +124,3 @@ def test_a_runtime_without_the_hook_degrades_silently(monkeypatch):
     assert providers._ensure_cuda_ready(
         ["CUDAExecutionProvider", "CPUExecutionProvider"],
     ) == ["CUDAExecutionProvider", "CPUExecutionProvider"]
-
-
-def test_explicit_cuda_mode_routes_through_the_preload(
-    monkeypatch,
-    preload_recorder,
-):
-    monkeypatch.setattr(
-        providers.envconf,
-        "get",
-        lambda name: "cuda" if name == "DAECORE_USE_GPU" else "",
-    )
-
-    embed = providers._embedder_providers()
-    rerank = providers.rerank_providers()
-
-    assert embed[0] == "CUDAExecutionProvider"
-    assert rerank[0] == "CUDAExecutionProvider"
-    assert len(preload_recorder) == 1

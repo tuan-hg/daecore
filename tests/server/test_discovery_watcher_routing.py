@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -358,7 +358,7 @@ def test_apply_event_dispatches_hybrid_discovery_without_normal_delta(tmp_path):
          patch.object(watcher, "_append_reindex_event"):
         watcher._apply_delta_event(document)
 
-    discovered.assert_called_once_with(config, document)
+    discovered.assert_called_once_with(config, document, document_embedder=ANY)
     ordinary.assert_not_called()
 
 

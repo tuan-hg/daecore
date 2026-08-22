@@ -248,8 +248,8 @@ def test_missing_download_bytes_cover_only_the_needed_artifacts(
 def test_reranker_applicability_follows_the_serving_chain(
     model_home, config, monkeypatch,
 ) -> None:
-    # Hardware advertises CUDA, but the operator's provider intent (e.g.
-    # DAECORE_USE_GPU=cpu) drives the serving chain — a record reporting a
+    # Hardware advertises CUDA, but the recorded execution profile (e.g. an
+    # explicit CPU choice) drives the serving chain — a record reporting a
     # role both "not applicable" and "still required" is a contradiction the
     # assurance ledger could never repair.
     status = SimpleNamespace(
