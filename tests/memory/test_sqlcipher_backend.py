@@ -16,6 +16,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from tests._helpers.records import commit_test_records  # noqa: E402
+
 
 def _make_record(idx: int):
     from daecore.memory.coordinates import Origin
@@ -117,7 +119,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         backend = self._backend()
         try:
             recs = {f'mem_test_{i:04d}': _make_record(i) for i in range(5)}
-            backend.write_records(recs)
+            commit_test_records(backend, recs)
             loaded = backend.read_records()
             self.assertEqual(set(loaded.keys()), set(recs.keys()))
             for rid, orig in recs.items():
@@ -150,7 +152,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         backend = self._backend()
         try:
             records = {f'mem_test_{i:04d}': _make_record(i) for i in range(3)}
-            backend.write_records(records)
+            commit_test_records(backend, records)
             batches = backend.iter_record_batches(batch_size=1)
 
             first = next(batches)
@@ -160,7 +162,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             # transaction held across model inference. The later key is
             # visible because every page is an independent bounded SELECT.
             records['mem_test_9999'] = _make_record(9999)
-            backend.write_records(records)
+            commit_test_records(backend, [records['mem_test_9999']])
             remaining = [record.id for batch in batches for record in batch]
             self.assertIn('mem_test_9999', remaining)
         finally:
@@ -169,7 +171,7 @@ class SqlcipherBackendTests(unittest.TestCase):
     def test_round_trip_events_preserves_chain_hashes(self) -> None:
         backend = self._backend()
         try:
-            backend.write_records({})  # ensure schema initialized
+            backend.read_records()  # ensure schema initialized
             events = [_make_event('mem_test_0001', i) for i in range(4)]
             for ev in events:
                 backend._append_event_unlocked(ev)
@@ -190,7 +192,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             for i in range(3):
                 e = _make_edge(f'mem_a_{i}', f'mem_b_{i}')
                 edges[e.id] = e
-            backend.write_edges(edges)
+            commit_test_records(backend, [_make_record(0)], edges=edges)
             loaded = backend.read_edges()
             self.assertEqual(set(loaded.keys()), set(edges.keys()))
             for eid, orig in edges.items():
@@ -251,29 +253,20 @@ class SqlcipherBackendTests(unittest.TestCase):
             backend.close()
 
     def test_lock_semantics_block_concurrent_write(self) -> None:
-        """Sanity: concurrent BEGIN IMMEDIATE on the same file serializes.
-
-        SQLite WAL guarantees at most one BEGIN IMMEDIATE transaction
-        per database file at a time. A second backend instance opening
-        the same store and racing to write must serialize (either
-        succeed sequentially or one raises OperationalError/lock).
-        Either outcome counts as "lock semantics enforced".
-        """
+        """Two writers racing on the same rows serialize without corruption."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
         memory_dir = self._tmp / 'memory'
-        # Pre-create the file via one backend so both racers see the same
-        # schema-initialized store.
+        # Pre-create the shared schema before racing both writers.
         primer = SqlcipherBackend(memory_dir, b'k' * 32)
-        primer.write_records({})
+        primer.read_records()
         primer.close()
         results: list[str] = []
 
         def writer(label: str) -> None:
             try:
                 back = SqlcipherBackend(memory_dir, b'k' * 32)
-                back.write_records(
-                    {f'mem_w_{label}_{i:04d}': _make_record(i) for i in range(10)}
-                )
+                racers = [_make_record(i) for i in range(10)]
+                commit_test_records(back, racers)
                 back.close()
                 results.append(f'{label}:ok')
             except Exception as exc:  # noqa: BLE001
@@ -287,14 +280,15 @@ class SqlcipherBackendTests(unittest.TestCase):
         t2.start()
         t1.join()
         t2.join()
-        # Either both succeeded (sequentially) or one hit a lock error;
-        # the corruption scenario (both racing past commit) cannot occur
-        # because SQLite serializes BEGIN IMMEDIATE.
+        # SQLite either serializes both or returns a lock error to one.
         self.assertEqual(len(results), 2)
         self.assertTrue(
             any(r.endswith(':ok') for r in results),
             f'expected at least one writer to succeed, got {results!r}',
         )
+        check = SqlcipherBackend(memory_dir, b'k' * 32)
+        self.assertEqual(len(check.read_records()), 10)
+        check.close()
 
     def test_backend_kind_reports_sqlcipher(self) -> None:
         # Backend exposes its identity via the MemoryStore wrapper, but
@@ -335,9 +329,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         memory_dir = self._tmp / 'memory'
         primer = SqlcipherBackend(memory_dir, b'k' * 32)
         try:
-            primer.write_records(
-                {f'mem_test_{i:04d}': _make_record(i) for i in range(3)}
-            )
+            commit_test_records(primer, [_make_record(i) for i in range(3)])
         finally:
             primer.close()
 
@@ -347,7 +339,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             loaded = backend.read_records()
             self.assertEqual(len(loaded), 3, 'recovery-ro must still read existing data')
             with self.assertRaises(_encrypted._sqlcipher.DatabaseError):
-                backend.write_records({})
+                commit_test_records(backend, [_make_record(0)])
         finally:
             backend.close()
 
@@ -395,7 +387,7 @@ class SqlcipherBackendTests(unittest.TestCase):
 
         Verifies the dispatch path: ``MemoryStore.__init__`` constructs
         a SqlcipherBackend, ``remember()`` flows through the engine into
-        ``backend.write_records()``, and ``list_records()`` reads back
+        ``backend.commit_remember()``, and ``list_records()`` reads back
         from the encrypted store. This is the only test that exercises
         the path at the public API surface; bare-backend tests above
         cover the persistence primitive in isolation.
@@ -494,7 +486,9 @@ class SqlcipherBackendTests(unittest.TestCase):
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
         from daecore.storage.encrypted import EncryptedDbUnavailable
         backend = SqlcipherBackend(self._tmp / 'memory', b'g' * 32)
-        backend.write_records({f'mem_test_{i:04d}': _make_record(i) for i in range(5)})
+        commit_test_records(
+            backend, {f'mem_test_{i:04d}': _make_record(i) for i in range(5)},
+        )
         path = backend.store_path
         backend.close()
         # Re-open with wrong key → EncryptedDbUnavailable.
@@ -509,7 +503,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
 
         backend = self._backend()
-        backend.write_records({})
+        backend.read_records()
         path = backend.store_path
         backend.close()
 
@@ -544,7 +538,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         from daecore.storage.encrypted_schema import EncryptedSchemaMismatchError
 
         backend = self._backend()
-        backend.write_records({})
+        backend.read_records()
         path = backend.store_path
         backend.close()
 
@@ -575,7 +569,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         from unittest.mock import patch
 
         backend = self._backend()
-        backend.write_records({})
+        backend.read_records()
         path = backend.store_path
         backend.close()
 
@@ -603,7 +597,8 @@ class SqlcipherBackendTests(unittest.TestCase):
         backend = self._backend()
         try:
             events = [_make_event('mem_test_0000', i) for i in range(5)]
-            backend.write_events(events)
+            for event in events:
+                backend._append_event_unlocked(event)
 
             # Measure the ACTUAL newest-first payload sizes rather than
             # assuming every row is the same width: the walk is newest-first,

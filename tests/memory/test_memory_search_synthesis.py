@@ -14,6 +14,7 @@ from daecore.memory import (
 )
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_state import set_exact_record_state
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
@@ -119,11 +120,10 @@ def test_synthesis_excludes_noncurrent_memory(store: MemoryStore) -> None:
     retired.invalid_at = now
     retired.superseded_at = now
     retired.superseded_by = b.id
-    store.save_record(retired)
+    set_exact_record_state(store, [retired])
     for _ in range(2):
         _used(store, a.id, now=now, peers=[b.id, retired.id])
         _used(store, b.id, now=now, peers=[a.id, retired.id])
-
     synthesized = synthesize_coactivations(store, now=now, threshold=2, apply=True)
 
     assert len(synthesized) == 1

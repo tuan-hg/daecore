@@ -37,6 +37,7 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_state import set_exact_record_state
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 _RECONCILIATION_BASE = datetime(2030, 1, 1, tzinfo=UTC)
@@ -769,11 +770,10 @@ def test_resync_preserves_annotations_when_the_body_is_unchanged(
         content='operator verified this note',
     )
 
-    # Force a same-body rebuild: close the record so the skip-unchanged
-    # early return does not fire, then re-sync the identical source.
+    # Close the record so an identical source takes the rebuild path.
     archived = store.get(record.id)
     archived.invalid_at = datetime.now(tz=UTC)
-    store.update_many([archived])
+    set_exact_record_state(store, [archived])
     refreshed = discover_native_memory_sources(fake_home)[0]
     import_native_memory_sources(cfg, [refreshed])
 

@@ -13,6 +13,7 @@ import pytest
 from daecore.cli.memory_commands.reclassify import cmd_reclassify
 from daecore.memory import TierMode
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_state import set_exact_record_state
 
 FACETS = ("trap", "decision", "constraint", "mechanism", "procedure")
 
@@ -143,17 +144,16 @@ def _seed_unstamped(
     workspace_id: str | None = None,
 ) -> None:
     from daecore.memory.schema import MemoryRecord
-
     store = MemoryStore(_config(args))
     try:
-        store.save_record(MemoryRecord(
+        set_exact_record_state(store, [MemoryRecord(
             id=record_id,
             content=f"Record {record_id} chose Postgres for the ledger.",
             tier_mode=TierMode.PINNED_LONG,
             content_types=[declared_type],
             declared_types=[declared_type],
             workspace_id=workspace_id,
-        ))
+        )])
     finally:
         store.close()
 

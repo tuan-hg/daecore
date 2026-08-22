@@ -455,8 +455,7 @@ def test_snapshot_restore_keeps_an_undrained_forget_delete_obligation(
     backend.commit_remember(forgotten, _event('forgotten'))
     backend.commit_remember(survivor, _event('survivor'))
     # Forget `forgotten`: row gone, delete obligation queued and undrained.
-    backend.write_records({survivor.id: survivor})
-    backend.enqueue_projection(forgotten.id, 'delete')
+    backend.commit_forget_state(records={survivor.id: survivor}, edges={})
     # Drain everything the setup queued, so the only pending obligation left
     # is the forget delete this test is about.
     for item in backend.pending_projection():

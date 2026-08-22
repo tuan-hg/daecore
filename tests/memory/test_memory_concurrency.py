@@ -17,6 +17,7 @@ from unittest import mock
 
 from daecore.memory import MemoryTier
 from daecore.memory.store import MemoryStore
+from tests._helpers.records import record_coactivation
 
 
 def _config(root: Path):
@@ -105,11 +106,11 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             )
 
     # ------------------------------------------------------------------
-    # Test 2: activate_many re-entrancy — _lock_depth ≤ 2
+    # Test 2: live batch operation re-entrancy — _lock_depth ≤ 2
     # ------------------------------------------------------------------
 
     def test_batch_write_lock_depth_bounded(self):
-        """_lock_depth never exceeds 2 during activate_many (re-entrancy safe)."""
+        """A live domain operation may safely re-enter the held store lock."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             store = self._make_store(root)
@@ -146,9 +147,9 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             import types as _types
             store._locked = _types.MethodType(patched_locked, store)
 
-            # Coactivation is the surviving batch write: one call touching
-            # every named record plus the edges between them.
-            store.reinforce_edges(record_ids)
+            # Hold the outer lock so the real assessment must re-enter it.
+            with store._locked():
+                record_coactivation(store, record_ids[0], record_ids[1:])
 
             self.assertTrue(
                 len(observed_depths) > 0,
@@ -158,7 +159,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             self.assertLessEqual(
                 max_depth,
                 2,
-                f"_lock_depth exceeded 2 during reinforce_edges: max observed = "
+                f"_lock_depth exceeded 2 during assessment: max observed = "
                 f"{max_depth}. Depths: {observed_depths}",
             )
 
@@ -185,13 +186,9 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
             def run():
                 try:
-                    edges = store.reinforce_edges(record_ids)
-                    result.extend(edges)
-                    # A second batch writer over the same records, in the same
-                    # thread, exercises the re-entrant path directly.
-                    store.update_many(
-                        [store.get(record_id) for record_id in record_ids],
-                    )
+                    with store._locked():
+                        record_coactivation(store, record_ids[0], record_ids[1:])
+                        result.extend(store.list_edges())
                 except Exception as exc:  # noqa: BLE001
                     exc_holder.append(exc)
 

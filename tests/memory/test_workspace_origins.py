@@ -21,6 +21,7 @@ from daecore.memory.schema import (
 )
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import retrieve_memory_context
+from tests._helpers.memory_state import set_exact_record_state
 
 _CREATED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
 
@@ -74,11 +75,7 @@ def _store(tmp_path, records):
     )
     store = MemoryStore(config)
     _OPEN_STORES.append(store)
-    with store._locked():
-        existing = store._backend._read_records()
-        for record in records:
-            existing[record.id] = record
-        store._backend._write_records(existing)
+    set_exact_record_state(store, records)
     return store
 
 

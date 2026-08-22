@@ -508,31 +508,6 @@ class SqlcipherBackend:
         decoded = [self._decode_or_hold(row) for row in rows]
         return [record for record in decoded if record is not None]
 
-    @_requires_store_effect(Effect.MUTATE)
-    def write_records(self, records: dict[str, MemoryRecord]) -> None:
-        """Replace the stored records with the supplied mapping."""
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            old_payloads = {
-                str(row['id']): str(row['payload'])
-                for row in conn.execute('SELECT id, payload FROM records').fetchall()
-            }
-            self._write_records_core(conn, records)
-            new_payloads = {
-                record_id: json.dumps(record.to_dict(), sort_keys=True)
-                for record_id, record in records.items()
-            }
-            for record_id in sorted(old_payloads.keys() - new_payloads.keys()):
-                self._enqueue_projection_core(conn, record_id, 'delete')
-            for record_id in sorted(new_payloads):
-                if old_payloads.get(record_id) != new_payloads[record_id]:
-                    self._enqueue_projection_core(conn, record_id, 'upsert')
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-
     def _write_records_core(
         self, conn: Any, records: dict[str, MemoryRecord]
     ) -> None:
@@ -580,17 +555,6 @@ class SqlcipherBackend:
         except BaseException:
             conn.rollback()
             raise
-
-    @_requires_store_effect(Effect.MUTATE)
-    def commit_activation(
-        self,
-        record: MemoryRecord,
-        event: MemoryEvent,
-        *,
-        edges: dict[str, MemoryEdge] | None = None,
-    ) -> None:
-        """Atomically persist activation state, event, edges, and projection."""
-        self.commit_record_events([record], [event], edges=edges)
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_record_events(
@@ -1354,18 +1318,6 @@ class SqlcipherBackend:
             ).fetchall()
         ]
 
-    @_requires_store_effect(Effect.MUTATE)
-    def write_events(self, events: list[MemoryEvent]) -> None:
-        """Replace stored events with the supplied list."""
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            self._write_events_core(conn, events)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-
     def _write_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
         """DELETE+INSERT all events on an ALREADY-OPEN transaction (see
         :meth:`_write_records_core` for the spanning-transaction rationale)."""
@@ -1482,17 +1434,6 @@ class SqlcipherBackend:
 
     def list_edges(self) -> list[MemoryEdge]:
         return list(self._read_edges().values())
-
-    @_requires_store_effect(Effect.MUTATE)
-    def write_edges(self, edges: dict[str, MemoryEdge]) -> None:
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            self._write_edges_core(conn, edges)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
 
     # ------------------------------------------------------------------
     # Public API — bindings (Memory Anchors; raw-payload round-trip)
@@ -1644,12 +1585,6 @@ class SqlcipherBackend:
 
     def _read_records(self) -> dict[str, MemoryRecord]:
         return self.read_records()
-
-    def _write_records(self, records: dict[str, MemoryRecord]) -> None:
-        self.write_records(records)
-
-    def _write_edges(self, edges: dict[str, MemoryEdge]) -> None:
-        self.write_edges(edges)
 
     def _ensure_dir(self) -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from daecore.memory.lifecycle import TierMode
-from daecore.memory.schema import MemoryRecord, memory_id
+from daecore.memory.schema import (
+    MemoryEvent,
+    MemoryEventType,
+    MemoryRecord,
+    memory_id,
+)
+from daecore.time_utils import utc_now
 
 
 def make_record(
@@ -32,4 +39,45 @@ def make_record(
     )
 
 
-__all__ = ["make_record"]
+def make_created_event(
+    record_id: str,
+    *,
+    at: datetime | None = None,
+    reason: str = 'seeded',
+) -> MemoryEvent:
+    """Build the creation event paired with an exact test record."""
+    return MemoryEvent(
+        record_id=record_id,
+        event_type=MemoryEventType.CREATED,
+        created_at=at or utc_now(),
+        reason=reason,
+    )
+
+
+def record_coactivation(store, record_id: str, peer_ids, *, now=None):
+    """Create coactivation topology through the real assessment operation."""
+    return store.record_assessment(
+        record_id,
+        MemoryEventType.USED,
+        coactivated_ids=list(peer_ids),
+        operator_attributed=True,
+        now=now,
+    )
+
+
+def commit_test_records(backend, records, *, edges=None) -> None:
+    """Persist test records through the ordinary atomic transaction."""
+    values = list(records.values() if isinstance(records, dict) else records)
+    events = [
+        make_created_event(record.id, at=record.updated_at)
+        for record in values
+    ]
+    backend.commit_record_events(values, events, edges=edges)
+
+
+__all__ = [
+    "commit_test_records",
+    "make_created_event",
+    "make_record",
+    "record_coactivation",
+]

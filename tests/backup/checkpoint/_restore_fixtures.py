@@ -76,13 +76,17 @@ def _record(record_id: str, content: str):
 def _seed_project(home, record_id: str, content: str) -> None:
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.keys import derive_project_key
+    from tests._helpers.records import make_created_event
 
     backend = SqlcipherBackend(
         home / "projects" / "default",
         derive_project_key(MASTER_KEY, "default"),
     )
     try:
-        backend.write_records({record_id: _record(record_id, content)})
+        record = _record(record_id, content)
+        backend.commit_remember(
+            record, make_created_event(record.id, at=record.created_at),
+        )
     finally:
         backend.close()
 

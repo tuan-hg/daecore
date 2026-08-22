@@ -11,6 +11,7 @@ from daecore.memory.coordinates import Origin
 from daecore.memory.inventory import filter_memory_records, memory_inventory_report
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_state import set_exact_record_state
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
 DORMANT_SINCE = NOW - timedelta(days=1)
@@ -58,17 +59,14 @@ def _record(
     )
     return record
 
-
 def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> None:
-    store.save_record(
+    set_exact_record_state(store, [
         _record(
             "m1",
             content_type="trap",
             metadata={"content_budget": {"truncated": True}},
             created_at=NOW - timedelta(days=1),
-        )
-    )
-    store.save_record(
+        ),
         _record(
             "m2",
             content_type="decision",
@@ -77,9 +75,7 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
             origin_subtype="claude",
             workspace_id="ws-other",
             created_at=NOW - timedelta(days=10),
-        )
-    )
-    store.save_record(
+        ),
         _record(
             "m3",
             content_type="trap",
@@ -88,8 +84,8 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
             dormant_at=DORMANT_SINCE,
             current=False,
             created_at=NOW - timedelta(days=2),
-        )
-    )
+        ),
+    ])
 
     report = memory_inventory_report(
         store.list_records(include_inactive=True),

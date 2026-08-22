@@ -17,6 +17,7 @@ from daecore.memory import MemoryTier
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import retrieve_memory_context
+from tests._helpers.memory_state import set_exact_record_state
 
 
 def _config(root: Path):
@@ -117,9 +118,8 @@ class RankPreservationTests(unittest.TestCase):
         # Disposition substrate: every hit the store-side stage rejects
         # appears in `dropped` with its disposition, so a query-log read
         # reconstructs the exclusion without re-running retrieval. The
-        # hybrid stack scores without lifecycle knowledge — the index row
-        # may lag by one outbox hop — so the post-hydration filter records
-        # them. Gate on the seeded clock; wall time dormants every record.
+        # hybrid stack has no lifecycle state, so post-hydration records the
+        # exclusions. Gate on the seeded clock; wall time dormants every row.
         from unittest.mock import patch
         now = datetime(2026, 7, 21, tzinfo=UTC)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -130,7 +130,7 @@ class RankPreservationTests(unittest.TestCase):
             sleeping = store.remember("dormant widget fact stays out", now=now)
             aged = store.get(sleeping.id)
             aged.dormant_at = now - timedelta(days=1)
-            store.save_record(aged)
+            set_exact_record_state(store, [aged])
             hybrid = [(sleeping.id, 0.95), *((mid, 0.9) for mid in ids)]
             with patch(
                 'daecore.memory.index_projection.hybrid_memory_hits',

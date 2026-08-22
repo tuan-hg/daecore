@@ -22,6 +22,7 @@ from daecore import cli  # noqa: E402
 from daecore.cli.parser import _build_command_handlers, build_parser  # noqa: E402
 from daecore.cli.parser.handlers import LazyHandler  # noqa: E402
 from daecore.memory.schema import MemoryTier  # noqa: E402
+from tests._helpers.memory_state import set_exact_record_state  # noqa: E402
 
 # Direct handler invocations reach guarded store writers without the parser's
 # admission step; run the module under the registered internal coordinator.
@@ -322,13 +323,12 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
 
     # Seed through the same single-authority resolver cmd_memory_map uses.
     store = MemoryStore(_load_config(types.SimpleNamespace()))
-    store.save_record(MemoryRecord(
+    set_exact_record_state(store, [MemoryRecord(
         id='cli_map_test_1',
         content='Mirror Daecore changes to the sibling OSS repo.',
         tier_mode=TierMode.PINNED_SHORT,
         content_types=['trap'],
-    ))
-
+    )])
     def _args(**overrides):
         base = dict(
             type=None, tier=None, tier_mode=None, attention=None, workspace=None,

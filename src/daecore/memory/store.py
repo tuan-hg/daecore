@@ -30,7 +30,6 @@ from daecore.memory.location import (
 )
 from daecore.memory.schema import (
     MemoryEdge,
-    MemoryEdgeType,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
@@ -519,29 +518,6 @@ class MemoryStore:
         )
 
     @_canonical_store_mutation
-    def reinforce_edges(
-        self,
-        record_ids: list[str],
-        *,
-        now=None,
-        edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
-        weight_delta: float = 1.0,
-    ) -> list[MemoryEdge]:
-        return self._engine.reinforce_edges(
-            record_ids, now=now, edge_type=edge_type, weight_delta=weight_delta,
-        )
-
-    @_canonical_store_mutation
-    def save_record(
-        self,
-        record: MemoryRecord,
-        *,
-        event_type: MemoryEventType | None = None,
-        reason: str | None = None,
-    ) -> MemoryRecord:
-        return self._engine.save_record(record, event_type=event_type, reason=reason)
-
-    @_canonical_store_mutation
     def remember(
         self,
         content: str,
@@ -685,23 +661,6 @@ class MemoryStore:
             links=links,
             now=now,
         )
-
-    @_canonical_store_mutation
-    def update_many(
-        self,
-        records_to_update: list[MemoryRecord],
-        *,
-        event_type: MemoryEventType | None = None,
-        reason: str | None = None,
-    ) -> None:
-        self._engine.update_many(
-            records_to_update, event_type=event_type, reason=reason,
-        )
-
-    @_canonical_store_mutation
-    def patch_matching_under_lock(self, **kwargs) -> dict:
-        """Delegate to the engine's predicate-patch helper."""
-        return self._engine.patch_matching_under_lock(**kwargs)
 
     @_canonical_store_mutation
     def apply_facet_restamps(

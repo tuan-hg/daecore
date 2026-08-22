@@ -26,6 +26,7 @@ from daecore.memory.correction import (
 from daecore.memory.engine import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
+from tests._helpers.memory_state import set_exact_record_state
 
 
 def _prepared(result: PreparedMemoryAction | MemoryActionRefusal) -> PreparedMemoryAction:
@@ -144,10 +145,9 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
     )
     assert missing.code == "action_preflight.evidence_unavailable"
 
-    # Dormancy is a derived deadline, not a flag: a record is dormant because
-    # its deadline has passed, so that is what the fixture moves.
+    # Dormancy is the stored deadline moving into the past, not a flag.
     target.dormant_at = _utc_now() - timedelta(days=1)
-    store.save_record(target)
+    set_exact_record_state(store, [target])
     assert store.get(target.id).attention_state() is Attention.DORMANT
     dormant = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
@@ -310,7 +310,7 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
         )
     )
     second.workspace_id = "ws-bbbb"
-    store.save_record(second)
+    set_exact_record_state(store, [second])
     winner = store.remember(prepared.content or "")
 
     with domain_authority_scope(

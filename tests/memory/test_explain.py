@@ -38,6 +38,7 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
 def test_explain_memory_record_walks_supersession(tmp_path):
     from daecore.memory.explain import explain_memory_record
     from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_state import set_exact_record_state
 
     config = SimpleNamespace(memory_root=tmp_path / "memory", repo_root=tmp_path)
     store = MemoryStore(config)
@@ -45,8 +46,7 @@ def test_explain_memory_record_walks_supersession(tmp_path):
     new = store.remember("New guidance", producer_id="operator")
     old.superseded_by = new.id
     old.superseded_at = new.created_at
-    store.save_record(old)
-
+    set_exact_record_state(store, [old])
     payload = explain_memory_record(store, old.id)
 
     assert payload["superseded_by"] == new.id

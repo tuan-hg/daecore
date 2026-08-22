@@ -7,6 +7,7 @@ import pytest
 
 from daecore.memory.coordinates import Attention
 from daecore.time_utils import utc_now as _utc_now
+from tests._helpers.memory_state import set_exact_record_state
 from tests.memory.test_near_dup_dedup import (
     INSIGHT_A,
     INSIGHT_B,
@@ -20,11 +21,9 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 class NearDuplicateLifecycleIdentityTests(_NearDupTestBase):
     def test_dormant_current_record_suppresses_without_revival(self):
         first = _remember_typed(self.store, INSIGHT_A, ['trap'])
-        with self.store._locked():
-            records = self.store._engine._b._read_records()
-            # Dormancy is a deadline in the past, not a flag.
-            records[first.id].dormant_at = _utc_now() - timedelta(days=1)
-            self.store._engine._b._write_records(records)
+        # Dormancy is a deadline in the past, not a flag.
+        first.dormant_at = _utc_now() - timedelta(days=1)
+        set_exact_record_state(self.store, [first])
         before_dormant_at = self.store.get(first.id).dormant_at
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.99))
         returned = _remember_typed(self.store, INSIGHT_B, ['trap'])
@@ -49,10 +48,8 @@ class NearDuplicateLifecycleIdentityTests(_NearDupTestBase):
 
     def test_retired_record_does_not_suppress_current_write(self):
         first = _remember_typed(self.store, INSIGHT_A, ['trap'])
-        with self.store._locked():
-            records = self.store._engine._b._read_records()
-            records[first.id].invalid_at = records[first.id].updated_at
-            self.store._engine._b._write_records(records)
+        first.invalid_at = first.updated_at
+        set_exact_record_state(self.store, [first])
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.99))
         inserted = _remember_typed(self.store, INSIGHT_B, ['trap'])
 

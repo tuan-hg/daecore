@@ -12,6 +12,7 @@ from daecore.memory.evidence_inspection import (
     inspect_memory,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.records import record_coactivation
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -69,8 +70,7 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
         linked_memory_ids=[linked.id],
         tier='long',
     )
-    store.reinforce_edges([record.id, linked.id])
-
+    record_coactivation(store, record.id, [linked.id])
     payload = inspect_memory(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'

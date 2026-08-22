@@ -10,6 +10,7 @@ import unittest
 from datetime import UTC
 from pathlib import Path
 
+from tests._helpers.memory_state import set_exact_record_state
 from tests._server_test_helpers import (  # noqa: E402
     _BASIC_TOML,
     _load_server_with_config,
@@ -837,7 +838,6 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         self.assertIn('_as_of 2026-02-01', result)
 
     def test_as_of_surfaces_dormant_record_without_reviving_it(self):
-        # Time-travel reads surface dormant memory without lifecycle credit.
         from datetime import datetime, timedelta
 
         from daecore.memory.coordinates import Attention
@@ -846,12 +846,12 @@ class AsOfReadOnlyTests(_CorrectionToolCase):
         rec = store.remember('Held flag is dormanttokenxyz.',
                              now=datetime(2026, 1, 1, tzinfo=UTC))
         rec.dormant_at = utc_now() - timedelta(days=1)
-        store.save_record(rec)
+        set_exact_record_state(store, [rec])
         result = self._recall(
             query='dormanttokenxyz', as_of='2026-02-01')
         self.assertIn('dormanttokenxyz', result)
         after = self._fresh_store().get(rec.id)
-        # Surfacing a dormant record neither revives it nor moves its deadline.
+        # A read neither revives the record nor moves its deadline.
         self.assertIs(after.attention_state(), Attention.DORMANT)
         self.assertEqual(after.dormant_at, rec.dormant_at)
 

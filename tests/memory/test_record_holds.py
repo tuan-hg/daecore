@@ -17,6 +17,7 @@ from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
+from tests._helpers.records import make_created_event
 
 
 def _record(record_id: str = "mem_hold_test") -> MemoryRecord:
@@ -45,7 +46,7 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path) -> None:
     backend = SqlcipherBackend(tmp_path, key)
     record = _record()
     with _scope():
-        backend.write_records({record.id: record})
+        backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
         conn = backend._connection()
         raw = json.loads(
             conn.execute("SELECT payload FROM records WHERE id=?", (record.id,)).fetchone()[0]
@@ -78,7 +79,7 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
     record = _record("mem_release_test")
     backend = SqlcipherBackend(tmp_path, key)
     with _scope():
-        backend.write_records({record.id: record})
+        backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
         conn = backend._connection()
         raw_payload = conn.execute(
             "SELECT payload FROM records WHERE id=?", (record.id,)
@@ -92,6 +93,7 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
             (record.id, payload_sha256(raw_payload)),
         )
         conn.commit()
+        backend.set_meta("classifier_version", "classifier-before-release")
         backend.close()
 
         reopened = SqlcipherBackend(tmp_path, key)
@@ -106,6 +108,7 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
             assert conn.execute(
                 "SELECT op FROM projection_outbox WHERE record_id=?", (record.id,)
             ).fetchone()[0] == "upsert"
+            assert reopened.get_meta("classifier_version") is None
             assert any(
                 event.event_type.value == "hold_released"
                 and event.record_id == record.id
@@ -117,7 +120,6 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
 
 def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) -> None:
     """Windows clock granularity must not collapse distinct hold episodes."""
-
     key = hashlib.sha256(b"record-hold-repeat-key").digest()
     backend = SqlcipherBackend(tmp_path, key)
     conn = backend._connection()
@@ -149,9 +151,7 @@ def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) ->
                 current_runtime_identity="runtime-a",
             )
 
-        # Hold auditing writes through the store's single event writer; the
-        # separate attention_events ledger is gone, and with it the drift
-        # between two writers on one logical stream.
+        # One event stream records every hold episode without id collisions.
         rows = conn.execute(
             "SELECT event_id, event_type FROM events "
             "WHERE record_id=? ORDER BY rowid",

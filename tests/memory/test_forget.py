@@ -21,6 +21,8 @@ from daecore.memory.forget import (
 )
 from daecore.memory.store import MemoryStore
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.records import record_coactivation
 
 
 def _config(root):
@@ -94,7 +96,7 @@ def test_plan_forget_matches_workspace_and_corroboration_origins(tmp_path):
     old = _remember(store, 'old workspace', workspace_id='ws-old', now=now)
     alternate = _remember(store, 'alternate workspace', workspace_id='ws-new', now=now)
     alternate.metadata['corroboration_origins'] = ['ws-old']
-    store.save_record(alternate)
+    set_exact_record_state(store, [alternate])
     _remember(store, 'new workspace', workspace_id='ws-new', now=now)
 
     plan = plan_forget(config, ForgetSelector(workspace='ws-old'))
@@ -227,7 +229,7 @@ def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restor
         first = _remember(store, 'forget first', now=now)
         second = _remember(store, 'forget second', now=now)
         keep = _remember(store, 'keep me', now=now + timedelta(minutes=5))
-        store.reinforce_edges([first.id, second.id])
+        record_coactivation(store, first.id, [second.id], now=now)
         scheduled = schedule_forget(
             config,
             ForgetSelector(before=now + timedelta(minutes=1)),
@@ -235,11 +237,9 @@ def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restor
             now=now,
             delay_hours=1,
         )
-
         early = execute_due_forgets(config, now=now + timedelta(minutes=30))
         assert early == []
         assert store.get(first.id) is not None
-
         executed = execute_due_forgets(config, now=now + timedelta(hours=1, seconds=1))
 
         assert [item.forget_id for item in executed] == [scheduled.forget_id]
@@ -273,7 +273,7 @@ def test_forget_rolls_back_record_deletion_when_edge_rewrite_fails(
         store = MemoryStore(config)
         target = _remember(store, 'forget atomically', now=now)
         keep = _remember(store, 'keep atomically', now=now + timedelta(minutes=5))
-        store.reinforce_edges([target.id, keep.id])
+        record_coactivation(store, target.id, [keep.id], now=now)
         schedule_forget(
             config,
             ForgetSelector(before=now + timedelta(minutes=1)),
@@ -281,16 +281,16 @@ def test_forget_rolls_back_record_deletion_when_edge_rewrite_fails(
             now=now,
             delay_hours=1,
         )
-        original_write_edges = store._backend._write_edges_core
+        original_edges_core = store._backend._write_edges_core
         fail_once = [True]
 
-        def _write_edges(conn, edges):
+        def _failing_edges_core(conn, edges):
             if fail_once[0]:
                 fail_once[0] = False
                 raise OSError('simulated edge rewrite failure')
-            return original_write_edges(conn, edges)
+            return original_edges_core(conn, edges)
 
-        monkeypatch.setattr(store._backend, '_write_edges_core', _write_edges)
+        monkeypatch.setattr(store._backend, '_write_edges_core', _failing_edges_core)
 
         with pytest.raises(OSError, match='simulated edge rewrite failure'):
             execute_due_forgets(

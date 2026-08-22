@@ -41,6 +41,7 @@ if str(SRC) not in sys.path:
 from daecore import paths  # noqa: E402
 from daecore.memory.store import MemoryStore  # noqa: E402
 from daecore.observability import near_dup_shadow  # noqa: E402
+from tests._helpers.memory_state import set_exact_record_state  # noqa: E402
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -510,10 +511,8 @@ class AcceptedPopulationTests(_ShadowTestBase):
         # in-lock guard releases the write. Without the recorded cosine this
         # release would be indistinguishable from a plain no-match.
         first = _remember_typed(self.store, INSIGHT_A, ['trap'])
-        with self.store._locked():
-            records = self.store._engine._b._read_records()
-            records[first.id].invalid_at = records[first.id].updated_at
-            self.store._engine._b._write_records(records)
+        first.invalid_at = first.updated_at
+        set_exact_record_state(self.store, [first])
         self._arm(threshold=0.94, probe=self._stub_probe(first.id, 0.99))
         _remember_typed(self.store, INSIGHT_B, ['trap'])
 

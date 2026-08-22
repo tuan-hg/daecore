@@ -107,7 +107,6 @@ def test_managed_publication_recovery_discovers_hidden_predecessors(tmp_path) ->
 def _record(record_id: str):
     from daecore.memory.coordinates import Origin
     from daecore.memory.schema import MemoryRecord, TierMode
-
     now = datetime(2026, 8, 14, tzinfo=UTC)
     return MemoryRecord(
         id=record_id,
@@ -130,12 +129,13 @@ def _record(record_id: str):
 def _seed_project(home, record_id: str = "memory-1"):
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.keys import derive_project_key
+    from tests._helpers.records import commit_test_records
 
     backend = SqlcipherBackend(
         home / "projects" / "ws-checkpoint",
         derive_project_key(MASTER_KEY, "ws-checkpoint"),
     )
-    backend.write_records({record_id: _record(record_id)})
+    commit_test_records(backend, [_record(record_id)])
     return backend
 
 

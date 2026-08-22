@@ -24,6 +24,7 @@ from daecore.retrieval.context_composer import (
     render_context_bundle,
     retrieve_memory_context,
 )
+from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 
 
@@ -238,17 +239,16 @@ class ContextComposerTests(unittest.TestCase):
         # would silently expire as the suite ages.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
-            store.save_record(make_record(
-                "Active memory retrieval baseline is deliverable.",
-                id="mem_active",
-                dormant_at=_utc_now() + timedelta(days=30),
-            ))
-            store.save_record(make_record(
-                "Dormant memory retrieval baseline is still eligible evidence.",
-                id="mem_dormant",
-                dormant_at=_utc_now() - timedelta(days=1),
-            ))
-
+            set_exact_record_state(store, [
+                make_record(
+                    "Active memory retrieval baseline is deliverable.",
+                    id="mem_active", dormant_at=_utc_now() + timedelta(days=30),
+                ),
+                make_record(
+                    "Dormant memory retrieval baseline is still eligible evidence.",
+                    id="mem_dormant", dormant_at=_utc_now() - timedelta(days=1),
+                ),
+            ])
             context = retrieve_memory_context(
                 store, "memory retrieval baseline", limit=5,
             )
@@ -267,17 +267,16 @@ class ContextComposerTests(unittest.TestCase):
     def test_proactive_consumers_may_exclude_dormant_delivery(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
-            store.save_record(make_record(
-                "Active memory retrieval baseline stays deliverable.",
-                id="mem_active",
-                dormant_at=_utc_now() + timedelta(days=30),
-            ))
-            store.save_record(make_record(
-                "Dormant memory retrieval baseline is unsolicited.",
-                id="mem_dormant",
-                dormant_at=_utc_now() - timedelta(days=1),
-            ))
-
+            set_exact_record_state(store, [
+                make_record(
+                    "Active memory retrieval baseline stays deliverable.",
+                    id="mem_active", dormant_at=_utc_now() + timedelta(days=30),
+                ),
+                make_record(
+                    "Dormant memory retrieval baseline is unsolicited.",
+                    id="mem_dormant", dormant_at=_utc_now() - timedelta(days=1),
+                ),
+            ])
             context = retrieve_memory_context(
                 store, "memory retrieval baseline", limit=5,
                 include_dormant=False,
@@ -296,20 +295,21 @@ class ContextComposerTests(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
-            for index in range(24):
-                store.save_record(make_record(
+            records = [
+                make_record(
                     "shared lexical window",
                     id=f"mem_dormant_{index}",
                     tier_mode=TierMode.PINNED_LONG,
                     dormant_at=_utc_now() - timedelta(days=1),
-                ))
-            store.save_record(make_record(
-                "shared lexical window",
-                id="mem_active",
+                )
+                for index in range(24)
+            ]
+            records.append(make_record(
+                "shared lexical window", id="mem_active",
                 tier_mode=TierMode.PINNED_SHORT,
                 dormant_at=_utc_now() + timedelta(days=30),
             ))
-
+            set_exact_record_state(store, records)
             context = retrieve_memory_context(
                 store, "shared lexical window", limit=1,
                 include_dormant=False,

@@ -70,7 +70,7 @@ _DRIVER = textwrap.dedent(
     from daecore.assurance.events import AssuranceEventType
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryRecord, TierMode
+    from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord, TierMode
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -121,18 +121,18 @@ _DRIVER = textwrap.dedent(
 
 
     def _write_record(record_id, content):
-        # `write_records` replaces the whole mapping, so a drill that wants to
-        # ADD a record has to hand back the union. Reading first also keeps the
-        # pre-restore record set exactly what the checkpoint will be compared
-        # against.
+        # Seed through the ordinary atomic remember transaction.
         backend = _backend()
         try:
-            records = dict(backend.read_records())
-            records[record_id] = _record(record_id, content)
-            backend.write_records(records)
+            backend.commit_remember(
+                _record(record_id, content),
+                MemoryEvent(
+                    record_id=record_id, created_at=NOW,
+                    event_type=MemoryEventType.CREATED, reason='drill seed',
+                ),
+            )
         finally:
             backend.close()
-
 
     def _read_records():
         store = HOME / "projects" / WORKSPACE

@@ -431,7 +431,7 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
             self.assertIsInstance(store.backend, SqlcipherBackend)
             self.assertEqual(store.backend._mode, 'recovery-ro')
             with self.assertRaises(_encrypted._sqlcipher.DatabaseError):
-                store.backend.write_records({})
+                store.backend.enqueue_projection('mem_recovery_probe')
         finally:
             store.backend.close()
 

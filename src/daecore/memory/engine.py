@@ -391,38 +391,6 @@ class Engine:
     # Edge reinforcement
     # ------------------------------------------------------------------
 
-    def reinforce_edges(
-        self,
-        record_ids: list[str],
-        *,
-        now=None,
-        edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
-        weight_delta: float = 1.0,
-    ) -> list[MemoryEdge]:
-        with self._store._locked():
-            records = self._b._read_records()
-            return self._reinforce_edges_locked(
-                records, record_ids, now=now,
-                edge_type=edge_type, weight_delta=weight_delta,
-            )
-
-    def _reinforce_edges_locked(
-        self,
-        records: dict[str, MemoryRecord],
-        record_ids: list[str],
-        *,
-        now=None,
-        edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
-        weight_delta: float = 1.0,
-    ) -> list[MemoryEdge]:
-        edges, changed = self._prepare_reinforced_edges_locked(
-            records, record_ids, now=now,
-            edge_type=edge_type, weight_delta=weight_delta,
-        )
-        if changed:
-            self._b._write_edges(edges)
-        return changed
-
     def _prepare_reinforced_edges_locked(
         self,
         records: dict[str, MemoryRecord],
@@ -474,27 +442,6 @@ class Engine:
     # ------------------------------------------------------------------
     # Writes
     # ------------------------------------------------------------------
-
-    def save_record(
-        self,
-        record: MemoryRecord,
-        *,
-        event_type: MemoryEventType | None = None,
-        reason: str | None = None,
-    ) -> MemoryRecord:
-        _validate_record(record)
-        with self._store._locked():
-            records = self._b._read_records()
-            records[record.id] = record
-            self._b._write_records(records)
-            if event_type:
-                self._b._append_event_unlocked(MemoryEvent(
-                    record_id=record.id,
-                    event_type=event_type,
-                    created_at=record.updated_at,
-                    reason=reason,
-                ))
-        return record
 
     def _reinforce_existing_locked(
         self,
@@ -1273,57 +1220,6 @@ class Engine:
             'credited': credited_ids if outcome == OUTCOME_COMMITTED else [],
             'links': settled_links,
         }
-
-    def update_many(
-        self,
-        records_to_update: list[MemoryRecord],
-        *,
-        event_type: MemoryEventType | None = None,
-        reason: str | None = None,
-    ) -> None:
-        for record in records_to_update:
-            _validate_record(record)
-        with self._store._locked():
-            records = self._b._read_records()
-            for record in records_to_update:
-                records[record.id] = record
-            self._b._write_records(records)
-            if event_type:
-                for record in records_to_update:
-                    self._b._append_event_unlocked(MemoryEvent(
-                        record_id=record.id,
-                        event_type=event_type,
-                        created_at=record.updated_at,
-                        reason=reason,
-                    ))
-
-    def patch_matching_under_lock(
-        self,
-        *,
-        match,
-        patch,
-        apply: bool,
-        event_type: MemoryEventType,
-        reason: str,
-        now,
-    ) -> dict:
-        """Apply one arbitrary predicate/patch while holding the writer lock."""
-        with self._store._locked():
-            records = self._b._read_records()
-            matched = [record for record in records.values() if match(record)]
-            if apply and matched:
-                for record in matched:
-                    patch(record)
-                    record.updated_at = now
-                self._b._write_records(records)
-                for record in matched:
-                    self._b._append_event_unlocked(MemoryEvent(
-                        record_id=record.id,
-                        event_type=event_type,
-                        created_at=now,
-                        reason=reason,
-                    ))
-        return {'scanned': len(records), 'matched': len(matched), 'applied': apply}
 
     def apply_facet_restamps(
         self,

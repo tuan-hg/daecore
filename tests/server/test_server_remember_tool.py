@@ -4,6 +4,7 @@ import types
 import unittest
 from pathlib import Path
 
+from tests._helpers.memory_state import set_exact_record_state
 from tests._server_test_helpers import (  # noqa: E402
     _BASIC_TOML,
     _load_server_with_config,
@@ -318,11 +319,10 @@ class DormantRecallVisibilityTests(unittest.TestCase):
                 seeded = store.remember("dormant content about zebra protocol")
                 aged = store.get(seeded.id)
                 aged.dormant_at = utc_now() - timedelta(days=1)
-                store.save_record(aged)
+                set_exact_record_state(store, [aged])
                 self.assertIs(
                     store.get(seeded.id).attention_state(), Attention.DORMANT,
                 )
-
                 body = self._recall(server, 'zebra protocol')
 
                 self.assertIn(seeded.id, body)

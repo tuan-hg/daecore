@@ -165,17 +165,16 @@ def _seed_project_store(
                 f'mem_test_{i:04d}': _make_record(i, project_scope=project_id)
                 for i in range(n_records)
             }
-            backend.write_records(records)
             events = [
                 _make_event(f'mem_test_{i:04d}', i) for i in range(n_records)
             ]
-            for ev in events:
-                backend._append_event_unlocked(ev)
             edges = {}
             if n_records >= 2:
                 edge = _make_edge('mem_test_0000', 'mem_test_0001')
                 edges = {edge.id: edge}
-                backend.write_edges(edges)
+            backend.commit_record_events(
+                list(records.values()), events, edges=edges or None,
+            )
             bindings = [
                 {
                     'binding_id': f'b{i}',
@@ -1620,7 +1619,8 @@ class PortableEncryptedPayloadContractTests(unittest.TestCase):
         backend = SqlcipherBackend(self._project_dir, project_key)
         try:
             with _seed_authority():
-                backend.write_records({record.id: record for record in records})
+                events = [_make_event(r.id, i) for i, r in enumerate(records)]
+                backend.commit_record_events(list(records), events)
         finally:
             backend.close()
 
