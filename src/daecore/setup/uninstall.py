@@ -39,6 +39,12 @@ from pathlib import Path
 from typing import Any
 
 from daecore.paths import home
+from daecore.setup.hook_manifest import (
+    hook_path,
+    host_root,
+    managed_hooks,
+    registrations,
+)
 from daecore.setup.merge import (
     JsonPatchEngine,
     MarkdownSectionEngine,
@@ -310,102 +316,50 @@ def _plan_json_remove(
     )
 
 
-# Canonical Daecore-owned Claude-hook filenames. The full list lives
-# here because uninstall already enumerates every installed target;
-# install.py's drift audit consumes :func:`daecore_hook_prefixes` so the
-# two surfaces cannot drift apart.
-_DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
-    ('session', 'session-daecore-first-banner.js'),
-    ('session', 'session-start-daecore-daemon.js'),
-    ('prompt', 'prompt-salience-relay.js'),
-    ('post', 'post-tooluse-salience-relay.js'),
-    ('stop', 'stop-daecore-write-nudge.js'),
-    ('pre', 'pre-daecore-subagent-reminder.js'),
-    ('precompact', 'precompact-salience-budget-reset.js'),
-)
-
-_CLAUDE_SETTINGS_HOOKS: tuple[tuple[str, str, str, str], ...] = (
-    ('session', 'session-daecore-first-banner.js',
-     'claude.hooks.session-start-banner@1', '/hooks/SessionStart'),
-    ('session', 'session-start-daecore-daemon.js',
-     'claude.hooks.session-daemon-autostart@1', '/hooks/SessionStart'),
-    ('prompt', 'prompt-salience-relay.js',
-     'claude.hooks.user-prompt-salience@1', '/hooks/UserPromptSubmit'),
-    ('post', 'post-tooluse-salience-relay.js',
-     'claude.hooks.posttooluse-salience@1', '/hooks/PostToolUse'),
-    ('pre', 'pre-daecore-subagent-reminder.js',
-     'claude.hooks.pre-agent-daecore-reminder@1', '/hooks/PreToolUse'),
-    ('stop', 'stop-daecore-write-nudge.js',
-     'claude.hooks.stop-write-nudge@1', '/hooks/Stop'),
-    ('precompact', 'precompact-salience-budget-reset.js',
-     'claude.hooks.salience-budget-reset@1', '/hooks/PreCompact'),
-)
-
-
 def _claude_settings_removal(root: str | Path) -> tuple[
     list[str], list[str], list[dict[str, Any]],
 ]:
-    """Exact current hook identities paired with their declared event arrays."""
+    """Exact current hook identities paired with their declared event arrays.
 
+    Identity comes from the hook manifest — the sentinel each entry registers
+    under and the pointer it lives at — while the command string is rebuilt
+    here from the caller's hooks root. Hosts that strip the in-band sentinel
+    are matched on that exact value instead.
+    """
     root_text = str(root).replace('\\', '/')
     sentinels: list[str] = []
     paths: list[str] = []
     values: list[dict[str, Any]] = []
-    for subdir, name, sentinel, path in _CLAUDE_SETTINGS_HOOKS:
-        sentinels.append(sentinel)
-        paths.append(path)
+    for entry, registration in registrations('claude'):
+        if registration.pointer is None:
+            continue
+        sentinels.append(registration.sentinel)
+        paths.append(registration.pointer)
+        command_rel = entry.target.split('/', 1)[1]
         values.append({
             'hooks': [{
                 'type': 'command',
-                'command': f'node "{root_text}/{subdir}/{name}"',
+                'command': f'node "{root_text}/{command_rel}"',
             }],
         })
     return sentinels, paths, values
 
 
-def daecore_hook_prefixes() -> tuple[str, ...]:
-    """Return the filename prefixes that identify Daecore-owned hooks.
-
-    Derived from the canonical install/uninstall target list so adding
-    a new hook in one place automatically updates the drift-audit
-    surface in :mod:`daecore.setup.install`.
-    """
-    return tuple(name.split('.', 1)[0] for _sub, name in _DAECORE_HOOK_FILES)
-
-
-def is_daecore_owned_hook(name: str) -> bool:
-    """True if ``name`` matches the canonical Daecore hook-filename prefixes."""
-    return name.startswith(daecore_hook_prefixes())
-
-
 def _user_scope_targets() -> list[UninstallItem]:
-    user_claude = Path.home() / '.claude'
-    user_cursor = Path.home() / '.cursor'
-    user_codex = Path.home() / '.codex'
+    user_claude = host_root('claude', scope='user')
+    user_cursor = host_root('cursor', scope='user')
+    user_codex = host_root('codex', scope='user')
     out: list[UninstallItem] = []
     settings_sentinels, settings_paths, settings_values = (
         _claude_settings_removal(user_claude / 'hooks')
     )
 
-    hook_targets = [
-        ('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner@1'),
-        ('session', 'session-start-daecore-daemon.js', 'claude.hooks.session-daemon-autostart@1'),
-        ('prompt', 'prompt-salience-relay.js', 'claude.hooks.user-prompt-salience@1'),
-        ('post', 'post-tooluse-salience-relay.js', 'claude.hooks.posttooluse-salience@1'),
-        ('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge@1'),
-        ('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder@1'),
-        ('precompact', 'precompact-salience-budget-reset.js', 'claude.hooks.salience-budget-reset@1'),
-        ('lib', 'daecore-client.js', 'claude.hooks.lib-daecore-client@1'),
-        ('lib', 'daecore-write-outbox.js', 'claude.hooks.lib-daecore-write-outbox@1'),
-        ('lib', 'daecore-dedup.js', 'claude.hooks.lib-daecore-dedup@1'),
-        ('lib', 'daecore-telemetry.js', 'claude.hooks.lib-daecore-telemetry@1'),
-    ]
-    for subdir, name, _sentinel in hook_targets:
+    for entry in managed_hooks('claude', scope='user'):
         out.append(UninstallItem(
-            target_path=user_claude / 'hooks' / subdir / name,
+            target_path=hook_path(entry, scope='user'),
             kind='delete-file',
             sentinel_substring='_daecore_owned:',
-            rationale=f'Claude hook ({subdir})',
+            rationale=f'Claude hook ({entry.subdir})',
         ))
 
     # Claude settings.json — unwind the hook entries (sentinel-based)
@@ -432,8 +386,9 @@ def _user_scope_targets() -> list[UninstallItem]:
         sentinel_substring='_daecore_owned: cursor.rules.memory-layer',
         rationale='Daecore Cursor MDC rule',
     ))
+    (cursor_hook,) = managed_hooks('cursor', scope='user')
     out.append(UninstallItem(
-        target_path=user_cursor / 'hooks' / 'daecore-context-bind.js',
+        target_path=hook_path(cursor_hook, scope='user'),
         kind='delete-file',
         sentinel_substring='_daecore_owned: cursor.hooks.session-context-bind@1',
         rationale='Daecore Cursor session context hook',
@@ -463,8 +418,9 @@ def _user_scope_targets() -> list[UninstallItem]:
         ],
         rationale='Daecore Codex context hook and MCP blocks in config.toml',
     ))
+    (codex_hook,) = managed_hooks('codex', scope='user')
     out.append(UninstallItem(
-        target_path=user_codex / 'hooks' / 'daecore-context-bind.js',
+        target_path=hook_path(codex_hook, scope='user'),
         kind='delete-file',
         sentinel_substring='_daecore_owned: codex.hooks.session-context-bind@1',
         rationale='Daecore Codex SessionStart context hook',
@@ -478,25 +434,12 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         _claude_settings_removal('${CLAUDE_PROJECT_DIR}/.claude/hooks')
     )
     # Project hook surface (if a project-scope install was used).
-    hook_targets = [
-        ('session', 'session-daecore-first-banner.js'),
-        ('session', 'session-start-daecore-daemon.js'),
-        ('prompt', 'prompt-salience-relay.js'),
-        ('post', 'post-tooluse-salience-relay.js'),
-        ('stop', 'stop-daecore-write-nudge.js'),
-        ('pre', 'pre-daecore-subagent-reminder.js'),
-        ('precompact', 'precompact-salience-budget-reset.js'),
-        ('lib', 'daecore-client.js'),
-        ('lib', 'daecore-write-outbox.js'),
-        ('lib', 'daecore-dedup.js'),
-        ('lib', 'daecore-telemetry.js'),
-    ]
-    for subdir, name in hook_targets:
+    for entry in managed_hooks('claude', scope='project'):
         out.append(UninstallItem(
-            target_path=project_root / '.claude' / 'hooks' / subdir / name,
+            target_path=hook_path(entry, scope='project', project_root=project_root),
             kind='delete-file',
             sentinel_substring='_daecore_owned:',
-            rationale=f'Claude hook ({subdir}) at project scope',
+            rationale=f'Claude hook ({entry.subdir}) at project scope',
         ))
 
     # Project settings.json (same shape as user-scope).
@@ -524,8 +467,9 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         json_paths=['/mcpServers/daecore'],
         rationale='Daecore Cursor MCP server entry in project .cursor/mcp.json',
     ))
+    (cursor_hook,) = managed_hooks('cursor', scope='project')
     out.append(UninstallItem(
-        target_path=project_root / '.cursor' / 'hooks' / 'daecore-context-bind.js',
+        target_path=hook_path(cursor_hook, scope='project', project_root=project_root),
         kind='delete-file',
         sentinel_substring='_daecore_owned: cursor.hooks.session-context-bind@1',
         rationale='Daecore project Cursor session context hook',

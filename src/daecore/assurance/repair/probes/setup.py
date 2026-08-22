@@ -40,12 +40,15 @@ def _split_scope_finding(project_root: Path) -> ProbeFinding | None:
     fires." Detect that exact mismatch (not merely the directory layout)
     so the WARN clears once the operator scrubs stale dispatcher refs.
     """
-    from daecore.setup.sentinel_drift import HOOK_TARGETS
+    from daecore.setup.hook_manifest import hook_path, managed_hooks
 
-    user_hooks_dir = Path.home() / '.claude' / 'hooks'
+    # Retired tombstones count here: a leftover hook file IS present at user
+    # scope, and a chain dispatcher still naming one is exactly the stale
+    # reference this warns about.
+    claude_hooks = managed_hooks('claude')
     user_hooks_present = any(
-        (user_hooks_dir / target.subdir / target.filename).exists()
-        for target in HOOK_TARGETS
+        hook_path(target, scope='user').exists()
+        for target in claude_hooks
     )
     project_chains_dir = project_root / '.claude' / 'hooks' / 'chains'
     if not (user_hooks_present and project_chains_dir.is_dir()):
@@ -58,7 +61,7 @@ def _split_scope_finding(project_root: Path) -> ProbeFinding | None:
     # dispatcher reference with a working project-scope file in place is a
     # dual-install, not a split-scope mismatch.
     hook_stem_to_sub = {
-        target.filename.removesuffix('.js'): target.subdir for target in HOOK_TARGETS
+        target.filename.removesuffix('.js'): target.subdir for target in claude_hooks
     }
     stale_targets: list[str] = []
     try:
@@ -83,7 +86,7 @@ def _split_scope_finding(project_root: Path) -> ProbeFinding | None:
         sample = ', '.join(stale_targets[:3])
         return ProbeFinding(
             'host-templates', 'WARN',
-            f'user-scope daecore hooks at {user_hooks_dir} but project chain '
+            'user-scope daecore hooks are present but the project chain '
             f'dispatcher still references project-scope paths ({sample}). '
             f'Remove stale dispatcher refs before relying on user-scope hooks, '
             f'or `daecore setup --scope project` to keep hooks project-scope '

@@ -30,7 +30,6 @@ different sentinel key are left for operator review.
 """
 from __future__ import annotations
 
-import difflib
 import re
 from pathlib import Path
 
@@ -39,6 +38,7 @@ from daecore.sentinel.marker import parse_marker, render_marker
 from daecore.sentinel.ownership import parse_ownership_line
 from daecore.sentinel.types import SentinelKey
 
+from ._publish import publish_text, render_diff
 from .types import (
     MergeAction,
     MergePlan,
@@ -109,7 +109,7 @@ class WholeFileSentinelEngine:
                 action=MergeAction.CREATE,
                 target_path=Path('<unbound>'),
                 payload=rendered,
-                diff_preview=_unified_diff('', rendered),
+                diff_preview=render_diff('', rendered),
                 rationale='File absent; writing fresh Daecore-owned file.',
             )
 
@@ -172,7 +172,7 @@ class WholeFileSentinelEngine:
                     action=MergeAction.STALE_REFRESH,
                     target_path=Path('<unbound>'),
                     payload=rendered,
-                    diff_preview=_unified_diff(existing_text, rendered),
+                    diff_preview=render_diff(existing_text, rendered),
                     rationale=(
                         'Installed render carries stale environment facts '
                         '(runtime or interpreter paths changed); refreshing '
@@ -195,7 +195,7 @@ class WholeFileSentinelEngine:
                 action=MergeAction.CUSTOMIZED,
                 target_path=Path('<unbound>'),
                 payload=rendered,
-                diff_preview=_unified_diff(existing_text, rendered),
+                diff_preview=render_diff(existing_text, rendered),
                 rationale=(
                     'File body has been edited since install. '
                     'Run `daecore setup --refresh-templates` to resolve (prompts first).'
@@ -210,7 +210,7 @@ class WholeFileSentinelEngine:
             action=MergeAction.STALE_REFRESH,
             target_path=Path('<unbound>'),
             payload=rendered,
-            diff_preview=_unified_diff(existing_text, rendered),
+            diff_preview=render_diff(existing_text, rendered),
             rationale='Older Daecore template recorded; replacing file wholesale.',
         )
 
@@ -218,10 +218,7 @@ class WholeFileSentinelEngine:
         if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.daecore-tmp')
-        tmp.write_text(plan.payload, encoding='utf-8', newline='\n')
-        tmp.replace(path)
+        publish_text(path, plan.payload)
 
     def _canonical_body(self, text: str) -> str:
         """Body content used for hashing — strip the template-marker line.
@@ -258,15 +255,3 @@ class WholeFileSentinelEngine:
         insert_at = 1 if lines and lines[0].startswith('#!') else 0
         lines.insert(insert_at, marker_line + '\n')
         return ''.join(lines)
-
-
-def _unified_diff(before: str, after: str) -> str:
-    diff = difflib.unified_diff(
-        before.splitlines(keepends=False),
-        after.splitlines(keepends=False),
-        fromfile='before',
-        tofile='after',
-        n=3,
-        lineterm='',
-    )
-    return '\n'.join(diff)

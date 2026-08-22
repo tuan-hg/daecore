@@ -13,22 +13,12 @@ from daecore.sentinel import (
     parse_ownership_line,
     verify_owned_text,
 )
-
-
-@dataclass(frozen=True)
-class HookTarget:
-    """One hook target managed by ``daecore setup``."""
-
-    subdir: str
-    filename: str
-    sentinel_key: str
-
-
-HOOK_TARGETS: tuple[HookTarget, ...] = (
-    HookTarget('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner'),
-    HookTarget('prompt', 'prompt-salience-relay.js', 'claude.hooks.user-prompt-salience'),
-    HookTarget('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge'),
-    HookTarget('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder'),
+from daecore.setup.hook_manifest import (
+    HOSTS,
+    SCOPES,
+    ManagedHook,
+    hook_path,
+    managed_hooks,
 )
 
 
@@ -51,16 +41,25 @@ class SetupSentinelIssue:
     breach_kind: BreachKind | None = None
 
 
-def iter_hook_target_paths(project_root: Path) -> list[tuple[Path, HookTarget]]:
-    """Return user-scope and project-scope hook target paths."""
-    bases = [
-        Path.home() / '.claude' / 'hooks',
-        project_root / '.claude' / 'hooks',
-    ]
+def iter_hook_target_paths(project_root: Path) -> list[tuple[Path, ManagedHook]]:
+    """Every managed hook target, at every scope it can occupy.
+
+    Doctor used to watch four Claude paths, so a drifted `post`, `precompact`,
+    or `lib` file — and every Cursor and Codex hook — was invisible to
+    sentinel inspection and repair. The manifest is now the whole set.
+
+    Retired tombstones are included, and that does not make them healthy
+    requirements: :func:`collect_setup_sentinel_issues` classifies a target
+    only when the file is actually on disk, so an absent tombstone is silence
+    while a leftover one stays recognisable for backup and removal. Nothing
+    deploys them — that set is :data:`ACTIVE_HOOKS`, and only the planner
+    reads it.
+    """
     return [
-        (base / target.subdir / target.filename, target)
-        for base in bases
-        for target in HOOK_TARGETS
+        (hook_path(entry, scope=scope, project_root=project_root), entry)
+        for scope in SCOPES
+        for host in HOSTS
+        for entry in managed_hooks(host, scope=scope)
     ]
 
 
@@ -71,9 +70,9 @@ def collect_setup_sentinel_issues(project_root: Path) -> list[SetupSentinelIssue
     for path, target in iter_hook_target_paths(project_root):
         if not path.exists():
             continue
-        expected_key = SentinelKey.parse(target.sentinel_key)
+        expected_key = SentinelKey.parse(target.ownership_key)
         if expected_key is None:
-            raise ValueError(f'invalid hook target sentinel key: {target.sentinel_key!r}')
+            raise ValueError(f'invalid hook target sentinel key: {target.ownership_key!r}')
         try:
             text = path.read_text(encoding='utf-8')
         except OSError:

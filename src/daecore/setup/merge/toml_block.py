@@ -8,7 +8,6 @@ through tomlkit's writer.
 """
 from __future__ import annotations
 
-import difflib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +15,7 @@ from pathlib import Path
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
+from ._publish import publish_text, render_diff
 from .types import (
     MergeAction,
     MergePlan,
@@ -94,7 +94,7 @@ class TomlBlockEngine:
                 action=MergeAction.CREATE,
                 target_path=Path('<unbound>'),
                 payload=payload,
-                diff_preview=_unified_diff('', payload),
+                diff_preview=render_diff('', payload),
                 rationale='File absent; writing fresh Daecore TOML blocks.',
             )
 
@@ -162,7 +162,7 @@ class TomlBlockEngine:
                 action=MergeAction.STALE_REFRESH,
                 target_path=Path('<unbound>'),
                 payload=heal_text,
-                diff_preview=_unified_diff(existing_text, heal_text),
+                diff_preview=render_diff(existing_text, heal_text),
                 rationale=heal_rationale,
                 metadata={'installed_hash': compute_content_hash(heal_owned)},
             )
@@ -198,7 +198,7 @@ class TomlBlockEngine:
                     action=MergeAction.CUSTOMIZED,
                     target_path=Path('<unbound>'),
                     payload=new_text,
-                    diff_preview=_unified_diff(existing_text, new_text),
+                    diff_preview=render_diff(existing_text, new_text),
                     rationale=(
                         'Daecore-owned TOML blocks have been edited since install. '
                         'Run `daecore setup --refresh-templates` to resolve (prompts first).'
@@ -216,19 +216,16 @@ class TomlBlockEngine:
             action=action,
             target_path=Path('<unbound>'),
             payload=new_text,
-            diff_preview=_unified_diff(existing_text, new_text),
+            diff_preview=render_diff(existing_text, new_text),
             rationale=rationale,
             metadata={'installed_hash': new_owned_hash},
         )
 
     def apply(self, path: Path, plan: MergePlan) -> None:
-        if plan.action == MergeAction.NOOP or plan.payload is None:
+        if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.daecore-tmp')
-        tmp.write_text(plan.payload, encoding='utf-8', newline='\n')
-        tmp.replace(path)
+        publish_text(path, plan.payload)
 
     def remove(self, existing: str, sentinels: list[str]) -> tuple[str, bool]:
         """Strip Daecore-owned blocks for the requested sentinels, host-safely.
@@ -756,15 +753,3 @@ def _find_template_marker_line(lines: list[str]) -> int | None:
         if TEMPLATE_MARKER_RE.match(raw.rstrip('\n')):
             return idx
     return None
-
-
-def _unified_diff(before: str, after: str) -> str:
-    diff = difflib.unified_diff(
-        before.splitlines(keepends=False),
-        after.splitlines(keepends=False),
-        fromfile='before',
-        tofile='after',
-        n=3,
-        lineterm='',
-    )
-    return '\n'.join(diff)

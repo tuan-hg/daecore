@@ -508,18 +508,17 @@ def detect_project_scope_artefacts(project_root: Path) -> list[Path]:
             return []
     except OSError:
         return []
+    from daecore.setup.hook_manifest import hook_path, managed_hooks
+
     candidates = [
-        project_root / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js',
-        project_root / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js',
-        project_root / '.claude' / 'hooks' / 'prompt' / 'prompt-salience-relay.js',
-        project_root / '.claude' / 'hooks' / 'post' / 'post-tooluse-salience-relay.js',
-        project_root / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js',
-        project_root / '.claude' / 'hooks' / 'pre' / 'pre-daecore-subagent-reminder.js',
-        project_root / '.claude' / 'hooks' / 'precompact' / 'precompact-salience-budget-reset.js',
-        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-client.js',
-        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js',
-        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-dedup.js',
-        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-telemetry.js',
-        project_root / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc',
+        hook_path(entry, scope='project', project_root=project_root)
+        for host in ('claude', 'cursor')
+        for entry in managed_hooks(host, scope='project')
     ]
+    # The Cursor rule file is not an executable hook, so the hook manifest does
+    # not own it; it is still a project-scope copy the user-scope default
+    # shadows, so it stays a detection candidate.
+    candidates.append(
+        project_root / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc'
+    )
     return [p for p in candidates if p.exists()]

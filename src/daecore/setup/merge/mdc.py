@@ -8,13 +8,13 @@ Sibling rule files in `.cursor/rules/` are never touched.
 """
 from __future__ import annotations
 
-import difflib
 import re
 from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
+from ._publish import publish_text, render_diff
 from .types import (
     MergeAction,
     MergePlan,
@@ -61,7 +61,7 @@ class MdcEngine:
                 action=MergeAction.CREATE,
                 target_path=Path('<unbound>'),
                 payload=rendered,
-                diff_preview=_unified_diff('', rendered),
+                diff_preview=render_diff('', rendered),
                 rationale='File absent; writing fresh Cursor MDC rule.',
             )
 
@@ -82,6 +82,28 @@ class MdcEngine:
             and marker.matches_template(template_hash)
             and marker.installed_hash == current_body_hash
         ):
+            # Same template AND an unedited body still is not "current": the
+            # RENDER can have moved under it. Both recorded hashes describe
+            # what was installed, and they agree with each other whenever the
+            # operator has not touched the file — neither notices that this
+            # render now produces different bytes. A rule whose environment
+            # facts changed therefore stayed frozen, and no re-run could
+            # refresh it. `body_hash` IS this render's canonical body hash,
+            # the same value the marker carries after a refresh, so comparing
+            # it here cannot disagree with what the next plan reads back.
+            # `WholeFileSentinelEngine` already made this distinction; the MDC
+            # engine was the one that did not.
+            if body_hash != current_body_hash:
+                return MergePlan(
+                    action=MergeAction.STALE_REFRESH,
+                    target_path=Path('<unbound>'),
+                    payload=rendered,
+                    diff_preview=render_diff(existing_text, rendered),
+                    rationale=(
+                        'Installed Cursor MDC carries stale rendered facts; '
+                        'refreshing the rule.'
+                    ),
+                )
             return MergePlan(
                 action=MergeAction.NOOP,
                 target_path=Path('<unbound>'),
@@ -98,7 +120,7 @@ class MdcEngine:
                 action=MergeAction.CUSTOMIZED,
                 target_path=Path('<unbound>'),
                 payload=rendered,
-                diff_preview=_unified_diff(existing_text, rendered),
+                diff_preview=render_diff(existing_text, rendered),
                 rationale=(
                     'Cursor MDC body has been edited since install. '
                     'Run `daecore setup --refresh-templates` to resolve (prompts first).'
@@ -113,18 +135,15 @@ class MdcEngine:
             action=MergeAction.STALE_REFRESH,
             target_path=Path('<unbound>'),
             payload=rendered,
-            diff_preview=_unified_diff(existing_text, rendered),
+            diff_preview=render_diff(existing_text, rendered),
             rationale='Older Daecore template recorded; refreshing whole-file rule.',
         )
 
     def apply(self, path: Path, plan: MergePlan) -> None:
-        if plan.action == MergeAction.NOOP or plan.payload is None:
+        if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.daecore-tmp')
-        tmp.write_text(plan.payload, encoding='utf-8', newline='\n')
-        tmp.replace(path)
+        publish_text(path, plan.payload)
 
 
 def _extract_frontmatter(text: str) -> dict[str, str] | None:
@@ -174,15 +193,3 @@ def _stamp_marker(
         insertion = fm_match.end()
         return text[:insertion] + marker_line + '\n' + text[insertion:]
     return marker_line + '\n' + text
-
-
-def _unified_diff(before: str, after: str) -> str:
-    diff = difflib.unified_diff(
-        before.splitlines(keepends=False),
-        after.splitlines(keepends=False),
-        fromfile='before',
-        tofile='after',
-        n=3,
-        lineterm='',
-    )
-    return '\n'.join(diff)

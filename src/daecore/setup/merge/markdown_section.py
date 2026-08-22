@@ -16,13 +16,13 @@ managed section.
 """
 from __future__ import annotations
 
-import difflib
 import re
 from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
+from ._publish import publish_text, render_diff
 from .types import (
     MergeAction,
     MergePlan,
@@ -105,7 +105,7 @@ class MarkdownSectionEngine:
                 action=MergeAction.CREATE,
                 target_path=Path('<unbound>'),
                 payload=payload,
-                diff_preview=_unified_diff('', payload),
+                diff_preview=render_diff('', payload),
                 rationale='File absent; writing fresh Daecore section.',
             )
 
@@ -119,7 +119,7 @@ class MarkdownSectionEngine:
                 action=MergeAction.MERGE_SECTION,
                 target_path=Path('<unbound>'),
                 payload=payload,
-                diff_preview=_unified_diff(existing, payload),
+                diff_preview=render_diff(existing, payload),
                 rationale='Daecore section absent; appending after existing content.',
             )
 
@@ -154,7 +154,7 @@ class MarkdownSectionEngine:
                 action=MergeAction.CUSTOMIZED,
                 target_path=Path('<unbound>'),
                 payload=new_payload,
-                diff_preview=_unified_diff(existing, new_payload),
+                diff_preview=render_diff(existing, new_payload),
                 rationale=(
                     'Section content has been edited since install. '
                     'Run `daecore setup --refresh-templates` for 3-way merge resolution.'
@@ -170,16 +170,15 @@ class MarkdownSectionEngine:
             action=MergeAction.STALE_REFRESH,
             target_path=Path('<unbound>'),
             payload=new_payload,
-            diff_preview=_unified_diff(existing, new_payload),
+            diff_preview=render_diff(existing, new_payload),
             rationale='Section at older template version; replacing in place.',
         )
 
     def apply(self, path: Path, plan: MergePlan) -> None:
-        if plan.action == MergeAction.NOOP or plan.payload is None:
+        if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(path, plan.payload)
+        publish_text(path, plan.payload)
 
     def remove(self, existing: str) -> tuple[str, bool]:
         """Strip the Daecore-owned section (and its template-marker line) from `existing`.
@@ -281,27 +280,3 @@ class MarkdownSectionEngine:
             if after:
                 after = '\n' + after
         return before + new_block + after
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    """Write `content` to `path` via a same-directory temp file + rename.
-
-    Same-directory placement guarantees the rename is on one filesystem
-    (cross-fs renames degrade to copy+unlink and are non-atomic).
-    """
-    tmp = path.with_suffix(path.suffix + '.daecore-tmp')
-    tmp.write_text(content, encoding='utf-8', newline='\n')
-    tmp.replace(path)
-
-
-def _unified_diff(before: str, after: str) -> str:
-    """Compact unified diff (3-line context) for setup review output."""
-    diff = difflib.unified_diff(
-        before.splitlines(keepends=False),
-        after.splitlines(keepends=False),
-        fromfile='before',
-        tofile='after',
-        n=3,
-        lineterm='',
-    )
-    return '\n'.join(diff)

@@ -18,6 +18,7 @@ from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from . import template_root
 from .config import SetupConfig
 from .detection import HostSignal
+from .hook_manifest import active_hooks, hook_path, host_root, source_path
 from .merge import (
     JsonPatchEngine,
     MarkdownSectionEngine,
@@ -345,43 +346,20 @@ def _plan_claude(
     """
     items: list[PlanItem] = []
     base = template_root() / 'claude-code'
-    project_claude = project_root / '.claude'
     user_claude = Path.home() / '.claude'
-    discipline_root = user_claude if scope == 'user' else project_claude
+    discipline_root = host_root('claude', scope=scope, project_root=project_root)
 
-    hook_files = [
-        (template_root() / 'shared' / 'host-context-bind.js',
-         'hooks/session/session-daecore-first-banner.js'),
-        (base / 'hooks/session/session-start-daecore-daemon.js',
-         'hooks/session/session-start-daecore-daemon.js'),
-        (base / 'hooks/prompt/prompt-salience-relay.js',
-         'hooks/prompt/prompt-salience-relay.js'),
-        (base / 'hooks/post/post-tooluse-salience-relay.js',
-         'hooks/post/post-tooluse-salience-relay.js'),
-        (base / 'hooks/pre/pre-daecore-subagent-reminder.js',
-         'hooks/pre/pre-daecore-subagent-reminder.js'),
-        (base / 'hooks/precompact/precompact-salience-budget-reset.js',
-         'hooks/precompact/precompact-salience-budget-reset.js'),
-        (base / 'hooks/lib/daecore-client.js',
-         'hooks/lib/daecore-client.js'),
-        (base / 'hooks/lib/daecore-write-outbox.js',
-         'hooks/lib/daecore-write-outbox.js'),
-        (base / 'hooks/lib/daecore-dedup.js',
-         'hooks/lib/daecore-dedup.js'),
-        (base / 'hooks/lib/daecore-telemetry.js',
-         'hooks/lib/daecore-telemetry.js'),
-    ]
     js_engine = WholeFileSentinelEngine('.js')
     hook_params = replace(
         params,
         host_adapter_id='claude-code',
         host_hook_sentinel='claude.hooks.session-start-banner@1',
     )
-    for tmpl_path, target_rel in hook_files:
+    for entry in active_hooks('claude', scope=scope):
         items.append(
             _plain_file_item(
-                tmpl_path,
-                discipline_root / target_rel,
+                source_path(entry),
+                hook_path(entry, scope=scope, project_root=project_root),
                 hook_params,
                 engine=js_engine,
                 scope=scope,
@@ -511,17 +489,17 @@ def _plan_codex(
     user-scope install. Setup never creates project-local Codex config
     from scratch.
     """
-    hook_target = signal.user_paths[0].parent / 'hooks' / 'daecore-context-bind.js'
+    (codex_hook,) = active_hooks('codex', scope='user')
+    hook_target = hook_path(codex_hook, scope='user')
     codex_params = replace(
         params,
         host_adapter_id='codex-cli',
         host_hook_sentinel='codex.hooks.session-context-bind@1',
         host_context_hook_command=f'node "{str(hook_target).replace(chr(92), "/")}"',
     )
-    hook_source = template_root() / 'shared' / 'host-context-bind.js'
     items: list[PlanItem] = [
         _plain_file_item(
-            hook_source,
+            source_path(codex_hook),
             hook_target,
             codex_params,
             engine=WholeFileSentinelEngine('.js'),
@@ -600,7 +578,7 @@ def _plan_cursor(
     `.cursor/` directory for adopters who intentionally keep all editor
     config in-project.
     """
-    cursor_root = Path.home() / '.cursor' if scope == 'user' else project_root / '.cursor'
+    cursor_root = host_root('cursor', scope=scope, project_root=project_root)
     if scope == 'user':
         target = cursor_root / 'rules' / '00-daecore-memory-layer.mdc'
     else:
@@ -630,7 +608,7 @@ def _plan_cursor(
         )
     ]
 
-    hook_target = cursor_root / 'hooks' / 'daecore-context-bind.js'
+    (cursor_hook,) = active_hooks('cursor', scope=scope)
     hook_params = replace(
         params,
         host_adapter_id='cursor-agent',
@@ -638,8 +616,8 @@ def _plan_cursor(
     )
     items.append(
         _plain_file_item(
-            template_root() / 'shared' / 'host-context-bind.js',
-            hook_target,
+            source_path(cursor_hook),
+            hook_path(cursor_hook, scope=scope, project_root=project_root),
             hook_params,
             engine=WholeFileSentinelEngine('.js'),
             scope=scope,

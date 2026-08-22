@@ -318,37 +318,32 @@ def _resolve_drift_audit_plan(project_root: Path) -> DriftAuditPlan:
 
 
 def _orphan_target_filenames(project_root: Path) -> list[str]:
-    """Discover hook-file basenames referenced by sentinel-owned blocks /
-    dispatcher entries whose target no longer exists on disk."""
-    # Names referenced by a sentinel-bearing settings block are owned by that
-    # `_daecore_owned` sentinel — the durable ownership anchor that SURVIVES a
-    # hook being retired from the canonical filename list. Names seen only in a
-    # chain dispatcher carry no sentinel, so they fall back to the
-    # filename-convention heuristic. Anchoring settings-sourced names on the
-    # sentinel (rather than the live filename list) is what lets the audit clean
-    # up a *retired* hook's orphan block instead of skipping it.
-    sentinel_owned: set[str] = set()
-    convention_named: set[str] = set()
+    """Return exact managed basenames whose project target is referenced but absent."""
+    from daecore.setup.hook_manifest import hook_path, managed_hooks
+
+    hook_entries = managed_hooks('claude', scope='project')
+    by_target = {entry.target: entry for entry in hook_entries}
+    by_sentinel = {
+        entry.registration.sentinel: entry
+        for entry in hook_entries
+        if entry.registration is not None
+    }
+    referenced_targets: set[str] = set()
     settings_path = project_root / '.claude' / 'settings.json'
     if settings_path.is_file():
         try:
             data = json.loads(settings_path.read_text(encoding='utf-8'))
             hooks_section = data.get('hooks')
             if isinstance(hooks_section, dict):
-                for entries in hooks_section.values():
-                    if not isinstance(entries, list):
+                for event_entries in hooks_section.values():
+                    if not isinstance(event_entries, list):
                         continue
-                    for entry in entries:
-                        if not isinstance(entry, dict) or '_daecore_owned' not in entry:
+                    for block in event_entries:
+                        if not isinstance(block, dict):
                             continue
-                        for cmd in entry.get('hooks', []) or []:
-                            if not isinstance(cmd, dict):
-                                continue
-                            command = str(cmd.get('command', ''))
-                            for token in command.split('"'):
-                                stem = token.strip().rsplit('/', 1)[-1].rsplit('\\', 1)[-1]
-                                if stem.endswith('.js'):
-                                    sentinel_owned.add(stem)
+                        owned = by_sentinel.get(str(block.get('_daecore_owned', '')))
+                        if owned is not None:
+                            referenced_targets.add(owned.target)
         except (OSError, json.JSONDecodeError):
             pass
     chains_dir = project_root / '.claude' / 'hooks' / 'chains'
@@ -357,34 +352,28 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
             for dispatcher in chains_dir.glob('*.js'):
                 text = dispatcher.read_text(encoding='utf-8', errors='replace')
                 for token in text.split("'"):
-                    if token.startswith('../') and '/' in token:
-                        stem = token.rsplit('/', 1)[-1]
-                        if stem:
-                            convention_named.add(stem if stem.endswith('.js') else stem + '.js')
+                    normalized = token.replace('\\', '/')
+                    if not normalized.startswith('../'):
+                        continue
+                    relative = normalized[3:]
+                    parts = relative.split('/')
+                    if not relative or any(part in ('', '.', '..') for part in parts):
+                        continue
+                    if not relative.endswith('.js'):
+                        relative += '.js'
+                    target = f'hooks/{relative}'
+                    if target in by_target:
+                        referenced_targets.add(target)
         except OSError:
             pass
 
-    # Orphan = referenced but no longer present at project scope.
-    # The references audited here are all project-anchored:
-    # settings.json uses `${CLAUDE_PROJECT_DIR}/.claude/hooks/...` and
-    # chains/*.js uses `../<sub>/<stem>`. A same-named user-scope file
-    # at `~/.claude/hooks/<sub>/<name>` does not satisfy these paths.
-    from daecore.setup.uninstall import is_daecore_owned_hook
-
-    orphans: list[str] = []
-    for name in sentinel_owned | convention_named:
-        # Sentinel-owned names need no filename check (the block sentinel proves
-        # ownership even for a retired hook); sentinel-less chain refs fall back
-        # to the naming-convention heuristic.
-        if name not in sentinel_owned and not is_daecore_owned_hook(name):
-            continue
-        candidates = [
-            project_root / '.claude' / 'hooks' / sub / name
-            for sub in ('session', 'prompt', 'stop', 'pre')
-        ]
-        if not any(c.is_file() for c in candidates):
-            orphans.append(name)
-    return orphans
+    return [
+        by_target[target].filename
+        for target in sorted(referenced_targets)
+        if not hook_path(
+            by_target[target], scope='project', project_root=project_root,
+        ).is_file()
+    ]
 
 
 def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:

@@ -1414,29 +1414,51 @@ def _print_plan_summary(
                 _shorten_path(item.target_path),
                 f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
             ))
-        if host_plan.host == 'claude':
-            session_item = next(
-                (
-                    item
-                    for item in host_plan.items
-                    if item.target_path.name == 'session-daecore-first-banner.js'
-                ),
-                None,
-            )
-            if session_item is not None:
-                claude_root = session_item.target_path.parents[2]
-                retired = (
-                    claude_root / 'hooks' / 'stop'
-                    / 'stop-daecore-write-nudge.js'
-                )
-                if retired.exists():
-                    rows.append((
-                        'warn',
-                        _shorten_path(retired),
-                        '[ORPHAN] retired claude.hooks.stop-write-nudge@1 '
-                        'file remains; run `daecore doctor --fix`',
-                    ))
+        rows.extend(_retired_hook_rows(host_plan))
     term.report(rows, stream=sys.stdout)
+
+
+def _retired_hook_rows(host_plan) -> list[tuple[str, str, str]]:
+    """Warn about every retired hook file still present at the planned root.
+
+    The root is read off a planned target rather than recomputed, so the
+    warning follows whichever scope this plan installs. Both the filenames and
+    the ownership keys come from the hook manifest: a hand-written pair here
+    only ever named the Stop hook, so any later tombstone would have gone
+    unreported.
+    """
+    from .hook_manifest import RETIRED_HOOKS, active_hooks
+
+    retired = [entry for entry in RETIRED_HOOKS if entry.host == host_plan.host]
+    if not retired:
+        return []
+    planned = {entry.target for entry in active_hooks(host_plan.host)}
+    rows: list[tuple[str, str, str]] = []
+    for item in host_plan.items:
+        target = item.target_path.as_posix()
+        match = next((rel for rel in planned if target.endswith(f'/{rel}')), None)
+        if match is None:
+            continue
+        # Strip the manifest-relative target off the planned absolute path.
+        # Slicing the known suffix is exact; counting path components would
+        # couple this to how deep a hook happens to sit under the host root.
+        host_root = Path(target[: -(len(match) + 1)])
+        for entry in retired:
+            path = host_root.joinpath(*entry.target.split('/'))
+            if path.exists():
+                identity = (
+                    entry.registration.sentinel
+                    if entry.registration is not None
+                    else entry.ownership_key
+                )
+                rows.append((
+                    'warn',
+                    _shorten_path(path),
+                    f'[ORPHAN] retired {identity} file remains; '
+                    'run `daecore doctor --fix`',
+                ))
+        break
+    return rows
 
 
 def _print_apply_report(

@@ -116,19 +116,24 @@ def _autofix_orphans(
 ) -> tuple[list[str], list[tuple[str, int]]]:
     """Delegate scrubbing to the migrate auto-repair helpers.
 
-    Builds synthetic `Path` objects for every known hook subdirectory; the
-    paths don't need to exist (they were just deleted, which is the whole
-    point of this audit), but exact-path matching still needs the correct
-    project-anchored candidates.
+    Builds the exact manifest path for each missing target. The paths do not
+    need to exist (that is the point of the audit), but the scrubbers must not
+    receive same-basename candidates in unrelated hook directories.
     """
     from daecore.setup.auto_repair import (
         scrub_dispatcher_orphan_entries,
         scrub_settings_json_orphan_blocks,
     )
+    from daecore.setup.hook_manifest import hook_path, managed_hooks
+
+    entries = {
+        entry.filename: entry
+        for entry in managed_hooks('claude', scope='project')
+    }
     synth_paths = [
-        project_root / '.claude' / 'hooks' / subdir / name
+        hook_path(entries[name], scope='project', project_root=project_root)
         for name in orphan_names
-        for subdir in ('session', 'prompt', 'stop', 'pre')
+        if name in entries
     ]
     block_count = scrub_settings_json_orphan_blocks(project_root, synth_paths)
     line_count = scrub_dispatcher_orphan_entries(project_root, synth_paths)

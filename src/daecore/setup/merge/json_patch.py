@@ -33,7 +33,6 @@ Patch file shape:
 from __future__ import annotations
 
 import copy
-import difflib
 import json
 import os
 import re
@@ -42,6 +41,7 @@ from typing import Any
 
 from daecore.sentinel.hashing import compute_content_hash
 
+from ._publish import publish_text, render_diff
 from .types import (
     MergeAction,
     MergePlan,
@@ -203,7 +203,7 @@ class JsonPatchEngine:
             action=action,
             target_path=Path('<unbound>'),
             payload=new_text,
-            diff_preview=_unified_diff(existing_text, new_text),
+            diff_preview=render_diff(existing_text, new_text),
             rationale=rationale,
             metadata={
                 'installed_hash': installed_hash,
@@ -212,13 +212,10 @@ class JsonPatchEngine:
         )
 
     def apply(self, path: Path, plan: MergePlan) -> None:
-        if plan.action == MergeAction.NOOP or plan.payload is None:
+        if not plan.is_writable or plan.payload is None:
             return
         require_setup_write_authority()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.daecore-tmp')
-        tmp.write_text(plan.payload, encoding='utf-8', newline='\n')
-        tmp.replace(path)
+        publish_text(path, plan.payload)
 
     def _apply_patches(
         self,
@@ -868,15 +865,3 @@ def _canonical_json(data: Any, *, indent: int | None = None) -> str:
         ensure_ascii=False,
         separators=(',', ': ') if indent else (',', ':'),
     )
-
-
-def _unified_diff(before: str, after: str) -> str:
-    diff = difflib.unified_diff(
-        before.splitlines(keepends=False),
-        after.splitlines(keepends=False),
-        fromfile='before',
-        tofile='after',
-        n=3,
-        lineterm='',
-    )
-    return '\n'.join(diff)
