@@ -38,7 +38,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:memory sync-native",
             "cli:memory tier",
             "cli:remember",
-            "job:coactivation-synthesis",
             "job:delivery-receipt-ack",
             "job:delivery-receipt-drain",
             "job:due-forget-sweep",

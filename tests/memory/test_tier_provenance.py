@@ -50,6 +50,6 @@ def test_every_mode_states_whether_an_operator_chose_it(mode, operator_chosen) -
 
 def test_validator_identity_tracks_additive_record_semantics() -> None:
     assert VALIDATOR_IDENTITY == (
-        f'memory-record-v{MEMORY_SCHEMA_VERSION}-'
-        f'{MEMORY_RECORD_VALIDATOR_REVISION}'
+        f'memory-record-schema-{MEMORY_SCHEMA_VERSION}-'
+        f'validator-{MEMORY_RECORD_VALIDATOR_REVISION}'
     )

@@ -1090,7 +1090,6 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
         from daecore.memory.store import MemoryStore
 
@@ -1099,12 +1098,9 @@ class TestMemoryAxisScoping:
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
             try:
-                # Attention derives from the dormancy deadline; tier is the
-                # only lifecycle kwarg a caller still supplies.
-                kw = {"tier": MemoryTier.LONG}
-                clean_a = store.remember("stale marker record alpha", **kw)
-                clean_b = store.remember("stale marker record beta", **kw)
-                stranded = store.remember("stale marker record stranded", **kw)
+                clean_a = store.remember("stale marker record alpha")
+                clean_b = store.remember("stale marker record beta")
+                stranded = store.remember("stale marker record stranded")
 
                 class _StaleSearcher:
                     def _rowids_for_memory(self, *a, **k):
@@ -1138,7 +1134,6 @@ class TestMemoryAxisScoping:
         from pathlib import Path
         from types import SimpleNamespace
 
-        from daecore.memory import MemoryTier
         from daecore.memory.index_projection import hybrid_memory_hits
         from daecore.memory.store import MemoryStore
 
@@ -1147,11 +1142,8 @@ class TestMemoryAxisScoping:
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
             try:
-                # Attention derives from the dormancy deadline; tier is the
-                # only lifecycle kwarg a caller still supplies.
-                kw = {"tier": MemoryTier.LONG}
-                indexed = store.remember("union guard record alpha", **kw)
-                not_returned = store.remember("union guard record beta", **kw)
+                indexed = store.remember("union guard record alpha")
+                not_returned = store.remember("union guard record beta")
 
                 class _CleanSearcher:
                     def _rowids_for_memory(self, *a, **k):

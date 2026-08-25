@@ -26,16 +26,13 @@ def _start_scheduler(
 ):
     """Start daemon background task scheduling.
 
-    Registers passive release awareness plus optional maintenance work; starts
+    Registers passive release awareness plus bounded artifact hygiene; starts
     the loop thread when at least one task is registered.
 
     Tasks:
       ``release_notice_refresh``  — stable-release/source-revision awareness;
                                     never installs code and returns immediately
                                     after starting its worker thread.
-      ``coactivation_synthesis``  — gated on ``maintenance.synthesis_enabled``
-                                    (DEFAULT-OFF); calls
-                                    ``synthesize_coactivations``.
       ``artifact_prune``          — daily bounded cleanup of ordinary recovery
                                     artifacts and managed-model cache data.
 
@@ -66,15 +63,13 @@ def _start_scheduler(
 
     _release_checks_enabled = passive_update_checks_enabled()
     _maint = getattr(config, 'maintenance', None)
-    _synthesis_enabled = getattr(_maint, 'synthesis_enabled', False)
-    _interval_sec = getattr(_maint, 'interval_sec', 86400)
     _prune_enabled = (
         getattr(_maint, 'artifact_prune_enabled', True)
         and not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
     )
 
     # Nothing to do — return None, no thread started.
-    if not (_release_checks_enabled or _synthesis_enabled or _prune_enabled):
+    if not (_release_checks_enabled or _prune_enabled):
         return None
 
     _log = _logging.getLogger(__name__)
@@ -155,30 +150,6 @@ def _start_scheduler(
             _admitted_task('artifact-prune', _prune_task),
         )
 
-    if _synthesis_enabled:
-        def _synthesis_task():
-            from daecore.memory.store import MemoryStore
-            from daecore.memory.synthesis import synthesize_coactivations
-            try:
-                store = MemoryStore(config)
-                created = synthesize_coactivations(store, apply=True)
-                _log.info(
-                    "daecore maintenance [coactivation_synthesis]: created=%d",
-                    len(created),
-                )
-            except Exception as exc:
-                _log.error(
-                    "daecore maintenance [coactivation_synthesis]: failed — %s: %s",
-                    type(exc).__name__, exc,
-                )
-                raise
-
-        scheduler.register(
-            'coactivation_synthesis',
-            float(_interval_sec),
-            _admitted_task('coactivation-synthesis', _synthesis_task),
-        )
-
     _replay_scheduler_if_due(scheduler)
 
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
@@ -209,10 +180,10 @@ def _start_convergence_executor(
 
     Converges drift the boot pass detected (schema / embedder / classifier)
     and retries backed-off rules on a slow cadence. ALWAYS started —
-    convergence is a core lifecycle guarantee, not a maintenance opt-in like
-    coactivation synthesis, so it must not sit behind ``_start_scheduler``'s
-    enablement gate. A DEDICATED thread rather than a scheduler task: the
-    per-rule backoff state (`reconcile-failures.json`) already owns retry
+    convergence is a core lifecycle guarantee, so it must not sit behind
+    ``_start_scheduler``'s enablement gate. A DEDICATED thread rather than a
+    scheduler task: the per-rule backoff state (`reconcile-failures.json`)
+    already owns retry
     timing, so a scheduler `last_run` would be a second, conflicting source of
     truth. Each pass is drain-aware and serialized by `reconcile.lock`; the
     thread dies with the process (a force-close drain kills it mid-rule

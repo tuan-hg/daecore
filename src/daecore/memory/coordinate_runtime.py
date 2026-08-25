@@ -7,7 +7,6 @@ from daecore.memory.coordinates import Origin, normalize_origin_subtype
 PRODUCER_KINDS = frozenset({
     "agent_write",
     "cascade_discovery",
-    "coactivation",
     "convention_discovery",
     "declared_source",
     "native_import",
@@ -29,8 +28,6 @@ def stamp_origin(kind: str, *, producer: str | None = None) -> tuple[str, str | 
         return Origin.DISCOVERED.value, "cascade"
     if kind == "convention_discovery":
         return Origin.DISCOVERED.value, "convention"
-    if kind == "coactivation":
-        return Origin.DERIVED.value, "coactivation"
     if not str(producer or "").strip():
         raise CoordinateRuntimeError(f"{kind} requires a trusted producer identity")
     origin = Origin.AUTHORED if kind == "agent_write" else Origin.IMPORTED

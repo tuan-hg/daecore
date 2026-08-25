@@ -136,7 +136,7 @@ def test_a_retained_store_wide_audit_event_is_not_an_integrity_fault() -> None:
     # still a fault, so the referential check has not simply been disarmed.
     connection.execute(_EVENT_INSERT_SQL, _event_row(MemoryEvent(
         record_id="mem_does_not_exist",
-        event_type=MemoryEventType.VALIDATED,
+        event_type=MemoryEventType.RECALLED,
         created_at=datetime(2026, 8, 14, 12, tzinfo=UTC),
     )))
     assert inspect_memory_connection(

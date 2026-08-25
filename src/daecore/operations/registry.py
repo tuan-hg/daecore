@@ -106,8 +106,7 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "automatic-index-build", "due-forget-sweep",
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
-        "release-notice", "artifact-prune",
-        "coactivation-synthesis", "memory-store-initialize",
+        "release-notice", "artifact-prune", "memory-store-initialize",
         # Delivery settlement arrives over the daemon's own transport, not
         # as a tool: the relay acknowledges a receipt the host never saw.
         # It writes the canonical store, so it is an admitted operation in
@@ -750,7 +749,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         "due-forget-sweep",
         "native-memory-sync",
         "package-convergence",
-        "coactivation-synthesis",
         "memory-store-initialize",
         "delivery-receipt-ack",
         "delivery-receipt-drain",

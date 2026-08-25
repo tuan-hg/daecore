@@ -260,11 +260,11 @@ def _events_payload(
 ) -> dict[str, Any]:
     """Typed lifecycle events naming this revision, paginated.
 
-    Two kinds, counted separately so neither inflates the other: events whose
-    subject IS this revision, and events owned by another record that list it
-    as a coactivated peer. The store read is index-served on the subject half;
-    the coactivation half rides inside the payload, so the membership test is
-    re-applied here rather than trusted from the SQL prefilter.
+    Two historical shapes remain readable: events whose subject is this
+    revision, and retained pre-cut events owned by another record that name it
+    as a coactivated peer. Current writers emit only the first shape. The
+    membership test remains so exact historical inspection does not discard
+    evidence already stored before assessment and synthesis were retired.
     """
     limit = max(1, min(int(limit), _EVENTS_PAGE_MAX))
     offset = max(0, int(offset))

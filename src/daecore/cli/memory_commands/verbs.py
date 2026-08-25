@@ -256,13 +256,11 @@ def cmd_memory_tier(args):
     use ``daecore memory revive`` for that.
     """
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import TierMode
+    from daecore.memory.lifecycle import tier_mode_from_user_value
     from daecore.memory.store import MemoryStoreLockTimeout
 
-    resolved = {
-        'auto': TierMode.AUTO,
-        'long': TierMode.PINNED_LONG,
-    }[args.mode]
+    resolved = tier_mode_from_user_value(args.mode)
+    assert resolved is not None  # argparse owns the closed choices
     try:
         record = _pkg._memory_store(args).set_tier_mode(args.id, resolved)
     except KeyboardInterrupt:

@@ -1,4 +1,4 @@
-"""Durable memory graph reporting."""
+"""Read-only reporting for retained historical memory topology."""
 from __future__ import annotations
 
 from typing import Any

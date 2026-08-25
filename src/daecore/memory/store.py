@@ -31,7 +31,6 @@ from daecore.memory.location import (
 from daecore.memory.schema import (
     MemoryEdge,
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
@@ -412,34 +411,6 @@ class MemoryStore:
                     finally:
                         handle.close()
 
-    # ------------------------------------------------------------------
-    # Event passthrough
-    # ------------------------------------------------------------------
-
-    @_canonical_store_mutation
-    def append_event(self, event: MemoryEvent) -> None:
-        with self._locked():
-            self._backend._append_event_unlocked(event)
-
-    @_canonical_store_mutation
-    def append_event_type(
-        self,
-        record_id: str,
-        event_type: MemoryEventType,
-        *,
-        created_at=None,
-        reason: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        from daecore.time_utils import utc_now
-        self.append_event(MemoryEvent(
-            record_id=record_id,
-            event_type=event_type,
-            created_at=created_at or utc_now(),
-            reason=reason,
-            metadata=dict(metadata or {}),
-        ))
-
     def list_events(self) -> list[MemoryEvent]:
         return self._backend.list_events()
 
@@ -451,7 +422,7 @@ class MemoryStore:
         return self._backend.subject_events_for_record(record_id)
 
     def events_for_record(self, record_id: str) -> list[MemoryEvent]:
-        """One record's events INCLUDING coactivation mentions.
+        """One record's events including retained coactivation mentions.
 
         Scans: the coactivation half lives in the payload and no index serves
         it. Use :meth:`subject_events_for_record` when the caller filters
@@ -460,7 +431,7 @@ class MemoryStore:
         return self._backend.events_for_record(record_id)
 
     def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
-        """Indexed read of the coactivation edges touching one record."""
+        """Indexed read of retained topology touching one record."""
         return self._backend.edges_for_record(record_id)
 
     def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:

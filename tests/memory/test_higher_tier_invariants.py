@@ -292,19 +292,14 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
         created_at = datetime(2026, 1, 1, tzinfo=UTC)
         now = datetime(2026, 1, 3, tzinfo=UTC)
 
-        born_unknown = [MemoryEvent(
-            record_id='m', event_type=MemoryEventType.CREATED,
-            created_at=created_at, metadata={'tier_mode': 'pinned_forever'},
-        )]
-        changed_unknown = [*self._events(), MemoryEvent(
-            record_id='m', event_type=MemoryEventType.TIER_MODE_CHANGED,
-            created_at=datetime(2026, 1, 2, tzinfo=UTC),
-            metadata={'tier_mode': 'garbage'},
-        )]
-        for events in (born_unknown, changed_unknown):
+        for event_type in (
+            MemoryEventType.CREATED,
+            MemoryEventType.TIER_MODE_CHANGED,
+        ):
             with self.assertRaises(ValueError):
-                derive_lifecycle(
-                    created_at=created_at, events=events, now=now,
+                MemoryEvent(
+                    record_id='m', event_type=event_type,
+                    created_at=created_at, metadata={'tier_mode': 'garbage'},
                 )
 
         # A mode this build DOES know is still honored.

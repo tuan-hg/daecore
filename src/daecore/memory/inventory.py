@@ -6,7 +6,7 @@ attention are DERIVED from each record's materialized lifecycle deadlines at
 the report clock, never stored verdicts. There are no population caps: a
 breakdown here is a description of the store, never a pressure signal or an
 eviction input. Complements its neighbors:
-  * ``memory_graph_report`` (graph.py)   — coactivation edges/clusters.
+  * ``memory_graph_report`` (graph.py)   — retained historical topology.
   * ``reports stats``                    — corpus/index health, not
                                             memory-record content.
 This module answers a different question: what is actually IN the store,

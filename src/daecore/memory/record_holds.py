@@ -17,7 +17,8 @@ from daecore.memory.schema import (
 from daecore.time_utils import format_time, utc_now
 
 VALIDATOR_IDENTITY = (
-    f"memory-record-v{MEMORY_SCHEMA_VERSION}-{MEMORY_RECORD_VALIDATOR_REVISION}"
+    f"memory-record-schema-{MEMORY_SCHEMA_VERSION}-"
+    f"validator-{MEMORY_RECORD_VALIDATOR_REVISION}"
 )
 
 

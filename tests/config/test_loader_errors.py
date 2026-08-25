@@ -216,13 +216,9 @@ class RetiredConfigTablesTests(ConfigLoaderTestBase):
         config = self._load(
             self._BASE
             + '[maintenance]\n'
-            + 'synthesis_enabled = true\n'
             + 'artifact_prune_enabled = false\n'
-            + 'interval_sec = 900\n'
         )
-        self.assertTrue(config.maintenance.synthesis_enabled)
         self.assertFalse(config.maintenance.artifact_prune_enabled)
-        self.assertEqual(config.maintenance.interval_sec, 900)
 
 
 if __name__ == '__main__':  # pragma: no cover

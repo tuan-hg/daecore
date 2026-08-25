@@ -118,7 +118,7 @@ def test_index_geometry_edit_stages_refresh_not_rebuild() -> None:
     ('fusion', 'mode = "tm2c2"'),
     ('recall.cross_workspace', 'default = "all"'),
     ('memory', 'near_dup_dedup = false'),
-    ('maintenance', 'synthesis_enabled = true'),
+    ('maintenance', 'artifact_prune_enabled = false'),
 ])
 def test_process_stable_edit_stages_restart(table: str, key: str) -> None:
     edited = BASE + f'\n[{table}]\n'

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-POLICY_VERSION = "agent-use.v4"
+POLICY_VERSION = "agent-use.v5"
 
 
 class RenderProfile(str, Enum):

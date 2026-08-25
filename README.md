@@ -293,7 +293,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | MCP `recall(QUERY)` | Rank source documents and generated memory together into one flat evidence packet |
 | `daecore remember TEXT` | Write or reaffirm generated memory |
 | `daecore memory search QUERY` | Search adaptive generated memory records |
-| `daecore memory map [--json]` | Memory health, composition, tier-mode split, and coactivation topology in one dashboard; filters list matching records |
+| `daecore memory map [--json]` | Memory health, composition, tier-mode split, and retained historical topology in one dashboard; filters list matching records |
 | `daecore memory maintain --format json` | Agent-facing memory health report; hidden from default `--help`; `--apply-safe` writes generated artifacts only |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
@@ -305,9 +305,9 @@ The repository keeps its governed harnesses and fixtures under
 [`eval/`](eval/README.md), with reusable memory scoring under `daecore.eval`.
 The retired assessment-derived training export and live context-bundle capture
 have no hidden replacement. There is no forgetting sweep to schedule:
-dormancy is a derived deadline read at query time. Coactivation synthesis
-remains a separate, opt-in daemon maintenance task; agents use
-`merge_memories` when they intend an explicit reversible consolidation.
+dormancy is a derived deadline read at query time. Historical coactivation
+edges remain readable, but there is no current producer or synthesis task;
+agents use `merge_memories` for an explicit reversible consolidation.
 
 `recall` returns one flat packet in one shared relevance order. It exposes each result's origin, standing, governance, and lifecycle labels instead of inventing a cross-channel authority score, and it does not group the channels — a source document and a generated memory each appear at the rank they earned, so a disagreement between them is visible rather than filed away in separate sections.
 

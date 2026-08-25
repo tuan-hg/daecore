@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from daecore.storage.encrypted import open_encrypted_db
+from daecore.storage.encrypted_schema import (
+    EncryptedSchemaMismatchError,
+    init_encrypted_schema,
+    records_ddl,
+    validate_encrypted_schema,
+)
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _stdlib_connection(_tmp_path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(':memory:')
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def _sqlcipher_connection(tmp_path: Path) -> Any:
+    return open_encrypted_db(tmp_path / 'store.enc', b'k' * 32)
+
+
+@pytest.mark.parametrize(
+    'open_connection',
+    [_stdlib_connection, _sqlcipher_connection],
+    ids=['sqlite', 'sqlcipher'],
+)
+def test_create_copy_rename_keeps_the_checked_records_contract(
+    tmp_path: Path,
+    open_connection: Callable[[Path], Any],
+) -> None:
+    connection = open_connection(tmp_path)
+    try:
+        init_encrypted_schema(connection)
+        connection.execute('DROP INDEX idx_records_origin')
+        connection.execute('DROP INDEX idx_records_superseded_by')
+        connection.execute('ALTER TABLE records RENAME TO records_previous')
+        connection.execute(records_ddl('records_candidate', if_not_exists=False))
+        connection.execute('ALTER TABLE records_candidate RENAME TO records')
+        connection.execute('DROP TABLE records_previous')
+        connection.execute(
+            'CREATE INDEX idx_records_origin '
+            'ON records(origin, origin_subtype)'
+        )
+        connection.execute(
+            'CREATE INDEX idx_records_superseded_by '
+            'ON records(superseded_by)'
+        )
+        connection.commit()
+
+        stored = connection.execute(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'records'"
+        ).fetchone()[0]
+        assert '"records"' in str(stored)
+        validate_encrypted_schema(connection)
+    finally:
+        connection.close()
+
+
+def test_constraint_changes_remain_a_schema_mismatch() -> None:
+    connection = _stdlib_connection(Path('.'))
+    try:
+        init_encrypted_schema(connection)
+        connection.execute('DROP INDEX idx_records_origin')
+        connection.execute('DROP INDEX idx_records_superseded_by')
+        connection.execute('ALTER TABLE records RENAME TO records_previous')
+        weakened = records_ddl(
+            'records_candidate',
+            if_not_exists=False,
+        ).replace(
+            "tier_mode IN ('auto', 'pinned_long')",
+            "tier_mode IN ('auto', 'pinned_long', 'pinned_short')",
+        )
+        connection.execute(weakened)
+        connection.execute('ALTER TABLE records_candidate RENAME TO records')
+        connection.execute('DROP TABLE records_previous')
+        connection.execute(
+            'CREATE INDEX idx_records_origin '
+            'ON records(origin, origin_subtype)'
+        )
+        connection.execute(
+            'CREATE INDEX idx_records_superseded_by '
+            'ON records(superseded_by)'
+        )
+        connection.commit()
+
+        with pytest.raises(EncryptedSchemaMismatchError, match='checked contract'):
+            validate_encrypted_schema(connection)
+    finally:
+        connection.close()

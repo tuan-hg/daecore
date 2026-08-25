@@ -139,6 +139,7 @@ def remember(
     Args:
         content: the memory body — coherent free-form prose. State the
             insight directly; one distinct insight per call.
+
     Returns: the new (or duplicate-reaffirmed) memory record's id and a
     compact lifecycle summary.
     """
@@ -240,15 +241,12 @@ def set_memory_tier(
         mode: `'auto'` (default) or `'long'`.
     """
     import daecore.server as _s
-    from daecore.memory.lifecycle import TierMode
+    from daecore.memory.lifecycle import tier_mode_from_user_value
     from daecore.memory.store import MemoryStoreWriteError
 
     _s._check_mcp_rate_limit('set_memory_tier', ctx)
     requested = str(mode or 'auto').strip().lower()
-    resolved = {
-        'auto': TierMode.AUTO,
-        'long': TierMode.PINNED_LONG,
-    }.get(requested)
+    resolved = tier_mode_from_user_value(requested)
     if resolved is None:
         return "ERROR: mode must be 'auto' or 'long'"
     try:

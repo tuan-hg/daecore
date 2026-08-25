@@ -42,6 +42,7 @@ from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
 )
+from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.security.sqlcipher_keystore import (
     KeystoreUnavailableError,
     resolve_key,
@@ -73,15 +74,15 @@ IMPORT_CONFIRMATION_SENTENCE = (
     'foreign content under my master key'
 )
 
-ARCHIVE_SCHEMA_VERSION = 2
+ARCHIVE_SCHEMA_VERSION = 3
 """Archive manifest schema version. Bump on an incompatible change to the
 layout or to the record payload contract the import path assumes; consumers
 (import path) refuse unknown versions.
 
-Version 2 starts a clean archive epoch after the unreleased content-mediation
-experiment was removed. Version-1 archives predate the current payload
-contract and are deliberately refused rather than supported through a
-permanent conversion path. The current exporter always writes version 2."""
+Version 3 binds the manifest to the current memory payload schema after the
+owned-lifecycle cut. Earlier archives are deliberately refused at the
+manifest boundary rather than failing partway through row decoding. The
+current exporter always writes version 3."""
 
 
 def _render_failure(label: str, detail: str, *, fix: str) -> None:
@@ -554,6 +555,7 @@ def _write_archive_manifest(
 ) -> None:
     payload = {
         'schema_version': ARCHIVE_SCHEMA_VERSION,
+        'memory_schema_version': MEMORY_SCHEMA_VERSION,
         'created_at': datetime.now(tz=UTC).isoformat(),
         'projects': sorted(project_ids),
         'includes_conversations': include_conversations,
@@ -1329,6 +1331,12 @@ def _read_archive_manifest(staging: Path) -> dict[str, Any]:
             f'archive schema version '
             f'{payload.get("schema_version")!r} is not supported by this '
             f'build (expected {ARCHIVE_SCHEMA_VERSION})'
+        )
+    if payload.get('memory_schema_version') != MEMORY_SCHEMA_VERSION:
+        raise PortableImportError(
+            'archive memory schema version '
+            f'{payload.get("memory_schema_version")!r} is not supported by '
+            f'this build (expected {MEMORY_SCHEMA_VERSION})'
         )
     return payload
 

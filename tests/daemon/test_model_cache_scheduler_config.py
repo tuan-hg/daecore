@@ -14,9 +14,7 @@ def test_configuration_can_disable_automatic_artifact_collection(
     monkeypatch.delenv("DAECORE_ARTIFACT_PRUNE_DISABLED", raising=False)
     config = SimpleNamespace(
         maintenance=SimpleNamespace(
-            synthesis_enabled=False,
             artifact_prune_enabled=False,
-            interval_sec=86400,
         )
     )
 

@@ -65,9 +65,7 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
     'recall': {'cross_workspace': {'default': str}},
     'memory': {'near_dup_dedup': bool, 'near_dup_threshold': _NUMBER},
     'maintenance': {
-        'synthesis_enabled': bool,
         'artifact_prune_enabled': bool,
-        'interval_sec': int,
         # Retained only so the loader can emit its precise retired-key error.
         'decay_enabled': bool,
     },

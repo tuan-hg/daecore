@@ -22,7 +22,7 @@ from daecore.inference.classifier import FacetStamps
 from daecore.memory import sqlcipher_backend
 from daecore.memory.facet_restamp import FacetRestamp, restamp_records
 from daecore.memory.lifecycle import TierMode
-from daecore.memory.schema import MemoryEventType
+from daecore.memory.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.operation_authority import offline_store_operation
@@ -228,14 +228,14 @@ def test_an_interrupt_inside_the_transaction_leaves_no_partial_state(
             store.apply_facet_restamps(_changes(ids), now=RESTAMP_AT)
 
         # The command catches Ctrl-C. If this handle still owns the interrupted
-        # transaction, its next bare event commit would also commit the partial
-        # record batch that the interruption was supposed to discard.
+        # transaction, a later commit could persist the partial record batch.
         assert store.backend._connection().in_transaction is False
-        store.append_event_type(
-            ids[0], MemoryEventType.RECALLED,
-            created_at=RESTAMP_AT + timedelta(seconds=1),
-            reason='live-handle rollback probe',
-        )
+        with store._locked():
+            store.backend._append_event_unlocked(MemoryEvent(
+                ids[0], MemoryEventType.RECALLED,
+                created_at=RESTAMP_AT + timedelta(seconds=1),
+                reason='live-handle rollback probe',
+            ))
 
     after = _durable_state(tmp_path)
     assert after['records'] == before['records']

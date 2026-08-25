@@ -482,7 +482,17 @@ def acknowledge(
                 links=links,
                 now=at,
             )
-    except Exception:  # noqa: BLE001 — a busy or broken store is retryable
+    except ValueError:
+        # A current-schema payload or lifecycle invariant is invalid. Retrying
+        # the same sealed receipt cannot repair durable bytes, so release it
+        # instead of keeping a permanently un-settleable acknowledgement live.
+        _OUTSTANDING.release(receipt_id)
+        return {
+            'outcome': OUTCOME_INVALID,
+            'receipt_id': receipt_id,
+            'credited': [],
+        }
+    except Exception:  # noqa: BLE001 — busy or temporarily unavailable store
         return unavailable
     _OUTSTANDING.release(receipt_id)
     return {

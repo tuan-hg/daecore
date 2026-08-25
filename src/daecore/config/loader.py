@@ -276,12 +276,9 @@ def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
 def _parse_maintenance(d: dict) -> MaintenanceConfig:
     """Parse `[maintenance]` autonomous daemon maintenance policy.
 
-    Synthesis defaults off; bounded artifact pruning defaults on. A quoted
-    string TOML value (for example ``synthesis_enabled = "true"``)
-    coerces truthy under ``bool(...)`` and would silently arm a task the
-    operator did not intend — reject any non-boolean rather than guess,
-    mirroring the strict ``[fusion]`` value handling. ``interval_sec`` must
-    be >= 1.
+    Bounded artifact pruning defaults on. A quoted string TOML value coerces
+    truthy under ``bool(...)`` and would silently change policy, so reject any
+    non-boolean rather than guess.
     """
     default = MaintenanceConfig()
     if not d:
@@ -289,27 +286,21 @@ def _parse_maintenance(d: dict) -> MaintenanceConfig:
     if "decay_enabled" in d:
         raise RetiredConfigKeyError(
             "delete maintenance.decay_enabled; owned-memory lifecycle is "
-            "derived from delivery, reaffirmation, and explicit assessment "
+            "derived from delivery, reaffirmation, and correction events "
             "against a dormancy deadline, so there is no decay sweep to arm "
             "or disarm"
         )
-    bools = {}
-    for key in ("synthesis_enabled", "artifact_prune_enabled"):
-        value = d.get(key, getattr(default, key))
-        if not isinstance(value, bool):
-            raise ConfigError(
-                f"maintenance.{key} must be a boolean (got {value!r})"
-            )
-        bools[key] = value
-    interval_sec = int(d.get("interval_sec", default.interval_sec))
-    if interval_sec < 1:
+    artifact_prune_enabled = d.get(
+        "artifact_prune_enabled",
+        default.artifact_prune_enabled,
+    )
+    if not isinstance(artifact_prune_enabled, bool):
         raise ConfigError(
-            f"maintenance.interval_sec must be >= 1 (got {interval_sec})"
+            "maintenance.artifact_prune_enabled must be a boolean "
+            f"(got {artifact_prune_enabled!r})"
         )
     return MaintenanceConfig(
-        synthesis_enabled=bools["synthesis_enabled"],
-        artifact_prune_enabled=bools["artifact_prune_enabled"],
-        interval_sec=interval_sec,
+        artifact_prune_enabled=artifact_prune_enabled,
     )
 
 

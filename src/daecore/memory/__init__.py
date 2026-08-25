@@ -24,7 +24,6 @@ from daecore.memory.schema import (
     MemoryTier,
 )
 from daecore.memory.search import MemorySearchHit, search_memory
-from daecore.memory.synthesis import synthesize_coactivations
 
 __all__ = [
     'Attention',
@@ -41,5 +40,4 @@ __all__ = [
     'derive_lifecycle',
     'memory_graph_report',
     'search_memory',
-    'synthesize_coactivations',
 ]

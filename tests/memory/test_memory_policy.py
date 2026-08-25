@@ -31,7 +31,6 @@ def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwarg
     [
         ("agent_write", "Codex CLI", Origin.AUTHORED, "codex-cli"),
         ("native_import", "Claude Code", Origin.IMPORTED, "claude-code"),
-        ("coactivation", "ignored", Origin.DERIVED, "coactivation"),
     ],
 )
 def test_remember_stamps_trusted_entry_channel(

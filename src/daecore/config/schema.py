@@ -263,24 +263,17 @@ class CrossWorkspaceConfig:
 class MaintenanceConfig:
     """`[maintenance]` table — autonomous daemon maintenance tasks.
 
-    Generative synthesis is default-off. Bounded artifact hygiene is
-    default-on and may be disabled explicitly from the configuration
-    authority; the environment switch remains an emergency override.
+    Bounded artifact hygiene is default-on and may be disabled explicitly
+    from the configuration authority; the environment switch remains an
+    emergency override.
 
-      synthesis_enabled       Arm periodic ``synthesize_coactivations``
-                              (default False).
       artifact_prune_enabled  Run daily recovery-artifact and managed-model
                               cache collection (default True).
-      interval_sec            How often each enabled task fires, in seconds.
-                              Default 86400 (daily). Must be >= 1.
-
     There is no decay sweep: owned-memory attention is derived from typed
     lifecycle events and exact deadlines, so nothing periodically rewrites
     lifecycle state and no sweep can hide or delete a memory.
     """
-    synthesis_enabled: bool = False
     artifact_prune_enabled: bool = True
-    interval_sec: int = 86400
 
 
 @dataclass(frozen=True)

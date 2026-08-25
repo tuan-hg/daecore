@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import inspect
 from pathlib import Path
 
@@ -51,24 +50,6 @@ def test_retired_cli_spellings_are_unparseable(argv: list[str]) -> None:
 def test_current_tier_actions_remain_invocable(mode: str) -> None:
     parsed = build_parser().parse_args(['memory', 'tier', 'mem_1', mode])
     assert parsed.mode == mode
-
-
-def test_no_current_source_emits_historical_assessments() -> None:
-    references: list[str] = []
-    for path in _SRC.rglob('*.py'):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Attribute):
-                continue
-            owner = node.value
-            if (
-                isinstance(owner, ast.Name)
-                and owner.id == 'MemoryEventType'
-                and node.attr in _HISTORICAL_EVENT_NAMES
-            ):
-                references.append(path.relative_to(_SRC).as_posix())
-
-    assert references == ['memory/lifecycle.py']
 
 
 def test_retired_training_builder_is_absent() -> None:

@@ -312,7 +312,6 @@ class DaemonCommandSchedulerWiringTests:
 
         cfg = SimpleNamespace(maintenance=SimpleNamespace(
             decay_enabled=False,
-            synthesis_enabled=False,
         ))
 
         assert daemon_commands._start_scheduler(config=cfg) is None
@@ -329,7 +328,6 @@ class DaemonCommandSchedulerWiringTests:
 
         cfg = SimpleNamespace(maintenance=SimpleNamespace(
             decay_enabled=False,
-            synthesis_enabled=False,
         ))
         calls = []
         stop = threading.Event()
@@ -382,7 +380,6 @@ class DaemonCommandSchedulerWiringTests:
         scheduler = daemon_commands._start_scheduler(
             config=SimpleNamespace(maintenance=SimpleNamespace(
                 decay_enabled=False,
-                synthesis_enabled=False,
             )),
             stop_event=stop,
             wake_sec=9999.0,

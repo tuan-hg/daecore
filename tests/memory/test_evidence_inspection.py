@@ -12,6 +12,7 @@ from daecore.memory.evidence_inspection import (
     inspect_memory,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_state import append_historical_events
 from tests._helpers.records import seed_coactivation_edges
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
@@ -59,6 +60,14 @@ def _index_conn(rows):
             tuple(row.values()),
         )
     return conn
+
+
+def _append_used(store, record_id, count):
+    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    append_historical_events(store, [
+        MemoryEvent(record_id, MemoryEventType.USED, reason=f'r{index}')
+        for index in range(count)
+    ])
 
 
 def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path):
@@ -204,14 +213,9 @@ def test_events_paginate_through_an_opaque_continuation(tmp_path):
         _EVENTS_PAGE_DEFAULT,
         InvalidContinuation,
     )
-    from daecore.memory.schema import MemoryEventType
-
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'paginated events', ['decision'])
-    for index in range(_EVENTS_PAGE_DEFAULT + 5):
-        store.append_event_type(
-            record.id, MemoryEventType.USED, reason=f'r{index}',
-        )
+    _append_used(store, record.id, _EVENTS_PAGE_DEFAULT + 5)
 
     first = inspect_memory(record.id, store=store)['events']
     assert first['total'] == _EVENTS_PAGE_DEFAULT + 6
@@ -245,15 +249,10 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
         _EVENTS_PAGE_DEFAULT,
         InvalidContinuation,
     )
-    from daecore.memory.schema import MemoryEventType
-
     store = MemoryStore(_config(tmp_path))
     paged = _remember_typed(store, 'record with many events', ['decision'])
     other = _remember_typed(store, 'an unrelated record', ['decision'])
-    for index in range(_EVENTS_PAGE_DEFAULT + 5):
-        store.append_event_type(
-            paged.id, MemoryEventType.USED, reason=f'r{index}',
-        )
+    _append_used(store, paged.id, _EVENTS_PAGE_DEFAULT + 5)
 
     token = inspect_memory(paged.id, store=store)['events']['continuation']
     assert token

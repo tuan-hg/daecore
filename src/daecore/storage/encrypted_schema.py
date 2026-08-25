@@ -15,11 +15,66 @@ from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
 ENCRYPTED_SCHEMA_VERSION = 7
 
+_SQL_TOKEN = re.compile(
+    r"""
+    (?P<space>\s+)
+    |(?P<line_comment>--[^\r\n]*)
+    |(?P<block_comment>/\*.*?\*/)
+    |(?P<string>'(?:''|[^'])*')
+    |(?P<double>"(?:""|[^"])*")
+    |(?P<backtick>`(?:``|[^`])*`)
+    |(?P<bracket>\[(?:\]\]|[^\]])*\])
+    |(?P<word>[A-Za-z_][A-Za-z0-9_$]*)
+    |(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)
+    |(?P<operator><>|!=|<=|>=|==|\|\||<<|>>|[-+*/%<>=~(),.;])
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
         raise ValueError(f"invalid SQL table name: {value!r}")
     return value
+
+
+def _sql_contract_tokens(sql: str) -> tuple[str, ...]:
+    """Return formatting-insensitive tokens for one SQLite schema statement.
+
+    ``sqlite_master.sql`` is normalized by SQLite, not preserved byte for
+    byte. In particular, the supported create/copy/rename table operation
+    stores the renamed table identifier in double quotes. The checked schema
+    contract therefore compares SQL tokens: whitespace, comments, identifier
+    quoting, and a trailing semicolon are irrelevant, while every constraint,
+    literal, operator, and token order remains exact.
+    """
+
+    tokens: list[str] = []
+    position = 0
+    while position < len(sql):
+        match = _SQL_TOKEN.match(sql, position)
+        if match is None:
+            raise ValueError(
+                f'unrecognized SQL contract text at offset {position}'
+            )
+        position = match.end()
+        kind = match.lastgroup
+        value = match.group(0)
+        if kind in {'space', 'line_comment', 'block_comment'}:
+            continue
+        if kind == 'word':
+            tokens.append(value.casefold())
+        elif kind == 'double':
+            tokens.append(value[1:-1].replace('""', '"').casefold())
+        elif kind == 'backtick':
+            tokens.append(value[1:-1].replace('``', '`').casefold())
+        elif kind == 'bracket':
+            tokens.append(value[1:-1].replace(']]', ']').casefold())
+        else:
+            tokens.append(value)
+    if tokens and tokens[-1] == ';':
+        tokens.pop()
+    return tuple(tokens)
 
 
 RECORD_COLUMNS = (
@@ -437,8 +492,16 @@ def validate_encrypted_schema(conn: Any) -> None:
     records_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'"
     ).fetchone()
-    actual_records_ddl = None if records_row is None else str(records_row[0]).strip()
-    if actual_records_ddl != records_ddl(if_not_exists=False).strip():
+    actual_records_ddl = None if records_row is None else str(records_row[0])
+    try:
+        matches_checked_contract = (
+            actual_records_ddl is not None
+            and _sql_contract_tokens(actual_records_ddl)
+            == _sql_contract_tokens(records_ddl(if_not_exists=False))
+        )
+    except ValueError:
+        matches_checked_contract = False
+    if not matches_checked_contract:
         raise EncryptedSchemaMismatchError(
             "encrypted records table does not match the current checked contract"
         )

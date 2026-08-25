@@ -6,6 +6,20 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: schema-7 retirement boundaries are now complete
+  (2026-08-25).** SQLite may quote a table name while performing the supported
+  create-copy-rename operation; store validation now compares the complete SQL
+  contract without treating formatting or identifier quoting as data. Portable
+  archives carry and validate the memory payload schema before any row is
+  imported. Historical shadow-replay traces translate their retired creation
+  tier at the evaluation boundary, while current captures no longer write that
+  field. The managed agent-use policy identity advances to `agent-use.v5`, and
+  record-hold validation now has an independent revision identity. The dormant
+  coactivation-synthesis switch, its now-unused interval setting, scheduler
+  task, operation descriptor, and implementation are removed because
+  assessment retirement left them with no producer; already-stored topology
+  remains readable as historical evidence.
+
 - **Removed: manual assessment labels and short-retention pins
   (2026-08-25).** Every new owned memory now starts under automatic retention.
   A user may pin one exact current revision long or return it to automatic

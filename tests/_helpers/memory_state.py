@@ -88,4 +88,26 @@ def set_exact_record_state(store, updated: Iterable[MemoryRecord]) -> None:
             raise
 
 
-__all__ = ['seed_exact_state', 'set_exact_record_state']
+def append_historical_events(
+    store,
+    events: Sequence[MemoryEvent],
+) -> None:
+    """Add immutable historical events while constructing a test fixture.
+
+    This is deliberately a snapshot replacement, not a product event writer.
+    Existing records, events, and topology are preserved; projection
+    obligations are rebuilt exactly as :func:`seed_exact_state` documents.
+    """
+    seed_exact_state(
+        store,
+        store.list_records(include_inactive=True),
+        events=[*store.list_events(), *events],
+        edges=store.list_edges(),
+    )
+
+
+__all__ = [
+    'append_historical_events',
+    'seed_exact_state',
+    'set_exact_record_state',
+]

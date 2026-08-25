@@ -18,7 +18,7 @@ def cmd_memory_map(args):
     """Report a generated-memory inventory, or list records matching filters.
 
     No filters/flags renders the current coordinate dashboard — composition,
-    derived lifecycle, coactivation graph, retrieval activity; any of
+    derived lifecycle, retained historical topology, retrieval activity; any of
     --type/--tier/--attention/--workspace/--all switches to a
     filtered record listing. The one memory-inspection verb: the graph
     section absorbed the retired `memory graph` leaf. Index health stays with
@@ -497,14 +497,14 @@ def _render_memory_inventory(report, *, stream) -> None:
             separator=separator,
         )
 
-    # Derived owned-memory lifecycle + coactivation graph (absorbed from the
-    # retired `memory graph` verb).
+    # Derived lifecycle plus readable topology retained from the retired graph
+    # producer.
     lifecycle = report['lifecycle']
     graph = report['graph']
     out.extend([
         '',
         '  ' + term.style(
-            f'LIFECYCLE{section_separator}GRAPH', 'bold', stream=stream,
+            f'LIFECYCLE{section_separator}RETAINED HISTORY', 'bold', stream=stream,
         ),
     ])
     by_mode = lifecycle.get('current_by_tier_mode') or {}
@@ -537,9 +537,9 @@ def _render_memory_inventory(report, *, stream) -> None:
         if clusters else 'no clusters'
     )
     lifecycle_rows.append((
-        'Coactivation',
+        'Topology history',
         separator.join([
-            f"{int(graph['edge_count']):,} durable edges",
+            f"{int(graph['edge_count']):,} retained edges",
             cluster_note,
         ]),
     ))

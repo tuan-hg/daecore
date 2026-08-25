@@ -18,7 +18,7 @@ TEMPLATES = ROOT / "src" / "daecore" / "setup" / "templates"
 
 
 def test_policy_owns_every_required_capability_clause() -> None:
-    assert POLICY_VERSION == "agent-use.v4"
+    assert POLICY_VERSION == "agent-use.v5"
     assert tuple(clause.clause_id for clause in AGENT_USE_POLICY.clauses) == (
         "AUP-1",
         "AUP-2",
@@ -96,7 +96,7 @@ def test_parent_and_server_preserve_every_clause_without_write_quota_language() 
 
 def test_policy_uses_receipt_orientation_without_routine_history_calls() -> None:
     rendered = render_agent_use_policy(RenderProfile.PARENT)
-    assert POLICY_VERSION == "agent-use.v4"
+    assert POLICY_VERSION == "agent-use.v5"
     for phrase in (
         "conversation receipt",
         "explicit `recall_history()` only for recovery",

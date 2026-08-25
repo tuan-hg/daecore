@@ -13,7 +13,6 @@ the forget protocol:
     settlement, mirror reconciliation, import detach, forget state, portable
     import, snapshot replacement/restore), each of which touches additional
     tables or carries its own idempotency and recovery contract
-  - ``append_event(event)``  (chain-append used by the engine)
   - ``list_events()`` / ``list_edges()`` / ``last_observed_at()``
   - ``_append_event_unlocked(event)`` (forget protocol calls this inside
     its own ``MemoryStore._locked`` context)
@@ -49,9 +48,9 @@ from daecore.memory.backend_errors import (
 )
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.schema import (
+    RETIRED_ASSESSMENT_EVENT_TYPES,
     MemoryEdge,
     MemoryEvent,
-    MemoryEventType,
     MemoryRecord,
     ProjectionObligation,
     format_time,
@@ -614,6 +613,16 @@ class SqlcipherBackend:
             raise ValueError(
                 'record event commit lacks lifecycle event(s) for: '
                 + ', '.join(uneventful)
+            )
+        retired = sorted({
+            event.event_type.value
+            for event in events
+            if event.event_type in RETIRED_ASSESSMENT_EVENT_TYPES
+        })
+        if retired:
+            raise ValueError(
+                'record event commit cannot emit retired assessment event(s): '
+                + ', '.join(retired)
             )
         conn = self._connection()
         try:
@@ -1334,12 +1343,17 @@ class SqlcipherBackend:
         ]
 
     def _write_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
-        """DELETE+INSERT all events on an ALREADY-OPEN transaction (see
-        :meth:`_write_records_core` for the spanning-transaction rationale)."""
+        """Replace exact historical event state inside a larger transaction.
+
+        Portable import, recovery, and fixture snapshot replacement must
+        preserve retired event vocabulary already present in an exact current
+        payload. Ordinary mutation paths use the row builder's fail-closed
+        default and cannot mint those events.
+        """
         conn.execute('DELETE FROM events')
         conn.executemany(
             _EVENT_INSERT_SQL,
-            [_event_row(event) for event in events],
+            [_event_row(event, allow_retired=True) for event in events],
         )
 
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
@@ -1393,29 +1407,6 @@ class SqlcipherBackend:
         conn.execute(_EVENT_INSERT_SQL, _event_row(event))
         conn.commit()
 
-    def append_event(self, event: MemoryEvent) -> None:
-        """Public single-event append; caller MUST hold the store lock."""
-        self._append_event_unlocked(event)
-
-    def append_event_type(
-        self,
-        record_id: str,
-        event_type: MemoryEventType,
-        *,
-        created_at=None,
-        reason: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> None:
-        self.append_event(
-            MemoryEvent(
-                record_id=record_id,
-                event_type=event_type,
-                created_at=created_at or utc_now(),
-                reason=reason,
-                metadata=dict(metadata or {}),
-            )
-        )
-
     # ------------------------------------------------------------------
     # Public API — edges
     # ------------------------------------------------------------------
@@ -1434,8 +1425,7 @@ class SqlcipherBackend:
         return out
 
     def _write_edges_core(self, conn: Any, edges: dict[str, MemoryEdge]) -> None:
-        """Replace the coactivation topology on an already-open transaction (see
-        :meth:`_write_records_core` for the spanning-transaction rationale)."""
+        """Replace retained historical topology inside a larger transaction."""
         ordered = sorted(edges.values(), key=lambda e: (e.created_at, e.id))
         conn.execute('DELETE FROM coactivation_edges')
         conn.executemany(
@@ -1763,7 +1753,19 @@ def _record_row(record: MemoryRecord) -> tuple:
     )
 
 
-def _event_row(event: MemoryEvent) -> tuple:
+def _event_row(
+    event: MemoryEvent,
+    *,
+    allow_retired: bool = False,
+) -> tuple:
+    if (
+        not allow_retired
+        and event.event_type in RETIRED_ASSESSMENT_EVENT_TYPES
+    ):
+        raise ValueError(
+            'current mutation cannot emit retired assessment event '
+            f'{event.event_type.value!r}'
+        )
     d = event.to_dict()
     return (
         d['event_id'],

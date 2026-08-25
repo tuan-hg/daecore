@@ -20,21 +20,27 @@ Protocol envelopes, backups, portable archives, and evaluation artifacts own
 their own versions near their serializers. They are not aliases for the live
 storage schemas above.
 
-The current runtime declares retrieval-index `SCHEMA_VERSION` **18** and
-canonical-store `ENCRYPTED_SCHEMA_VERSION` **5**. Both moved together when an
-unreleased content-mediation experiment was retired: index membership now
-follows record currency alone, and canonical records no longer carry the
-experiment's system metadata. `MEMORY_SCHEMA_VERSION` did not move — the
-record and event payload contracts are unchanged, and that constant also
-identifies the record-hold validator, so bumping it would re-identify every
-existing structural hold.
+The current runtime declares retrieval-index `SCHEMA_VERSION` **19**,
+canonical-store `ENCRYPTED_SCHEMA_VERSION` **7**, memory-payload
+`MEMORY_SCHEMA_VERSION` **7**, and encrypted-meta
+`ENCRYPTED_META_SCHEMA_VERSION` **4**. These are independent equality tokens;
+their matching decimal values do not make them one version. Schema 7 is the
+current owned-memory cut: assessment writers and `pinned_short` are absent,
+and the supported installation was converted and validated before this
+steady-state runtime was activated.
+
+Record-hold validation has a separate validator revision. Changing parser or
+validator semantics can therefore recheck held rows without pretending the
+memory payload changed, while a payload change still moves
+`MEMORY_SCHEMA_VERSION` and is refused by a runtime that does not own an exact
+conversion.
 
 A constant names what the runtime reads and writes, not what an installation
 already holds on disk. Installed state changes only when an upgrade acts on it:
 a store stamped with an earlier encrypted schema is refused without mutation
 until its data is brought to the current schema, and the served index keeps its
 generation until a rebuild publishes a new one. Existing index generations are
-never altered in place — `daecore refresh --all` builds a fresh schema-18
+never altered in place — `daecore refresh --all` builds a fresh schema-19
 generation before the pointer changes.
 
 ## Steady-state rule: one schema per surface

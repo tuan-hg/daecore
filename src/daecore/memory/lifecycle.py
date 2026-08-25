@@ -71,7 +71,6 @@ LIFECYCLE_CREDIT_RANK_MAX = 5
 # silent disagreement between them does not fail, it just makes every delivery
 # non-qualifying, so credit quietly stops existing.
 DELIVERY_RANK_METADATA_KEY = 'rank'
-
 # Settlement outcomes, named once for the same reason. The STORE produces
 # these (the backend commits or detects a replay) and both the engine and the
 # server acknowledgement path branch on them. They previously existed twice:
@@ -97,6 +96,14 @@ class TierMode(str, Enum):
 
     AUTO = 'auto'
     PINNED_LONG = 'pinned_long'
+
+
+def tier_mode_from_user_value(value: str) -> TierMode | None:
+    """Resolve the two public tier actions without duplicating vocabulary."""
+    return {
+        'auto': TierMode.AUTO,
+        'long': TierMode.PINNED_LONG,
+    }.get(str(value).strip().lower())
 
 
 class Attention(str, Enum):
@@ -387,4 +394,5 @@ __all__ = [
     'is_qualifying_event',
     'materialize_lifecycle',
     'tier_for_mode',
+    'tier_mode_from_user_value',
 ]

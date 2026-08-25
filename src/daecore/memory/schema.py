@@ -30,9 +30,10 @@ from daecore.memory.lifecycle import (
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.time_utils import format_time, utc_now
 
-# Payload-validator identity for record-hold revalidation: bumped whenever the
-# parser/validator semantics for the current schema change.
-MEMORY_RECORD_VALIDATOR_REVISION = 'memory-record-v7'
+# Independent payload-validator revision for record-hold revalidation. Schema
+# and validator semantics move separately: a validator-only fix must still
+# cause held rows to be reconsidered without pretending the payload changed.
+MEMORY_RECORD_VALIDATOR_REVISION = 1
 
 
 def _require_current_payload_schema(
@@ -259,6 +260,13 @@ class MemoryEventType(str, Enum):
     # Per-record: the one-shot epistemic backfill re-stamped one mislabeled
     # agent write, so this one does name an ordinary memory record.
     EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
+
+
+RETIRED_ASSESSMENT_EVENT_TYPES = frozenset({
+    MemoryEventType.USED,
+    MemoryEventType.VALIDATED,
+    MemoryEventType.CONTRADICTED,
+})
 
 
 # Event types whose `record_id` identifies a store-wide upgrade rather than a
@@ -719,6 +727,14 @@ class MemoryEvent:
             kind='event',
         )
         self.event_type = MemoryEventType(self.event_type)
+        raw_tier_mode = self.metadata.get('tier_mode')
+        if (
+            self.event_type is MemoryEventType.TIER_MODE_CHANGED
+            and raw_tier_mode is None
+        ):
+            raise ValueError('tier_mode_changed event is missing tier_mode')
+        if raw_tier_mode is not None:
+            TierMode(str(raw_tier_mode))
         if not str(self.event_id or '').strip():
             self.event_id = memory_event_id()
 

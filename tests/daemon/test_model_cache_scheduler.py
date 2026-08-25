@@ -8,9 +8,7 @@ from daecore.inference.model.cache import CacheCollectionReport
 
 
 def _config():
-    return SimpleNamespace(
-        maintenance=SimpleNamespace(synthesis_enabled=False, interval_sec=86400)
-    )
+    return SimpleNamespace(maintenance=SimpleNamespace())
 
 
 def test_artifact_janitor_failure_does_not_suppress_model_collection(

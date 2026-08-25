@@ -368,7 +368,7 @@ def test_inventory_dashboard_leads_with_current_health_and_labels_history(capsys
     assert "auto 2" in out and "pinned long 1" in out
     assert "Auto-promoted" in out
     assert "held long by delivery" in out
-    assert "Coactivation" in out
+    assert "Topology history" in out
     assert "2 retired total" in out
     assert "1 linked to replacements" in out
     assert "1 current record with correction provenance" in out

@@ -141,13 +141,15 @@ The authority accepts these top-level tables:
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
 | `[recall.cross_workspace]` | `default` (`active`, `all`, or `global`) | daemon restart |
 | `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
-| `[maintenance]` | `synthesis_enabled`, `artifact_prune_enabled`, `interval_sec` | daemon restart |
+| `[maintenance]` | `artifact_prune_enabled` | daemon restart |
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
 `[embedder]`, `[reranker]`, `[induce]`, `[salience]`, `[retrieval]`,
-`live_reindex.enabled`, `update.auto`, and `maintenance.decay_enabled` are
-retired and rejected. `[salience]` and `[retrieval.spatial_bias]` tuned a
+`live_reindex.enabled`, `update.auto`, `maintenance.decay_enabled`, and
+`maintenance.synthesis_enabled` are retired and rejected. The former
+`maintenance.interval_sec` setting is also rejected because no configurable
+periodic memory task remains. `[salience]` and `[retrieval.spatial_bias]` tuned a
 proactive surface that is not shipped and has no entry point, so there is
 nothing left for them to configure. The three model roles
 are fixed by each Daecore release; model/provider artifacts cannot be
