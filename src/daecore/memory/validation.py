@@ -10,6 +10,7 @@ from daecore.memory.coordinates import (
     TierMode,
     normalize_origin_subtype,
 )
+from daecore.memory.lifecycle import LIFECYCLE_POLICY_ID
 from daecore.memory.schema import (
     MemoryRecord,
     derive_facet_confidence,
@@ -78,9 +79,10 @@ def validate_record(record: MemoryRecord) -> None:
             raise RecordValidationError(
                 'owned memory requires its dormancy basis event timestamp'
             )
-        if not record.lifecycle_policy_id:
+        if record.lifecycle_policy_id != LIFECYCLE_POLICY_ID:
             raise RecordValidationError(
-                'owned memory requires its lifecycle policy identity'
+                'owned memory requires the current lifecycle policy identity '
+                f'{LIFECYCLE_POLICY_ID!r}'
             )
     else:
         # Mirrored content carries no Daecore lifecycle; the schema layer

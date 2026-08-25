@@ -15,25 +15,25 @@ comparing those materialized deadlines with the current clock. Materialized
 fields are projections of this function and can always be revalidated against
 the authoritative events.
 
-Exact rules (``owned-lifecycle.v1``):
+Exact rules (``owned-lifecycle``):
 
 - short becomes dormant 30 days after the latest qualifying event; long after
   180 days. ``dormant_at`` is the exact instant dormancy takes (or took)
   effect; attention is ``active`` while ``now < dormant_at``.
 - qualifying events: revision creation; receipt-backed delivery of the exact
   revision at final rank 1-5; an explicit grounded/confirmed annotation or
-  validated assessment; exact-duplicate reaffirmation through ``remember``;
-  explicit revival. Each resets the dormancy anchor — including on a dormant
-  revision, which thereby becomes active again.
+  a retained historical ``validated`` event; exact-duplicate reaffirmation
+  through ``remember``; explicit revival. Each resets the dormancy anchor —
+  including on a dormant revision, which thereby becomes active again. No
+  current operation emits assessment labels.
 - an auto revision promotes to long after receipt-backed top-five delivery on
   three distinct UTC dates inside a rolling 30-day window (at most one
   qualifying delivery per UTC date counts toward that rule). Promotion sets
   ``auto_long_until`` one year after the latest qualifying delivery; every
   later receipt-backed top-five delivery renews it. On expiry the tier
   returns to short and attention is recomputed under the short rule.
-- explicit short never auto-promotes; explicit long never auto-demotes;
-  promotion evidence keeps accruing during a pin, and returning to auto
-  recomputes from the retained evidence.
+- explicit long never auto-demotes; promotion evidence keeps accruing during
+  the pin, and returning to auto recomputes from the retained evidence.
 - changing tier never revives a dormant revision: while dormant, a tier-mode
   change is recorded but the dormancy instant stays where it was. While
   active, a tier-mode change recomputes the deadline immediately and may make
@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from daecore.memory.schema import MemoryEvent
 
-LIFECYCLE_POLICY_ID = 'owned-lifecycle.v1'
+LIFECYCLE_POLICY_ID = 'owned-lifecycle'
 
 SHORT_DORMANCY = timedelta(days=30)
 LONG_DORMANCY = timedelta(days=180)
@@ -96,7 +96,6 @@ class TierMode(str, Enum):
     """Whether policy or an explicit pin owns a revision's tier."""
 
     AUTO = 'auto'
-    PINNED_SHORT = 'pinned_short'
     PINNED_LONG = 'pinned_long'
 
 
@@ -107,25 +106,9 @@ class Attention(str, Enum):
     DORMANT = 'dormant'
 
 
-def _tier_mode_or_default(raw: object, default: TierMode | None) -> TierMode | None:
-    """Parse a ledger `tier_mode` value, or return ``default`` if unknown.
-
-    Derivation reads modes out of stored event metadata, which is data this
-    build did not necessarily write. Raising on an unrecognized value would
-    turn one bad or newer row into a permanent failure of every lifecycle
-    write on that record, so an unparseable mode is ignored rather than fatal.
-    """
-    try:
-        return TierMode(str(raw))
-    except ValueError:
-        return default
-
-
 def tier_for_mode(mode: TierMode | str, *, auto_long: bool) -> MemoryTier:
     """Effective tier under ``mode`` given the auto-promotion state."""
     resolved = TierMode(mode)
-    if resolved is TierMode.PINNED_SHORT:
-        return MemoryTier.SHORT
     if resolved is TierMode.PINNED_LONG:
         return MemoryTier.LONG
     return MemoryTier.LONG if auto_long else MemoryTier.SHORT
@@ -208,8 +191,6 @@ def _dormancy_instant(
     piecewise because an auto-long segment can expire to short before the
     long deadline is reached; the deadline clock always runs from ``anchor``.
     """
-    if mode is TierMode.PINNED_SHORT:
-        return max(from_time, anchor + SHORT_DORMANCY)
     if mode is TierMode.PINNED_LONG:
         return max(from_time, anchor + LONG_DORMANCY)
     if auto_long_until is not None and auto_long_until > from_time:
@@ -255,13 +236,7 @@ def derive_lifecycle(
         if event.event_type is MemoryEventType.CREATED:
             raw = event.metadata.get('tier_mode')
             if raw is not None:
-                # An unrecognized value falls back to the default rather than
-                # raising. A store written by a build that knows a pin mode
-                # this one does not — or a ledger with one bad row — must not
-                # make EVERY later lifecycle write on that record raise
-                # (settle_delivery, set_tier_mode, annotation, revival all
-                # route through here).
-                mode = _tier_mode_or_default(raw, mode)
+                mode = TierMode(str(raw))
             break
 
     anchor_at = created_at
@@ -293,10 +268,8 @@ def derive_lifecycle(
             raw = event.metadata.get('tier_mode')
             if raw is None:
                 continue
-            new_mode = _tier_mode_or_default(raw, None)
-            # Unparseable: leave the trajectory on the last mode this build
-            # understands instead of raising mid-derivation.
-            if new_mode is None or new_mode is mode:
+            new_mode = TierMode(str(raw))
+            if new_mode is mode:
                 continue
             mode = new_mode
             if at < dormant_at:

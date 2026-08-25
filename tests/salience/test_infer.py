@@ -182,15 +182,14 @@ def test_daemon_backend_lifecycle_neutral_on_a_real_store(
     # dormancy anchor — a monitor-only candidate must never look delivered.
     from types import SimpleNamespace
 
-    from daecore.memory import MemoryEventType
+    from daecore.memory.correction import annotate_record
     from daecore.memory.store import MemoryStore
     from daecore.salience.infer import DaemonRetrievalBackend
 
     store = MemoryStore(SimpleNamespace(repo_root=tmp_path))
     record = store.remember('Ledger postings must use Decimal precision.')
-    store.record_assessment(
-        record.id, MemoryEventType.VALIDATED, operator_attributed=True,
-    )
+    annotate_record(store, record.id, content='Confirmed against the ledger policy.',
+                    annotation_class='confirmed')
     before = store.get(record.id)
     events_before = len(store.events_for_record(record.id))
 

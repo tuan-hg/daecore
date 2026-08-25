@@ -13,7 +13,6 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from daecore.memory import MemoryTier
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import retrieve_memory_context
@@ -289,7 +288,6 @@ class PrefetchedChannelAvailabilityTests(unittest.TestCase):
         store = MemoryStore(_config(Path(td)))
         store.remember(
             "Refresh rebuilds a new index generation beside the served one.",
-            tier=MemoryTier.LONG,
             now=now,
         )
         return store

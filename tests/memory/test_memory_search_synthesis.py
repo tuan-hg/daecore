@@ -7,7 +7,6 @@ import pytest
 
 from daecore.memory import (
     Attention,
-    MemoryEventType,
     MemoryTier,
     search_memory,
     synthesize_coactivations,
@@ -15,6 +14,7 @@ from daecore.memory import (
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.records import seed_coactivation_edges
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
@@ -28,16 +28,6 @@ def store(tmp_path):
         value.close()
 
 
-def _used(store: MemoryStore, record_id: str, *, now: datetime, peers: list[str]) -> None:
-    store.record_assessment(
-        record_id,
-        MemoryEventType.USED,
-        now=now,
-        coactivated_ids=peers,
-        operator_attributed=True,
-    )
-
-
 def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     relevant = store.remember("Run Daecore parity check eventually.", now=now)
@@ -45,13 +35,11 @@ def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryS
         "Run sync_to_public.py --check after Daecore implementation changes.",
         now=now,
     )
-    for _ in range(3):
-        store.record_assessment(
-            validated.id,
-            MemoryEventType.VALIDATED,
-            now=now,
-            operator_attributed=True,
-        )
+    validated = store.set_tier_mode(
+        validated.id,
+        TierMode.PINNED_LONG,
+        now=now,
+    )
 
     hits = search_memory(store, "Daecore parity check", limit=2)
     assert hits[0].record.id == relevant.id
@@ -67,8 +55,7 @@ def test_repeated_coactivation_creates_a_derived_record(store: MemoryStore) -> N
     ]
     ids = [record.id for record in records]
     for _ in range(2):
-        for record in records:
-            _used(store, record.id, now=now, peers=[item for item in ids if item != record.id])
+        seed_coactivation_edges(store, ids[0], ids[1:], now=now)
 
     synthesized = synthesize_coactivations(store, now=now, threshold=2, apply=True)
 
@@ -98,11 +85,7 @@ def test_synthesis_skips_an_oversized_cluster_and_keeps_going(
     for pair in (big, small):
         ids = [record.id for record in pair]
         for _ in range(2):
-            for record in pair:
-                _used(
-                    store, record.id, now=now,
-                    peers=[item for item in ids if item != record.id],
-                )
+            seed_coactivation_edges(store, ids[0], ids[1:], now=now)
 
     with caplog.at_level(logging.WARNING, logger="daecore.memory.synthesis"):
         synthesized = synthesize_coactivations(store, now=now, threshold=2, apply=True)
@@ -122,8 +105,7 @@ def test_synthesis_excludes_noncurrent_memory(store: MemoryStore) -> None:
     retired.superseded_by = b.id
     set_exact_record_state(store, [retired])
     for _ in range(2):
-        _used(store, a.id, now=now, peers=[b.id, retired.id])
-        _used(store, b.id, now=now, peers=[a.id, retired.id])
+        seed_coactivation_edges(store, a.id, [b.id, retired.id], now=now)
     synthesized = synthesize_coactivations(store, now=now, threshold=2, apply=True)
 
     assert len(synthesized) == 1
@@ -138,7 +120,7 @@ def test_coactivation_edges_persist_in_their_own_topology(tmp_path) -> None:
     b = first.remember("A status snapshot is not a parity proof.", now=now)
     c = first.remember("Run the parity checker.", now=now)
     for _ in range(2):
-        _used(first, a.id, now=now, peers=[b.id, c.id])
+        seed_coactivation_edges(first, a.id, [b.id, c.id], now=now)
     first.close()
 
     reopened = MemoryStore(tmp_path)

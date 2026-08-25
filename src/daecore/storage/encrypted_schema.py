@@ -13,7 +13,7 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
-ENCRYPTED_SCHEMA_VERSION = 6
+ENCRYPTED_SCHEMA_VERSION = 7
 
 
 def _table_name(value: str) -> str:
@@ -83,7 +83,7 @@ CREATE TABLE {existence}{table} (
     superseded_at                TEXT,
     tier_mode                    TEXT CHECK (
         tier_mode IS NULL
-        OR tier_mode IN ('auto', 'pinned_short', 'pinned_long')
+        OR tier_mode IN ('auto', 'pinned_long')
     ),
     dormant_at                   TEXT,
     auto_long_until              TEXT,
@@ -433,6 +433,14 @@ def validate_encrypted_schema(conn: Any) -> None:
     if columns != set(RECORD_COLUMNS):
         raise EncryptedSchemaMismatchError(
             "encrypted records table does not match the current coordinate schema"
+        )
+    records_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'"
+    ).fetchone()
+    actual_records_ddl = None if records_row is None else str(records_row[0]).strip()
+    if actual_records_ddl != records_ddl(if_not_exists=False).strip():
+        raise EncryptedSchemaMismatchError(
+            "encrypted records table does not match the current checked contract"
         )
     missing_indexes = sorted(EXPECTED_ENCRYPTED_INDEXES - indexes)
     if missing_indexes:

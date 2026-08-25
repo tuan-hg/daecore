@@ -52,7 +52,7 @@ _CLI_PATHS = (
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover", "_context-bind",
-    "search", "remember", "memory search", "memory assess",
+    "search", "remember", "memory search",
     "memory tier", "memory revive", "memory erase-query",
     "memory map", "memory sync-native",
     "memory reclassify", "memory revert-correction", "memory maintain",
@@ -452,7 +452,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "remember": _STORE_WRITE,
     # Lifecycle verbs append typed events and rematerialize the derived
     # lifecycle on one record; they write the canonical store, nothing else.
-    "memory assess": _STORE_WRITE,
     "memory tier": _STORE_WRITE,
     "memory revive": _STORE_WRITE,
     "memory sync-native": _STORE_WRITE,

@@ -337,37 +337,6 @@ def test_a_restamp_emits_one_event_and_one_obligation_per_record(
     assert sorted(durable['outbox']) == sorted((rid, 'upsert') for rid in ids)
 
 
-def test_a_topology_fault_rolls_back_the_assessment_that_carried_it(
-    tmp_path, monkeypatch,
-) -> None:
-    """The other user of the shared transaction: record + event + edges.
-
-    A coactivated assessment replaces the topology inside the same commit, so
-    a failure there must not leave the record's linked ids or its event behind.
-    """
-    with _store(tmp_path) as store:
-        ids = _seed(store, count=2)
-    before = _durable_state(tmp_path)
-
-    with _store(tmp_path) as store:
-        def fault(_conn, _edges):
-            raise RuntimeError('injected topology failure')
-
-        monkeypatch.setattr(store.backend, '_write_edges_core', fault)
-        with pytest.raises(RuntimeError, match='injected topology failure'):
-            store.record_assessment(
-                ids[0],
-                MemoryEventType.VALIDATED,
-                now=RESTAMP_AT,
-                operator_attributed=True,
-                coactivated_ids=[ids[1]],
-            )
-
-    assert _durable_state(tmp_path) == before
-    with _store(tmp_path) as reopened:
-        assert reopened.list_edges() == []
-
-
 def test_a_restamp_refuses_when_a_requested_record_is_unavailable(tmp_path) -> None:
     with _store(tmp_path) as store:
         ids = _seed(store, count=2)

@@ -32,7 +32,7 @@ from daecore.time_utils import format_time, utc_now
 
 # Payload-validator identity for record-hold revalidation: bumped whenever the
 # parser/validator semantics for the current schema change.
-MEMORY_RECORD_VALIDATOR_REVISION = 'memory-record-v6'
+MEMORY_RECORD_VALIDATOR_REVISION = 'memory-record-v7'
 
 
 def _require_current_payload_schema(
@@ -200,14 +200,14 @@ class MemoryEventType(str, Enum):
     # phrasing of the matched record. Similarity is not reaffirmed identity,
     # so this audit event carries no lifecycle credit.
     REINFORCED = 'reinforced'
-    # Explicit tier-mode change (auto / pinned_short / pinned_long) through
+    # Explicit tier-mode change (auto / pinned_long) through
     # the dedicated mutation surface. Never revives a dormant revision.
     TIER_MODE_CHANGED = 'tier_mode_changed'
     # Explicit revival: resets the attention deadline without changing tier.
     REVIVED = 'revived'
-    # Attributed operator assessments. VALIDATED is a qualifying lifecycle
-    # event; USED and CONTRADICTED remain attributed evidence without
-    # automatic lifecycle credit.
+    # Historical operator-assessment vocabulary. No current operation emits
+    # these values. VALIDATED remains qualifying when retained history is
+    # replayed; USED and CONTRADICTED never earned lifecycle credit.
     USED = 'used'
     VALIDATED = 'validated'
     CONTRADICTED = 'contradicted'

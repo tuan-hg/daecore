@@ -13,7 +13,6 @@ from daecore.eval.context import (
     evaluate_context_bundle_cases,
 )
 from daecore.eval.memory import load_memory_golden_set
-from daecore.memory import MemoryEventType, MemoryTier
 from daecore.memory.coordinates import Origin
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.search import MemorySearchHit
@@ -53,14 +52,9 @@ class ContextComposerTests(unittest.TestCase):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
-            memory = store.remember(
+            store.remember(
                 "Daecore mirror parity requires sync_to_public.py --check before claims.",
-                tier=MemoryTier.LONG,
                 now=now,
-            )
-            store.record_assessment(
-                memory.id, MemoryEventType.VALIDATED,
-                now=now, operator_attributed=True,
             )
             memory_context = retrieve_memory_context(store, "Daecore mirror parity", limit=5)
             corpus_results = [{
@@ -306,7 +300,7 @@ class ContextComposerTests(unittest.TestCase):
             ]
             records.append(make_record(
                 "shared lexical window", id="mem_active",
-                tier_mode=TierMode.PINNED_SHORT,
+                tier_mode=TierMode.AUTO,
                 dormant_at=_utc_now() + timedelta(days=30),
             ))
             set_exact_record_state(store, records)
@@ -453,16 +447,13 @@ class ContextComposerTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             record = store.remember(
                 "Highly reinforced generated memory must not outrank canonical corpus.",
-                tier=MemoryTier.LONG,
                 now=now,
             )
-            for offset in range(5):
-                store.record_assessment(
-                    record.id, MemoryEventType.VALIDATED,
-                    now=now + timedelta(days=offset),
-                    operator_attributed=True,
-                )
-            record = store.get(record.id)
+            record = store.set_tier_mode(
+                record.id,
+                TierMode.PINNED_LONG,
+                now=now,
+            )
 
             item = _memory_item(
                 MemorySearchHit(record=record, score=0.83, reasons=["hybrid=0.8300"]),
@@ -827,7 +818,6 @@ class ContextComposerTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             memory = store.remember(
                 "Generated memory says Daecore live context captures should be scored before tuning.",
-                tier=MemoryTier.LONG,
                 now=now,
             )
             before = store.get(memory.id)

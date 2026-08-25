@@ -137,18 +137,15 @@ def cmd_maintain(args):
 def cmd_remember(args):
     """Write or reinforce a generated Daecore memory record.
 
-    ``--tier`` is an explicit revision-scoped tier pin; an omitted tier
-    leaves the record in automatic mode, effectively short and active.
+    Every new record begins in automatic mode, effectively short and active.
     """
     import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryTier
     from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         store = _pkg._memory_store(args)
         record = store.remember(
             args.content,
-            tier=MemoryTier(args.tier) if args.tier else None,
             producer_kind='agent_write',
             producer_id=args.source,
         )
@@ -251,44 +248,6 @@ def cmd_memory_search(args):
     return exit_codes.OK
 
 
-def cmd_memory_assess(args):
-    """Record one attributed operator assessment against a memory record.
-
-    ``validated`` is a qualifying lifecycle event that resets the record's
-    dormancy timer; ``used`` and ``contradicted`` are retained evidence
-    without automatic lifecycle credit. These are explicit operator
-    assertions, never passive measurements — retrieval never emits them.
-    """
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory import MemoryEventType
-    from daecore.memory.store import MemoryStoreLockTimeout
-
-    try:
-        record = _pkg._memory_store(args).record_assessment(
-            args.id,
-            MemoryEventType(args.event),
-            reason=args.reason,
-            coactivated_ids=args.coactivate or [],
-            operator_attributed=True,
-        )
-    except KeyboardInterrupt:
-        term.aborted(
-            'a completed assessment may remain; inspect the record before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, f'daecore memory assess {args.id}')
-    except ValueError as exc:
-        return _render_write_refused(exc, f'daecore memory assess {args.id}')
-    except OSError as exc:
-        return _render_store_io_failure(
-            exc, f'daecore memory assess {args.id}',
-        )
-    data.emit_json(record.to_dict())
-    return exit_codes.OK
-
-
 def cmd_memory_tier(args):
     """Set one owned memory revision's tier mode. Audited and reversible.
 
@@ -302,7 +261,6 @@ def cmd_memory_tier(args):
 
     resolved = {
         'auto': TierMode.AUTO,
-        'short': TierMode.PINNED_SHORT,
         'long': TierMode.PINNED_LONG,
     }[args.mode]
     try:

@@ -101,7 +101,6 @@ def _format_remember_success_body(
 @mcp_tool_guard('remember')
 def remember(
     content: str,
-    tier: str | None = None,
     ctx: Context | None = None,
 ) -> str:
     """Write, store, save, or remember durable agent memory in the store.
@@ -119,9 +118,9 @@ def remember(
     **Lifecycle:** a new record starts in `auto` tier mode, effectively
     `short`, and `active`. It becomes `long` automatically only after
     receipt-backed delivery in the top five results on three distinct UTC
-    dates inside a rolling 30-day window. Pass `tier` to pin it explicitly
-    instead; a pin never auto-promotes or auto-demotes. Nothing is ever
-    deleted or hidden by storage pressure — only explicit forget/erase
+    dates inside a rolling 30-day window. A later exact-record tier action can
+    pin long retention when needed. Nothing is ever deleted or hidden by
+    storage pressure — only explicit forget/erase
     removes content, and dormant memory stays fully searchable.
 
     **Lazy-loaded tool discovery:** if a client exposes only matched tools and
@@ -140,9 +139,6 @@ def remember(
     Args:
         content: the memory body — coherent free-form prose. State the
             insight directly; one distinct insight per call.
-        tier: optional explicit importance pin, `'short'` or `'long'`. Omit
-            for the automatic mode.
-
     Returns: the new (or duplicate-reaffirmed) memory record's id and a
     compact lifecycle summary.
     """
@@ -153,16 +149,9 @@ def remember(
         prepare_memory_action,
     )
     from daecore.memory.engine import RememberWriteResult
-    from daecore.memory.lifecycle import MemoryTier
     from daecore.memory.store import MemoryStoreWriteError
 
     _s._check_mcp_rate_limit('remember', ctx)
-    resolved_tier: MemoryTier | None = None
-    if tier is not None:
-        try:
-            resolved_tier = MemoryTier(str(tier).strip().lower())
-        except ValueError:
-            return "ERROR: tier must be 'short' or 'long'"
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
     # Resolve write provenance from the SAME per-request cwd the relay stamps
     # for recall -- NOT the daemon-global pointer. The daemon is a singleton
@@ -178,8 +167,6 @@ def remember(
         'producer_kind': 'agent_write',
         'producer_id': agent_runtime,
     }
-    if resolved_tier is not None:
-        remember_kwargs['tier'] = resolved_tier
     prepared = prepare_memory_action(
         MemoryActionIntent.REMEMBER,
         store=store,
@@ -236,9 +223,8 @@ def set_memory_tier(
     **Intent it answers:** this memory's expected durable usefulness is not
     what the automatic policy derived — pin it, or hand it back to policy.
 
-    `mode='short'` and `mode='long'` are explicit pins: a pinned-short
-    revision never auto-promotes and a pinned-long revision never
-    auto-demotes. `mode='auto'` removes the pin and immediately recomputes
+    `mode='long'` is an explicit pin that never auto-demotes.
+    `mode='auto'` removes the pin and immediately recomputes
     the effective tier from the revision's retained qualifying evidence.
 
     Tier and attention are orthogonal: **changing tier never revives a
@@ -251,7 +237,7 @@ def set_memory_tier(
 
     Args:
         memory_id: the exact memory id a recall or inspection returned.
-        mode: `'auto'` (default), `'short'`, or `'long'`.
+        mode: `'auto'` (default) or `'long'`.
     """
     import daecore.server as _s
     from daecore.memory.lifecycle import TierMode
@@ -261,11 +247,10 @@ def set_memory_tier(
     requested = str(mode or 'auto').strip().lower()
     resolved = {
         'auto': TierMode.AUTO,
-        'short': TierMode.PINNED_SHORT,
         'long': TierMode.PINNED_LONG,
     }.get(requested)
     if resolved is None:
-        return "ERROR: mode must be 'auto', 'short', or 'long'"
+        return "ERROR: mode must be 'auto' or 'long'"
     try:
         record = _s._get_memory_store().set_tier_mode(
             str(memory_id).strip(), resolved,

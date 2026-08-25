@@ -641,34 +641,14 @@ def _wire_memory(memory_sub):
         memory_func=lazy('memory_commands.verbs', 'cmd_memory_search'),
     )
 
-    memory_assess_p = memory_sub.add_parser(
-        'assess',
-        help='Record an attributed operator assessment against a memory',
-    )
-    memory_assess_p.add_argument('id')
-    memory_assess_p.add_argument(
-        '--event',
-        choices=['used', 'validated', 'contradicted'],
-        default='used',
-        help=(
-            'validated is a qualifying lifecycle event; used and contradicted '
-            'are retained evidence without automatic lifecycle credit'
-        ),
-    )
-    memory_assess_p.add_argument('--reason')
-    memory_assess_p.add_argument('--coactivate', action='append', default=[])
-    memory_assess_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_assess'),
-    )
-
     memory_tier_p = memory_sub.add_parser(
         'tier',
-        help="Set a memory's tier mode (auto, or an explicit short/long pin)",
+        help="Set a memory's tier mode (auto or an explicit long pin)",
     )
     memory_tier_p.add_argument('id')
     memory_tier_p.add_argument(
-        'mode', choices=['auto', 'short', 'long'],
-        help='auto recomputes from retained evidence; short/long pin the tier',
+        'mode', choices=['auto', 'long'],
+        help='auto recomputes from retained evidence; long pins the tier',
     )
     memory_tier_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
@@ -712,7 +692,7 @@ def _wire_memory(memory_sub):
     )
     memory_map_p.add_argument(
         '--tier-mode',
-        choices=['auto', 'pinned_short', 'pinned_long'],
+        choices=['auto', 'pinned_long'],
         help='Filter by tier mode',
     )
     memory_map_p.add_argument(

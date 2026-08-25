@@ -15,7 +15,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory import MemoryTier
 from daecore.memory.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
 from daecore.memory.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
@@ -113,7 +112,7 @@ def _basis(store, record_id: str) -> str | None:
 
 
 def test_an_acknowledged_top_rank_delivery_actually_credits_the_record(store):
-    record = store.remember('a durable observation about the gate', tier=MemoryTier.SHORT)
+    record = store.remember('a durable observation about the gate')
     assert _basis(store, record.id) == MemoryEventType.CREATED.value
     before = store.get(record.id).dormant_at
 
@@ -130,7 +129,7 @@ def test_an_acknowledged_top_rank_delivery_actually_credits_the_record(store):
 
 
 def test_a_delivery_past_the_credit_cut_is_evidence_without_credit(store):
-    record = store.remember('a lower-ranked observation', tier=MemoryTier.SHORT)
+    record = store.remember('a lower-ranked observation')
     before = store.get(record.id).dormant_at
 
     result = _deliver_and_acknowledge(
@@ -144,7 +143,7 @@ def test_a_delivery_past_the_credit_cut_is_evidence_without_credit(store):
 
 
 def test_replaying_one_receipt_credits_once(store):
-    record = store.remember('an observation acknowledged twice', tier=MemoryTier.SHORT)
+    record = store.remember('an observation acknowledged twice')
     body = 'the rendered packet body'
     issued = delivery.issue_receipt(
         bundle=_bundle(record),
@@ -169,7 +168,7 @@ def test_replaying_one_receipt_credits_once(store):
 
 
 def test_a_wrong_response_digest_earns_nothing(store):
-    record = store.remember('an observation nobody received', tier=MemoryTier.SHORT)
+    record = store.remember('an observation nobody received')
     issued = delivery.issue_receipt(
         bundle=_bundle(record),
         body='the rendered packet body',
@@ -190,7 +189,7 @@ def test_a_wrong_response_digest_earns_nothing(store):
 
 
 def test_a_stale_epoch_earns_nothing(store):
-    record = store.remember('an observation from the previous epoch', tier=MemoryTier.SHORT)
+    record = store.remember('an observation from the previous epoch')
     body = 'the rendered packet body'
     issued = delivery.issue_receipt(
         bundle=_bundle(record), body=body, episode='episode-1', epoch=EPOCH,
@@ -217,7 +216,7 @@ def test_settlement_is_refused_while_the_installation_is_disabled(
     # a store that is being torn down.
     from daecore.sentinel.lifecycle import sentinel_path
 
-    record = store.remember('an observation during shutdown', tier=MemoryTier.SHORT)
+    record = store.remember('an observation during shutdown')
     body = 'the rendered packet body'
     issued = delivery.issue_receipt(
         bundle=_bundle(record), body=body, episode='episode-1', epoch=EPOCH,
@@ -446,7 +445,7 @@ def test_delivery_credit_uses_the_delivery_instant_not_the_later_ack_instant(sto
 
 
 def test_receipt_ttl_and_skew_bound_a_late_acknowledgement(store):
-    record = store.remember('an observation acknowledged far too late', tier=MemoryTier.SHORT)
+    record = store.remember('an observation acknowledged far too late')
     body = 'the rendered packet body'
     issued_at = datetime(2026, 8, 1, 12, 0, 0, tzinfo=UTC)
     issued = delivery.issue_receipt(
@@ -472,7 +471,7 @@ def test_receipt_ttl_and_skew_bound_a_late_acknowledgement(store):
 
 def test_the_store_path_is_never_a_plaintext_fallback(store, tmp_path):
     assert isinstance(Path(tmp_path), Path)
-    record = store.remember('an observation with a stored body', tier=MemoryTier.SHORT)
+    record = store.remember('an observation with a stored body')
     _deliver_and_acknowledge(store, record)
     blob = (tmp_path / 'memory').rglob('*')
     for path in blob:

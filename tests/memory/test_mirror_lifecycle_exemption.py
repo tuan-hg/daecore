@@ -46,13 +46,12 @@ def _store(root, **kwargs):
 
 
 def _owned(store, content, *, now=ANCIENT):
-    return store.remember(content, tier=MemoryTier.SHORT, now=now)
+    return store.remember(content, now=now)
 
 
 def _mirrored(store, content, *, now=ANCIENT):
     return store.remember(
         content,
-        tier=MemoryTier.SHORT,
         producer_kind='native_import',
         producer_id='claude-code',
         now=now,
@@ -65,7 +64,7 @@ def _bare(origin: Origin) -> MemoryRecord:
     return MemoryRecord(
         id=f'mem_{origin.value}',
         content='mirror content',
-        tier_mode=TierMode.PINNED_SHORT,
+        tier_mode=TierMode.AUTO,
         origin=origin,
         origin_subtype=_SUBTYPE_FOR[origin],
         created_at=ANCIENT,

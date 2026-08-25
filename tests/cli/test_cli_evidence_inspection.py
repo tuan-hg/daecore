@@ -135,7 +135,7 @@ def test_owned_record_inspection_end_to_end_markdown(monkeypatch, capsys, tmp_pa
     assert '- tier: `short` (mode=`auto`)' in out
     assert '- attention: `active`' in out
     assert '- basis event: `created` at' in out
-    assert '- policy: `owned-lifecycle.v1`' in out
+    assert '- policy: `owned-lifecycle`' in out
     assert 'Rollback uses the previous generation pointer.' in out
     # The operator audit event validated against the vocabulary and landed.
     audit = tmp_path / 'home' / 'audit.jsonl'

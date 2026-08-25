@@ -285,10 +285,8 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
 
         self.assertEqual(forged.dormant_at, baseline.dormant_at)
 
-    def test_an_unrecognized_tier_mode_does_not_break_derivation(self) -> None:
-        """A store written by a build that knows a pin mode this one does not
-        must stay usable. Raising here would make EVERY later lifecycle write
-        on that record fail — settlement, pinning, annotation, revival."""
+    def test_an_unrecognized_tier_mode_is_refused(self) -> None:
+        """The current schema has no compatibility reader for retired modes."""
         from daecore.memory.lifecycle import TierMode, derive_lifecycle
         from daecore.memory.schema import MemoryEvent, MemoryEventType
         created_at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -303,14 +301,11 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
             created_at=datetime(2026, 1, 2, tzinfo=UTC),
             metadata={'tier_mode': 'garbage'},
         )]
-        for label, events in (
-            ('created', born_unknown), ('changed', changed_unknown),
-        ):
-            state = derive_lifecycle(
-                created_at=created_at, events=events, now=now,
-            )
-            self.assertIsInstance(state.tier_mode, TierMode, label)
-            self.assertIsNotNone(state.dormant_at, label)
+        for events in (born_unknown, changed_unknown):
+            with self.assertRaises(ValueError):
+                derive_lifecycle(
+                    created_at=created_at, events=events, now=now,
+                )
 
         # A mode this build DOES know is still honored.
         known = [MemoryEvent(
@@ -495,7 +490,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
         rec = MemoryRecord(
             id='mem_aabbccddeeff00112233',
             content='test',
-            tier_mode=TierMode.PINNED_SHORT,
+            tier_mode=TierMode.AUTO,
         )
         d = rec.to_dict()
         self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
@@ -656,7 +651,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
             lambda token: MemoryRecord(
                 id='mem_aabbccddeeff00112233',
                 content='test',
-                tier_mode=TierMode.PINNED_SHORT,
+                tier_mode=TierMode.AUTO,
                 schema_version=token,
             ),
             lambda token: MemoryEdge(
@@ -710,7 +705,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
                     MemoryRecord(
                         id='mem_aabbccddeeff00112233',
                         content='test',
-                        tier_mode=TierMode.PINNED_SHORT,
+                        tier_mode=TierMode.AUTO,
                         content_types=value,
                     )
 

@@ -32,10 +32,9 @@ def test_every_tier_mode_resolves_to_a_tier() -> None:
 
 def test_only_auto_responds_to_promotion() -> None:
     """A pin is an operator decision; promotion evidence never overrides it."""
-    for mode in (TierMode.PINNED_SHORT, TierMode.PINNED_LONG):
-        assert tier_for_mode(mode, auto_long=True) == tier_for_mode(
-            mode, auto_long=False,
-        )
+    assert tier_for_mode(TierMode.PINNED_LONG, auto_long=True) == tier_for_mode(
+        TierMode.PINNED_LONG, auto_long=False,
+    )
     assert tier_for_mode(TierMode.AUTO, auto_long=False) is MemoryTier.SHORT
     assert tier_for_mode(TierMode.AUTO, auto_long=True) is MemoryTier.LONG
 

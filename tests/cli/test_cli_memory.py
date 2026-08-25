@@ -21,7 +21,6 @@ _stub_deps()
 from daecore import cli  # noqa: E402
 from daecore.cli.parser import _build_command_handlers, build_parser  # noqa: E402
 from daecore.cli.parser.handlers import LazyHandler  # noqa: E402
-from daecore.memory.schema import MemoryTier  # noqa: E402
 from tests._helpers.memory_state import set_exact_record_state  # noqa: E402
 
 # Direct handler invocations reach guarded store writers without the parser's
@@ -38,13 +37,13 @@ def _selected_handler(args) -> LazyHandler:
 
 @pytest.mark.parametrize('argv', [
     ['remember', 'a note', '--tier', 'working'],
+    ['remember', 'a note', '--tier', 'short'],
+    ['remember', 'a note', '--tier', 'long'],
     ['memory', 'search', 'needle', '--tier', 'working'],
 ])
-def test_tier_flag_rejects_removed_working_tier(argv: list[str]) -> None:
-    # WORKING was removed from MemoryTier; the CLI --tier vocabulary must not
-    # advertise it. argparse must reject 'working' at parse time, before
-    # cmd_remember / cmd_memory_search reach MemoryTier(args.tier) (which would
-    # otherwise raise ValueError on a stale literal).
+def test_creation_tier_and_removed_search_tier_are_rejected(argv: list[str]) -> None:
+    # Creation no longer accepts a retention decision. Memory search keeps a
+    # short/long result filter, but must still reject obsolete tier values.
     with pytest.raises(SystemExit):
         build_parser().parse_args(argv)
 
@@ -60,15 +59,13 @@ def test_forget_by_flag_is_rejected(by_value: str) -> None:
 
 
 @pytest.mark.parametrize(('argv', 'expected_tier'), [
-    (['remember', 'a note', '--tier', 'short'], 'short'),
-    (['remember', 'a note', '--tier', 'long'], 'long'),
-    (['remember', 'a note'], None),
+    (['memory', 'search', 'needle', '--tier', 'short'], 'short'),
     (['memory', 'search', 'needle', '--tier', 'long'], 'long'),
 ])
 def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str | None) -> None:
     ns = build_parser().parse_args(argv)
     assert ns.tier == expected_tier
-    assert ns.tier is None or ns.tier in {t.value for t in MemoryTier}
+    assert ns.tier in {'short', 'long'}
 
 
 @pytest.mark.parametrize(
@@ -326,7 +323,7 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     set_exact_record_state(store, [MemoryRecord(
         id='cli_map_test_1',
         content='Mirror Daecore changes to the sibling OSS repo.',
-        tier_mode=TierMode.PINNED_SHORT,
+        tier_mode=TierMode.AUTO,
         content_types=['trap'],
     )])
     def _args(**overrides):

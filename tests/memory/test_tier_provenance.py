@@ -18,27 +18,26 @@ def test_the_pin_is_the_mode_and_survives_a_round_trip() -> None:
     They existed because tier was STORED and something had to record whether
     an operator or a derivation put it there. Tier is now derived from the
     mode plus the clock, so the mode itself carries the provenance: `auto`
-    means derived, `pinned_short`/`pinned_long` mean an operator chose.
+    means derived and `pinned_long` means an operator chose.
     """
     record = MemoryRecord(
-        id="mem_legacy", content="x", tier_mode=TierMode.PINNED_SHORT,
+        id="mem_pinned", content="x", tier_mode=TierMode.PINNED_LONG,
     )
     payload = record.to_dict()
 
     assert "tier_pinned" not in payload
     assert "tier_derivation" not in payload
     assert "tier" not in payload
-    assert payload["tier_mode"] == "pinned_short"
+    assert payload["tier_mode"] == "pinned_long"
 
     restored = MemoryRecord.from_dict(payload)
-    assert restored.tier_mode is TierMode.PINNED_SHORT
+    assert restored.tier_mode is TierMode.PINNED_LONG
 
 
 @pytest.mark.parametrize(
     ("mode", "operator_chosen"),
     [
         (TierMode.AUTO, False),
-        (TierMode.PINNED_SHORT, True),
         (TierMode.PINNED_LONG, True),
     ],
 )

@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory.schema import MemoryTier
 from daecore.memory.store import MemoryStore
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
@@ -60,17 +59,17 @@ def test_observed_at_never_regresses(tmp_path: Path) -> None:
     early = datetime(2026, 1, 1, tzinfo=UTC)
     late = datetime(2026, 5, 1, tzinfo=UTC)
     # First write at the late timestamp
-    rec1 = _remember_typed(store, 'first', ['observation'], tier=MemoryTier.LONG, observed_at=late)
+    rec1 = _remember_typed(store, 'first', ['observation'], observed_at=late)
     # Second write with an earlier observed_at — must clamp forward
-    rec2 = _remember_typed(store, 'second', ['observation'], tier=MemoryTier.LONG, observed_at=early)
+    rec2 = _remember_typed(store, 'second', ['observation'], observed_at=early)
     assert rec2.observed_at >= rec1.observed_at
 
 
 def test_observed_at_monotonic_across_default_writes(tmp_path: Path) -> None:
     """When observed_at is not explicitly set, the default (now) is itself monotonic."""
     store = _store(tmp_path)
-    rec1 = _remember_typed(store, 'first', ['observation'], tier=MemoryTier.LONG)
-    rec2 = _remember_typed(store, 'second', ['observation'], tier=MemoryTier.LONG)
+    rec1 = _remember_typed(store, 'first', ['observation'])
+    rec2 = _remember_typed(store, 'second', ['observation'])
     assert rec2.observed_at >= rec1.observed_at
 
 
@@ -80,7 +79,7 @@ def test_skew_detected_when_valid_at_predates_observed_at(tmp_path: Path) -> Non
     far_past = datetime(2020, 1, 1, tzinfo=UTC)
     rec = _remember_typed(
         store, 'restored', ['observation'],
-        tier=MemoryTier.LONG, valid_at=far_past,
+        valid_at=far_past,
     )
     assert rec.valid_at < rec.observed_at
     assert _has_skew_event(store) is True
@@ -92,7 +91,7 @@ def test_no_skew_when_valid_at_after_observed_at(tmp_path: Path) -> None:
     future = datetime(2099, 1, 1, tzinfo=UTC)
     rec = _remember_typed(
         store, 'forward', ['observation'],
-        tier=MemoryTier.LONG, valid_at=future,
+        valid_at=future,
     )
     assert rec.valid_at > rec.observed_at
     assert _has_skew_event(store) is False
@@ -101,7 +100,7 @@ def test_no_skew_when_valid_at_after_observed_at(tmp_path: Path) -> None:
 def test_no_skew_when_valid_at_not_set(tmp_path: Path) -> None:
     """Records without valid_at don't trigger the skew signal."""
     store = _store(tmp_path)
-    rec = _remember_typed(store, 'no-valid-at', ['observation'], tier=MemoryTier.LONG)
+    rec = _remember_typed(store, 'no-valid-at', ['observation'])
     # The schema defaults an unset valid_at to created_at (bi-temporal axes
     # are always populated); equality with observed_at is the no-skew shape.
     assert rec.valid_at == rec.created_at
@@ -113,7 +112,7 @@ def test_skew_signal_persists_across_store_reopen(tmp_path: Path) -> None:
     store1 = _store(tmp_path)
     _remember_typed(
         store1, 'restored', ['observation'],
-        tier=MemoryTier.LONG, valid_at=datetime(2020, 1, 1, tzinfo=UTC),
+        valid_at=datetime(2020, 1, 1, tzinfo=UTC),
     )
     # Simulate daemon restart by opening a fresh MemoryStore against the same root
     store2 = _store(tmp_path)

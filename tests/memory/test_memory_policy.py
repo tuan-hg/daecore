@@ -5,8 +5,8 @@ import types
 
 import pytest
 
-from daecore.memory import MemoryEventType, MemoryTier, search_memory
-from daecore.memory.coordinates import Attention, Origin
+from daecore.memory import MemoryTier, search_memory
+from daecore.memory.coordinates import Origin
 from daecore.memory.lifecycle import LONG_DORMANCY, SHORT_DORMANCY, TierMode
 from daecore.memory.store import MemoryStore
 
@@ -72,21 +72,6 @@ def test_exact_duplicate_preserves_first_origin_and_audits_later_producer(tmp_pa
     assert duplicate.origin_subtype == "codex"
     assert duplicate.metadata["producer_history"][-1]["origin"] == "imported"
 
-
-def test_operator_validation_is_a_qualifying_assessment(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
-    record = store.remember("A verified durable fact.")
-    with pytest.raises(ValueError, match="operator attribution"):
-        store.record_assessment(record.id, MemoryEventType.VALIDATED)
-    validated = store.record_assessment(
-        record.id,
-        MemoryEventType.VALIDATED,
-        operator_attributed=True,
-    )
-    assert validated.attention_state() is Attention.ACTIVE
-    assert validated.dormancy_basis_event_type == MemoryEventType.VALIDATED.value
-
-
 def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     tmp_path,
 ) -> None:
@@ -126,12 +111,9 @@ def test_unpinned_writes_take_auto_mode_regardless_of_facets(
 
 
 def test_explicit_tier_is_a_revision_scoped_pin(tmp_path) -> None:
-    record = _stamped(
-        MemoryStore(tmp_path),
-        "Evergreen operational runbook.",
-        ["procedure"],
-        tier=MemoryTier.LONG,
-    )
+    store = MemoryStore(tmp_path)
+    base = _stamped(store, "Evergreen operational runbook.", ["procedure"])
+    record = store.set_tier_mode(base.id, TierMode.PINNED_LONG)
     assert record.tier_mode is TierMode.PINNED_LONG
     assert record.effective_tier() is MemoryTier.LONG
     assert record.dormant_at == record.created_at + LONG_DORMANCY

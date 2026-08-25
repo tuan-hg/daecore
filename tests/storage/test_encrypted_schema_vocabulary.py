@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from daecore.schema_versions import MEMORY_SCHEMA_VERSION
+from daecore.storage.encrypted_schema import (
+    EncryptedSchemaMismatchError,
+    init_encrypted_schema,
+    validate_encrypted_schema,
+)
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _connection() -> sqlite3.Connection:
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def test_records_table_accepts_only_current_tier_modes() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    columns = (
+        'id', 'content', 'origin', 'origin_subtype', 'created_at', 'updated_at',
+        'superseded_by', 'correction_revision_identity', 'content_type',
+        'content_types', 'facet_confidence', 'zone', 'valid_at', 'invalid_at',
+        'observed_at', 'superseded_at', 'tier_mode', 'dormant_at',
+        'auto_long_until', 'schema_version', 'payload',
+    )
+
+    def insert(mode: str, suffix: str) -> None:
+        values = (
+            f'mem_{suffix}', 'content', 'authored', 'test',
+            '2026-08-25T00:00:00+00:00', '2026-08-25T00:00:00+00:00',
+            None, 'a' * 64, 'observation', '["observation"]', None,
+            'private', '2026-08-25T00:00:00+00:00', None,
+            '2026-08-25T00:00:00+00:00', None, mode,
+            '2026-09-24T00:00:00+00:00', None, MEMORY_SCHEMA_VERSION, '{}',
+        )
+        placeholders = ', '.join('?' for _ in columns)
+        conn.execute(
+            f'INSERT INTO records ({", ".join(columns)}) '
+            f'VALUES ({placeholders})',
+            values,
+        )
+
+    insert('auto', 'auto')
+    insert('pinned_long', 'long')
+    with pytest.raises(sqlite3.IntegrityError):
+        insert('pinned_short', 'short')
+
+
+def test_same_columns_with_an_obsolete_constraint_are_refused() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    current = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'"
+    ).fetchone()[0]
+    obsolete = str(current).replace(
+        "OR tier_mode IN ('auto', 'pinned_long')",
+        "OR tier_mode IN ('auto', 'pinned_short', 'pinned_long')",
+    )
+    assert obsolete != current
+
+    conn.execute('DROP INDEX idx_records_origin')
+    conn.execute('DROP INDEX idx_records_superseded_by')
+    conn.execute('ALTER TABLE records RENAME TO records_current')
+    conn.execute(obsolete)
+    conn.execute('DROP TABLE records_current')
+    conn.execute(
+        'CREATE INDEX idx_records_origin ON records(origin, origin_subtype)'
+    )
+    conn.execute(
+        'CREATE INDEX idx_records_superseded_by ON records(superseded_by)'
+    )
+    conn.commit()
+
+    with pytest.raises(
+        EncryptedSchemaMismatchError,
+        match='current checked contract',
+    ):
+        validate_encrypted_schema(conn)

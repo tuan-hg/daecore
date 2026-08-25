@@ -137,9 +137,6 @@ def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(
             )
             return [record]
 
-        def record_assessment(self, *_args, **_kwargs):
-            raise AssertionError("timeline retrieval must not credit memory")
-
     monkeypatch.setattr(server, "_get_memory_store", lambda: _Store())
 
     items = server_search._memory_timeline_items(

@@ -392,14 +392,12 @@ class SqlcipherBackendTests(unittest.TestCase):
         the path at the public API surface; bare-backend tests above
         cover the persistence primitive in isolation.
         """
-        from daecore.memory.schema import MemoryTier
         from daecore.memory.store import MemoryStore
         self._patch_store_key()
         config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
         store = MemoryStore(config)
         rec = store.remember(
             'sqlcipher dispatch round-trip',
-            tier=MemoryTier.LONG,
             content_types=['trap'],
         )
         loaded = store.list_records(include_inactive=True)

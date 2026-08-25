@@ -28,7 +28,6 @@ def assurance_declarations() -> FeatureDeclarations:
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
-            "cli:memory assess",
             "cli:memory erase-query",
             "cli:memory maintain",
             "cli:memory map",

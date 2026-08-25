@@ -158,9 +158,8 @@ _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'search': VisibilityClass.OPERATOR,
-    'assess': VisibilityClass.OPERATOR,
     'erase-query': VisibilityClass.OPERATOR,
-    'tier': VisibilityClass.OPERATOR,
+    'tier': VisibilityClass.DEV_ONLY,
     'revive': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
     'map': VisibilityClass.OPERATOR,
@@ -257,6 +256,10 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'Memory inventory findings print the candidate-creation command.',
         owner='cli/memory_commands/verbs.py',
         evidence='daecore memory maintain --apply-safe',
+    ),
+    'memory tier': RecoveryDisclosure(
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore memory --help` when developer commands are shown.',
     ),
     'runtime hosts': RecoveryDisclosure(
         DiscoveryKind.FINDING,

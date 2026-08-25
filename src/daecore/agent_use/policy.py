@@ -119,10 +119,10 @@ AGENT_USE_POLICY = AgentUsePolicy(
             "new durable reusable information: `remember(...)`. When exact recovery "
             "context proves that a prior correction itself was wrong, restore its prior "
             "state with `revert_correction(...)`; do not use reversal as a generic undo. "
-            "`remember` takes an optional `short`/`long` tier; omit it unless the "
-            "retention horizon is genuinely known. `set_memory_tier` and `revive_memory` "
-            "adjust one exact current owned revision; a tier change never revives a "
-            "dormant one.",
+            "Every new memory starts under automatic retention. Use `set_memory_tier` "
+            "only to pin one exact current owned revision `long`, or return it to "
+            "`auto`; use `revive_memory` for a dormant revision. A tier change never "
+            "revives a dormant one.",
         ),
         PolicyClause(
             "AUP-6",

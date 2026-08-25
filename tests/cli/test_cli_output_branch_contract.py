@@ -323,10 +323,8 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
 def test_memory_search_hit_uses_exact_data_channel(
     tmp_path, monkeypatch, capsys, fmt,
 ):
-    from daecore.memory import MemoryTier
-
     store = _memory_store(tmp_path)
-    store.remember("Prefer explicit source selection for native imports.", tier=MemoryTier.SHORT)
+    store.remember("Prefer explicit source selection for native imports.")
     monkeypatch.setattr(memory_commands, "_memory_store", lambda _args: store)
 
     assert memory_commands.cmd_memory_search(
@@ -394,7 +392,6 @@ def test_remember_success_uses_exact_requested_channel(
     code = memory_commands.cmd_remember(
         SimpleNamespace(
             content="Keep approval separate from source selection.",
-            tier="short",
             source="operator",
             format=fmt,
         )

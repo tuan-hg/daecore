@@ -103,17 +103,7 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
             memory, "_memory_store", lambda _args: SimpleNamespace(remember=_raise_failure)
         )
         return memory.cmd_remember, SimpleNamespace(
-            content="note", tier="short", source="operator",
-            format="markdown",
-        )
-    if leaf == "assess":
-        monkeypatch.setattr(
-            memory,
-            "_memory_store",
-            lambda _args: SimpleNamespace(record_assessment=_raise_failure),
-        )
-        return memory.cmd_memory_assess, SimpleNamespace(
-            id="mem_1", event="used", reason=None, coactivate=[], format="json",
+            content="note", source="operator", format="markdown",
         )
     if leaf == "tier":
         monkeypatch.setattr(
@@ -165,7 +155,6 @@ def test_remember_command_concurrent_reinforcement_is_one_durable_record(
     monkeypatch.setattr(memory.data, "emit_json", lambda _value: None)
     args = SimpleNamespace(
         content="Concurrent remembered transfer invariant.",
-        tier="short",
         source="operator",
         format="json",
     )
@@ -191,11 +180,10 @@ def test_remember_command_concurrent_reinforcement_is_one_durable_record(
 def test_revert_correction_command_concurrent_revert_has_one_winner(
     monkeypatch, tmp_path,
 ):
-    from daecore.memory import MemoryTier
     from daecore.memory.correction import supersede_record
 
     store = _real_memory_store(tmp_path)
-    target = store.remember("Correction target.", tier=MemoryTier.LONG)
+    target = store.remember("Correction target.")
     correction = supersede_record(store, target.id, reason="Retire incorrect target.")
     monkeypatch.setattr(memory, "_memory_store", _overlapping_store_provider(store))
     monkeypatch.setattr(memory.data, "emit_json", lambda _value: None)
@@ -237,7 +225,6 @@ def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys)
     code = memory.cmd_remember(
         SimpleNamespace(
             content="durable note",
-            tier="short",
             source="operator",
             format="markdown",
         )
@@ -478,7 +465,6 @@ def test_remember_over_ceiling_is_a_designed_refusal_not_a_crash(monkeypatch, ca
     code = memory.cmd_remember(
         SimpleNamespace(
             content="x" * (MAX_MEMORY_CONTENT_BYTES + 1),
-            tier="short",
             source="operator",
             format="markdown",
         )
@@ -671,8 +657,7 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
         "remember": (
             memory.cmd_remember,
             SimpleNamespace(
-                content="first record", tier="short", source="operator",
-                format="json",
+                content="first record", source="operator", format="json",
             ),
         ),
         "search": (
@@ -731,16 +716,14 @@ def test_memory_leaf_real_zero_state_is_designed(monkeypatch, tmp_path, capsys, 
 def test_memory_leaf_real_populated_store_state_is_designed(
     monkeypatch, tmp_path, capsys, leaf,
 ):
-    from daecore.memory import MemoryTier
-
     store = _real_memory_store(tmp_path)
-    store.remember("Populated transfer memory record.", tier=MemoryTier.SHORT)
+    store.remember("Populated transfer memory record.")
     monkeypatch.setattr(memory, "_memory_store", lambda _args: store)
     handlers = {
         "remember": (
             memory.cmd_remember,
             SimpleNamespace(
-                content="Populated transfer memory record.", tier="short",
+                content="Populated transfer memory record.",
                 source="operator", format="json",
             ),
         ),
@@ -796,7 +779,7 @@ def test_memory_leaf_real_populated_store_state_is_designed(
         # the strength model, and nothing evicts by count any more. What the
         # dashboard reports in its place is the derived tier state.
         assert "budget" not in payload
-        assert payload["lifecycle"]["current_by_tier_mode"] == {"pinned_short": 1}
+        assert payload["lifecycle"]["current_by_tier_mode"] == {"auto": 1}
         assert payload["lifecycle"]["auto_promoted_long"] == 0
         assert payload["graph"]["edge_count"] == 0
 
@@ -996,7 +979,6 @@ def test_sync_native_interrupt_states_safe_rerun(monkeypatch, capsys):
     ("leaf", "expected_note"),
     [
         ("remember", "write outcome is unknown"),
-        ("assess", "a completed assessment may remain"),
         ("tier", "the tier change may have completed"),
         ("revive", "the revival may have completed"),
         ("revert-correction", "completed revert may remain"),
@@ -1024,7 +1006,7 @@ def test_mutating_memory_handler_interrupt_reports_honest_state(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "search", "remember", "assess", "tier", "revive",
+        "search", "remember", "tier", "revive",
         "revert-correction",
     ],
 )
@@ -1050,7 +1032,7 @@ def test_mutating_memory_handler_lock_contention_is_designed_failure(
 @pytest.mark.parametrize(
     "leaf",
     [
-        "remember", "assess", "tier", "revive",
+        "remember", "tier", "revive",
         "revert-correction",
     ],
 )
@@ -1606,8 +1588,6 @@ def test_reclassify_missing_classifier_names_models_prepare_prerequisite(
 def _reclassify_real_state(
     monkeypatch, tmp_path, *, populated, workspace_id=None,
 ):
-    from daecore.memory import MemoryTier
-
     config = SimpleNamespace(
         repo_root=tmp_path,
         memory_root=tmp_path / "memory",
@@ -1620,7 +1600,6 @@ def _reclassify_real_state(
             remember_kwargs["workspace_id"] = workspace_id
         store.remember(
             "Reclassify concurrency record.",
-            tier=MemoryTier.SHORT,
             **remember_kwargs,
         )
     else:

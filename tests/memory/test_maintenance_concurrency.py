@@ -9,12 +9,15 @@ lost event or a stale projection would be invisible until something read it.
 """
 from __future__ import annotations
 
+import contextvars
 import threading
 from datetime import UTC, datetime, timedelta
 
-from daecore.memory import Attention, MemoryEventType, MemoryTier
+import pytest
+
+from daecore.memory import Attention, MemoryEventType
+from daecore.memory.correction import annotate_record
 from daecore.memory.lifecycle import (
-    LONG_DORMANCY,
     SHORT_DORMANCY,
     TierMode,
     derive_lifecycle,
@@ -22,6 +25,8 @@ from daecore.memory.lifecycle import (
 from daecore.memory.store import MemoryStore
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
@@ -39,28 +44,6 @@ def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
         and record.dormancy_basis_event_id == state.dormancy_basis_event_id
         and record.dormancy_basis_event_at == state.dormancy_basis_event_at
     )
-
-
-def test_a_tier_change_never_discards_a_concurrent_validation(tmp_path) -> None:
-    now = NOW
-    store = MemoryStore(tmp_path)
-    try:
-        record = store.remember("a durable claim", now=now - timedelta(days=1))
-        store.record_assessment(
-            record.id,
-            MemoryEventType.VALIDATED,
-            now=now,
-            operator_attributed=True,
-        )
-        pinned = store.set_tier_mode(record.id, TierMode.PINNED_LONG, now=now)
-
-        # The pin recomputes from the validation anchor, not from creation.
-        assert pinned.tier_mode is TierMode.PINNED_LONG
-        assert pinned.effective_tier(now) is MemoryTier.LONG
-        assert pinned.dormant_at == now + LONG_DORMANCY
-        assert _derived_matches_stored(store, record.id, now=now)
-    finally:
-        store.close()
 
 
 def test_a_tier_change_does_not_revive_a_dormant_revision(tmp_path) -> None:
@@ -102,18 +85,19 @@ def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
     iterations = 30
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember("hot record kept alive by validations")
+        record = store.remember("hot record kept alive by confirmations")
         start = threading.Barrier(2)
         errors: list[Exception] = []
 
-        def validator() -> None:
+        def confirmer() -> None:
             try:
                 start.wait()
-                for _ in range(iterations):
-                    store.record_assessment(
+                for index in range(iterations):
+                    annotate_record(
+                        store,
                         record.id,
-                        MemoryEventType.VALIDATED,
-                        operator_attributed=True,
+                        annotation_class='confirmed',
+                        content=f'concurrent confirmation {index}',
                     )
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
@@ -129,7 +113,11 @@ def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
 
-        threads = [threading.Thread(target=validator), threading.Thread(target=pinner)]
+        contexts = [contextvars.copy_context(), contextvars.copy_context()]
+        threads = [
+            threading.Thread(target=contexts[0].run, args=(confirmer,)),
+            threading.Thread(target=contexts[1].run, args=(pinner,)),
+        ]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -137,11 +125,11 @@ def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
 
         assert errors == []
         events = store.events_for_record(record.id)
-        validations = [
+        confirmations = [
             event for event in events
-            if event.event_type is MemoryEventType.VALIDATED
+            if event.event_type is MemoryEventType.ANNOTATED
         ]
-        assert len(validations) == iterations
+        assert len(confirmations) == iterations
         # Whichever order the two writers interleaved in, the record must end
         # up storing exactly what its own ledger derives.
         assert _derived_matches_stored(

@@ -732,7 +732,7 @@ def _continuity_cue(atom: dict[str, Any]) -> str | None:
     if lifecycle.get('auto_long_until'):
         parts.append('recurring')
     mode = lifecycle.get('tier_mode')
-    if mode in {'pinned_short', 'pinned_long'}:
+    if mode == 'pinned_long':
         parts.append('pinned')
     return ' · '.join(parts) if parts else None
 

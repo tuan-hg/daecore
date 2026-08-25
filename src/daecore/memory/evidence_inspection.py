@@ -147,8 +147,6 @@ def _lifecycle_payload(record: MemoryRecord, *, now) -> dict[str, Any] | None:
         )
     if record.tier_mode.value == 'pinned_long':
         tier_reason = 'long-term because tier mode is explicitly pinned long'
-    elif record.tier_mode.value == 'pinned_short':
-        tier_reason = 'short-term because tier mode is explicitly pinned short'
     elif record.auto_long_until is not None and now < record.auto_long_until:
         tier_reason = (
             'long-term automatically through '

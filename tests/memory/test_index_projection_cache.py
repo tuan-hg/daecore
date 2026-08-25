@@ -25,7 +25,7 @@ def _rec(content: str) -> MemoryRecord:
     return MemoryRecord(
         id=rid,
         content=content,
-        tier_mode=TierMode.PINNED_SHORT,
+        tier_mode=TierMode.AUTO,
         content_types=["observation"],
     )
 
@@ -175,14 +175,14 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
             MemoryRecord(
                 id=memory_id("an active projected memory"),
                 content="an active projected memory",
-                tier_mode=TierMode.PINNED_SHORT,
+                tier_mode=TierMode.AUTO,
                 content_types=["observation"],
                 dormant_at=now + timedelta(days=30),
             ),
             MemoryRecord(
                 id=memory_id("a dormant projected memory"),
                 content="a dormant projected memory",
-                tier_mode=TierMode.PINNED_SHORT,
+                tier_mode=TierMode.AUTO,
                 content_types=["observation"],
                 dormant_at=now - timedelta(days=1),
             ),

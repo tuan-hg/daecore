@@ -431,11 +431,6 @@ def _wire_memory_root_verbs(sub):
         help='Write or reinforce generated memory',
     )
     remember_p.add_argument('content')
-    remember_p.add_argument(
-        '--tier', choices=['short', 'long'], default=None,
-        help='explicit revision-scoped tier pin; an omitted tier leaves the '
-             'record in automatic mode, effectively short and active',
-    )
     remember_p.add_argument('--source', default='agent')
     remember_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',

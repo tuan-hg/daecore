@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory import MemoryRecord, MemoryTier
+from daecore.memory import MemoryRecord
 from daecore.memory.coordinates import Origin
 from daecore.memory.inventory import filter_memory_records, memory_inventory_report
 from daecore.memory.lifecycle import TierMode
@@ -193,30 +193,22 @@ def test_lifecycle_block_reports_modes_and_promotion_not_counters() -> None:
     assert report["lifecycle"]["retired_revisions"] == 1
 
 
-def test_a_pinned_record_is_never_counted_as_held_long_by_delivery() -> None:
+def test_a_long_pinned_record_is_not_counted_as_held_long_by_delivery() -> None:
     """`auto_promoted_long` counts delivery-earned promotion, not any long tier.
 
-    A pin and an auto-promotion window are independent: pinning short does not
-    clear an `auto_long_until` a record already earned. `tier_for_mode` keeps
-    that record SHORT, so counting it would render "held long by delivery" for
-    a record that in fact goes dormant at the short deadline — the operator
-    plans around retention the record does not have. A pinned-long record is
-    excluded for the mirror-image reason: it is held by the pin, not earned.
+    A pinned-long record can still carry old promotion evidence, but it is held
+    long by the explicit choice rather than by delivery and must be excluded.
     """
-    pinned_short = _record("pinned-short", tier_mode=TierMode.PINNED_SHORT)
-    pinned_short.auto_long_until = NOW + timedelta(days=300)
     pinned_long = _record("pinned-long", tier_mode=TierMode.PINNED_LONG)
     pinned_long.auto_long_until = NOW + timedelta(days=300)
     earned = _record("earned", tier_mode=TierMode.AUTO)
     earned.auto_long_until = NOW + timedelta(days=300)
 
     report = memory_inventory_report(
-        [pinned_short, pinned_long, earned], now=NOW,
+        [pinned_long, earned], now=NOW,
     )
 
     assert report["lifecycle"]["auto_promoted_long"] == 1
-    # The pin still governs the tier it actually has.
-    assert pinned_short.effective_tier(NOW) is MemoryTier.SHORT
 
 
 def test_annotations_block_separates_assessed_records_from_untested_ones() -> None:

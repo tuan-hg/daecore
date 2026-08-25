@@ -16,7 +16,6 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
 from daecore.memory.coordinate_runtime import stamp_origin
@@ -36,15 +35,11 @@ from daecore.memory.lifecycle import (
 from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.schema import (
     MAX_MEMORY_CONTENT_BYTES,
-    MemoryEdge,
-    MemoryEdgeType,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryTier,
     derive_facet_confidence,
     format_time,
-    memory_edge_id,
     memory_id,
     parse_time,
     utc_now,
@@ -196,16 +191,6 @@ _CORROBORATION_ORIGINS_CAP = 64
 # verbatim as an alternate phrasing of the matched record, capped FIFO so a
 # hot record reinforced from many reworded writes can't bloat its metadata.
 _ALTERNATE_PHRASINGS_CAP = 32
-
-# The attributed operator-assessment events `memory activate` may still emit.
-# VALIDATED is a qualifying lifecycle event; USED and CONTRADICTED remain
-# attributed evidence without automatic lifecycle credit.
-OPERATOR_ASSESSMENT_EVENT_TYPES = frozenset({
-    MemoryEventType.USED,
-    MemoryEventType.VALIDATED,
-    MemoryEventType.CONTRADICTED,
-})
-
 
 def _apply_facet_restamp(record: MemoryRecord, change: FacetRestamp) -> None:
     """Rewrite exactly the classifier-owned fields of one authoritative record.
@@ -390,66 +375,13 @@ class Engine:
         event: MemoryEvent,
         *,
         now: datetime,
-        edges: dict[str, MemoryEdge] | None = None,
     ) -> MemoryRecord:
         """Materialize the derived state and commit record+event atomically."""
         self._materialize_lifecycle(record, pending_events=[event], now=now)
         record.updated_at = now
         records[record.id] = record
-        self._b.commit_record_events([record], [event], edges=edges)
+        self._b.commit_record_events([record], [event])
         return record
-
-    # ------------------------------------------------------------------
-    # Edge reinforcement
-    # ------------------------------------------------------------------
-
-    def _prepare_reinforced_edges_locked(
-        self,
-        records: dict[str, MemoryRecord],
-        record_ids: list[str],
-        *,
-        now=None,
-        edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
-        weight_delta: float = 1.0,
-    ) -> tuple[dict[str, MemoryEdge], list[MemoryEdge]]:
-        """Calculate edge replacements without committing them.
-
-        Topology reinforces among CURRENT revisions only; an edge is
-        provenance, not lifecycle credit, so attention does not gate it.
-        """
-        at = now or utc_now()
-        active_ids = sorted({
-            record_id for record_id in record_ids
-            if (record := records.get(record_id)) is not None
-            and record.is_current
-        })
-        if len(active_ids) < 2:
-            return self._b._read_edges(), []
-        edges = self._b._read_edges()
-        changed: list[MemoryEdge] = []
-        for source_id, target_id in combinations(active_ids, 2):
-            edge_id = memory_edge_id(source_id, target_id, edge_type)
-            edge = edges.get(edge_id)
-            if edge is None:
-                edge = MemoryEdge(
-                    id=edge_id,
-                    source_id=source_id,
-                    target_id=target_id,
-                    edge_type=edge_type,
-                    weight=weight_delta,
-                    activation_count=1,
-                    created_at=at,
-                    updated_at=at,
-                    last_activated_at=at,
-                )
-            else:
-                edge.weight += weight_delta
-                edge.activation_count += 1
-                edge.updated_at = at
-                edge.last_activated_at = at
-            edges[edge.id] = edge
-            changed.append(edge)
-        return edges, changed
 
     # ------------------------------------------------------------------
     # Writes
@@ -628,7 +560,6 @@ class Engine:
         self,
         content: str,
         *,
-        tier: MemoryTier | str | None = None,
         producer_kind: str = 'agent_write',
         producer_id: str = 'agent',
         content_types: list[str] | None = None,
@@ -705,18 +636,10 @@ class Engine:
                     tau_version = stamps.tau_version
                 except Exception:  # noqa: BLE001 — classify must never block a write
                     resolved_content_types = ['observation']
-        # Tier is a lifecycle judgment orthogonal to semantic facets. An
-        # explicit caller `tier=` is a revision-scoped pin; omission means
-        # the auto mode, effectively short, until receipt-backed recurring
-        # use promotes it.
-        if tier is None:
-            tier_mode = TierMode.AUTO
-        else:
-            tier_mode = (
-                TierMode.PINNED_LONG
-                if MemoryTier(tier) is MemoryTier.LONG
-                else TierMode.PINNED_SHORT
-            )
+        # Every new revision starts under automatic lifecycle policy. A rare
+        # long-retention override is a separate, audited exact-record action,
+        # never a creation-time shortcut.
+        tier_mode = TierMode.AUTO
         facet_confidence = derive_facet_confidence(
             resolved_content_types,
             facet_posteriors,
@@ -981,89 +904,6 @@ class Engine:
                 reason=reason or 'explicit revival',
             )
             return self._commit_lifecycle_event(records, record, event, now=at)
-
-    def record_assessment(
-        self,
-        record_id: str,
-        event_type: MemoryEventType | str,
-        *,
-        now=None,
-        reason: str | None = None,
-        coactivated_ids: list[str] | None = None,
-        metadata: dict[str, Any] | None = None,
-        operator_attributed: bool = False,
-    ) -> MemoryRecord:
-        """Record one attributed operator assessment event.
-
-        ``used``/``validated``/``contradicted`` are explicit operator/CLI
-        assertions, never passive measurements. ``validated`` is a qualifying
-        lifecycle event on an owned revision; the others are retained
-        evidence without automatic lifecycle credit. A non-current target
-        records a ``BLOCKED`` event instead of mutating frozen history.
-        """
-        event_type = MemoryEventType(event_type)
-        if event_type not in OPERATOR_ASSESSMENT_EVENT_TYPES:
-            raise ValueError(
-                f'unsupported assessment event {event_type.value!r}; '
-                "expected one of 'used', 'validated', 'contradicted'"
-            )
-        if not operator_attributed:
-            raise ValueError(
-                f'{event_type.value} assessment requires explicit operator attribution'
-            )
-        at = now or utc_now()
-        with self._store._locked():
-            records = self._b._read_records()
-            record = records.get(record_id)
-            if record is None:
-                raise ValueError(f'memory {record_id!r} does not exist')
-            if not record.is_current:
-                self._b._append_event_unlocked(MemoryEvent(
-                    record_id=record.id,
-                    event_type=MemoryEventType.BLOCKED,
-                    created_at=at,
-                    reason=reason or 'assessment blocked for retired revision',
-                    metadata={
-                        'requested_event_type': event_type.value,
-                        **dict(metadata or {}),
-                    },
-                ))
-                return record
-            if coactivated_ids:
-                record.linked_memory_ids = sorted(
-                    set(record.linked_memory_ids).union(coactivated_ids)
-                )
-            event = MemoryEvent(
-                record_id=record.id,
-                event_type=event_type,
-                created_at=at,
-                reason=reason,
-                coactivated_ids=list(coactivated_ids or []),
-                metadata={'operator_attributed': True, **dict(metadata or {})},
-            )
-            edges: dict[str, MemoryEdge] | None = None
-            if coactivated_ids and event_type in {
-                MemoryEventType.USED,
-                MemoryEventType.VALIDATED,
-            }:
-                edges, changed = self._prepare_reinforced_edges_locked(
-                    records,
-                    [record.id, *coactivated_ids],
-                    now=at,
-                )
-                if not changed:
-                    edges = None
-            if (
-                event_type is MemoryEventType.VALIDATED
-                and may_earn_lifecycle_events(record)
-            ):
-                return self._commit_lifecycle_event(
-                    records, record, event, now=at, edges=edges,
-                )
-            record.updated_at = at
-            records[record.id] = record
-            self._b.commit_record_events([record], [event], edges=edges)
-            return record
 
     def settle_delivery(
         self,

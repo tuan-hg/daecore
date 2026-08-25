@@ -8,10 +8,13 @@ from unittest import mock
 
 import pytest
 
-from daecore.memory import Attention, MemoryEventType, MemoryTier
-from daecore.memory.lifecycle import SHORT_DORMANCY, TierMode
-from daecore.memory.schema import memory_id
+from daecore.memory import Attention, MemoryEventType
+from daecore.memory.correction import annotate_record
+from daecore.memory.lifecycle import SHORT_DORMANCY, TierMode, derive_lifecycle
+from daecore.memory.schema import MemoryEvent, memory_id
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 @contextmanager
@@ -27,7 +30,6 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
     with _store(tmp_path) as store:
         record = store.remember(
             "Mirror Daecore changes to the sibling OSS repo.",
-            tier=MemoryTier.SHORT,
             producer_id="agent",
             tags=["mirror", "daecore"],
         )
@@ -35,10 +37,9 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
         loaded = reopened.get(record.id)
         assert loaded is not None
         assert loaded.content == record.content
-        # A new revision is active and, having been written with an explicit
-        # tier, pinned short. There is no probationary third state.
+        # A new revision is active under automatic lifecycle policy.
         assert loaded.attention_state() is Attention.ACTIVE
-        assert loaded.tier_mode is TierMode.PINNED_SHORT
+        assert loaded.tier_mode is TierMode.AUTO
         assert loaded.tags == ["mirror", "daecore"]
 
 
@@ -133,7 +134,6 @@ def test_content_limit_refuses_without_mutating_or_rewriting(tmp_path) -> None:
         with pytest.raises(ValueError, match="exceeds the 160-byte memory content limit"):
             store.remember(
                 content,
-                tier=MemoryTier.SHORT,
                 content_byte_limit=160,
             )
         assert store.list_records(include_inactive=True) == []
@@ -159,7 +159,6 @@ def test_content_within_limit_is_preserved_exactly(tmp_path) -> None:
     with _store(tmp_path) as store:
         record = store.remember(
             content,
-            tier=MemoryTier.SHORT,
             content_byte_limit=160,
         )
         assert record.content == content
@@ -188,13 +187,13 @@ def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:
         store.close()
 
 
-def test_an_untouched_record_goes_dormant_while_a_validated_one_stays_active(
+def test_an_untouched_record_goes_dormant_while_a_confirmed_one_stays_active(
     tmp_path,
 ) -> None:
     """Dormancy is a deadline, not a swept score.
 
     Nothing runs to demote the weak record: its anchor is simply old. The
-    validated record's anchor moved, so the same clock reads it as active.
+    confirmed record's anchor moved, so the same clock reads it as active.
     """
     now = datetime(2026, 5, 7, tzinfo=UTC)
     with _store(tmp_path) as store:
@@ -206,50 +205,43 @@ def test_an_untouched_record_goes_dormant_while_a_validated_one_stays_active(
             "Mirror parity check is required after Daecore changes.",
             now=now - timedelta(days=150),
         )
-        strong = store.record_assessment(
+        annotate_record(
+            store,
             strong.id,
-            MemoryEventType.VALIDATED,
             now=now - timedelta(days=5),
-            reason="Validated by a mirror parity run.",
-            operator_attributed=True,
+            annotation_class='confirmed',
+            content='Confirmed by a mirror parity run.',
         )
+        strong = store.get(strong.id)
+        assert strong is not None
 
         assert store.get(weak.id).attention_state(now) is Attention.DORMANT
         assert store.get(strong.id).attention_state(now) is Attention.ACTIVE
         assert strong.dormant_at > weak.dormant_at
 
 
-def test_only_validation_earns_lifecycle_credit_among_assessments(tmp_path) -> None:
-    """`used` is retained evidence; `validated` is an explicit assessment.
-
-    Both are operator-attributed, and neither is a passive measurement — but
-    only one of them resets the dormancy anchor.
-    """
+def test_historical_validation_keeps_its_original_lifecycle_effect() -> None:
+    """Retained labels stay truthful even though no current writer emits them."""
     now = datetime(2026, 5, 7, tzinfo=UTC)
     later = now + timedelta(days=10)
-    with _store(tmp_path) as store:
-        record = store.remember("Maybe useful memory.", now=now)
-        baseline = record.dormant_at
+    used = MemoryEvent(
+        record_id='mem_history',
+        event_type=MemoryEventType.USED,
+        created_at=later,
+    )
+    validated = MemoryEvent(
+        record_id='mem_history',
+        event_type=MemoryEventType.VALIDATED,
+        created_at=later,
+    )
 
-        used = store.record_assessment(
-            record.id, MemoryEventType.USED, now=later, operator_attributed=True,
-        )
-        assert used.dormant_at == baseline
+    used_state = derive_lifecycle(created_at=now, events=[used], now=later)
+    validated_state = derive_lifecycle(
+        created_at=now,
+        events=[validated],
+        now=later,
+    )
 
-        validated = store.record_assessment(
-            record.id,
-            MemoryEventType.VALIDATED,
-            now=later,
-            operator_attributed=True,
-        )
-        assert validated.dormant_at == later + SHORT_DORMANCY
-        assert validated.dormancy_basis_event_type == (
-            MemoryEventType.VALIDATED.value
-        )
-
-
-def test_an_assessment_without_operator_attribution_is_refused(tmp_path) -> None:
-    with _store(tmp_path) as store:
-        record = store.remember("A claim awaiting assessment.")
-        with pytest.raises(ValueError, match="operator attribution"):
-            store.record_assessment(record.id, MemoryEventType.VALIDATED)
+    assert used_state.dormant_at == now + SHORT_DORMANCY
+    assert validated_state.dormant_at == later + SHORT_DORMANCY
+    assert validated_state.dormancy_basis_event_type == 'validated'

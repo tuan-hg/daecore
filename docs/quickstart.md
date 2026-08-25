@@ -239,15 +239,15 @@ The agent sees:
   directory (unattributed if it falls outside every registered workspace).
   Generated memory always uses a SQLCipher `store.enc`; retired plaintext
   store files are refused rather than opened. A new record starts in
-  automatic tier mode — effectively short and active — until an operator
-  pins a tier or its own evidence promotes it. A success
+  automatic tier mode — effectively short and active. Its own evidence may
+  promote it, and a later exact-record action may pin it long. A success
   response means the canonical record and its encrypted projection obligation
   committed together with FULL durability; index projection may finish just
   afterward. Lock, disk, and fsync failures return explicit unpersisted-write
   errors.
 - `set_memory_tier(memory_id, mode)` / `revive_memory(memory_id)` — the two
-  explicit lifecycle controls: pin a record short or long (or return it to
-  `auto`), and bring a dormant record back into the working set. Changing
+  explicit lifecycle controls: pin a record long (or return it to `auto`),
+  and bring a dormant record back into the working set. Changing
   tier never revives a dormant record; revival is its own audited act.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id)`.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction.

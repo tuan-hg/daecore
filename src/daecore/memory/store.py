@@ -33,7 +33,6 @@ from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
-    MemoryTier,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.context import require_operation_authority
@@ -522,7 +521,6 @@ class MemoryStore:
         self,
         content: str,
         *,
-        tier: MemoryTier | str | None = None,
         producer_kind: str = 'agent_write',
         producer_id: str = 'agent',
         content_types: list[str] | None = None,
@@ -551,7 +549,7 @@ class MemoryStore:
     ):
         return self._engine.remember(
             content,
-            tier=tier, producer_kind=producer_kind,
+            producer_kind=producer_kind,
             producer_id=producer_id, content_types=content_types,
             tags=tags, evidence=evidence,
             now=now,
@@ -594,25 +592,6 @@ class MemoryStore:
         reason: str | None = None,
     ) -> MemoryRecord:
         return self._engine.revive(record_id, now=now, reason=reason)
-
-    @_canonical_store_mutation
-    def record_assessment(
-        self,
-        record_id: str,
-        event_type: MemoryEventType | str,
-        *,
-        now=None,
-        reason: str | None = None,
-        coactivated_ids: list[str] | None = None,
-        metadata: dict[str, Any] | None = None,
-        operator_attributed: bool = False,
-    ) -> MemoryRecord:
-        return self._engine.record_assessment(
-            record_id, event_type,
-            now=now, reason=reason, coactivated_ids=coactivated_ids,
-            metadata=metadata,
-            operator_attributed=operator_attributed,
-        )
 
     def delivered_queries_for(
         self,

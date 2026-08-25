@@ -510,12 +510,11 @@ def _render_memory_inventory(report, *, stream) -> None:
     by_mode = lifecycle.get('current_by_tier_mode') or {}
     mode_labels = {
         'auto': 'auto',
-        'pinned_short': 'pinned short',
         'pinned_long': 'pinned long',
     }
     mode_parts = [
         f'{mode_labels[mode]} {int(by_mode[mode]):,}'
-        for mode in ('auto', 'pinned_short', 'pinned_long')
+        for mode in ('auto', 'pinned_long')
         if by_mode.get(mode)
     ]
     lifecycle_rows: list[tuple[str, str]] = [(

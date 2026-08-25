@@ -12,7 +12,7 @@ from daecore.memory.evidence_inspection import (
     inspect_memory,
 )
 from daecore.memory.store import MemoryStore
-from tests._helpers.records import record_coactivation
+from tests._helpers.records import seed_coactivation_edges
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -68,9 +68,9 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
         store, 'inspectable memory', ['decision'],
         tags=['ops'],
         linked_memory_ids=[linked.id],
-        tier='long',
     )
-    record_coactivation(store, record.id, [linked.id])
+    record = store.set_tier_mode(record.id, 'pinned_long')
+    seed_coactivation_edges(store, record.id, [linked.id])
     payload = inspect_memory(record.id, store=store)
 
     assert payload['lane'] == 'owned_memory'
@@ -86,7 +86,7 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert lifecycle['effective_tier'] == 'long'
     assert lifecycle['attention'] == 'active'
     assert lifecycle['basis_event_type'] == 'created'
-    assert lifecycle['policy_id'] == 'owned-lifecycle.v1'
+    assert lifecycle['policy_id'] == 'owned-lifecycle'
     assert 'stored dormancy boundary' in lifecycle['attention_reason']
     assert 'pinned long' in lifecycle['tier_reason']
     assert 'created' in lifecycle['basis_reason']

@@ -15,9 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from daecore.memory import MemoryTier
 from daecore.memory.store import MemoryStore
-from tests._helpers.records import record_coactivation
+from tests._helpers.records import seed_coactivation_edges
 
 
 def _config(root: Path):
@@ -63,7 +62,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                         record = store.remember(
                             content,
                             content_types=["observation"],
-                            tier=MemoryTier.SHORT,
                         )
                         with id_lock:
                             written_ids.append(record.id)
@@ -121,7 +119,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             for i in range(N):
                 rec = store.remember(
                     f"re-entrancy-probe-{i}",
-                    tier=MemoryTier.SHORT,
                 )
                 record_ids.append(rec.id)
 
@@ -149,7 +146,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
             # Hold the outer lock so the real assessment must re-enter it.
             with store._locked():
-                record_coactivation(store, record_ids[0], record_ids[1:])
+                seed_coactivation_edges(store, record_ids[0], record_ids[1:])
 
             self.assertTrue(
                 len(observed_depths) > 0,
@@ -177,7 +174,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             for i in range(5):
                 rec = store.remember(
                     f"deadlock-probe-{i}",
-                    tier=MemoryTier.SHORT,
                 )
                 record_ids.append(rec.id)
 
@@ -187,7 +183,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             def run():
                 try:
                     with store._locked():
-                        record_coactivation(store, record_ids[0], record_ids[1:])
+                        seed_coactivation_edges(store, record_ids[0], record_ids[1:])
                         result.extend(store.list_edges())
                 except Exception as exc:  # noqa: BLE001
                     exc_holder.append(exc)

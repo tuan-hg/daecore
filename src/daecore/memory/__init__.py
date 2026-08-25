@@ -25,7 +25,6 @@ from daecore.memory.schema import (
 )
 from daecore.memory.search import MemorySearchHit, search_memory
 from daecore.memory.synthesis import synthesize_coactivations
-from daecore.memory.training import build_training_dataset, build_training_examples
 
 __all__ = [
     'Attention',
@@ -39,8 +38,6 @@ __all__ = [
     'MemoryTier',
     'Origin',
     'TierMode',
-    'build_training_dataset',
-    'build_training_examples',
     'derive_lifecycle',
     'memory_graph_report',
     'search_memory',

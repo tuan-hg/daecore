@@ -157,9 +157,9 @@ profile (`daecore install --accelerator` / `daecore update --accelerator
 auto|cpu|dml|cuda`), which selects among release-registered profiles only.
 Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
-Owned-memory lifecycle is derived from delivery, reaffirmation, and
-explicit assessment against a dormancy deadline, so there is no decay
-sweep to arm or disarm.
+Owned-memory lifecycle is derived from creation, acknowledged delivery,
+reaffirmation, qualifying annotations, and revival against a dormancy
+deadline, so there is no decay sweep to arm or disarm.
 
 Generated/imported memory remains installation-global regardless of
 `[recall.cross_workspace]`; that setting scopes only canonical corpus recall.

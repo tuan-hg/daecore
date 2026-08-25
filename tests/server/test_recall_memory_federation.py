@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.server as server
-from daecore.memory import MemoryTier
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.searcher import SearchResults
 from daecore.server.scoping import CorpusWorkspaceSelection
@@ -216,7 +215,6 @@ def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
     try:
         store.remember(
             "Always validate trap handling before deployment.",
-            tier=MemoryTier.LONG,
             now=now,
             content_types=["trap"],
             facet_posteriors={

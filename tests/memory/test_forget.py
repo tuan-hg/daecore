@@ -22,7 +22,7 @@ from daecore.memory.forget import (
 from daecore.memory.store import MemoryStore
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._helpers.memory_state import set_exact_record_state
-from tests._helpers.records import record_coactivation
+from tests._helpers.records import seed_coactivation_edges
 
 
 def _config(root):
@@ -229,7 +229,7 @@ def test_execute_due_forgets_creates_snapshot_removes_records_and_recover_restor
         first = _remember(store, 'forget first', now=now)
         second = _remember(store, 'forget second', now=now)
         keep = _remember(store, 'keep me', now=now + timedelta(minutes=5))
-        record_coactivation(store, first.id, [second.id], now=now)
+        seed_coactivation_edges(store, first.id, [second.id], now=now)
         scheduled = schedule_forget(
             config,
             ForgetSelector(before=now + timedelta(minutes=1)),
@@ -273,7 +273,7 @@ def test_forget_rolls_back_record_deletion_when_edge_rewrite_fails(
         store = MemoryStore(config)
         target = _remember(store, 'forget atomically', now=now)
         keep = _remember(store, 'keep atomically', now=now + timedelta(minutes=5))
-        record_coactivation(store, target.id, [keep.id], now=now)
+        seed_coactivation_edges(store, target.id, [keep.id], now=now)
         schedule_forget(
             config,
             ForgetSelector(before=now + timedelta(minutes=1)),

@@ -58,7 +58,6 @@ from daecore.cli.memory_commands.reclassify import (  # noqa: F401
 from daecore.cli.memory_commands.verbs import (  # noqa: F401
     cmd_correction_revert,
     cmd_maintain,
-    cmd_memory_assess,
     cmd_memory_revive,
     cmd_memory_search,
     cmd_memory_sync_native,

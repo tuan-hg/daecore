@@ -6,6 +6,25 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: manual assessment labels and short-retention pins
+  (2026-08-25).** Every new owned memory now starts under automatic retention.
+  A user may pin one exact current revision long or return it to automatic
+  policy, but cannot force early dormancy while the memory remains current.
+  The `memory assess` command and its `used`, `validated`, and `contradicted`
+  writer are removed; correction, annotation, delivery, reaffirmation, and
+  revival remain the evidence-bearing lifecycle paths. Old assessment event
+  names remain readable as history but no current surface emits them. The
+  assessment-derived training exporter is also removed because it had no
+  production caller and treated manual labels as tuning truth. The encrypted
+  memory schema advances to 7 so obsolete `pinned_short` state is refused by
+  construction; the supported installation was converted once before the new
+  runtime was activated, with no migration or compatibility reader left in
+  the product. The current lifecycle authority is now the stable
+  `owned-lifecycle` identity rather than a stacked `.v1` name. That local cut
+  also brought 235 retained coactivation edges
+  from their stale schema-5 stamp to schema 7, so the strict current edge
+  reader can open them again.
+
 - **Removed: the temporary configuration cutover bridge
   (2026-08-25).** The operator-controlled installation on this host was first
   verified on the current `schema_version = 2` authority, current workspace

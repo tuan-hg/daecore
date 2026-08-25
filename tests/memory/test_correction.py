@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory import MemoryEventType, MemoryTier
+from daecore.memory import MemoryEventType
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     SAC_PENDING_WINNER_MARKER,
@@ -40,7 +40,6 @@ def store(tmp_path):
 def _remember(store: MemoryStore, content: str, **kwargs):
     # Attention is derived from the dormancy deadline, so it is not something
     # a writer sets — a freshly written record is active by construction.
-    kwargs.setdefault("tier", MemoryTier.LONG)
     kwargs.setdefault("now", NOW)
     return store.remember(content, **kwargs)
 
