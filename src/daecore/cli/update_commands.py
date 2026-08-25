@@ -1267,6 +1267,43 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         python_executable=pre_python,
     )
     accelerator_pending = not accelerator_satisfied
+    if profile_record is None and accelerator_satisfied:
+        # Establish the authority before consulting index metadata. Existing
+        # installations can have a verified accelerated runtime and a served
+        # generation from before execution identity was stamped. Leaving the
+        # record absent makes the prescribed refresh fall to the CPU floor,
+        # so the repair cannot reproduce the runtime that built the index.
+        # This writes only what the fresh provider execution probe proved; an
+        # unverified runtime still goes through candidate preparation below.
+        try:
+            profile_record = execution_profile.write_activation(
+                requested_mode=requested_mode,
+                requested_source=requested_source,
+                profile=target_profile,
+                runtime_target=(
+                    str(current_rt) if current_rt is not None else None
+                ),
+                onnx_runtime_version=target_runtime_plan.runtime_version,
+                selection_reason=selection_reason,
+                verification_detail=(
+                    'active runtime passed the provider execution check'
+                ),
+            )
+        except execution_profile.ProfileError as exc:
+            term.step(
+                'fail',
+                'execution-profile record was not written',
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        profile_activation_unproven = False
+        term.step(
+            'info',
+            'execution profile recorded',
+            detail=f'{target_profile.label} ({target_profile.profile_id})',
+            stream=sys.stdout,
+        )
     # The record must exist and name the target profile; anything else is
     # repairable state drift the update converges (a plain rewrite when the
     # runtime already realizes the profile).
