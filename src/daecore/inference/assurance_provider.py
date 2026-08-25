@@ -31,6 +31,14 @@ _DML_CPU_CONTROL_OPS = frozenset({
     'Unsqueeze',
 })
 
+# These operators are substantive over model tensors but the release embedder
+# also uses them to assemble dynamic shapes.  Admit only the latter: small
+# integer/bool scalars and vectors.  An operator-name allowlist alone would
+# let a real CPU embedding lookup pass the placement proof.
+_DML_CPU_SHAPE_VALUE_OPS = frozenset({'Equal', 'Gather', 'Where'})
+_DML_SHAPE_VALUE_DTYPES = frozenset({'bool', 'int32', 'int64'})
+_DML_SHAPE_VALUE_MAX_ELEMENTS = 16
+
 
 @dataclass(frozen=True, slots=True)
 class ModelInventory:
@@ -265,12 +273,42 @@ def _dml_profile_has_only_control_cpu_ops(events: object) -> bool:
             continue
         if provider == 'DmlExecutionProvider':
             dml_nodes += 1
-        elif (
-            provider == 'CPUExecutionProvider'
-            and op_name not in _DML_CPU_CONTROL_OPS
-        ):
+        elif provider == 'CPUExecutionProvider':
+            if op_name in _DML_CPU_CONTROL_OPS:
+                continue
+            if (
+                op_name in _DML_CPU_SHAPE_VALUE_OPS
+                and _uses_only_small_shape_values(args)
+            ):
+                continue
             return False
     return dml_nodes > 0
+
+
+def _uses_only_small_shape_values(args: dict[str, object]) -> bool:
+    """Whether a profiled node consumes and produces only tiny shape values."""
+    tensors: list[object] = []
+    for field in ('input_type_shape', 'output_type_shape'):
+        values = args.get(field)
+        if not isinstance(values, list) or not values:
+            return False
+        tensors.extend(values)
+    for tensor in tensors:
+        if not isinstance(tensor, dict) or len(tensor) != 1:
+            return False
+        dtype, shape = next(iter(tensor.items()))
+        if dtype not in _DML_SHAPE_VALUE_DTYPES or not isinstance(shape, list):
+            return False
+        if len(shape) > 1:
+            return False
+        elements = 1
+        for dimension in shape:
+            if type(dimension) is not int or dimension < 0:
+                return False
+            elements *= dimension
+        if elements > _DML_SHAPE_VALUE_MAX_ELEMENTS:
+            return False
+    return True
 
 
 def inspect_model_execution(config: Any, inventory: ModelInventory) -> ModelExecutionReport:

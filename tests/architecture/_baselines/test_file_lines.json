@@ -446,6 +446,7 @@
   "tests/inference/test_classifier_resolution.py": 112,
   "tests/inference/test_classifier_staging.py": 193,
   "tests/inference/test_dml_placement_policy.py": 62,
+  "tests/inference/test_dml_shape_placement_policy.py": 50,
   "tests/inference/test_execution_profile.py": 412,
   "tests/inference/test_execution_profile_preparation.py": 131,
   "tests/inference/test_execution_profile_runtime_resolution.py": 70,
