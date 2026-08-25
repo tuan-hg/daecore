@@ -1,8 +1,19 @@
-"""Command-surface taxonomy: visibility classes, dicts, and help finalization."""
+"""Command-surface taxonomy: visibility classes, group policies, disclosure.
+
+Two questions about every command are answered here and nowhere else: does its
+row render in help, and — when it does not — where does a person learn the
+exact spelling? :mod:`daecore.cli.parser.surface` walks the built parser and
+enforces both against the tree that actually shipped.
+
+Classification is closed. An unknown name raises rather than defaulting to
+visible, because the failure mode that matters is a command published by
+omission.
+"""
 from __future__ import annotations
 
-import argparse
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import Enum
 
 _UNSTABLE_JSON_NOTICE = (
@@ -27,6 +38,10 @@ _WHILE_DISABLED_FLAG = '--while-disabled'
 _USER_SCOPE_ONLY_COMMANDS: frozenset[str] = frozenset({'serve'})
 
 
+class CommandSurfaceError(RuntimeError):
+    """The built parser declares less than the surface contract requires."""
+
+
 def _unstable_json_help(default: str | None = None) -> str:
     lead = f'Output format (default: {default}).' if default else 'Output format.'
     return f'{lead} {_UNSTABLE_JSON_NOTICE}'
@@ -40,8 +55,8 @@ class VisibilityClass(str, Enum):
 
 # Surface taxonomy: a small operator core stays top-level; the long tail nests
 # under noun groups. DEV_ONLY gates dev machinery out of default help (it still
-# runs; shown under DAECORE_SHOW_DEV). A missing name defaults to OPERATOR
-# (see `_is_visible`).
+# runs; shown under DAECORE_SHOW_DEV). Every registered name needs a row —
+# there is no default class.
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Indexing & workspace intake
     'sync': VisibilityClass.OPERATOR,
@@ -96,6 +111,14 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'relocate': VisibilityClass.OPERATOR,
 }
 
+# `store import` is a group of its own. It had no policy until the surface
+# census required one, which is why its help rendered argparse's brace wall.
+_STORE_IMPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'archive': VisibilityClass.OPERATOR,
+    'list': VisibilityClass.OPERATOR,
+    'detach': VisibilityClass.OPERATOR,
+}
+
 _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
     'audit': VisibilityClass.OPERATOR,
@@ -103,11 +126,9 @@ _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'ingestion': VisibilityClass.OPERATOR,
     'explain': VisibilityClass.OPERATOR,
     'inspect': VisibilityClass.OPERATOR,
-    # Tuning instrumentation (DEV_ONLY): model-diagnostics views over the
-    # query log and the near-duplicate shadow sink. Callable by exact name;
-    # hidden from operator help.
+    # Tuning instrumentation (DEV_ONLY): a model-diagnostics view over the
+    # query log. Callable by exact name; hidden from operator help.
     'telemetry': VisibilityClass.DEV_ONLY,
-    'near-dup-shadow': VisibilityClass.DEV_ONLY,
 }
 
 _RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -139,6 +160,7 @@ _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'search': VisibilityClass.OPERATOR,
     'assess': VisibilityClass.OPERATOR,
+    'erase-query': VisibilityClass.OPERATOR,
     'tier': VisibilityClass.OPERATOR,
     'revive': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
@@ -148,6 +170,137 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'revert-correction': VisibilityClass.DEV_ONLY,
     'maintain': VisibilityClass.DEV_ONLY,
 }
+
+# Which policy governs the members of each command group, keyed by the group's
+# own path (``()`` is the top level). The surface walk resolves a group's
+# policy from this map, so a group registered without a row fails construction
+# instead of publishing its members by default.
+_GROUP_VISIBILITY: Mapping[tuple[str, ...], Mapping[str, VisibilityClass]] = {
+    (): _TOP_LEVEL_VISIBILITY,
+    ('store',): _STORE_COMMAND_VISIBILITY,
+    ('store', 'import'): _STORE_IMPORT_COMMAND_VISIBILITY,
+    ('reports',): _REPORTS_COMMAND_VISIBILITY,
+    ('runtime',): _RUNTIME_COMMAND_VISIBILITY,
+    ('models',): _MODELS_COMMAND_VISIBILITY,
+    ('maintenance',): _MAINTENANCE_COMMAND_VISIBILITY,
+    ('verify',): _VERIFY_COMMAND_VISIBILITY,
+    ('memory',): _MEMORY_COMMAND_VISIBILITY,
+}
+
+
+class DiscoveryKind(str, Enum):
+    """How the exact spelling of a hidden command reaches whoever needs it."""
+
+    FINDING = 'finding'
+    """A production message prints the complete runnable command."""
+
+    CALLER = 'caller'
+    """A production caller invokes the route; no human types it."""
+
+    DEVELOPER_HELP = 'developer_help'
+    """Listed once developer help exposes its nearest hidden parent."""
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryDisclosure:
+    """Where a command hidden from normal help is nevertheless discoverable.
+
+    ``owner`` is a path under ``src/daecore`` and ``evidence`` is the literal
+    text that must appear in it, so the declaration is checked against the real
+    source rather than restating itself.
+    """
+
+    kind: DiscoveryKind
+    why: str
+    owner: str | None = None
+    evidence: str | None = None
+
+
+_RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
+    'serve': RecoveryDisclosure(
+        DiscoveryKind.CALLER,
+        'The daemon spawn guard and MCP launcher start this child route.',
+        owner='daemon/spawn_guard.py',
+        evidence="'daecore.cli', 'serve'",
+    ),
+    '_context-bind': RecoveryDisclosure(
+        DiscoveryKind.CALLER,
+        'Host session adapters bind context through this exact-runtime bridge.',
+        owner='setup/templates/shared/host-context-bind.js',
+        evidence="['_context-bind']",
+    ),
+    '_drift-plan': RecoveryDisclosure(
+        DiscoveryKind.CALLER,
+        'Update probes the new runtime for package-owned data migrations.',
+        owner='cli/update_commands.py',
+        evidence="'_drift-plan'",
+    ),
+    '_config-migrate': RecoveryDisclosure(
+        DiscoveryKind.CALLER,
+        'Update runs the configuration authority migration in a child process.',
+        owner='cli/update_commands.py',
+        evidence="'_config-migrate', '--apply'",
+    ),
+    'maintenance status': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Operation admission refusal prints it when a barrier blocks work.',
+        owner='operations/admission.py',
+        evidence='daecore maintenance status',
+    ),
+    'maintenance recover': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Operation admission refusal prints it when recovery is required.',
+        owner='operations/admission.py',
+        evidence='daecore maintenance recover',
+    ),
+    'memory revert-correction': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'A failed correction reversal prints the exact retry command.',
+        owner='cli/memory_commands/verbs.py',
+        evidence='daecore memory revert-correction',
+    ),
+    'memory maintain': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Memory inventory findings print the candidate-creation command.',
+        owner='cli/memory_commands/verbs.py',
+        evidence='daecore memory maintain --apply-safe',
+    ),
+    'runtime hosts': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'The daemon host-config repair action names it as the manual step.',
+        owner='assurance/repair/actions/daemon.py',
+        evidence='daecore runtime hosts --apply',
+    ),
+    'reports telemetry': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'A mode usage error prints the exact telemetry invocation.',
+        owner='cli/retrieval_commands/reports.py',
+        evidence='daecore reports telemetry',
+    ),
+    'verify events': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Memory inventory prints it as the transparency-log follow-up.',
+        owner='cli/memory_commands/inventory.py',
+        evidence='daecore verify events',
+    ),
+    'verify chain': RecoveryDisclosure(
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore verify --help` once the dev inventory shows verify.',
+    ),
+    'verify inclusion': RecoveryDisclosure(
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore verify --help` once the dev inventory shows verify.',
+    ),
+    'verify checkpoint': RecoveryDisclosure(
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore verify --help` once the dev inventory shows verify.',
+    ),
+    'verify anchor': RecoveryDisclosure(
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore verify --help` once the dev inventory shows verify.',
+    ),
+}
+
 _TRUTHY_ENV = {'1', 'true', 'yes', 'on'}
 
 
@@ -155,77 +308,30 @@ def _show_dev_commands() -> bool:
     return os.environ.get('DAECORE_SHOW_DEV', '').strip().lower() in _TRUTHY_ENV
 
 
+def classification_for(
+    name: str,
+    visibility: Mapping[str, VisibilityClass],
+) -> VisibilityClass:
+    """The declared class for ``name``, or a construction failure.
+
+    There is deliberately no default: an unclassified command would otherwise
+    become operator-visible by omission.
+    """
+    try:
+        return visibility[name]
+    except KeyError:
+        raise CommandSurfaceError(
+            f'command {name!r} has no visibility classification; add it to the '
+            'owning group policy in daecore.cli.parser.visibility'
+        ) from None
+
+
 def _is_visible(
     name: str,
     show_dev: bool,
-    visibility: dict[str, VisibilityClass],
+    visibility: Mapping[str, VisibilityClass],
 ) -> bool:
-    classification = visibility.get(name, VisibilityClass.OPERATOR)
+    classification = classification_for(name, visibility)
     return classification is VisibilityClass.OPERATOR or (
         show_dev and classification is VisibilityClass.DEV_ONLY
     )
-
-
-def _help_for(
-    name: str,
-    help_text: str,
-    *,
-    visibility: dict[str, VisibilityClass] = _TOP_LEVEL_VISIBILITY,
-) -> str:
-    if not _is_visible(name, _show_dev_commands(), visibility):
-        return argparse.SUPPRESS
-    return help_text
-
-
-def _finalize_help_surface(
-    sub: argparse._SubParsersAction,
-    show_dev: bool,
-    visibility: dict[str, VisibilityClass],
-) -> None:
-    # No brace-wall: usage lines name a placeholder; the command inventory
-    # lives in the designed help screens, grouped and aligned.
-    sub.metavar = '<command>'
-    sub._choices_actions = [  # noqa: SLF001 - argparse exposes no public hook for this.
-        action for action in sub._choices_actions  # noqa: SLF001
-        if _is_visible(action.dest, show_dev, visibility)
-    ]
-    # A command group can itself live inside a broader group. Keep this
-    # group's policy on its action so outer help finalization cannot overwrite
-    # the nested typo-suggestion policy.
-    sub._dc_subcommand_visibility = visibility  # noqa: SLF001
-    sub._dc_show_dev = show_dev  # noqa: SLF001
-    for parser in sub.choices.values():
-        parser._dc_subcommand_visibility = visibility  # noqa: SLF001
-        parser._dc_show_dev = show_dev  # noqa: SLF001
-
-
-def _inherit_subcommand_descriptions(parser: argparse.ArgumentParser) -> None:
-    """Use each live command's inventory help as its default help preface.
-
-    Argparse consumes ``add_parser(..., help=...)`` for the parent command
-    list but does not reuse it on ``command --help``. That left most leaf help
-    screens as a bare usage line plus flags. Explicit descriptions still win;
-    this only supplies the already-canonical one-line explanation when a leaf
-    has none.
-    """
-    sub = next(
-        (
-            action
-            for action in parser._actions  # noqa: SLF001
-            if isinstance(action, argparse._SubParsersAction)
-        ),
-        None,
-    )
-    if sub is None:
-        return
-    help_by_name = {
-        action.dest: action.help
-        for action in sub._choices_actions  # noqa: SLF001
-        if action.help is not argparse.SUPPRESS
-    }
-    for name, child in sub.choices.items():
-        if not (child.description or '').strip():
-            help_text = help_by_name.get(name)
-            if help_text:
-                child.description = help_text
-        _inherit_subcommand_descriptions(child)

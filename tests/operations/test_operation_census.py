@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import ast
 from pathlib import Path
 
@@ -22,25 +21,19 @@ SRC = ROOT / "src" / "daecore"
 
 
 def _cli_leaves() -> set[str]:
+    """Terminal command paths, read from the one production surface census.
+
+    Re-deriving the tree here is how a leaf ends up admitted by the operation
+    registry while help, dispatch, or visibility disagree about it.
+    """
     from daecore.cli.parser import build_parser
+    from daecore.cli.parser.surface import RouteKind, command_routes
 
-    leaves: set[str] = set()
-
-    def _walk(parser: argparse.ArgumentParser, prefix: tuple[str, ...]) -> None:
-        children = [
-            action
-            for action in parser._actions  # noqa: SLF001 - argparse has no public tree API
-            if isinstance(action, argparse._SubParsersAction)  # noqa: SLF001
-        ]
-        if not children:
-            leaves.add(" ".join(prefix))
-            return
-        for action in children:
-            for name, child in action.choices.items():
-                _walk(child, (*prefix, name))
-
-    _walk(build_parser(), ())
-    return leaves
+    return {
+        route.spelling
+        for route in command_routes(build_parser())
+        if route.kind is RouteKind.LEAF
+    }
 
 
 def _static_string_calls(function_name: str) -> set[str]:

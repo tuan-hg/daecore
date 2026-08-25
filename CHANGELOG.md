@@ -6,6 +6,23 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the CLI refuses to build a half-registered command (2026-08-24).**
+  Help finalization, handler ownership, and visibility classification are now
+  derived from one walk of the parser that actually shipped, so a command
+  cannot satisfy one contract and quietly miss another. Three holes closed:
+  `daecore store import --help` rendered argparse's raw `{archive,list,detach}`
+  brace wall because its group was never finalized; a leaf under `reports`
+  could pass its handler check by inheriting the bare-group default and would
+  have dispatched to the stats report; and a command with no visibility row
+  defaulted to operator-visible, so `memory erase-query` was published by
+  omission rather than by decision. Every command hidden from normal help now
+  declares where its exact spelling is printed or invoked, checked against the
+  real source. The exit-code lint gate scans the CLI package recursively —
+  every command owner in a subpackage was previously unchecked. Supported
+  successful argv behavior and exit codes are unchanged. The nested brace wall
+  and the misleading diagnostic for a mistyped option value (`--tier working`)
+  are corrected.
+
 - **Added: one release-governed execution-profile authority for the three
   fixed model roles (2026-08-21).** Each installation now runs exactly one
   release-registered execution profile — CPU, DirectML, or the CUDA hybrid —

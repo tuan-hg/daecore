@@ -287,7 +287,6 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore reports [stats]` | Index health snapshot; `stats` is the default when omitted |
 | `daecore reports ingestion [--workspace ID] [--path PATH] [--json]` | Verify the current generation's stored ingestion report and inspect filtered discovery, admission, and parser evidence |
-| `daecore reports near-dup-shadow [--events N]` | Content-free report over the near-duplicate shadow capture sink: gate decision counts, cosine distribution, producer stratification; hidden from default reports help |
 | `daecore doctor` | Run a findings-first health check over install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on a blocking issue or required activation |
 | `daecore uninstall [--yes] [--purge --confirm-purge PURGE]` | Remove host wiring and the system while preserving the encrypted memory bundle; purge requires typed intent |
 | `daecore reports explain QUERY` | Show retrieval provenance and the evidence contract for each hit |

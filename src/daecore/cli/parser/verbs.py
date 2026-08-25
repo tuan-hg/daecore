@@ -3,10 +3,7 @@ from __future__ import annotations
 
 import argparse
 
-from daecore.cli.parser.visibility import (
-    _help_for,
-    _unstable_json_help,
-)
+from daecore.cli.parser.visibility import _unstable_json_help
 
 
 def _wire_workspace_verbs(sub):
@@ -371,13 +368,10 @@ def _wire_daemon_verbs(sub):
     """Daemon and ad-hoc search: serve, search."""
     serve_p = sub.add_parser(
         'serve',
-        help=_help_for(
-            'serve',
-            (
-                'Run the Daecore MCP server as a long-lived HTTP daemon on localhost. '
-                'Multiple MCP-aware clients (Claude Code, Codex, Cursor, …) can then share '
-                'one warm model load and one index instead of paying per-spawn cold-start.'
-            ),
+        help=(
+            'Run the Daecore MCP server as a long-lived HTTP daemon on localhost. '
+            'Multiple MCP-aware clients (Claude Code, Codex, Cursor, …) can then share '
+            'one warm model load and one index instead of paying per-spawn cold-start.'
         ),
     )
     serve_p.add_argument(

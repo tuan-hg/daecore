@@ -19,31 +19,56 @@ class _SuggestiveParser(argparse.ArgumentParser):
     text, so this covers the top-level command and any nested one (the prog in
     the help hint already names the level, e.g. `daecore memory`)."""
 
-    def error(self, message):
-        parsed = _parse_invalid_choice(message)
-        if parsed is not None:
-            bad, choices = parsed
-            visibility = getattr(self, '_dc_subcommand_visibility', None)
-            show_dev = getattr(self, '_dc_show_dev', _show_dev_commands())
-            for action in self._actions:
-                if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
-                    action_visibility = getattr(action, '_dc_subcommand_visibility', None)
-                    if action_visibility is not None:
-                        visibility = action_visibility
-                        show_dev = getattr(action, '_dc_show_dev', show_dev)
-                    break
-            if visibility is not None:
-                choices = [
-                    choice for choice in choices
-                    if _is_visible(choice, show_dev, visibility)
-                ]
-            _render_unknown_choice(self.prog, bad, choices)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # ``argparse`` copies ``_defaults`` from ``parents=[...]`` parsers.
+        # Keep a separate declaration ledger so surface validation can tell a
+        # handler wired on this parser from one merely inherited by copying.
+        self._dc_own_default_keys: set[str] = set()
+
+    def set_defaults(self, **kwargs) -> None:
+        self._dc_own_default_keys.update(kwargs)
+        super().set_defaults(**kwargs)
+
+    def _check_value(self, action, value) -> None:
+        """Render suggestions only for an actual subcommand action.
+
+        Invalid option values and invalid subcommands share the same argparse
+        error text. Intercepting the typed action here avoids scraping that
+        text and prevents values such as ``--tier working`` from being
+        diagnosed as commands.
+        """
+        if (
+            isinstance(action, argparse._SubParsersAction)  # noqa: SLF001
+            and action.choices is not None
+            and value not in action.choices
+        ):
+            _render_unknown_choice(
+                self.prog,
+                str(value),
+                self._offerable(action),
+            )
             self.exit(exit_codes.USAGE)
-        # Every other usage error: one clean line + help pointer instead of
-        # argparse's usage dump.
+        super()._check_value(action, value)  # noqa: SLF001
+
+    def error(self, message):
+        # One clean line + help pointer instead of argparse's usage dump.
         from daecore.cli import help_screens
         help_screens.render_usage_error(self.prog, message)
         self.exit(exit_codes.USAGE)
+
+    def _offerable(self, action: argparse._SubParsersAction) -> list[str]:
+        """Return commands this exact group may offer as suggestions."""
+        choices = list(action.choices)
+        visibility = getattr(action, '_dc_subcommand_visibility', None)
+        if visibility is None:
+            visibility = getattr(self, '_dc_subcommand_visibility', None)
+        if visibility is None:
+            return choices
+        show_dev = getattr(action, '_dc_show_dev', None)
+        if show_dev is None:
+            show_dev = getattr(self, '_dc_show_dev', _show_dev_commands())
+        return [c for c in choices if _is_visible(c, show_dev, visibility)]
 
     def print_help(self, file=None):
         from daecore.cli import help_screens
@@ -54,23 +79,6 @@ class _SuggestiveParser(argparse.ArgumentParser):
             help_screens.render_group_help(role[1], self, stream=file or sys.stdout)
         else:
             help_screens.restyled_verb_help(self, stream=file or sys.stdout)
-
-
-def _parse_invalid_choice(message: str):
-    """Pull (bad_token, [choices]) out of argparse's invalid-choice message, or
-    None for any other error. Tolerates BOTH the quoted (`'a', 'b'`) and the
-    unquoted (`a, b`) "choose from" formats CPython has shipped across the
-    supported >=3.12 range (gh-130750) -- scraping only the quoted form would
-    silently render no suggestion on a newer interpreter."""
-    import re
-    m = re.search(r"invalid choice: '?([^'\s)]+)'? \(choose from (.+)\)", message)
-    if m is None:
-        return None
-    raw = m.group(2)
-    quoted = re.findall(r"'([^']+)'", raw)
-    choices = quoted or [c.strip() for c in raw.split(',') if c.strip()]
-    return m.group(1), choices
-
 
 def _render_unknown_choice(prog: str, bad: str, choices: list[str]) -> None:
     """Clean stderr lines for a mistyped command, with a `did you mean` hint."""

@@ -31,7 +31,7 @@ def test_reports_help_hides_telemetry_instrumentation() -> None:
     for hidden in ('telemetry', 'near-dup-shadow'):
         assert hidden not in commands
     # The retired shapes are gone from parsing entirely.
-    for verb in ('oci', 'routing', 'observability', 'info'):
+    for verb in ('oci', 'routing', 'observability', 'info', 'near-dup-shadow'):
         result = _run_cli('reports', verb, env={'DAECORE_SHOW_DEV': '1'})
         assert result.returncode == 2, verb
         assert f"unknown command '{verb}'" in result.stderr, verb

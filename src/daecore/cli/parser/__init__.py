@@ -41,13 +41,21 @@ from daecore.cli.parser.entry import (  # noqa: F401
     main,
 )
 from daecore.cli.parser.suggest import (  # noqa: F401
-    _parse_invalid_choice,
     _render_unknown_choice,
     _SuggestiveParser,
 )
+from daecore.cli.parser.surface import (  # noqa: F401
+    CommandRoute,
+    RouteKind,
+    command_routes,
+    finalize_surface,
+    hidden_invocable_routes,
+)
 from daecore.cli.parser.visibility import (  # noqa: F401
+    _GROUP_VISIBILITY,
     _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
+    _RECOVERY_DISCLOSURE,
     _REPORTS_COMMAND_VISIBILITY,
     _RUNTIME_COMMAND_VISIBILITY,
     _STORE_COMMAND_VISIBILITY,
@@ -57,11 +65,13 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     _USER_SCOPE_ONLY_COMMANDS,
     _VERIFY_COMMAND_VISIBILITY,
     _WHILE_DISABLED_FLAG,
+    CommandSurfaceError,
+    DiscoveryKind,
+    RecoveryDisclosure,
     VisibilityClass,
-    _finalize_help_surface,
-    _help_for,
     _is_visible,
     _show_dev_commands,
     _unstable_json_help,
+    classification_for,
 )
 from daecore.sentinel.lifecycle import _DISABLED_ALLOWED_COMMANDS  # noqa: F401

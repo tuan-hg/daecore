@@ -3,7 +3,9 @@
 Top-level registration order is owned HERE and preserved exactly (it is the
 order the help inventory and suggestion sets render in); each group's internal
 order is owned by its wiring function in ``groups``/``verbs``. Help
-finalization runs at the end, once, over every group.
+finalization is not sequenced here at all: ``surface.finalize_surface`` walks
+the finished tree once, so a group is finalized because it exists rather than
+because a matching call was remembered.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from daecore.cli.parser.groups import (
 from daecore.cli.parser.suggest import (
     _SuggestiveParser,
 )
+from daecore.cli.parser.surface import finalize_surface
 from daecore.cli.parser.verbs import (
     _wire_daemon_verbs,
     _wire_lifecycle_verbs,
@@ -29,18 +32,8 @@ from daecore.cli.parser.verbs import (
     _wire_workspace_verbs,
 )
 from daecore.cli.parser.visibility import (
-    _MAINTENANCE_COMMAND_VISIBILITY,
-    _MEMORY_COMMAND_VISIBILITY,
-    _MODELS_COMMAND_VISIBILITY,
-    _REPORTS_COMMAND_VISIBILITY,
-    _RUNTIME_COMMAND_VISIBILITY,
-    _STORE_COMMAND_VISIBILITY,
     _TOP_LEVEL_VISIBILITY,
-    _VERIFY_COMMAND_VISIBILITY,
     _WHILE_DISABLED_FLAG,
-    _finalize_help_surface,
-    _help_for,
-    _inherit_subcommand_descriptions,
     _show_dev_commands,
 )
 from daecore.sentinel.lifecycle import _disabled_allowed_commands_text
@@ -83,19 +76,17 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest='cmd', required=True, parser_class=_SuggestiveParser)
     context_bind_p = sub.add_parser(
         '_context-bind',
-        help=_help_for('_context-bind', 'Establish bounded conversation context'),
+        help='Establish bounded conversation context',
     )
     context_bind_p.set_defaults(_skip_autonomous_housekeeping=True)
     drift_plan_p = sub.add_parser(
         '_drift-plan',
-        help=_help_for('_drift-plan', 'Inspect package-owned data migrations'),
+        help='Inspect package-owned data migrations',
     )
     drift_plan_p.set_defaults(_skip_autonomous_housekeeping=True)
     config_migrate_p = sub.add_parser(
         '_config-migrate',
-        help=_help_for(
-            '_config-migrate', 'Migrate the global configuration authority',
-        ),
+        help='Migrate the global configuration authority',
     )
     config_migrate_p.add_argument(
         '--apply', action='store_true',
@@ -121,7 +112,6 @@ def build_parser() -> argparse.ArgumentParser:
         reports_sub,
         runtime_sub,
         models_sub,
-        maintenance_sub,
         verify_sub,
     ) = _wire_group_parents(sub)
 
@@ -144,19 +134,9 @@ def build_parser() -> argparse.ArgumentParser:
     memory_sub = memory_p.add_subparsers(dest='memory_cmd', required=True)
     _wire_memory(memory_sub)
 
-    _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
-
-    _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
-    _finalize_help_surface(reports_sub, show_dev, _REPORTS_COMMAND_VISIBILITY)
-    _finalize_help_surface(runtime_sub, show_dev, _RUNTIME_COMMAND_VISIBILITY)
-    _finalize_help_surface(models_sub, show_dev, _MODELS_COMMAND_VISIBILITY)
-    _finalize_help_surface(
-        maintenance_sub,
-        show_dev,
-        _MAINTENANCE_COMMAND_VISIBILITY,
-    )
-    _finalize_help_surface(verify_sub, show_dev, _VERIFY_COMMAND_VISIBILITY)
-    _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
+    # One traversal finalizes help for every group, checks that each name is
+    # classified, and refuses a leaf or bare-group route with no owned handler.
+    finalize_surface(parser, show_dev)
 
     # Screen routing: print_help() and the bare-invocation intercept pick a
     # designed screen by parser role — root reference, per-group screen, or
@@ -169,5 +149,4 @@ def build_parser() -> argparse.ArgumentParser:
         group_parser = sub.choices.get(group_name)
         if group_parser is not None:
             group_parser._dc_role = ('group', group_name)  # noqa: SLF001
-    _inherit_subcommand_descriptions(parser)
     return parser

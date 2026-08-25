@@ -44,7 +44,6 @@ _CLI_PATHS = (
     "reports stats", "reports audit", "reports monitoring",
     "reports ingestion", "reports telemetry",
     "reports inspect", "reports explain",
-    "reports near-dup-shadow",
     "runtime rollback", "runtime versions", "runtime hosts",
     "models prepare", "models status",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
@@ -421,7 +420,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "reports ingestion": _READ,
     "reports inspect": _READ,
     "reports explain": _READ,
-    "reports near-dup-shadow": _READ,
     "runtime versions": _READ,
     # Not read-only despite their reporting/runtime framing: backup seals a
     # recovery artifact and appends its assurance receipt, telemetry reset

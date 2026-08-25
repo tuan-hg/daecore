@@ -19,24 +19,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.cli.parser import _parse_invalid_choice, _SuggestiveParser, build_parser  # noqa: E402
-
-
-class ParseInvalidChoiceTests(unittest.TestCase):
-    """The choice extractor must survive both CPython 'choose from' formats —
-    quoted ('a', 'b') and unquoted (a, b) — so the suggestion never silently
-    vanishes on a newer interpreter (gh-130750)."""
-
-    def test_quoted_format(self):
-        msg = "argument cmd: invalid choice: 'obsorb' (choose from 'refresh', 'absorb', 'use')"
-        self.assertEqual(_parse_invalid_choice(msg), ('obsorb', ['refresh', 'absorb', 'use']))
-
-    def test_unquoted_format(self):
-        msg = "argument cmd: invalid choice: obsorb (choose from refresh, absorb, use)"
-        self.assertEqual(_parse_invalid_choice(msg), ('obsorb', ['refresh', 'absorb', 'use']))
-
-    def test_non_choice_error_is_ignored(self):
-        self.assertIsNone(_parse_invalid_choice('the following arguments are required: cmd'))
+from daecore.cli.parser import _SuggestiveParser, build_parser  # noqa: E402
 
 
 class CommandSuggestionTests(unittest.TestCase):

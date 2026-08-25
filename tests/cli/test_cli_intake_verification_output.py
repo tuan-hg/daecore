@@ -13,7 +13,6 @@ from daecore.cli import (
     data,
     event_commands,
     exit_codes,
-    salience_commands,
     verify_commands,
 )
 
@@ -48,26 +47,6 @@ def test_verify_events_json_uses_data_emitter(monkeypatch, capsys) -> None:
 
     assert code == exit_codes.OK
     assert emitted == [{"ok": True, "records_checked": 0}]
-    assert capsys.readouterr() == ("", "")
-
-
-def test_salience_markdown_uses_plain_data_emitter(monkeypatch, capsys) -> None:
-    emitted: list[str] = []
-    monkeypatch.setattr(salience_commands.salience_audit, "read_entries", lambda **_kw: [])
-    monkeypatch.setattr(data, "emit", lambda value, **_kw: emitted.append(value))
-
-    code = salience_commands.cmd_inspect_salience(
-        SimpleNamespace(
-            aging=False,
-            proposed=False,
-            relay_skips=False,
-            salience_limit=None,
-            format="markdown",
-        )
-    )
-
-    assert code == exit_codes.OK
-    assert emitted == ["# Salience decisions\n\n_no firing decisions logged yet._\n"]
     assert capsys.readouterr() == ("", "")
 
 
@@ -110,7 +89,6 @@ def test_owned_cli_modules_have_no_direct_output_calls() -> None:
     owned = (
         "absorb_commands.py",
         "event_commands.py",
-        "salience_commands.py",
         "verify_commands.py",
     )
     offenders: list[str] = []

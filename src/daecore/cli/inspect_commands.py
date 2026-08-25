@@ -246,10 +246,6 @@ def _render_markdown(payload: dict) -> str:
 
 
 def cmd_inspect(args) -> int:
-    if args.inspect_target == "salience":
-        from daecore.cli.salience_commands import cmd_inspect_salience
-
-        return cmd_inspect_salience(args)
     from daecore.memory.evidence_inspection import (
         InvalidContinuation,
         StaleEvidenceReference,

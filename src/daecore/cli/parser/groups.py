@@ -10,12 +10,16 @@ from __future__ import annotations
 import argparse
 
 from daecore.cli.parser.handlers import LazyHandler as lazy
-from daecore.cli.parser.visibility import _help_for, _unstable_json_help
+from daecore.cli.parser.visibility import _unstable_json_help
 
 
 def _wire_group_parents(sub):
     """Create the noun-group parent parsers (top-level order: store, reports,
-    runtime, models, maintenance, and verify) and the maintenance leaves."""
+    runtime, models, maintenance, and verify) and the maintenance leaves.
+
+    Maintenance is complete on return — its two leaves are wired here — so its
+    subparsers handle is not part of the returned wiring set.
+    """
     store_p = sub.add_parser(
         'store',
         help='Back up, restore, export/import, forget, and prune the memory store',
@@ -23,9 +27,8 @@ def _wire_group_parents(sub):
     store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
     reports_p = sub.add_parser(
         'reports',
-        # Names only what the default help lists; `telemetry` and
-        # `near-dup-shadow` are DEV_ONLY, so advertising them here would point
-        # at rows the operator cannot see.
+        # Names only what the default help lists: `telemetry` is DEV_ONLY, so
+        # advertising it here would point at a row the operator cannot see.
         help='Read-only reports: health, audit history, ingestion, and retrieval evidence',
     )
     reports_sub = reports_p.add_subparsers(dest='reports_cmd')
@@ -89,14 +92,11 @@ def _wire_group_parents(sub):
     )
     verify_p = sub.add_parser(
         'verify',
-        help=_help_for(
-            'verify',
-            'Verify transparency-log integrity: events, chain, inclusion, '
-            'checkpoint, anchor',
-        ),
+        help='Verify transparency-log integrity: events, chain, inclusion, '
+             'checkpoint, anchor',
     )
     verify_sub = verify_p.add_subparsers(dest='verify_cmd', required=True)
-    return store_sub, reports_sub, runtime_sub, models_sub, maintenance_sub, verify_sub
+    return store_sub, reports_sub, runtime_sub, models_sub, verify_sub
 
 
 def _wire_store(store_sub):
@@ -402,24 +402,6 @@ def _wire_reports(reports_sub):
         reports_func=lazy('retrieval_commands.reports', 'cmd_telemetry_report'),
     )
     # The lazy binding keeps report-only code out of unrelated CLI startup.
-    near_dup_shadow_p = reports_sub.add_parser(
-        'near-dup-shadow',
-        help='What the write-time near-duplicate gate suppressed, and how near the misses were',
-    )
-    near_dup_shadow_p.add_argument(
-        '--events',
-        type=int,
-        default=0,
-        metavar='N',
-        help=(
-            'also list the N most recent captured events. Content-free: '
-            'timestamps, outcome, producer, cosine, threshold, and record ids '
-            'only — stored memory content is never printed'
-        ),
-    )
-    near_dup_shadow_p.set_defaults(
-        reports_func=lazy('near_dup_shadow_commands', 'cmd_report_near_dup_shadow'),
-    )
     # --- Evidence inspection & lifecycle -------------------------------------
     inspect_p = reports_sub.add_parser(
         'inspect',
@@ -429,8 +411,7 @@ def _wire_reports(reports_sub):
         'inspect_target',
         help=(
             'An exact evidence reference (memory_id or chunk_id from a '
-            'recall), "record" (record <memory_id>), or "salience" (recent '
-            'salience fire/nudge/skip decisions)'
+            'recall), or "record" (record <memory_id>)'
         ),
     )
     inspect_p.add_argument(
@@ -461,10 +442,6 @@ def _wire_reports(reports_sub):
         '--home',
         default=None,
         help='Daecore home directory (default: from config / ~/.daecore)',
-    )
-    inspect_p.add_argument(
-        '--limit', dest='salience_limit', type=int, default=None,
-        help='inspect salience: cap recent fire/nudge/skip decisions shown',
     )
     inspect_p.set_defaults(reports_func=lazy('inspect_commands', 'cmd_inspect'))
     # --- Memory & retrieval verbs ---------------------------------------------
