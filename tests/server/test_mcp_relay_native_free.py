@@ -261,7 +261,7 @@ def test_parse_sse_single_event():
 
 def test_parse_sse_multiple_events_all_forwarded():
     """A body with a notification BEFORE the result must yield BOTH frames --
-    the daecore-client.js first-`data:`-line shortcut would drop the second."""
+    a first-`data:`-line shortcut would drop the second."""
     relay = _load_relay()
     body = (
         'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/message","params":{}}\n\n'

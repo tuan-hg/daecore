@@ -71,11 +71,11 @@ class BreachGateTests(unittest.TestCase):
 
     def test_non_recall_tool_bypasses_breach_gate(self) -> None:
         """Tools that do NOT pass breach_check=True must run normally
-        even with an active breach sentinel (e.g., daecore_session_token_budget)."""
+        even with an active breach sentinel (e.g., health)."""
         from daecore.server.tool_runtime import mcp_tool_guard
         self._seed_breach()
 
-        @mcp_tool_guard('daecore_session_token_budget')
+        @mcp_tool_guard('health')
         def _inner(arg: str) -> str:
             return f'ok:{arg}'
 

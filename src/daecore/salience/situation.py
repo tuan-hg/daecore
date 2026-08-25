@@ -15,9 +15,8 @@ from typing import Any
 class SituationVector:
     """The situation a Salience inference runs against (stage-1 output).
 
-    ``session_id`` keys the engine's in-memory per-session firing state (the
-    daemon is a singleton serving concurrent sessions, so per-session counters
-    are not persisted). The context-window fields drive the attention gate's
+    ``session_id`` keys the engine's in-memory per-session firing state, so
+    concurrent sessions do not share counters. The context-window fields drive the attention gate's
     context-pressure skip and token budget.
     """
     zone: str = 'unanchored'
@@ -55,7 +54,7 @@ def _derive_zone(file_path: str | None) -> str:
 
 
 def build_situation(payload: dict[str, Any]) -> SituationVector:
-    """Build a SituationVector from a ``/salience/evaluate`` request payload.
+    """Build a SituationVector from one host-event-shaped payload.
 
     Missing fields fall back to safe empties. An explicit ``zone`` in the
     payload wins; otherwise the zone is derived from ``file`` / ``file_path``.

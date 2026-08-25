@@ -851,7 +851,7 @@ def _resolve_workspace_config(
 
     doc = authority_doc if authority_doc is not None else _cached_authority_document()
     policy = resolve_workspace_policy(doc, entry.workspace_id)
-    # Installation-wide tables ([maintenance], [retrieval.spatial_bias], ...)
+    # Installation-wide tables ([maintenance], [fusion], [recall], ...)
     # come from the authority document, not from any per-workspace file.
     # Registry-stanza bijection is the top-level load's gate; this resolve
     # needs only the one stanza `resolve_workspace_policy` just enforced.

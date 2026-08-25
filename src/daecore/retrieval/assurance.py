@@ -31,7 +31,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:absorb",
             "cli:refresh",
             "cli:reports ingestion",
-            "cli:reports near-dup-shadow",
             "cli:reports stats",
             "cli:search",
             "cli:sync",

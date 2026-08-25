@@ -2,9 +2,12 @@
 
 Scope boundary: retrieval ranking no longer applies any coordinate bias — that
 half was retired, and reactive recall now ranks on query/content relevance
-alone. This module survives as the scorer for the proactive Salience surface
-(``salience.engine`` → ``salience.infer``), its only consumer. Nothing here is
-reachable from ``recall`` or the fusion path.
+alone. The scorer survives only for the proactive Salience surface
+(``salience.engine`` → ``salience.infer``), which is why it lives here rather
+than under ``retrieval``: keeping it there left a production layer holding code
+whose sole consumer is unshipped. Nothing here is reachable from ``recall`` or
+the fusion path, and its coefficients are fixed defaults — no config table
+feeds them.
 
 A pure, deterministic re-scorer that biases candidate memory records by their
 typed coordinates (spatial zone + code anchors, temporal validity, causal
@@ -26,8 +29,31 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from daecore.config.schema import SpatialBiasConfig
 from daecore.memory.schema import MemoryRecord
+
+
+@dataclass(frozen=True)
+class SpatialBiasConfig:
+    """Coordinate-bias coefficients for the unshipped proactive scorer.
+
+    Not an operator surface: the `[retrieval.spatial_bias]` table was retired
+    with the rest of the Salience configuration, so these are fixed defaults
+    the scorer reads. Reactive retrieval applies no coordinate bias; changing
+    them never reorders `recall`.
+
+    Conservative canon baseline. The search layer already produces the base
+    relevance (alpha*cosine + beta*bm25); the coordinate-bias scorer normalizes
+    that base to [0,1] and adds the spatial/anchor/temporal/causal terms on top.
+    alpha/beta are retained for provenance/documentation only — the scorer
+    consumes gamma/delta/epsilon/zeta.
+    """
+    alpha: float = 1.0
+    beta: float = 0.5
+    gamma: float = 0.2
+    delta: float = 0.2
+    epsilon: float = 0.1
+    zeta: float = 0.1
+
 
 # Temporal decay half-life (days) for records observed outside their validity
 # window. A record one half-life past invalid_at scores 0.5 on the temporal
@@ -163,6 +189,7 @@ def apply_coordinate_bias(
 
 __all__ = [
     'QueryContext',
+    'SpatialBiasConfig',
     'apply_coordinate_bias',
     'causal_proximity',
     'code_anchor_overlap',

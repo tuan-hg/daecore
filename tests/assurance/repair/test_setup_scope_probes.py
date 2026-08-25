@@ -1,11 +1,8 @@
 """Coverage for the setup-scope dispatcher-resolution predicate.
 
-The probe (an arm of the host-templates check) reports WARN only when a
-chain dispatcher in the project tree names a Daecore-owned hook stem *and*
-the project-scope hook file is absent — i.e., the dispatcher reference
-would not resolve. When the project-scope file is present alongside a
-user-scope install, the layout is a dual-install (intentional) and the
-probe must report nothing.
+The probe reports WARN only when a project chain dispatcher names a
+Daecore-owned hook stem whose project-scope file is absent. A matching
+project file makes the dispatcher resolvable and must produce no finding.
 
 These cases pin the predicate against silent regressions to a structural
 "any-project-chain-with-user-hook" rule.
@@ -44,7 +41,7 @@ def _seed_user_scope_hook(home: Path, sub: str, filename: str) -> Path:
     hook_dir.mkdir(parents=True, exist_ok=True)
     hook = hook_dir / filename
     hook.write_text(
-        '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+        '// _daecore_owned: claude.hooks.session-start-banner@1\n',
         encoding='utf-8',
     )
     return hook
@@ -66,20 +63,20 @@ class SplitScopePredicateTests:
         """User-scope install + dispatcher references stem + project file ABSENT → WARN.
 
         This is the canonical silent-fail surface: 'everything installed,
-        nothing fires'. The dispatcher names ``stop-daecore-write-nudge``
+        nothing fires'. The dispatcher names ``session-daecore-first-banner``
         but cannot resolve it because the project-scope file doesn't
         exist, so the user-scope hook never runs through this dispatcher.
         """
         from daecore.assurance.repair.probes.setup import _split_scope_finding
 
-        _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
+        _seed_user_scope_hook(fake_home, 'session', 'session-daecore-first-banner.js')
         project = tmp_path / 'project'
         _seed_dispatcher(
             project,
-            'stop-chain.js',
+            'session-chain.js',
             "const HOOKS = [\n"
-            "  ['stop-daecore-write-nudge', "
-            "'../stop/stop-daecore-write-nudge'],\n"
+            "  ['session-daecore-first-banner', "
+            "'../session/session-daecore-first-banner'],\n"
             "];\n",
         )
 
@@ -87,8 +84,8 @@ class SplitScopePredicateTests:
         name, status, msg = _finding.name, _finding.status, _finding.message
         assert name == 'host-templates'
         assert status == 'WARN'
-        assert 'stop-daecore-write-nudge' in msg
-        assert 'stop-chain.js' in msg
+        assert 'session-daecore-first-banner' in msg
+        assert 'session-chain.js' in msg
 
     def test_no_warn_when_project_hook_present_alongside_user_hook(
         self, fake_home, tmp_path,
@@ -102,21 +99,24 @@ class SplitScopePredicateTests:
         """
         from daecore.assurance.repair.probes.setup import _split_scope_finding
 
-        _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
+        _seed_user_scope_hook(fake_home, 'session', 'session-daecore-first-banner.js')
         project = tmp_path / 'project'
         # Project-scope hook file present at the resolvable path.
-        project_hook = project / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        project_hook = (
+            project / '.claude' / 'hooks' / 'session'
+            / 'session-daecore-first-banner.js'
+        )
         project_hook.parent.mkdir(parents=True, exist_ok=True)
         project_hook.write_text(
-            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n',
             encoding='utf-8',
         )
         _seed_dispatcher(
             project,
-            'stop-chain.js',
+            'session-chain.js',
             "const HOOKS = [\n"
-            "  ['stop-daecore-write-nudge', "
-            "'../stop/stop-daecore-write-nudge'],\n"
+            "  ['session-daecore-first-banner', "
+            "'../session/session-daecore-first-banner'],\n"
             "];\n",
         )
 
@@ -133,14 +133,14 @@ class SplitScopePredicateTests:
         """
         from daecore.assurance.repair.probes.setup import _split_scope_finding
 
-        _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
+        _seed_user_scope_hook(fake_home, 'session', 'session-daecore-first-banner.js')
         project = tmp_path / 'project'
         _seed_dispatcher(
             project,
-            'stop-chain.js',
+            'session-chain.js',
             "const HOOKS = [\n"
-            "  ['stop-verify-changed', '../stop/stop-verify-changed'],\n"
-            "  ['stop-cost-tracker', '../stop/stop-cost-tracker'],\n"
+            "  ['session-user-first', '../session/session-user-first'],\n"
+            "  ['session-user-last', '../session/session-user-last'],\n"
             "];\n",
         )
 
@@ -159,8 +159,8 @@ class SplitScopePredicateTests:
         project = tmp_path / 'project'
         _seed_dispatcher(
             project,
-            'stop-chain.js',
-            "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
+            'session-chain.js',
+            "['session-daecore-first-banner', '../session/session-daecore-first-banner']\n",
         )
 
         assert _split_scope_finding(project) is None
@@ -169,12 +169,12 @@ class SplitScopePredicateTests:
         """The WARN message must guide operators to the fix."""
         from daecore.assurance.repair.probes.setup import _split_scope_finding
 
-        _seed_user_scope_hook(fake_home, 'stop', 'stop-daecore-write-nudge.js')
+        _seed_user_scope_hook(fake_home, 'session', 'session-daecore-first-banner.js')
         project = tmp_path / 'project'
         _seed_dispatcher(
             project,
-            'stop-chain.js',
-            "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
+            'session-chain.js',
+            "['session-daecore-first-banner', '../session/session-daecore-first-banner']\n",
         )
 
         _finding_5 = _split_scope_finding(project)

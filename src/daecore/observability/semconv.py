@@ -552,16 +552,6 @@ _AUDIT_EVENTS = {
         'record_count': INT,
         'operator': STR,
     }),
-    # Salience efferent fire. One record per evaluation that
-    # surfaced a reminder; carries what fired so the audit log shows the
-    # proactive output. causality_parent_event_id (the host event) is an
-    # optional base field. Lists may be empty (inferred-only or explicit-only).
-    'salience.fired': _schema({
-        'host_event_context_hash': STR,
-        'fired_rule_ids': LIST,
-        'fired_record_ids': LIST,
-        'token_cost': INT,
-    }),
 }
 
 _LEGACY_NATIVE_PRUNE_EVENT = _schema({
@@ -628,31 +618,6 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         event_field=None,
         synthetic_event='query_recorded',
         sealed=True,
-    ),
-    'salience_decisions': LogSchema(
-        filename='salience_decisions.jsonl',
-        base_required={
-            'ts': STR,
-            'decision': STR,
-            'top_score': NULLABLE_NUMBER,
-            'token_cost': INT,
-            'fired': INT,
-            'reasons': LIST,
-        },
-        base_optional={
-            'fired_facets': LIST,
-            'fired_standings': LIST,
-            'fired_record_ids': LIST,
-            'duration_ms': INT,
-            'session': STR,
-            'zone': STR,
-            'channel': STR,
-            'corpus_workspace_unresolved': BOOL,
-            'monitor_candidates': LIST,
-        },
-        events={'salience_decision': _schema()},
-        event_field=None,
-        synthetic_event='salience_decision',
     ),
     'audit': LogSchema(
         filename='audit.jsonl',
@@ -744,21 +709,6 @@ def _validate_event_record(
             line,
             event_name=event_name,
             field='level',
-            event_timestamp=event_timestamp,
-        ))
-    if (
-        log_name == 'salience_decisions'
-        and isinstance(record.get('decision'), str)
-        and record['decision'] not in {'fire', 'nudge', 'skip'}
-    ):
-        issues.append(_issue(
-            log_name,
-            'invalid_value',
-            "field 'decision' must be one of ['fire', 'nudge', 'skip']",
-            file,
-            line,
-            event_name=event_name,
-            field='decision',
             event_timestamp=event_timestamp,
         ))
     if event_name is None:

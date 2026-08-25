@@ -10,10 +10,10 @@ only the parent-owned boundary.
 
 Without `daecore setup`, the MCP `instructions=` block delivers framing at
 session handshake; that framing fades from the agent's working context
-after ~10-20 turns. `daecore setup` installs host reinforcement
-(SessionStart receipt binding, SessionStart daemon auto-spawn, daemon-backed
-UserPromptSubmit reflex injection with local telemetry and dedup, and a
-PreToolUse subagent boundary reminder) plus a cross-host `AGENTS.md` primer.
+after ~10-20 turns. `daecore setup` installs SessionStart receipt binding,
+optional SessionStart daemon startup, a PreToolUse subagent boundary reminder,
+and a cross-host `AGENTS.md` primer. It does not retrieve or inject evidence on
+prompts, tool results, or compaction.
 
 ## Quick start
 
@@ -140,9 +140,7 @@ agent discipline — install once per machine) and **project-scope**
 | Cross-host primer | `AGENTS.md` (project root) | project | section-marker merge |
 | Claude Code | `~/.claude/hooks/session/session-daecore-first-banner.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/session/session-start-daecore-daemon.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/hooks/prompt/prompt-salience-relay.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/pre/pre-daecore-subagent-reminder.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/hooks/lib/daecore-*.js` | **user** | wholly owned shared helpers |
 | Claude Code | `~/.claude/settings.json` | **user** | sentinel-aware JSON patch |
 | Claude Code | `~/.claude/CLAUDE.md` | **user** | section-marker merge |
 | Codex CLI | `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) | user | sentinel-aware TOML block |
@@ -203,11 +201,9 @@ bind_host = "127.0.0.1"       # do not expose remotely without auth
 approval_mode = "approve"     # or "auto"; rendered into every Codex tool block
 ```
 
-Prompt-time Claude behavior has two independent environment opt-outs:
-
-- `DAECORE_SALIENCE_ENABLED=0` disables daemon-backed salience relay injection.
-- `DAECORE_OUTBOX=0` disables failed-write outbox recovery. Leave this on
-  unless diagnosing the outbox path; it is separate from prompt verbosity.
+Daecore installs no prompt-time, tool-time, or compaction hook. After the
+bounded SessionStart orientation, evidence reaches an agent when it asks
+through the MCP operations.
 
 ## Non-interactive (CI) workflow
 
@@ -288,13 +284,6 @@ delivery capability, timestamps, and bounded handoff acknowledgement. It does
 not contain a raw host session id, prompt, query, retrieved excerpt, memory
 content, transcript body, or source path. The capsule itself is handed to the
 host and is not persisted in the receipt file.
-
-The salience relay writes a separate local-only trace at
-`~/.claude/hooks/data/daecore-reflex-trace.jsonl` (or the project-scope
-equivalent when installed with `--scope project`). It records prompt
-hashes, fire/suppression outcomes, chunk ids, byte counts, and elapsed
-time so operators can diagnose hook behavior without sending data to a
-hosted service.
 
 **Known limitation — deferred MCP tools.** Claude Code currently defers
 MCP tools beyond a certain count, so `mcp__daecore__remember` and

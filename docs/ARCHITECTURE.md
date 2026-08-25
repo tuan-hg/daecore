@@ -123,7 +123,13 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
                                         storage.schema hash primitives)
 
 policy        agent_use  (versioned agent-use policy + conversation receipts)
-              salience ─→ memory, retrieval, config
+              salience ─→ memory       (UNSHIPPED: retained engine source and
+                                        direct evaluation only; no production
+                                        entry imports salience or eval, and no
+                                        CLI, MCP, HTTP, hook, scheduler, config,
+                                        or environment path activates it. Lazy
+                                        retrieval/server imports remain inside
+                                        the isolated engine for later redesign.)
               agentic  ─→ retrieval, observability
 
 serving       server ─→ retrieval, memory, storage, agentic, workspace,

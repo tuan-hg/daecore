@@ -131,8 +131,6 @@ The authority accepts these top-level tables:
 |---|---|---|
 | `[index]` | `path` | `daecore refresh` |
 | `[fusion]` | `mode`, `alpha`, `rrf_k` | daemon restart |
-| `[retrieval.spatial_bias]` | `alpha`, `beta`, `gamma`, `delta`, `epsilon`, `zeta` | daemon restart |
-| `[salience]` | salience thresholds, budgets, and cooldowns | daemon restart |
 | `[live_reindex]` | `quiet_window_ms`, `max_wait_ms` | daemon restart |
 | `[daemon]` | `idle_timeout_sec` | daemon restart |
 | `[update]` | `auto_reconcile` | daemon restart |
@@ -143,8 +141,11 @@ The authority accepts these top-level tables:
 | `[setup.daemon]` | `port`, `bind_host` | `daecore setup` |
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
-`[embedder]`, `[reranker]`, `[induce]`, `live_reindex.enabled`, `update.auto`, and
-`maintenance.decay_enabled` are retired and rejected. The three model roles
+`[embedder]`, `[reranker]`, `[induce]`, `[salience]`, `[retrieval]`,
+`live_reindex.enabled`, `update.auto`, and `maintenance.decay_enabled` are
+retired and rejected. `[salience]` and `[retrieval.spatial_bias]` tuned a
+proactive surface that is not shipped and has no entry point, so there is
+nothing left for them to configure. The three model roles
 are fixed by each Daecore release; model/provider artifacts cannot be
 substituted through configuration or environment variables, even by
 repeating the release model ID. The one operator choice is the execution

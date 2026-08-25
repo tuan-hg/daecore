@@ -124,11 +124,11 @@ def _autofix_orphans(
         scrub_dispatcher_orphan_entries,
         scrub_settings_json_orphan_blocks,
     )
-    from daecore.setup.hook_manifest import hook_path, managed_hooks
+    from daecore.setup.hook_manifest import active_hooks, hook_path
 
     entries = {
         entry.filename: entry
-        for entry in managed_hooks('claude', scope='project')
+        for entry in active_hooks('claude', scope='project')
     }
     synth_paths = [
         hook_path(entries[name], scope='project', project_root=project_root)

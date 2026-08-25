@@ -40,9 +40,9 @@ from typing import Any
 
 from daecore.paths import home
 from daecore.setup.hook_manifest import (
+    active_hooks,
     hook_path,
     host_root,
-    managed_hooks,
     registrations,
 )
 from daecore.setup.merge import (
@@ -354,7 +354,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         _claude_settings_removal(user_claude / 'hooks')
     )
 
-    for entry in managed_hooks('claude', scope='user'):
+    for entry in active_hooks('claude', scope='user'):
         out.append(UninstallItem(
             target_path=hook_path(entry, scope='user'),
             kind='delete-file',
@@ -386,7 +386,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         sentinel_substring='_daecore_owned: cursor.rules.memory-layer',
         rationale='Daecore Cursor MDC rule',
     ))
-    (cursor_hook,) = managed_hooks('cursor', scope='user')
+    (cursor_hook,) = active_hooks('cursor', scope='user')
     out.append(UninstallItem(
         target_path=hook_path(cursor_hook, scope='user'),
         kind='delete-file',
@@ -418,7 +418,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         ],
         rationale='Daecore Codex context hook and MCP blocks in config.toml',
     ))
-    (codex_hook,) = managed_hooks('codex', scope='user')
+    (codex_hook,) = active_hooks('codex', scope='user')
     out.append(UninstallItem(
         target_path=hook_path(codex_hook, scope='user'),
         kind='delete-file',
@@ -434,7 +434,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         _claude_settings_removal('${CLAUDE_PROJECT_DIR}/.claude/hooks')
     )
     # Project hook surface (if a project-scope install was used).
-    for entry in managed_hooks('claude', scope='project'):
+    for entry in active_hooks('claude', scope='project'):
         out.append(UninstallItem(
             target_path=hook_path(entry, scope='project', project_root=project_root),
             kind='delete-file',
@@ -467,7 +467,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         json_paths=['/mcpServers/daecore'],
         rationale='Daecore Cursor MCP server entry in project .cursor/mcp.json',
     ))
-    (cursor_hook,) = managed_hooks('cursor', scope='project')
+    (cursor_hook,) = active_hooks('cursor', scope='project')
     out.append(UninstallItem(
         target_path=hook_path(cursor_hook, scope='project', project_root=project_root),
         kind='delete-file',

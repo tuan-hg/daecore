@@ -469,14 +469,10 @@ class CliTests:
         fake_home = scaffolded / '_home'
         assert (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').exists()
         assert (fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js').exists()
-        assert (fake_home / '.claude' / 'hooks' / 'prompt' / 'prompt-salience-relay.js').exists()
-        assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-client.js').exists()
-        assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js').exists()
-        assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-dedup.js').exists()
-        assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-telemetry.js').exists()
-        assert not (
-            fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        ).exists()
+        assert (fake_home / '.claude' / 'hooks' / 'pre' / 'pre-daecore-subagent-reminder.js').exists()
+        # Retired: the Salience relays and the hook libraries only they used.
+        for retired in ('prompt', 'post', 'precompact', 'lib', 'stop'):
+            assert not (fake_home / '.claude' / 'hooks' / retired).exists(), retired
         assert (fake_home / '.claude' / 'settings.json').exists()
         assert 'claude.hooks.stop-write-nudge@1' not in (
             fake_home / '.claude' / 'settings.json'
@@ -539,7 +535,7 @@ class CliTests:
         fake_home = fresh_scaffolded / '_home'
         hooks_root = fake_home / '.claude' / 'hooks'
         assert (hooks_root / 'session' / 'session-start-daecore-daemon.js').exists()
-        assert (hooks_root / 'prompt' / 'prompt-salience-relay.js').exists()
+        assert not (hooks_root / 'prompt').exists()
         assert (fake_home / '.claude' / 'settings.json').exists()
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
         assert user_claude_md.exists()
@@ -558,30 +554,6 @@ class CliTests:
 
         assert '--migrate' not in parser.format_help()
         assert parser.parse_args(['--migrate']).migrate is True
-
-    def test_user_scope_setup_warns_about_retired_stop_path(self, scaffolded, capsys):
-        from daecore.setup import cli
-        target = (
-            scaffolded / '_home' / '.claude' / 'hooks' / 'stop'
-            / 'stop-daecore-write-nudge.js'
-        )
-        target.parent.mkdir(parents=True)
-        existing = (
-            '#!/usr/bin/env node\n'
-            '// daecore-setup-template: v1.0.0 sha:aa11bb22 content_hash:12345678\n'
-            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
-            "console.log('foreign hook');\n"
-        )
-        target.write_text(existing, encoding='utf-8')
-
-        rc = cli.main(['--host', 'claude', '--yes',
-                       '--project-root', str(scaffolded)])
-
-        assert rc == 0
-        assert target.read_text(encoding='utf-8') == existing
-        out = capsys.readouterr().out
-        assert '[ORPHAN]' in out
-        assert 'claude.hooks.stop-write-nudge' in out
 
     def test_project_scope_artefacts_warn_then_migrate(self, scaffolded, capsys):
         """Pre-existing project-scope hooks must be surfaced + cleanable."""
@@ -604,27 +576,27 @@ class CliTests:
     def test_migrate_scrubs_workspace_settings_orphan_blocks(self, scaffolded, capsys):
         """Migrate must also remove _daecore_owned blocks in workspace
         settings.json whose hook command references the just-deleted file.
-        Without scrub, the dispatcher fires the missing path on every Stop.
+        Without scrub, the host fires the missing path on every session start.
         """
         from daecore.setup import cli
-        artefact = scaffolded / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        artefact = scaffolded / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
         artefact.parent.mkdir(parents=True, exist_ok=True)
         artefact.write_text('// project-scope\n', encoding='utf-8')
         settings_path = scaffolded / '.claude' / 'settings.json'
         settings_path.write_text(json.dumps({
             'hooks': {
-                'Stop': [
+                'SessionStart': [
                     {
                         'hooks': [
-                            {'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/chains/stop-chain.js"',
+                            {'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/chains/session-chain.js"',
                              'timeout': 150, 'type': 'command'},
                         ],
                         'matcher': '*',
                     },
                     {
-                        '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+                        '_daecore_owned': 'claude.hooks.session-start-banner@1',
                         'hooks': [
-                            {'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop/stop-daecore-write-nudge.js"',
+                            {'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
                              'timeout': 10, 'type': 'command'},
                         ],
                         'matcher': '*',
@@ -638,30 +610,30 @@ class CliTests:
         assert rc == 0
 
         out = capsys.readouterr().out
-        assert 'Ready — host configuration verified; written=20; unchanged=0' in out
+        assert 'Ready — host configuration verified; written=13; unchanged=0' in out
 
         survivors = json.loads(settings_path.read_text(encoding='utf-8'))
-        stop_entries = survivors['hooks']['Stop']
-        assert len(stop_entries) == 1, 'orphan _daecore_owned block must be removed'
-        assert '_daecore_owned' not in stop_entries[0]
-        assert 'stop-chain.js' in stop_entries[0]['hooks'][0]['command']
+        session_entries = survivors['hooks']['SessionStart']
+        assert len(session_entries) == 1, 'orphan _daecore_owned block must be removed'
+        assert '_daecore_owned' not in session_entries[0]
+        assert 'session-chain.js' in session_entries[0]['hooks'][0]['command']
 
     def test_migrate_scrubs_dispatcher_orphan_entries(self, scaffolded, capsys):
         """Migrate must remove daecore-targeted entries from chain dispatcher
         arrays so post-migrate dispatchers don't fire ENOENT on each tick.
         """
         from daecore.setup import cli
-        artefact = scaffolded / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        artefact = scaffolded / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
         artefact.parent.mkdir(parents=True, exist_ok=True)
         artefact.write_text('// project-scope\n', encoding='utf-8')
         chains_dir = scaffolded / '.claude' / 'hooks' / 'chains'
         chains_dir.mkdir(parents=True, exist_ok=True)
-        dispatcher = chains_dir / 'stop-chain.js'
+        dispatcher = chains_dir / 'session-chain.js'
         dispatcher.write_text(
             "const HOOKS = [\n"
-            "  ['stop-verify-changed', '../stop/stop-verify-changed'],\n"
-            "  ['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge'],\n"
-            "  ['stop-cost-tracker', '../stop/stop-cost-tracker'],\n"
+            "  ['session-user-first', '../session/session-user-first'],\n"
+            "  ['session-daecore-first-banner', '../session/session-daecore-first-banner'],\n"
+            "  ['session-user-last', '../session/session-user-last'],\n"
             "];\n",
             encoding='utf-8',
         )
@@ -671,12 +643,12 @@ class CliTests:
         assert rc == 0
 
         out = capsys.readouterr().out
-        assert 'Ready — host configuration verified; written=20; unchanged=0' in out
+        assert 'Ready — host configuration verified; written=13; unchanged=0' in out
 
         survivor = dispatcher.read_text(encoding='utf-8')
-        assert 'stop-daecore-write-nudge' not in survivor
-        assert 'stop-verify-changed' in survivor
-        assert 'stop-cost-tracker' in survivor
+        assert 'session-daecore-first-banner' not in survivor
+        assert 'session-user-first' in survivor
+        assert 'session-user-last' in survivor
 
     def test_migrate_idempotent_when_no_orphans(self, scaffolded, capsys):
         """Migrate must be safe to re-run: when no project-scope artefacts
@@ -713,8 +685,7 @@ class CliTests:
         assert rc == 0
         # All Claude hooks now in the repo.
         assert (scaffolded / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').exists()
-        assert (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-client.js').exists()
-        assert (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js').exists()
+        assert not (scaffolded / '.claude' / 'hooks' / 'lib').exists()
         assert (scaffolded / '.claude' / 'settings.json').exists()
         assert (scaffolded / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
         assert (scaffolded / '.cursor' / 'hooks' / 'daecore-context-bind.js').exists()
@@ -876,7 +847,9 @@ class ScopeAndDelegationRegressionTests:
         text = settings_path.read_text(encoding='utf-8')
         assert '${CLAUDE_PROJECT_DIR}/.claude/hooks' in text
 
-    def test_claude_setup_installs_rich_salience_relay_and_autostart(self, scaffolded):
+    def test_claude_setup_installs_the_autostart_hook_and_no_prompt_relay(
+        self, scaffolded,
+    ):
         from daecore.setup import cli
 
         rc = cli.main(['--host', 'claude', '--yes',
@@ -885,29 +858,18 @@ class ScopeAndDelegationRegressionTests:
         assert rc == 0
         fake_home = scaffolded / '_home'
         hooks_root = fake_home / '.claude' / 'hooks'
-        expected_files = [
-            hooks_root / 'prompt' / 'prompt-salience-relay.js',
-            hooks_root / 'session' / 'session-start-daecore-daemon.js',
-            hooks_root / 'lib' / 'daecore-dedup.js',
-            hooks_root / 'lib' / 'daecore-telemetry.js',
-        ]
-        for path in expected_files:
-            assert path.exists(), f'missing rich-install template file: {path}'
+        assert (hooks_root / 'session' / 'session-start-daecore-daemon.js').exists()
+        # Nothing turns a prompt, tool call, or compaction into retrieval, so
+        # neither the relays nor the libraries they needed are deployed.
+        for retired in ('prompt', 'post', 'precompact', 'lib'):
+            assert not (hooks_root / retired).exists(), retired
 
         settings = json.loads(
             (fake_home / '.claude' / 'settings.json').read_text(encoding='utf-8'),
         )
-        prompt_entries = settings['hooks']['UserPromptSubmit']
-        prompt_commands = [
-            hook['command']
-            for entry in prompt_entries
-            for hook in entry.get('hooks', [])
-            if entry.get('_daecore_owned') == 'claude.hooks.user-prompt-salience@1'
-        ]
-        assert len(prompt_commands) == 1
-        assert Path(prompt_commands[0].split('"')[1]) == (
-            hooks_root / 'prompt' / 'prompt-salience-relay.js'
-        )
+        assert not settings['hooks'].get('UserPromptSubmit')
+        assert not settings['hooks'].get('PostToolUse')
+        assert not settings['hooks'].get('PreCompact')
 
         session_entries = settings['hooks']['SessionStart']
         session_sentinels = {entry.get('_daecore_owned') for entry in session_entries}
@@ -1286,18 +1248,18 @@ class ScopeAndDelegationRegressionTests:
         from daecore.setup import cli
 
         artefact = (
-            scaffolded / '.claude' / 'hooks' / 'stop'
-            / 'stop-daecore-write-nudge.js'
+            scaffolded / '.claude' / 'hooks' / 'session'
+            / 'session-daecore-first-banner.js'
         )
         artefact.parent.mkdir(parents=True, exist_ok=True)
         artefact.write_text('// legacy\n', encoding='utf-8')
         settings = scaffolded / '.claude' / 'settings.json'
         settings.write_text(json.dumps({
-            'hooks': {'Stop': [{
-                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+            'hooks': {'SessionStart': [{
+                '_daecore_owned': 'claude.hooks.session-start-banner@1',
                 'hooks': [{'command': (
-                    'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop/'
-                    'stop-daecore-write-nudge.js"'
+                    'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/'
+                    'session-daecore-first-banner.js"'
                 )}],
             }]},
         }), encoding='utf-8')

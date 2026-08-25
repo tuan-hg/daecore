@@ -16,8 +16,7 @@ the gate delegates working-set eligibility to the shared structural floor.
 When nothing FIREs, the gate may emit a NUDGE: a generic, frequency-capped
 "utilize Daecore" adoption reminder. The engine renders it and commits the
 per-session nudge cooldown. Every outcome (FIRE / NUDGE / SKIP) is reported via
-``SalienceResult.decision`` so the daemon can write the fire/nudge/skip audit
-log without the firing modules taking an I/O dependency.
+``SalienceResult.decision`` without taking an I/O dependency.
 """
 from __future__ import annotations
 
@@ -26,13 +25,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from daecore.config.schema import SpatialBiasConfig
 from daecore.salience.compose import (
     _DEFAULT_MAX_TOKENS,
     ComposedReminder,
     render,
     render_nudge,
 )
+from daecore.salience.coordinate_bias import SpatialBiasConfig
 from daecore.salience.gate import GateConfig, _available_budget, _content_hash, apply_gate
 from daecore.salience.infer import RetrievalBackend, infer_candidates
 from daecore.salience.situation import SituationVector
@@ -42,7 +41,7 @@ from daecore.time_utils import utc_now
 
 @dataclass(frozen=True)
 class SalienceResult:
-    """Outcome of one evaluation — the ``/salience/evaluate`` response shape."""
+    """Outcome of one retained-engine evaluation."""
 
     system_reminder: str = ''
     fired_rule_ids: tuple[str, ...] = ()      # always empty (no explicit rules)
@@ -82,8 +81,7 @@ class SalienceResult:
 class SalienceEngine:
     """Orchestrates the inference firing pipeline.
 
-    Holds the in-memory per-session state (the daemon is a singleton serving
-    concurrent sessions). Inference is the sole firing model — there is no
+    Holds in-memory state for concurrent sessions. Inference is the sole firing model — there is no
     explicit-rule registry to cache or refresh. Generated memory is federated
     across workspaces, so candidates are not workspace-gated here; workspace
     attribution rides each candidate as provenance only.
@@ -106,16 +104,12 @@ class SalienceEngine:
         self._sessions = SessionStateRegistry()
 
     def reset_session(self, session_id: str | None) -> None:
-        """Clear one session's firing window. The daemon calls this on a
-        PreCompact boundary so the token budget, dedup memory, and nudge cooldown
-        restart with the fresh context window (a missing session is a no-op)."""
+        """Clear one session's firing window (a missing session is a no-op)."""
         with self._sessions.lock_for(session_id):
             self._sessions.reset(session_id)
 
     def set_on_fire(self, on_fire: Callable[[SalienceResult, SituationVector], None] | None) -> None:
-        """Wire (or rewire) the post-surface callback. The daemon sets this to
-        dispatch the fire/nudge/skip audit sink; left None the engine surfaces
-        silently — the firing modules carry no I/O coupling."""
+        """Wire the post-surface callback; ``None`` leaves the engine I/O-free."""
         self._on_fire = on_fire
 
     def evaluate(self, situation: SituationVector, *, now: datetime | None = None) -> SalienceResult:
@@ -158,7 +152,7 @@ class SalienceEngine:
         #     firing state (budget / dedup / nudge cooldown). Serialize it per
         #     session so two concurrent same-session evaluations cannot both
         #     observe the same remaining budget/cooldown and double-commit — the
-        #     daemon serves /salience/evaluate off a thread pool.
+        #     evaluator calls may run concurrently.
         with self._sessions.lock_for(situation.session_id):
             session = self._sessions.get_or_create(situation.session_id)
             # Count this evaluation BEFORE the gate reads `evals_since_fire`, so the
@@ -217,9 +211,8 @@ class SalienceEngine:
                     monitor_candidates,
                 )
 
-        # on_fire is fire-and-forget (the daemon thread-wraps it) and touches no
-        # session state — dispatch it outside the per-session lock. Fires on every
-        # surfaced outcome (FIRE + NUDGE) so the audit sink sees both.
+        # The callback touches no session state, so dispatch it outside the
+        # per-session lock. It runs on every surfaced outcome (FIRE + NUDGE).
         if self._on_fire is not None:
             self._on_fire(result, situation)
         return result

@@ -40,9 +40,9 @@ class SplitScopeTests:
         project = tmp_path / 'project'
         project.mkdir()
         # User-scope hooks but no chain dispatcher → not a split-scope risk.
-        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
-            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n',
             encoding='utf-8',
         )
         assert _split_scope_finding(project) is None
@@ -51,23 +51,23 @@ class SplitScopeTests:
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
         # Dispatcher entry names a daecore hook by stem — same pattern the
-        # operator's stop-chain.js used pre-migrate.
-        (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
+        # operator's session chain uses for user-managed dispatch.
+        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
             "const HOOKS = [\n"
-            "  ['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge'],\n"
+            "  ['session-daecore-first-banner', '../session/session-daecore-first-banner'],\n"
             "];\n",
             encoding='utf-8',
         )
-        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
-            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n',
             encoding='utf-8',
         )
         finding = _split_scope_finding(project)
         assert finding.name == 'host-templates'
         assert finding.status == 'WARN'
-        assert 'stop-chain.js' in finding.message
-        assert 'stop-daecore-write-nudge' in finding.message
+        assert 'session-chain.js' in finding.message
+        assert 'session-daecore-first-banner' in finding.message
         assert 'daecore setup --scope project' in finding.message
         assert '--migrate' not in finding.message
 
@@ -80,16 +80,16 @@ class SplitScopeTests:
         """
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
+        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
             "const HOOKS = [\n"
-            "  ['stop-verify-changed', '../stop/stop-verify-changed'],\n"
-            "  ['stop-cost-tracker', '../stop/stop-cost-tracker'],\n"
+            "  ['session-user-first', '../session/session-user-first'],\n"
+            "  ['session-user-last', '../session/session-user-last'],\n"
             "];\n",
             encoding='utf-8',
         )
-        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
-            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n',
             encoding='utf-8',
         )
         assert _split_scope_finding(project) is None
@@ -98,8 +98,8 @@ class SplitScopeTests:
         """Project-scope-only install: no user-scope hooks exist → not split."""
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
-            "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
+        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
+            "['session-daecore-first-banner', '../session/session-daecore-first-banner']\n",
             encoding='utf-8',
         )
         # No user-scope hook files created.
@@ -213,9 +213,9 @@ class HostTemplatesComposeTests:
         self, fake_home, tmp_path, no_template_drift,
     ):
         """The 2026-05-14 silent-fail class — pre-marker install lingering."""
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        stop_hook.write_text(
+        session_hook = fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
+        session_hook.parent.mkdir(parents=True)
+        session_hook.write_text(
             "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
             encoding='utf-8',
         )
@@ -224,46 +224,23 @@ class HostTemplatesComposeTests:
         row = rows[0]
         assert row.status == 'WARN'
         assert row.workspace is None
-        assert row.message.count('stop-daecore-write-nudge.js') == 1
+        assert row.message.count('session-daecore-first-banner.js') == 1
         assert 'daecore setup' in row.message
         assert row.payload == {'arms': ['sentinel-orphans']}
-
-    def test_retired_sentinel_surfaces_as_orphan_arm(
-        self, fake_home, tmp_path, no_template_drift,
-    ):
-        from daecore.sentinel import SentinelKey, render_owned_block
-
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        key = SentinelKey.parse('claude.hooks.stop-write-nudge')
-        assert key is not None
-        stop_hook.write_text(
-            render_owned_block(
-                key,
-                '1',
-                "'use strict';\nconsole.log('ok');\n",
-                comment_prefix='//',
-            ),
-            encoding='utf-8',
-        )
-        rows = _check_host_templates(self._targets(tmp_path, 'a'))
-        assert len(rows) == 1
-        assert rows[0].status == 'WARN'
-        assert 'retired sentinel' in rows[0].message
 
     def test_wrong_sentinel_key_surfaces_detail(
         self, fake_home, tmp_path, no_template_drift,
     ):
-        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-        stop_hook.parent.mkdir(parents=True)
-        stop_hook.write_text(
-            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
+        session_hook = fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
+        session_hook.parent.mkdir(parents=True)
+        session_hook.write_text(
+            '// _daecore_owned: claude.hooks.session-daemon-autostart@1\n'
             "'use strict';\nconsole.log('wrong owner');\n",
             encoding='utf-8',
         )
         rows = _check_host_templates(self._targets(tmp_path, 'a'))
         assert len(rows) == 1
-        assert 'expected claude.hooks.stop-write-nudge' in rows[0].message
+        assert 'expected claude.hooks.session-start-banner' in rows[0].message
 
     def test_project_mcp_json_fail_is_a_labeled_fail_row(
         self, fake_home, tmp_path, no_template_drift,
@@ -289,13 +266,13 @@ class HostTemplatesComposeTests:
         root = targets[0].root
         (root / '.mcp.json').write_text('{bad json', encoding='utf-8')
         (root / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (root / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
-            "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
+        (root / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
+            "['session-daecore-first-banner', '../session/session-daecore-first-banner']\n",
             encoding='utf-8',
         )
-        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
-            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
+            '// marker intentionally absent\n',
             encoding='utf-8',
         )
         rows = _check_host_templates(targets)

@@ -319,9 +319,9 @@ def _resolve_drift_audit_plan(project_root: Path) -> DriftAuditPlan:
 
 def _orphan_target_filenames(project_root: Path) -> list[str]:
     """Return exact managed basenames whose project target is referenced but absent."""
-    from daecore.setup.hook_manifest import hook_path, managed_hooks
+    from daecore.setup.hook_manifest import active_hooks, hook_path
 
-    hook_entries = managed_hooks('claude', scope='project')
+    hook_entries = active_hooks('claude', scope='project')
     by_target = {entry.target: entry for entry in hook_entries}
     by_sentinel = {
         entry.registration.sentinel: entry

@@ -7,11 +7,10 @@ writable path a scenario touches belongs to one run root, every child process
 environment is built from an allow-list rather than inherited, and cleanup
 refuses any target that does not carry this run's sentinel.
 
-The allow-list is not defensive decoration. Measured on the development host,
-an ordinary shell already exports ``DAECORE_BANNER``, ``DAECORE_SALIENCE_ENABLED``
-and ``DAECORE_MCP_RATE_LIMIT_PER_MIN``; inheriting those would silently change
-what the run proves, and inheriting ``DAECORE_HOME`` would point a scenario at
-the operator's real installation.
+The allow-list is not defensive decoration. An ordinary operator shell may
+export Daecore controls; inheriting them would silently change what the run
+proves, and inheriting ``DAECORE_HOME`` would point a scenario at the
+operator's real installation.
 
 Two platform details are load-bearing rather than incidental:
 

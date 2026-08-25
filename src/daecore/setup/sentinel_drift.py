@@ -17,8 +17,8 @@ from daecore.setup.hook_manifest import (
     HOSTS,
     SCOPES,
     ManagedHook,
+    active_hooks,
     hook_path,
-    managed_hooks,
 )
 
 
@@ -48,18 +48,14 @@ def iter_hook_target_paths(project_root: Path) -> list[tuple[Path, ManagedHook]]
     or `lib` file — and every Cursor and Codex hook — was invisible to
     sentinel inspection and repair. The manifest is now the whole set.
 
-    Retired tombstones are included, and that does not make them healthy
-    requirements: :func:`collect_setup_sentinel_issues` classifies a target
-    only when the file is actually on disk, so an absent tombstone is silence
-    while a leftover one stays recognisable for backup and removal. Nothing
-    deploys them — that set is :data:`ACTIVE_HOOKS`, and only the planner
-    reads it.
+    The manifest contains only live managed files, so an obsolete local hook
+    cannot become a permanent product compatibility path.
     """
     return [
         (hook_path(entry, scope=scope, project_root=project_root), entry)
         for scope in SCOPES
         for host in HOSTS
-        for entry in managed_hooks(host, scope=scope)
+        for entry in active_hooks(host, scope=scope)
     ]
 
 
@@ -122,38 +118,6 @@ def classify_setup_sentinel_text(
             ),
             action=SentinelFixAction.BLOCK,
             breach_kind=BreachKind.UNKNOWN_KEY,
-        )
-
-    if observed_key in registry.retired_keys():
-        # A retired key is not active ownership, so the ordinary verifier must
-        # reject it. For cleanup only, validate it against the frozen retired
-        # version and content hash before allowing backup/removal. Modified or
-        # version-drifted files still fail closed.
-        cleanup_registry = SentinelRegistry(
-            keys={str(key): version for key, version in registry.all_items().items()},
-            retired={},
-        )
-        report = verify_owned_text(
-            text,
-            comment_prefix='//',
-            registry=cleanup_registry,
-        )
-        if report is None:
-            return SetupSentinelIssue(
-                path=path,
-                expected_key=expected_key,
-                detail=(
-                    f'{path.name} carries retired sentinel {observed_key}; '
-                    'backup and removal required'
-                ),
-                action=SentinelFixAction.BACKUP_THEN_SETUP,
-            )
-        return SetupSentinelIssue(
-            path=path,
-            expected_key=expected_key,
-            detail=_report_detail(path, report),
-            action=SentinelFixAction.BLOCK,
-            breach_kind=report.breach_kind,
         )
 
     report = verify_owned_text(text, comment_prefix='//', registry=registry)

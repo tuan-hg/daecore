@@ -4,7 +4,6 @@ from __future__ import annotations
 
 PUBLIC_MCP_TOOL_NAMES = frozenset({
     'annotate_memory',
-    'daecore_session_token_budget',
     'health',
     'inspect_memory',
     'merge_memories',

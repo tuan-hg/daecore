@@ -383,11 +383,9 @@ class OrchestratorTests:
 
         assert rc == 4
         assert (
-            fake_home / '.claude' / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
-        ).exists()
-        assert (
             fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js'
         ).exists()
+        assert not (fake_home / '.claude' / 'hooks' / 'prompt').exists()
         from daecore.agent_use.policy import POLICY_VERSION
 
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
@@ -500,12 +498,12 @@ class OrchestratorTests:
         claude_dir = project / '.claude'
         claude_dir.mkdir()
         (claude_dir / 'settings.json').write_text(json.dumps({
-            'hooks': {'Stop': [{
-                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+            'hooks': {'SessionStart': [{
+                '_daecore_owned': 'claude.hooks.session-start-banner@1',
                 'hooks': [{
                     'command': (
-                        'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop'
-                        '/stop-daecore-write-nudge.js"'
+                        'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session'
+                        '/session-daecore-first-banner.js"'
                     ),
                     'type': 'command',
                 }],
@@ -513,7 +511,8 @@ class OrchestratorTests:
             }]},
         }), encoding='utf-8')
         # Confirm: hook file does NOT exist.
-        assert not (claude_dir / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
+        hook = claude_dir / 'hooks' / 'session' / 'session-daecore-first-banner.js'
+        assert not hook.exists()
 
         # Skip all five named steps — only drift-audit (which is unconditional
         # and runs before the step loop) will do any work.
@@ -534,7 +533,7 @@ class OrchestratorTests:
         settings_after = json.loads(
             (claude_dir / 'settings.json').read_text(encoding='utf-8')
         )
-        assert settings_after['hooks']['Stop'] == []
+        assert settings_after['hooks']['SessionStart'] == []
 
         # Drift-audit logs the action to ~/.daecore/install_audit.jsonl.
         audit_log = fake_home / '.daecore' / 'install_audit.jsonl'
@@ -551,7 +550,7 @@ class OrchestratorTests:
         assert entries[-1]['errors'] == []
 
         # Drift-audit does NOT re-create the hook file — scrub-only semantics.
-        assert not (claude_dir / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
+        assert not hook.exists()
 
     def test_invalid_legacy_workspace_config_is_refused_without_mutation(
         self, tmp_path,
@@ -3337,10 +3336,10 @@ class DriftAuditTests:
         project = tmp_path / 'project'
         (project / '.claude').mkdir(parents=True)
         (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'Stop': [{
-                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+            'hooks': {'SessionStart': [{
+                '_daecore_owned': 'claude.hooks.session-start-banner@1',
                 'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop/stop-daecore-write-nudge.js"',
+                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
                     'type': 'command',
                 }],
                 'matcher': '*',
@@ -3348,7 +3347,7 @@ class DriftAuditTests:
         }), encoding='utf-8')
 
         orphans = _orphan_target_filenames(project)
-        assert 'stop-daecore-write-nudge.js' in orphans
+        assert 'session-daecore-first-banner.js' in orphans
 
     def test_orphan_target_filenames_detects_when_only_user_scope_present(
         self, fake_home, tmp_path,
@@ -3363,15 +3362,15 @@ class DriftAuditTests:
         from daecore.setup.install import _orphan_target_filenames
         project = tmp_path / 'project'
         (project / '.claude').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
+        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
             '// user-scope present\n', encoding='utf-8',
         )
         (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'Stop': [{
-                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+            'hooks': {'SessionStart': [{
+                '_daecore_owned': 'claude.hooks.session-start-banner@1',
                 'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop/stop-daecore-write-nudge.js"',
+                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
                     'type': 'command',
                 }],
                 'matcher': '*',
@@ -3379,7 +3378,7 @@ class DriftAuditTests:
         }), encoding='utf-8')
 
         orphans = _orphan_target_filenames(project)
-        assert 'stop-daecore-write-nudge.js' in orphans
+        assert 'session-daecore-first-banner.js' in orphans
 
     def test_orphan_target_filenames_ignores_when_project_target_present(
         self, fake_home, tmp_path,
@@ -3390,15 +3389,15 @@ class DriftAuditTests:
 
         from daecore.setup.install import _orphan_target_filenames
         project = tmp_path / 'project'
-        (project / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
+        (project / '.claude' / 'hooks' / 'session').mkdir(parents=True)
+        (project / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
             '// project-scope present\n', encoding='utf-8',
         )
         (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'Stop': [{
-                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+            'hooks': {'SessionStart': [{
+                '_daecore_owned': 'claude.hooks.session-start-banner@1',
                 'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop/stop-daecore-write-nudge.js"',
+                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
                     'type': 'command',
                 }],
                 'matcher': '*',
@@ -3414,18 +3413,18 @@ class DriftAuditTests:
         from daecore.setup.install import _drift_audit
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
+        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
             "const HOOKS = [\n"
-            "  ['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge'],\n"
-            "  ['stop-verify-changed', '../stop/stop-verify-changed'],\n"
+            "  ['session-daecore-first-banner', '../session/session-daecore-first-banner'],\n"
+            "  ['session-user-hook', '../session/session-user-hook'],\n"
             "];\n",
             encoding='utf-8',
         )
         (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'Stop': [{
-                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+            'hooks': {'SessionStart': [{
+                '_daecore_owned': 'claude.hooks.session-start-banner@1',
                 'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop/stop-daecore-write-nudge.js"',
+                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
                     'type': 'command',
                 }],
                 'matcher': '*',
@@ -3437,16 +3436,16 @@ class DriftAuditTests:
         out = capsys.readouterr().out
         assert 'auto-fixed' in out
 
-        dispatcher_after = (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').read_text(
+        dispatcher_after = (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').read_text(
             encoding='utf-8'
         )
-        assert 'stop-daecore-write-nudge' not in dispatcher_after
-        assert 'stop-verify-changed' in dispatcher_after
+        assert 'session-daecore-first-banner' not in dispatcher_after
+        assert 'session-user-hook' in dispatcher_after
 
         settings_after = json.loads(
             (project / '.claude' / 'settings.json').read_text(encoding='utf-8')
         )
-        assert settings_after['hooks']['Stop'] == []
+        assert settings_after['hooks']['SessionStart'] == []
 
         audit_log = fake_home / '.daecore' / 'install_audit.jsonl'
         assert audit_log.is_file()

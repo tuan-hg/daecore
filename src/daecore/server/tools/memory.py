@@ -1,5 +1,5 @@
 """Owned-memory write and lifecycle tools: remember, set_memory_tier,
-revive_memory, daecore_session_token_budget.
+revive_memory.
 
 Patchable parent-module helpers are resolved through the module at call time
 so patch.object(server, ...) in tests works. The @mcp.tool() decorator fires
@@ -95,24 +95,6 @@ def _format_remember_success_body(
             '(daecore memory reclassify)'
         )
     return '\n'.join(lines)
-
-
-@mcp.tool(name='daecore_session_token_budget')
-@mcp_tool_guard('daecore_session_token_budget')
-def daecore_session_token_budget(
-    session_id: str = 'unknown',
-    context_window_tokens: int = 128000,
-    estimated_used_tokens: int = 0,
-    ctx: Context | None = None,
-) -> dict:
-    """Return a lightweight session token-budget suggestion packet."""
-    from daecore.server.budget import session_token_budget
-
-    return session_token_budget(
-        session_id=session_id,
-        context_window_tokens=context_window_tokens,
-        estimated_used_tokens=estimated_used_tokens,
-    )
 
 
 @mcp.tool()

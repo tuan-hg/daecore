@@ -9,14 +9,7 @@ _KNOWN_KEYS: Mapping[str, str] = {
     'claude.mcp.daecore': '1',
     'claude.hooks.session-start-banner': '1',
     'claude.hooks.session-daemon-autostart': '1',
-    'claude.hooks.user-prompt-salience': '1',
-    'claude.hooks.posttooluse-salience': '1',
     'claude.hooks.pre-agent-daecore-reminder': '1',
-    'claude.hooks.salience-budget-reset': '1',
-    'claude.hooks.lib-daecore-client': '1',
-    'claude.hooks.lib-daecore-write-outbox': '1',
-    'claude.hooks.lib-daecore-dedup': '1',
-    'claude.hooks.lib-daecore-telemetry': '1',
     'codex.mcp_servers.daecore': '1',
     'codex.mcp_servers.daecore.env': '1',
     'codex.mcp_servers.daecore.tools.recall': '1',
@@ -39,8 +32,6 @@ _KNOWN_KEYS: Mapping[str, str] = {
 # — but the registry knows their version so the template<->registry sync test
 # accepts their presence in a removal op rather than flagging an unknown key.
 _RETIRED_KEYS: Mapping[str, str] = {
-    'claude.hooks.user-prompt-intent-hint': '1',  # renamed -> claude.hooks.user-prompt-salience@1
-    'claude.hooks.stop-write-nudge': '1',
     # The per-facet recall tools and the composer collapsed into one `recall`
     # operation with a presentation `focus`. An installed config still carries
     # their grants; the TOML engine prunes owned blocks in its own namespace

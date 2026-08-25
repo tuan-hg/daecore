@@ -346,60 +346,6 @@ class JsonPatchIdempotencyTests(unittest.TestCase):
         self.assertNotEqual(plan2.action, MergeAction.NOOP)
 
 
-class JsonPatchLegacyHookRetirementTests(unittest.TestCase):
-    """Codex MED#3: the real Claude settings patch retires the legacy
-    UserPromptSubmit hook on update instead of leaving it registered."""
-
-    def test_real_patch_drops_retired_user_prompt_sentinel(self) -> None:
-        """A base carrying the retired ``user-prompt-intent-hint@1`` entry must
-        converge to EXACTLY ONE Daecore UserPromptSubmit hook (the salience
-        relay) after applying the shipped settings.json.patch. Before the
-        explicit remove-by-sentinel, the old entry survived alongside the new
-        one (the merge engine appends on a sentinel miss), firing a stale hook."""
-        patch_path = (
-            ROOT / 'src' / 'daecore' / 'setup' / 'templates'
-            / 'claude-code' / 'settings.json.patch'
-        )
-        tpl = patch_path.read_text(encoding='utf-8')
-        # Render the {{...}} placeholders so the template is concrete JSON; the
-        # remove/upsert ops key on sentinels, not the rendered command strings.
-        tpl = tpl.replace('{{daecore_version}}', '9.9.9').replace(
-            '{{claude_hooks_root}}', '/hooks'
-        )
-        base = json.dumps({
-            'hooks': {
-                'UserPromptSubmit': [
-                    {
-                        '_daecore_owned': 'claude.hooks.user-prompt-intent-hint@1',
-                        'hooks': [{
-                            'type': 'command',
-                            'command': 'node /old/prompt-lessons-injector.js',
-                        }],
-                    }
-                ]
-            }
-        }, indent=2)
-
-        eng = JsonPatchEngine()
-        plan = eng.plan(base, tpl, '9.9.9', template_hash='update-h1')
-        self.assertIsNotNone(plan.payload)
-        doc = json.loads(plan.payload)
-        ups = doc['hooks']['UserPromptSubmit']
-        owned = [e.get('_daecore_owned') for e in ups if e.get('_daecore_owned')]
-        self.assertNotIn(
-            'claude.hooks.user-prompt-intent-hint@1', owned,
-            msg='retired legacy UserPromptSubmit hook must be removed on update',
-        )
-        self.assertEqual(
-            owned.count('claude.hooks.user-prompt-salience@1'), 1,
-            msg='exactly one salience relay hook expected',
-        )
-        self.assertEqual(
-            len(owned), 1,
-            msg='exactly one Daecore-owned UserPromptSubmit hook after update',
-        )
-
-
 # =============================================================================
 # Markdown section engine
 # =============================================================================

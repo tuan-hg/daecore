@@ -40,12 +40,9 @@ def _split_scope_finding(project_root: Path) -> ProbeFinding | None:
     fires." Detect that exact mismatch (not merely the directory layout)
     so the WARN clears once the operator scrubs stale dispatcher refs.
     """
-    from daecore.setup.hook_manifest import hook_path, managed_hooks
+    from daecore.setup.hook_manifest import active_hooks, hook_path
 
-    # Retired tombstones count here: a leftover hook file IS present at user
-    # scope, and a chain dispatcher still naming one is exactly the stale
-    # reference this warns about.
-    claude_hooks = managed_hooks('claude')
+    claude_hooks = active_hooks('claude')
     user_hooks_present = any(
         hook_path(target, scope='user').exists()
         for target in claude_hooks

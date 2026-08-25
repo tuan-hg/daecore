@@ -76,7 +76,9 @@ def render() -> str:
                 f'| `{name}` | {_type_label(spec.type_)} | {_default_label(spec.default)} | {description} |'
             )
         out.append('')
-    return '\n'.join(out) + '\n'
+    # Each section appends a blank separator; the last one would otherwise
+    # leave a trailing blank line that `git diff --check` reports.
+    return '\n'.join(out).rstrip('\n') + '\n'
 
 
 def main() -> int:

@@ -151,7 +151,7 @@ class WarmAdmissionGateTests(unittest.TestCase):
             'daecore.server.lifecycle._content_serving_cold',
             return_value='recall-path',
         ), patch(
-            'daecore.server.lifecycle._start_salience_warm',
+            'daecore.server.lifecycle._start_recall_path_warm',
         ) as warm_kick, patch('daecore.paths.home', return_value=self._tmp):
             with self.assertRaises(McpError) as ctx:
                 tool('q')
@@ -174,7 +174,7 @@ class WarmAdmissionGateTests(unittest.TestCase):
             'daecore.server.lifecycle._content_serving_cold',
             return_value='reranker',
         ), patch(
-            'daecore.server.lifecycle._start_salience_warm',
+            'daecore.server.lifecycle._start_recall_path_warm',
         ), patch('daecore.paths.home', return_value=self._tmp):
             with self.assertRaises(McpError) as ctx:
                 tool('q')
@@ -209,7 +209,7 @@ class WarmAdmissionGateTests(unittest.TestCase):
         )
         enable_warm_admission_gate()
 
-        @mcp_tool_guard('daecore_session_token_budget')
+        @mcp_tool_guard('health')
         def _inner(arg: str) -> str:
             return f'ok:{arg}'
 
@@ -264,7 +264,7 @@ class StagingAdmissionTests(unittest.TestCase):
             'daecore.server.lifecycle._content_serving_cold',
             return_value='recall-path',
         ), patch(
-            'daecore.server.lifecycle._start_salience_warm',
+            'daecore.server.lifecycle._start_recall_path_warm',
         ), patch('daecore.paths.home', return_value=self._tmp):
             # Stand in for the preparation thread mid-download: it holds the
             # per-bundle stage lock (keyed under the patched home) with the
@@ -297,7 +297,7 @@ class StagingAdmissionTests(unittest.TestCase):
             'daecore.server.lifecycle._content_serving_cold',
             return_value='recall-path',
         ), patch(
-            'daecore.server.lifecycle._start_salience_warm',
+            'daecore.server.lifecycle._start_recall_path_warm',
         ), patch('daecore.paths.home', return_value=self._tmp):
             with self.assertRaises(McpError) as ctx:
                 tool('q')

@@ -30,7 +30,6 @@ from daecore.setup.render import build_render_params, render  # noqa: E402
 HOOKS = SRC / "daecore" / "setup" / "templates" / "claude-code" / "hooks"
 SHARED_CONTEXT_HOOK = SRC / "daecore" / "setup" / "templates" / "shared" / "host-context-bind.js"
 PRE_SUBAGENT = HOOKS / "pre" / "pre-daecore-subagent-reminder.js"
-WRITE_OUTBOX = HOOKS / "lib" / "daecore-write-outbox.js"
 
 _NODE = which("node")
 pytestmark = pytest.mark.skipif(_NODE is None, reason="node not on PATH")
@@ -69,69 +68,6 @@ def _run_node(hook: Path, stdin: str, env: dict) -> subprocess.CompletedProcess:
         text=True,
         timeout=15,
     )
-
-
-def test_write_outbox_keeps_only_current_remember_input() -> None:
-    script = (
-        f"const outbox = require({json.dumps(str(WRITE_OUTBOX))});"
-        "process.stdout.write(JSON.stringify(outbox.stableInput({"
-        "content: 'kept', types: ['constraint'], tier: 'long', "
-        "scope: 'workspace', tags: ['retired'], confidence: 0.99"
-        "})));"
-    )
-
-    result = subprocess.run(
-        [_NODE, '-e', script],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {'content': 'kept'}
-
-
-def test_write_outbox_sanitizes_historical_rows_when_flushing(tmp_path) -> None:
-    outbox_path = tmp_path / 'historical-outbox.jsonl'
-    outbox_path.write_text(
-        json.dumps({
-            'hash': 'legacy',
-            'status': 'pending',
-            'input': {
-                'content': 'kept',
-                'types': ['constraint'],
-                'tier': 'long',
-                'scope': 'workspace',
-                'tags': ['retired'],
-                'confidence': 0.99,
-            },
-        }) + '\n',
-        encoding='utf-8',
-    )
-    script = (
-        f"const outbox = require({json.dumps(str(WRITE_OUTBOX))});"
-        "(async () => {"
-        "let sent = null;"
-        "const result = await outbox.flushPending({"
-        f"outboxPath: {json.dumps(str(outbox_path))},"
-        "callTool: async (request) => { sent = request.args; return {content: []}; }"
-        "});"
-        "process.stdout.write(JSON.stringify({sent, result}));"
-        "})().catch((error) => { console.error(error); process.exit(1); });"
-    )
-
-    result = subprocess.run(
-        [_NODE, '-e', script],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {
-        'sent': {'content': 'kept'},
-        'result': {'flushed': 1, 'remaining': 0},
-    }
 
 
 # --- pre-daecore-subagent-reminder.js: the stdin subagent-type gate ---------

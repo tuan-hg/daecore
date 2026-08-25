@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from daecore.memory.coordinates import ContentType, salience_floor
+from daecore.memory.coordinates import Attention, ContentType, CorpusState
 from daecore.memory.schema import normalize_content
 from daecore.salience.candidate import SalienceCandidate
 from daecore.salience.situation import SituationVector
@@ -39,12 +39,13 @@ from daecore.time_utils import utc_now
 
 @dataclass(frozen=True)
 class GateConfig:
-    """Attention-gate thresholds. ``SalienceConfig`` maps onto this.
+    """Attention-gate thresholds.
 
-    ``relevance_threshold`` comes from operator configuration and remains fixed
-    for a loaded runtime; no adaptive tuner changes it. Per-surface calibration
-    (corpus cosine vs generated composite score may differ in scale) is
-    unresolved and would have to be measured first.
+    Fixed defaults, not an operator surface: the ``[salience]`` table and the
+    ``SalienceConfig`` that mapped onto this were retired with the rest of the
+    proactive configuration, and no adaptive tuner changes them at runtime.
+    Per-surface calibration (corpus cosine vs generated composite score may
+    differ in scale) is unresolved and would have to be measured first.
     """
 
     relevance_threshold: float = 0.30
@@ -120,6 +121,31 @@ def _estimate_tokens(content: str, chars_per_token: int) -> int:
     return max(1, len(normalize_content(content)) // max(1, chars_per_token))
 
 
+def structural_floor(
+    *,
+    in_index: bool,
+    from_corpus: bool,
+    attention: Attention | str | None,
+    held: bool = False,
+    corpus_state: CorpusState | str | None = None,
+    operator_override: bool = False,
+) -> bool:
+    """Evaluate the unshipped engine's proactive-eligibility floor.
+
+    This policy belongs with the Salience gate that consumes it, not in the
+    production memory-coordinate vocabulary. Corpus rows qualify only while
+    live. Store records require a non-dormant owned lifecycle plus the explicit
+    override; a null attention value is a mirrored record, not corpus evidence.
+    """
+    if not in_index or held:
+        return False
+    if from_corpus:
+        return CorpusState(corpus_state or CorpusState.LIVE) is CorpusState.LIVE
+    if attention is None or Attention(attention) is Attention.DORMANT:
+        return False
+    return operator_override
+
+
 def _passes_floor(candidate: SalienceCandidate, *, operator_override: bool) -> bool:
     """Apply the one shared structural Salience eligibility derivation.
 
@@ -127,7 +153,7 @@ def _passes_floor(candidate: SalienceCandidate, *, operator_override: bool) -> b
     eligibility: an explicit operator override is the only opener.
     """
 
-    return salience_floor(
+    return structural_floor(
         in_index=True,
         # The candidate's own lane, not an inference from a null attention:
         # mirrored memory records carry no attention either.
@@ -338,4 +364,10 @@ def apply_gate(
     )
 
 
-__all__ = ['GateConfig', 'GateDrop', 'GateResult', 'apply_gate']
+__all__ = [
+    'GateConfig',
+    'GateDrop',
+    'GateResult',
+    'apply_gate',
+    'structural_floor',
+]

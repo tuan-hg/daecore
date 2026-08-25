@@ -12,7 +12,7 @@ each candidate renders with a descriptive, NON-imperative facet label (its intak
 inferred from its content. Candidate text is also neutralized (the
 reminder delimiters are escaped) and capped to the remaining token budget, so no
 stored record can break out of, or flood, the reminder. Token counting is a
-coarse chars/token estimate; the daemon enforces the real per-session budget.
+coarse chars/token estimate; the engine owns the per-session budget.
 """
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ def render(
     top of the content cap, so the committed reminder can exceed ``max_tokens`` by
     at most one line's tag overhead. That residual is bounded, one-time, and
     non-compounding (the next near-budget call clamps to zero remaining and
-    renders nothing); the budget the daemon enforces upstream is the real cap.
+    renders nothing); the budget the engine enforces upstream is the real cap.
     Content is fence-neutralized so no candidate can break out of the reminder.
     An empty input, a zero budget, or a budget too small for the wrapper renders
     the empty string with no candidates. ``chars_per_token`` must match the

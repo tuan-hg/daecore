@@ -26,7 +26,11 @@ from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from daecore.config.schema import ConfigError, SourceConfig
+from daecore.config.schema import (
+    RETIRED_GLOBAL_CONFIG_MESSAGES,
+    ConfigError,
+    SourceConfig,
+)
 
 AUTHORITY_SCHEMA_VERSION = 2
 GLOBAL_CONFIG_FILENAME = 'daecore.toml'
@@ -45,28 +49,6 @@ _NUMBER = (int, float)
 _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
     'index': {'path': str},
     'fusion': {'mode': str, 'alpha': _NUMBER, 'rrf_k': int},
-    'retrieval': {
-        'spatial_bias': {
-            'alpha': _NUMBER,
-            'beta': _NUMBER,
-            'gamma': _NUMBER,
-            'delta': _NUMBER,
-            'epsilon': _NUMBER,
-            'zeta': _NUMBER,
-        },
-    },
-    'salience': {
-        'enabled': bool,
-        'fire_unverified': bool,
-        'relevance_threshold': _NUMBER,
-        'observation_relevance_threshold': _NUMBER,
-        'advisory_token_budget': int,
-        'budget_drip_floor_tokens': int,
-        'budget_drip_rate_tokens_per_eval': int,
-        'max_fire_items': int,
-        'fire_min_gap_evals': int,
-        'nudge_cooldown_seconds': int,
-    },
     'live_reindex': {
         'quiet_window_ms': int,
         'max_wait_ms': int,
@@ -99,21 +81,7 @@ _TOP_LEVEL_KEYS = frozenset(
     {'schema_version', 'workspace', 'ignore', *_GLOBAL_TABLE_SCHEMA}
 )
 
-_RETIRED_TOP_LEVEL_TABLES = {
-    'embedder': (
-        '[embedder] is retired: Daecore ships one release-fixed embedder; '
-        'remove the table'
-    ),
-    'reranker': (
-        '[reranker] is retired: Daecore ships one release-fixed reranker; '
-        'remove the table'
-    ),
-    'induce': (
-        '[induce] is retired: structural parsing and parser provenance are '
-        'deterministic, and the former rule-mining metadata had no retrieval '
-        'consumer; remove the table'
-    ),
-}
+_RETIRED_TOP_LEVEL_TABLES = RETIRED_GLOBAL_CONFIG_MESSAGES
 
 
 class AuthorityConfigError(ConfigError):
@@ -648,8 +616,6 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
         'daemon': asdict(cfg.daemon),
         'update': asdict(cfg.update),
         'mcp': asdict(cfg.mcp),
-        'spatial_bias': asdict(cfg.spatial_bias),
-        'salience': asdict(cfg.salience),
         'cross_workspace': asdict(cfg.cross_workspace),
         'memory': asdict(cfg.memory),
         'maintenance': asdict(cfg.maintenance),

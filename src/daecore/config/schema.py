@@ -32,6 +32,30 @@ class RetiredConfigKeyError(ConfigError):
     """An explicit configuration still contains a removed setting."""
 
 
+RETIRED_GLOBAL_CONFIG_MESSAGES = {
+    "embedder": (
+        "[embedder] is retired: Daecore ships one release-fixed embedder; "
+        "remove the table"
+    ),
+    "reranker": (
+        "[reranker] is retired: Daecore ships one release-fixed reranker; "
+        "remove the table"
+    ),
+    "induce": (
+        "[induce] is retired: structural parsing and parser provenance are "
+        "deterministic, and the former rule-mining metadata had no retrieval "
+        "consumer; remove the table"
+    ),
+    "salience": (
+        "[salience] is retired: the proactive firing surface is unshipped and "
+        "has no production entry point; remove the table"
+    ),
+    "retrieval": (
+        "[retrieval] is retired: its only member, [retrieval.spatial_bias], "
+        "tuned the unshipped proactive surface; remove the table"
+    ),
+}
+RETIRED_GLOBAL_CONFIG_TABLES = frozenset(RETIRED_GLOBAL_CONFIG_MESSAGES)
 RETIRED_CONFIG_KEYS = frozenset({"graph", "overrides", "roots"})
 
 
@@ -44,6 +68,17 @@ def validate_current_config_data(data: dict[str, Any]) -> None:
             "daecore.toml: retired configuration table(s): "
             + ", ".join(retired)
             + " — these features were removed; delete the table(s) to proceed"
+        )
+    retired_global = sorted(RETIRED_GLOBAL_CONFIG_TABLES.intersection(data))
+    if retired_global:
+        raise ConfigError(
+            "daecore.toml: retired configuration table(s): "
+            + ", ".join(retired_global)
+            + " — "
+            + "; ".join(
+                RETIRED_GLOBAL_CONFIG_MESSAGES[name] for name in retired_global
+            )
+            + "; delete the table(s) to proceed"
         )
     sources = data.get("sources", [])
     if not isinstance(sources, list):
@@ -127,27 +162,6 @@ class FusionConfig:
 
 
 @dataclass(frozen=True)
-class SpatialBiasConfig:
-    """`[retrieval.spatial_bias]` — proactive Salience coordinate-bias coefficients.
-
-    These tune the Salience surface only. Reactive retrieval applies no
-    coordinate bias; changing them never reorders `recall`.
-
-    Conservative canon baseline. The search layer already produces the base
-    relevance (alpha*cosine + beta*bm25); the coordinate-bias scorer normalizes
-    that base to [0,1] and adds the spatial/anchor/temporal/causal terms on top.
-    alpha/beta are retained for provenance/documentation only — the scorer
-    consumes gamma/delta/epsilon/zeta.
-    """
-    alpha: float = 1.0
-    beta: float = 0.5
-    gamma: float = 0.2
-    delta: float = 0.2
-    epsilon: float = 0.1
-    zeta: float = 0.1
-
-
-@dataclass(frozen=True)
 class LiveReindexConfig:
     """`[live_reindex]` table — file-watcher-driven incremental updates.
 
@@ -204,48 +218,6 @@ class McpConfig:
     # can queue behind a warmup or a stacked retrieval, and a too-tight cap turns
     # that into a spurious relay timeout (read as "unreachable").
     tool_timeout_sec: float = 30.0
-
-
-@dataclass(frozen=True)
-class SalienceConfig:
-    """`[salience]` table — efferent firing-engine knobs.
-
-    The operator surface for the firing pipeline. ``relevance_threshold`` /
-    ``advisory_token_budget`` / ``fire_unverified`` / ``nudge_cooldown_seconds``
-    map onto the pure ``GateConfig`` the attention gate consumes; ``enabled`` is
-    the kill switch read at the daemon ``/salience/evaluate`` route and the host
-    relay. Inference is the sole firing model (no explicit-rule cooldown / fire
-    cap); the budget is a single per-session global (no per-zone cap in v1),
-    released gradually via ``budget_drip_floor_tokens`` /
-    ``budget_drip_rate_tokens_per_eval`` rather than opened in full up front.
-
-    ``nudge_cooldown_seconds`` frequency-caps the generic "utilize Daecore"
-    adoption reminder that surfaces when nothing FIREs. 0 (the default) disables
-    nudging — activation is an operator opt-in at deploy.
-
-    ``fire_unverified`` is the sole loosening of the fail-closed pedigree floor;
-    leaving it on raises a persistent doctor signal (see doctor checks).
-    """
-    enabled: bool = True
-    fire_unverified: bool = False
-    relevance_threshold: float = 0.30
-    # Higher relevance bar for the observation facet to PUSH pre-attentively (the
-    # least-actionable residual facet); other facets use `relevance_threshold`.
-    observation_relevance_threshold: float = 0.50
-    advisory_token_budget: int = 15000
-    # The per-eval ceiling drips in rather than opening at `advisory_token_budget`
-    # immediately: available budget = min(advisory_token_budget, budget_drip_floor_tokens
-    # + budget_drip_rate_tokens_per_eval * evals_seen). A short session cannot spend
-    # the whole per-session budget on its first eligible fire. Setting the rate to 0
-    # with the floor at or above the total collapses to the old flat-budget behavior.
-    budget_drip_floor_tokens: int = 2000
-    budget_drip_rate_tokens_per_eval: int = 100
-    # Items per fire (top-K) and the minimum evaluations (≈ tool calls) between
-    # fires. Together they keep each fire small and pace fires across the session,
-    # so a window's budget is well-distributed instead of spent in an early burst.
-    max_fire_items: int = 3
-    fire_min_gap_evals: int = 5
-    nudge_cooldown_seconds: int = 0
 
 
 VALID_CROSS_WORKSPACE_DEFAULTS = ("all", "active", "global")
@@ -431,8 +403,6 @@ class Config:
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
     update: UpdateConfig = field(default_factory=UpdateConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
-    spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
-    salience: SalienceConfig = field(default_factory=SalienceConfig)
     cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)

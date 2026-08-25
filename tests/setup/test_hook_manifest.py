@@ -2,9 +2,8 @@
 
 The predecessor of this file scraped string literals out of ``plan.py`` and
 ``detection.py``. That guard could only see the surfaces it happened to parse,
-which is how install's orphan search kept a four-entry subdirectory tuple and
-Doctor kept watching the retired Stop hook: neither literal lived where the
-scraper looked.
+which is how install's orphan search and Doctor once drifted away from the
+files setup actually deployed.
 
 Everything here compares *data* — manifest entries against parsed host patch
 templates, and manifest entries against the sets the live planning, uninstall,
@@ -27,12 +26,9 @@ from daecore.setup.config import load_setup_config
 from daecore.setup.detection import detect_all, detect_project_scope_artefacts
 from daecore.setup.hook_manifest import (
     ACTIVE_HOOKS,
-    ALL_HOOKS,
-    RETIRED_HOOKS,
     ManagedHook,
     active_hooks,
     hook_path,
-    managed_hooks,
     registrations,
     source_path,
 )
@@ -41,8 +37,6 @@ from daecore.setup.install.planning import _orphan_target_filenames
 from daecore.setup.plan import build_plan
 from daecore.setup.render import build_render_params
 from daecore.setup.sentinel_drift import (
-    SentinelFixAction,
-    collect_setup_sentinel_issues,
     iter_hook_target_paths,
 )
 from daecore.setup.uninstall import build_uninstall_plan
@@ -142,38 +136,18 @@ def test_the_installed_file_carries_the_ownership_key_the_manifest_declares():
 def test_manifest_keys_agree_with_the_sentinel_registry():
     """The two authorities own different things and must not disagree.
 
-    The sentinel registry owns key VERSIONS and which keys are retired; the
-    manifest owns filesystem targets. An active hook whose key the registry
-    calls retired (or does not know at all) would install a file Doctor then
-    refuses to verify.
+    The sentinel registry owns key versions; the manifest owns filesystem
+    targets. A hook whose key the registry does not know would install a file
+    Doctor then refuses to verify.
     """
     from daecore.sentinel import SentinelRegistry
 
     registry = SentinelRegistry()
     known = {str(key) for key in registry.all_items()}
-    retired_keys = {str(key) for key in registry.retired_keys()}
-
     for entry in ACTIVE_HOOKS:
         assert entry.ownership_key in known, (
             f'{entry.target} declares unregistered sentinel {entry.ownership_key}'
         )
-        assert entry.ownership_key not in retired_keys, (
-            f'{entry.target} is active but its sentinel is retired'
-        )
-    for entry in RETIRED_HOOKS:
-        assert entry.ownership_key in retired_keys, (
-            f'{entry.target} is a tombstone but its sentinel is not retired; '
-            'cleanup validates against the frozen retired version'
-        )
-
-
-def test_active_and_retired_are_disjoint_states():
-    active = {(e.host, e.target) for e in ACTIVE_HOOKS}
-    retired = {(e.host, e.target) for e in RETIRED_HOOKS}
-    assert active & retired == set()
-    assert all(e.source is not None for e in ACTIVE_HOOKS)
-    assert all(e.source is None for e in RETIRED_HOOKS)
-    assert len(ALL_HOOKS) == len(ACTIVE_HOOKS) + len(RETIRED_HOOKS)
 
 
 # ------------------------------------------------------- registration symmetry
@@ -183,7 +157,6 @@ def test_claude_patch_registers_exactly_the_manifest_targets():
     registered = _registered_targets(_CLAUDE_PATCH, 'hooks/')
     declared = {
         entry.target for entry, _reg in registrations('claude')
-        if entry in ACTIVE_HOOKS
     }
     assert registered == declared, (
         'settings.json.patch and the hook manifest disagree about which '
@@ -195,8 +168,7 @@ def test_claude_patch_registers_exactly_the_manifest_targets():
 def test_claude_patch_sentinels_and_pointers_match_the_manifest():
     upserted = _patch_sentinels(_CLAUDE_PATCH, 'upsert-by-sentinel')
     declared = {
-        reg.sentinel for entry, reg in registrations('claude')
-        if entry in ACTIVE_HOOKS
+        reg.sentinel for _entry, reg in registrations('claude')
     }
     assert upserted == declared
 
@@ -206,25 +178,10 @@ def test_claude_patch_sentinels_and_pointers_match_the_manifest():
         if op.get('op') == 'upsert-by-sentinel'
     }
     for entry, reg in registrations('claude'):
-        if entry not in ACTIVE_HOOKS:
-            continue
         assert pointer_by_sentinel[reg.sentinel] == reg.pointer, (
             f'{entry.target} is registered at {pointer_by_sentinel[reg.sentinel]} '
             f'but the manifest records {reg.pointer}'
         )
-
-
-def test_a_retired_hook_is_removed_by_the_patch_and_never_upserted():
-    removed = _patch_sentinels(_CLAUDE_PATCH, 'remove-by-sentinel')
-    upserted = _patch_sentinels(_CLAUDE_PATCH, 'upsert-by-sentinel')
-    for entry in RETIRED_HOOKS:
-        if entry.host != 'claude' or entry.registration is None:
-            continue
-        assert entry.registration.sentinel in removed, (
-            f'retired hook {entry.target} is not unregistered by the patch; its '
-            'settings block would survive an update'
-        )
-        assert entry.registration.sentinel not in upserted
 
 
 def test_cursor_and_codex_registrations_match_their_templates():
@@ -302,12 +259,11 @@ def test_setup_deploys_exactly_the_active_manifest_for_each_scope(scope, workspa
 
 @pytest.mark.parametrize('scope', ['user', 'project'])
 def test_uninstall_removes_every_managed_hook_for_each_scope(scope, workspace):
-    """Teardown covers active files AND retired tombstones, per scope."""
     removed = _uninstall_hook_targets(scope, workspace)
     expected = {
         hook_path(entry, scope=scope, project_root=workspace)
         for host in ('claude', 'cursor', 'codex')
-        for entry in managed_hooks(host, scope=scope)
+        for entry in active_hooks(host, scope=scope)
     }
     assert expected <= removed, (
         'managed hooks the uninstall plan never deletes (orphaned on '
@@ -337,7 +293,7 @@ def test_uninstall_unregisters_every_registered_hook():
 def test_project_copy_detection_covers_every_project_scope_hook(workspace):
     seeded = []
     for host in ('claude', 'cursor'):
-        for entry in managed_hooks(host, scope='project'):
+        for entry in active_hooks(host, scope='project'):
             path = hook_path(entry, scope='project', project_root=workspace)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
@@ -360,59 +316,22 @@ def test_doctor_watches_every_active_hook_at_every_scope(workspace):
                 assert path in watched, f'Doctor does not observe {path}'
 
 
-def test_an_absent_retired_hook_is_not_a_healthy_requirement(workspace):
-    """A tombstone must never make a correctly-installed host look unhealthy."""
-    issues = collect_setup_sentinel_issues(workspace)
-    retired_paths = {
-        hook_path(entry, scope=scope, project_root=workspace)
-        for entry in RETIRED_HOOKS
-        for scope in entry.scopes
-    }
-    assert {issue.path for issue in issues} & retired_paths == set(), (
-        'Doctor reports a retired hook that is not on disk; uninstall removes '
-        'that file, so its absence is the healthy state'
-    )
-
-
-def test_a_leftover_retired_hook_stays_recognisable_for_removal(workspace):
-    """The other half of the tombstone contract: present means removable."""
-    entry = RETIRED_HOOKS[0]
-    path = hook_path(entry, scope='project', project_root=workspace)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/usr/bin/env node\nconsole.log('legacy');\n", encoding='utf-8')
-
-    issues = {issue.path: issue for issue in collect_setup_sentinel_issues(workspace)}
-    assert path in issues, (
-        f'a leftover {entry.filename} is invisible to Doctor, so nothing can '
-        'offer to back it up and remove it'
-    )
-    assert issues[path].action is SentinelFixAction.BACKUP_THEN_SETUP
-
-
-def test_setup_never_deploys_a_retired_hook(workspace):
-    """Recognisable for removal must not leak into the deployment set."""
-    retired_paths = {
-        hook_path(entry, scope=scope, project_root=workspace)
-        for entry in RETIRED_HOOKS
-        for scope in entry.scopes
-    }
-    for scope in ('user', 'project'):
-        assert _deployed(scope, workspace) & retired_paths == set()
-
-
 def test_orphan_ownership_matches_exact_manifest_targets_only(workspace):
+    entry = next(e for e in ACTIVE_HOOKS if e.host == 'claude')
     chains = workspace / '.claude' / 'hooks' / 'chains'
     chains.mkdir(parents=True)
     dispatcher = chains / 'chain.js'
     dispatcher.write_text(
-        "require('../lib/daecore-client-shim')\n", encoding='utf-8',
+        f"require('../{entry.subdir}/{entry.filename.removesuffix('.js')}-shim')\n",
+        encoding='utf-8',
     )
     assert _orphan_target_filenames(workspace) == []
 
     dispatcher.write_text(
-        "require('../lib/daecore-client')\n", encoding='utf-8',
+        f"require('../{entry.subdir}/{entry.filename.removesuffix('.js')}')\n",
+        encoding='utf-8',
     )
-    assert _orphan_target_filenames(workspace) == ['daecore-client.js']
+    assert _orphan_target_filenames(workspace) == [entry.filename]
 
 
 def test_nested_manifest_subdirectories_are_not_truncated():
@@ -489,55 +408,3 @@ def test_a_genuinely_missing_hook_is_repaired_in_any_subdirectory(
     assert remaining['hooks'][event] == [], (
         f'the stale {event} block for {entry.filename} survived repair'
     )
-
-
-# ------------------------------------------------------- retired-hook reporting
-
-
-def _claude_host_plan(scope: str, workspace: Path):
-    setup_config = load_setup_config()
-    plans = build_plan(
-        signals=detect_all(workspace),
-        enabled_hosts=dict.fromkeys(HOST_NAMES, True),
-        setup_config=setup_config,
-        render_params=build_render_params(
-            daecore_version=_version.__version__,
-            daemon_port=setup_config.daemon_port,
-            daemon_bind_host=setup_config.daemon_bind_host,
-            codex_approval_mode=setup_config.codex_approval_mode,
-        ),
-        project_root=workspace,
-        host_scopes=dict.fromkeys(HOST_NAMES, scope),
-    )
-    return next(plan for plan in plans if plan.host == 'claude')
-
-
-@pytest.mark.parametrize('scope', ['user', 'project'])
-def test_the_setup_preview_finds_a_retired_hook_at_the_scope_it_installs(
-    scope, workspace,
-):
-    """The warning's root must agree with the manifest's own resolution.
-
-    The printer reads the host root off a planned absolute target. This pins
-    both scopes against ``hook_path`` so a hook that moves deeper in the tree
-    cannot silently point the search at the wrong directory.
-    """
-    from daecore.setup.cli import _retired_hook_rows
-
-    entry = next(item for item in RETIRED_HOOKS if item.host == 'claude')
-    host_plan = _claude_host_plan(scope, workspace)
-
-    assert _retired_hook_rows(host_plan) == [], (
-        'an absent tombstone is the healthy case and must stay silent'
-    )
-
-    tombstone = hook_path(entry, scope=scope, project_root=workspace)
-    tombstone.parent.mkdir(parents=True, exist_ok=True)
-    tombstone.write_text('// stale\n', encoding='utf-8')
-
-    rows = _retired_hook_rows(host_plan)
-    assert len(rows) == 1, f'expected one {scope}-scope warning, got {rows}'
-    level, shown, message = rows[0]
-    assert level == 'warn'
-    assert entry.filename in shown
-    assert entry.ownership_key in message

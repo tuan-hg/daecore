@@ -508,12 +508,12 @@ def detect_project_scope_artefacts(project_root: Path) -> list[Path]:
             return []
     except OSError:
         return []
-    from daecore.setup.hook_manifest import hook_path, managed_hooks
+    from daecore.setup.hook_manifest import active_hooks, hook_path
 
     candidates = [
         hook_path(entry, scope='project', project_root=project_root)
         for host in ('claude', 'cursor')
-        for entry in managed_hooks(host, scope='project')
+        for entry in active_hooks(host, scope='project')
     ]
     # The Cursor rule file is not an executable hook, so the hook manifest does
     # not own it; it is still a project-scope copy the user-scope default

@@ -599,11 +599,6 @@ def execute_due_forgets(
     at = now or _utc_now()
     store = store or _open_store(config)
     results: list[ForgetExecutionResult] = []
-    # Retry any redaction debt an earlier crash or failed rewrite left in the
-    # shadow sink BEFORE this sweep adds its own — the sweep is the sink's
-    # recovery tick, and it must run even when nothing turns out to be due.
-    from daecore.observability import near_dup_shadow
-    near_dup_shadow.flush_pending_redactions()
     with store._locked():
         # Re-read the journal UNDER the store lock. With autonomous entry
         # points (daemon startup, MCP/CLI ticks) the sweep can now race
@@ -684,19 +679,6 @@ def execute_due_forgets(
                 record_count=result_count,
                 snapshot_path=snapshot,
             ))
-        # Persist the shadow-redaction obligation BEFORE the deletion below
-        # becomes durable, from the operations' ORIGINAL record ids: a
-        # crash-resumed op has already lost its records, so a set derived
-        # from what is still present would exclude exactly the rows that
-        # most need redacting. The obligation is retired only after the sink
-        # rewrite succeeds, so a crash or rewrite failure past this line
-        # leaves a durable debt the next sweep retries instead of plaintext
-        # that silently outlives its record.
-        near_dup_shadow.record_pending_redactions(
-            record_id
-            for operation in due
-            for record_id in operation.record_ids
-        )
         store._backend.commit_forget_state(records=records, edges=edges)
         # Mark the operations executed ONLY after their records + stats are
         # durably gone. Flipping status inside the per-op loop (before the batch
@@ -714,13 +696,6 @@ def execute_due_forgets(
         # by a racing entry-point sweep that read a now-stale operations
         # list, resurrecting an already-'executed' op.
         _write_operations(config, operations)
-    # The near-dup shadow sink must not keep wording the store no longer
-    # holds. The rewrite runs AFTER the store lock releases (the sink's own
-    # path lock is never taken inside the store's critical section) and a
-    # forget still never fails because its shadow could not be rewritten —
-    # but the obligation persisted above stays on disk until this flush (or
-    # a later sweep's) actually succeeds.
-    near_dup_shadow.flush_pending_redactions()
     for result in results:
         _append_audit_event(
             config,

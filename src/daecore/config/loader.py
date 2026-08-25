@@ -42,7 +42,6 @@ import os
 import tomllib
 from pathlib import Path
 
-from daecore import envconf
 from daecore.config.schema import (
     DEFAULT_EMBED_MODEL,
     DEFAULT_FUSION_ALPHA,
@@ -63,9 +62,7 @@ from daecore.config.schema import (
     McpConfig,
     MemoryConfig,
     RetiredConfigKeyError,
-    SalienceConfig,
     SourceConfig,
-    SpatialBiasConfig,
     UpdateConfig,
     validate_current_config_data,
 )
@@ -259,109 +256,6 @@ def _parse_fusion(d: dict) -> FusionConfig:
     return FusionConfig(mode=mode, alpha=alpha, rrf_k=rrf_k)
 
 
-def _parse_spatial_bias(d: dict) -> SpatialBiasConfig:
-    """Parse `[retrieval.spatial_bias]`; missing keys fall back to canon defaults."""
-    if not d:
-        return SpatialBiasConfig()
-    return SpatialBiasConfig(
-        alpha=float(d.get("alpha", SpatialBiasConfig.alpha)),
-        beta=float(d.get("beta", SpatialBiasConfig.beta)),
-        gamma=float(d.get("gamma", SpatialBiasConfig.gamma)),
-        delta=float(d.get("delta", SpatialBiasConfig.delta)),
-        epsilon=float(d.get("epsilon", SpatialBiasConfig.epsilon)),
-        zeta=float(d.get("zeta", SpatialBiasConfig.zeta)),
-    )
-
-
-def _parse_salience(d: dict) -> SalienceConfig:
-    """Parse `[salience]` with env override precedence: env > toml > default.
-
-    ``DAECORE_SALIENCE_ENABLED`` / ``DAECORE_ADVISORY_TOKEN_BUDGET`` have
-    non-None registry defaults, so the ``env or toml or default`` idiom used for
-    the embedder model does not apply — an unset var would read back as the
-    default and silently clobber a TOML value. Presence is checked against
-    ``os.environ`` first; only a non-empty env value overrides TOML.
-    """
-    default = SalienceConfig()
-
-    def _bool_field(key: str, fallback: bool) -> bool:
-        if key not in d:
-            return fallback
-        val = d[key]
-        # A quoted-string TOML value (e.g. `fire_unverified = "false"`) coerces
-        # truthy under bool(...) and would silently loosen the fail-closed
-        # pedigree floor — reject any non-boolean rather than guess.
-        if not isinstance(val, bool):
-            raise ConfigError(f"salience.{key} must be a boolean (got {val!r})")
-        return val
-
-    enabled = _bool_field("enabled", default.enabled)
-    fire_unverified = _bool_field("fire_unverified", default.fire_unverified)
-    budget = int(d.get("advisory_token_budget", default.advisory_token_budget))
-    if os.environ.get('DAECORE_SALIENCE_ENABLED', '').strip():
-        enabled = bool(envconf.get('DAECORE_SALIENCE_ENABLED'))  # typed by envconf
-    if os.environ.get('DAECORE_ADVISORY_TOKEN_BUDGET', '').strip():
-        budget = int(envconf.get('DAECORE_ADVISORY_TOKEN_BUDGET'))
-    if budget < 0:
-        raise ConfigError(f"salience.advisory_token_budget must be >= 0 (got {budget})")
-    budget_drip_floor_tokens = int(
-        d.get("budget_drip_floor_tokens", default.budget_drip_floor_tokens)
-    )
-    if budget_drip_floor_tokens < 0:
-        raise ConfigError(
-            f"salience.budget_drip_floor_tokens must be >= 0 (got {budget_drip_floor_tokens})"
-        )
-    budget_drip_rate_tokens_per_eval = int(
-        d.get("budget_drip_rate_tokens_per_eval", default.budget_drip_rate_tokens_per_eval)
-    )
-    if budget_drip_rate_tokens_per_eval < 0:
-        raise ConfigError(
-            "salience.budget_drip_rate_tokens_per_eval must be >= 0 "
-            f"(got {budget_drip_rate_tokens_per_eval})"
-        )
-    threshold = float(d.get("relevance_threshold", default.relevance_threshold))
-    if not (0.0 <= threshold <= 1.0):
-        raise ConfigError(
-            f"salience.relevance_threshold must be in [0,1] (got {threshold})"
-        )
-    obs_threshold = float(
-        d.get("observation_relevance_threshold", default.observation_relevance_threshold)
-    )
-    if not (0.0 <= obs_threshold <= 1.0):
-        raise ConfigError(
-            f"salience.observation_relevance_threshold must be in [0,1] (got {obs_threshold})"
-        )
-    nudge_cooldown = int(d.get("nudge_cooldown_seconds", default.nudge_cooldown_seconds))
-    if os.environ.get('DAECORE_NUDGE_COOLDOWN_SECONDS', '').strip():
-        nudge_cooldown = int(envconf.get('DAECORE_NUDGE_COOLDOWN_SECONDS'))
-    if nudge_cooldown < 0:
-        raise ConfigError(
-            f"salience.nudge_cooldown_seconds must be >= 0 (got {nudge_cooldown})"
-        )
-    max_fire_items = int(d.get("max_fire_items", default.max_fire_items))
-    if max_fire_items < 0:
-        raise ConfigError(
-            f"salience.max_fire_items must be >= 0 (got {max_fire_items})"
-        )
-    fire_min_gap_evals = int(d.get("fire_min_gap_evals", default.fire_min_gap_evals))
-    if fire_min_gap_evals < 0:
-        raise ConfigError(
-            f"salience.fire_min_gap_evals must be >= 0 (got {fire_min_gap_evals})"
-        )
-    return SalienceConfig(
-        enabled=enabled,
-        fire_unverified=fire_unverified,
-        relevance_threshold=threshold,
-        observation_relevance_threshold=obs_threshold,
-        advisory_token_budget=budget,
-        budget_drip_floor_tokens=budget_drip_floor_tokens,
-        budget_drip_rate_tokens_per_eval=budget_drip_rate_tokens_per_eval,
-        max_fire_items=max_fire_items,
-        fire_min_gap_evals=fire_min_gap_evals,
-        nudge_cooldown_seconds=nudge_cooldown,
-    )
-
-
 def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
     """Parse `[recall.cross_workspace]` — the default cross-workspace recall posture.
 
@@ -386,7 +280,7 @@ def _parse_maintenance(d: dict) -> MaintenanceConfig:
     string TOML value (for example ``synthesis_enabled = "true"``)
     coerces truthy under ``bool(...)`` and would silently arm a task the
     operator did not intend — reject any non-boolean rather than guess,
-    mirroring the strict ``[salience]`` bool handling. ``interval_sec`` must
+    mirroring the strict ``[fusion]`` value handling. ``interval_sec`` must
     be >= 1.
     """
     default = MaintenanceConfig()
@@ -425,7 +319,7 @@ def _parse_memory(d: dict) -> MemoryConfig:
     ``near_dup_dedup`` is DEFAULT-ON (the ``MemoryConfig`` field default). A quoted-string TOML value (e.g.
     ``near_dup_dedup = "true"``) coerces truthy under ``bool(...)`` and would
     silently arm a gate the operator did not intend -- reject any non-boolean
-    rather than guess, mirroring the strict ``[salience]`` bool handling. The
+    rather than guess, mirroring the strict ``[maintenance]`` bool handling. The
     cosine threshold is validated into [0,1] at load time so a typo fails fast
     rather than shipping a dead (>1) or always-firing (<=0) gate.
     """
@@ -454,7 +348,7 @@ def _parse_discovery(d: dict) -> DiscoveryConfig:
     quoted-string TOML value (e.g. ``cascade = "false"``) coerces truthy
     under ``bool(...)`` and would silently leave the cascade running when
     the operator meant to kill it -- reject any non-boolean rather than
-    guess, mirroring the strict ``[salience]`` / ``[maintenance]`` /
+    guess, mirroring the strict ``[maintenance]`` /
     ``[memory]`` bool handling.
 
     ``cascade_explicit`` records WHETHER the operator made that choice at
@@ -727,15 +621,6 @@ def _build_config(
     registry=None,
 ) -> Config:
     validate_current_config_data(data)
-    retired_tables = sorted(
-        name for name in ('embedder', 'reranker', 'induce') if name in data
-    )
-    if retired_tables:
-        raise ConfigError(
-            f"retired configuration table(s): {', '.join(retired_tables)}; "
-            "Daecore ships release-fixed models and deterministic structural "
-            "parsing, so remove these tables"
-        )
     if authority_doc is None:
         schema_version = data.get(
             "schema_version", SOURCE_CONFIG_SCHEMA_VERSION,
@@ -809,10 +694,6 @@ def _build_config(
     )
 
     fusion = _parse_fusion(data.get("fusion") or {})
-    spatial_bias = _parse_spatial_bias(
-        (data.get("retrieval") or {}).get("spatial_bias") or {}
-    )
-    salience = _parse_salience(data.get("salience") or {})
 
     raw_sources = data.get("sources") or []
     if not raw_sources and authority_doc is None:
@@ -937,8 +818,6 @@ def _build_config(
         daemon=daemon_cfg,
         update=update_cfg,
         mcp=mcp_cfg,
-        spatial_bias=spatial_bias,
-        salience=salience,
         cross_workspace=cross_workspace_cfg,
         memory=memory_cfg,
         maintenance=maintenance_cfg,

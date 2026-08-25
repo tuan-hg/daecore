@@ -6,17 +6,20 @@ coordinate-bias scorer against the situation. The pedigree floor and the other
 attention gates run later (gate.py); infer only retrieves + ranks. The firing
 hot path never invokes the mini-model.
 
-Retrieval is reached through a RetrievalBackend port so the engine can wire the
-real in-process daemon paths while tests inject fakes.
+Retrieval is reached through a ``RetrievalBackend`` port. Direct tests inject
+fakes; the retained adapter below documents the former in-process wiring.
 """
 from __future__ import annotations
 
 from typing import Protocol
 
-from daecore.config.schema import SpatialBiasConfig
 from daecore.memory.schema import MemoryRecord
-from daecore.retrieval.coordinate_bias import QueryContext, apply_coordinate_bias
 from daecore.salience.candidate import SalienceCandidate
+from daecore.salience.coordinate_bias import (
+    QueryContext,
+    SpatialBiasConfig,
+    apply_coordinate_bias,
+)
 from daecore.salience.situation import SituationVector
 from daecore.time_utils import utc_now
 
@@ -131,10 +134,10 @@ def infer_candidates(
 
 
 class DaemonRetrievalBackend:
-    """Wires the in-process daemon retrieval (corpus + generated memory).
+    """Retained adapter for in-process corpus and generated-memory retrieval.
 
-    Imports are deferred to call time so importing this module does not pull the
-    server package (keeping the firing modules import-light and testable).
+    No production path constructs it. Imports stay deferred so importing the
+    unshipped package does not pull the server package.
     """
 
     def __init__(
@@ -148,12 +151,11 @@ class DaemonRetrievalBackend:
     ):
         self._config = config
         self._dense_threshold = dense_threshold
-        # An injected store lets the daemon share ONE MemoryStore across the
-        # retrieval backend, the rule-stats channel, and the rules provider
-        # instead of opening a second connection to the same encrypted DB.
+        # An injected store lets a caller share one MemoryStore instead of
+        # opening a second connection to the same encrypted database.
         self._store = store
-        # The daemon injects its shared searcher/embedding singletons so the
-        # salience memory channel runs the SAME rank-preserving hybrid
+        # Injected searcher/embedding providers let the memory channel run the
+        # same rank-preserving hybrid
         # contract as reactive recall. Left None (tests, cold paths) the
         # channel degrades to the lexical fallback — explicitly labeled, and
         # `memory_pipeline_degraded` reports it rather than silently

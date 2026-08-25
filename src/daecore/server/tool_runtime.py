@@ -219,12 +219,12 @@ def _assert_content_path_warm(tool_name: str) -> None:
     try:
         from daecore.server.lifecycle import (
             _content_serving_cold,
-            _start_salience_warm,
+            _start_recall_path_warm,
         )
         cold_component = _content_serving_cold()
         if cold_component is None:
             return
-        _start_salience_warm()
+        _start_recall_path_warm()
     except Exception:  # noqa: BLE001 — fail-open availability gate
         return
     if _models_staging():

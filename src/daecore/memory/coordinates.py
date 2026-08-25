@@ -164,62 +164,6 @@ def governance(origin: Origin | str) -> Governance:
     return Governance.MIRRORED
 
 
-def recallable(*, in_index: bool, held: bool = False) -> bool:
-    """Evaluate the structural rule for reactive-recall eligibility.
-
-    Reactive search is lossless across attention states: a dormant current
-    owned revision is always eligible, so attention never enters this
-    predicate. Only structural facts gate membership — the row must be served
-    and must not sit under an integrity hold. Proactive delivery applies its
-    own stricter floor (:func:`salience_floor`).
-    """
-
-    return in_index and not held
-
-
-def salience_floor(
-    *,
-    in_index: bool,
-    from_corpus: bool,
-    attention: Attention | str | None,
-    held: bool = False,
-    corpus_state: CorpusState | str | None = None,
-    operator_override: bool = False,
-) -> bool:
-    """Evaluate the structural proactive-eligibility floor.
-
-    Corpus rows fire only while LIVE: a sealed chunk is retired serving state,
-    not unverified content, so no override resurrects it. Memory-store records
-    are proactive-ineligible pending the separate Salience redesign:
-    ``active`` is a dormancy fact, not the retired ``established``
-    authorization, so it cannot open the floor by itself — only a registered
-    attention-policy event (whose launch set is empty) or an explicit operator
-    override does, and never for a dormant revision. Dormancy gates
-    unsolicited delivery while reactive recall stays lossless.
-
-    ``from_corpus`` is required and names the lane outright. It used to be
-    inferred from ``attention is None``, which silently misfiled every
-    MIRRORED memory record: those carry no attention either, so they took the
-    corpus branch and became unconditionally eligible while owned records
-    stayed ineligible — the exact inverse of this policy.
-    """
-
-    if not recallable(in_index=in_index, held=held):
-        return False
-    if from_corpus:
-        return CorpusState(corpus_state or CorpusState.LIVE) is CorpusState.LIVE
-    # A memory-store record with no attention is mirrored: Daecore owns no
-    # lifecycle for it, so nothing here can promote it.
-    if attention is None or Attention(attention) is Attention.DORMANT:
-        return False
-    # An explicit operator override is the ONLY opener. The attention-policy
-    # branch that used to sit beside it (`evidence_promoted`) had no producer
-    # — its launch set was empty, its one caller hard-coded False, and the
-    # event type and table it read were removed — so it encoded an
-    # unreachable disjunct across three surfaces.
-    return operator_override
-
-
 # The classifier's asserted facets — the only content types with
 # routing authority. `observation` is the residual stamp when no facet clears
 # its threshold; it is general-pool, never routed.
@@ -311,8 +255,6 @@ __all__ = [
     "governance",
     "normalize_origin_subtype",
     "primary_content_type",
-    "recallable",
-    "salience_floor",
     "standing",
     "validate_coordinate_vocabulary_uniqueness",
 ]

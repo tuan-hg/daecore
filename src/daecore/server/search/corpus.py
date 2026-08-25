@@ -1,8 +1,8 @@
 """Corpus-only search plus memory-row hydration for the fused recall pass.
 
 The one relevance recall path lives in ``search/recall.py``; this module owns
-the whole-corpus single-channel search the timeline and Salience surfaces
-use, and the store-backed hydration of ranked memory rows.
+the whole-corpus single-channel search the timeline surface uses, and the
+store-backed hydration of ranked memory rows.
 
 Functions here call `_get_config`, `_get_searcher`, `_get_model`, and sibling
 singletons via a lazy `daecore.server` import so that test-side assignments
@@ -158,7 +158,7 @@ def _search_corpus(
     ``cwd`` (the per-request relay-stamped launch directory) is threaded into
     the active-workspace resolution so the local boost tracks the request's
     workspace; None preserves the persisted-pointer behavior for the ctx-less
-    callers (salience inference, timeline merge).
+    callers (timeline merge).
     """
     import daecore.server as _s
     import daecore.server.search as _pkg

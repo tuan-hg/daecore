@@ -19,7 +19,7 @@ class SentinelKey:
 
     New code may construct slash-form keys directly
     (``namespace/name``). Existing setup templates use dotted keys
-    (``claude.hooks.stop-write-nudge``), so parsed keys retain their
+    (``claude.hooks.session-start-banner``), so parsed keys retain their
     separator for byte-stable rendering while equality still compares
     the semantic ``namespace`` + ``name`` pair.
     """

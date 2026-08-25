@@ -117,19 +117,19 @@ class LoadConfigTests(unittest.TestCase):
             cfg = load_test_config(f, repo_root=tmp)
             self.assertEqual(cfg.index_path, (Path(tmp) / 'daecore' / 'index.db').resolve())
 
-    def test_retired_graph_table_is_rejected_with_guidance(self):
-        # The reference-graph feature was retired; a config still carrying its
-        # table must fail closed with an error naming the fix.
-        f = self._write(
-            'schema_version = 1\n'
-            '[[sources]]\nname = "x"\npath = "x"\n'
-            '[graph]\nenabled = true\n'
-        )
-        with self.assertRaises(config.ConfigError) as caught:
-            load_test_config(f)
-        self.assertIn('retired configuration table', str(caught.exception))
-        self.assertIn('graph', str(caught.exception))
-        self.assertIn('delete the table', str(caught.exception))
+    def test_retired_tables_are_rejected_with_guidance(self):
+        for table in ('graph', 'salience', 'retrieval'):
+            f = self._write(
+                'schema_version = 1\n'
+                '[[sources]]\nname = "x"\npath = "x"\n'
+                f'[{table}]\nenabled = true\n'
+            )
+            with self.assertRaises(config.ConfigError) as caught:
+                load_test_config(f)
+            message = str(caught.exception)
+            self.assertIn('retired configuration table', message)
+            self.assertIn(table, message)
+            self.assertIn('delete the table', message)
 
     def test_default_fallback_when_no_user_config(self):
         # A fresh home falls back to the packaged authority template — no

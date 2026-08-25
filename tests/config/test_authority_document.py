@@ -307,7 +307,7 @@ def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:
         validate_authority_document(doc, _registry())
 
 
-@pytest.mark.parametrize('table', ('embedder', 'reranker', 'induce'))
+@pytest.mark.parametrize('table', ('embedder', 'reranker', 'induce', 'salience', 'retrieval'))
 def test_removed_tables_get_precise_authority_errors(table: str) -> None:
     with pytest.raises(AuthorityConfigError, match=rf'\[{table}\] is retired'):
         parse_authority_document(

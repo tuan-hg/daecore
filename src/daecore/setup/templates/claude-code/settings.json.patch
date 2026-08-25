@@ -36,43 +36,6 @@
       }
     },
     {
-      "op": "remove-by-sentinel",
-      "path": "/hooks/UserPromptSubmit",
-      "sentinel": "claude.hooks.user-prompt-intent-hint@1",
-      "_comment": "Retire the legacy prompt-lessons-injector registration. It and the new salience relay carry DIFFERENT sentinels, so upsert-by-sentinel alone would leave the old entry registered alongside the new one — firing a stale/missing hook on every prompt after the template was removed. Drop it explicitly so updates converge to exactly one Daecore UserPromptSubmit hook."
-    },
-    {
-      "op": "upsert-by-sentinel",
-      "path": "/hooks/UserPromptSubmit",
-      "sentinel": "claude.hooks.user-prompt-salience@1",
-      "value": {
-        "_daecore_owned": "claude.hooks.user-prompt-salience@1",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{claude_hooks_root}}/prompt/prompt-salience-relay.js\"",
-            "timeout": 5
-          }
-        ]
-      }
-    },
-    {
-      "op": "upsert-by-sentinel",
-      "path": "/hooks/PostToolUse",
-      "sentinel": "claude.hooks.posttooluse-salience@1",
-      "value": {
-        "_daecore_owned": "claude.hooks.posttooluse-salience@1",
-        "matcher": "Edit|Write|MultiEdit|Bash|PowerShell|TodoWrite",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{claude_hooks_root}}/post/post-tooluse-salience-relay.js\"",
-            "timeout": 5
-          }
-        ]
-      }
-    },
-    {
       "op": "upsert-by-sentinel",
       "path": "/hooks/PreToolUse",
       "sentinel": "claude.hooks.pre-agent-daecore-reminder@1",
@@ -84,28 +47,6 @@
             "type": "command",
             "command": "node \"{{claude_hooks_root}}/pre/pre-daecore-subagent-reminder.js\"",
             "timeout": 3
-          }
-        ]
-      }
-    },
-    {
-      "op": "remove-by-sentinel",
-      "path": "/hooks/Stop",
-      "sentinel": "claude.hooks.stop-write-nudge@1",
-      "_comment": "Retire the V2 Stop-time adoption observer. V3 records receipt creation and bounded handoff acknowledgements at SessionStart; an explicit-recall Stop heuristic would measure the behavior V3 replaces."
-    },
-    {
-      "op": "upsert-by-sentinel",
-      "path": "/hooks/PreCompact",
-      "sentinel": "claude.hooks.salience-budget-reset@1",
-      "value": {
-        "_daecore_owned": "claude.hooks.salience-budget-reset@1",
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"{{claude_hooks_root}}/precompact/precompact-salience-budget-reset.js\"",
-            "timeout": 5
           }
         ]
       }

@@ -50,13 +50,9 @@ _first_build_in_progress: bool = False
 # redundant background rebuild threads.
 _background_rebuild_in_progress: bool = False
 
-# Salience firing engine singleton; built lazily by
-# _get_salience_engine() and shared by the /salience route and monitor provider.
-_salience_engine = None
-
-# Single-start guard so a `daemon_cold` skip starts at most one background
-# warmup thread per process.
-_salience_warm_start_started: bool = False
+# Single-start guard so a cold-path refusal starts at most one background
+# recall warm-up thread per process.
+_recall_warm_start_started: bool = False
 
 # RLock: allows the same thread to reacquire (needed when _get_config is called
 # from within a block that already holds _singleton_lock).

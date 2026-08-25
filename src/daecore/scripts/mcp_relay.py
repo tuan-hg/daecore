@@ -35,8 +35,8 @@ TRANSPORT MODEL
 The daemon's ``/mcp`` endpoint is a stateful MCP streamable-HTTP server
 (``json_response=False``). Each JSON-RPC request is one HTTP POST; the response
 is a buffered ``text/event-stream`` body whose ``data:`` line(s) carry the
-JSON-RPC reply (the existing ``daecore-client.js`` hook proves this single-POST
-shape). The daemon emits NO server-initiated messages outside a POST response
+JSON-RPC reply (verified by the relay transport tests). The daemon emits NO
+server-initiated messages outside a POST response
 (daecore tools call no ``report_progress`` / ``ctx.info`` / ``send_log_message``
 -- verified), so this relay omits the SDK's standalone GET SSE stream. Session
 affinity is the ``Mcp-Session-Id`` response header, propagated on every
@@ -657,8 +657,8 @@ def _parse_sse_frames(body: str) -> list[dict]:
 
     With ``json_response=False`` the daemon answers each POST with a buffered
     ``text/event-stream`` body. A synchronous tool yields exactly one ``data:``
-    event today, but parsing EVERY event (not just the first ``data:`` line, the
-    daecore-client.js shortcut) keeps the relay correct if a future tool emits a
+    event today, but parsing EVERY event (not just the first ``data:`` line)
+    keeps the relay correct if a future tool emits a
     notification before its result -- otherwise that notification would be
     silently dropped. A multi-line ``data:`` field per the SSE spec is the
     newline-join of its ``data:`` lines within one event (blank-line delimited).

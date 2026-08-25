@@ -52,7 +52,6 @@ def test_registry_covers_current_event_surfaces() -> None:
     } <= known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
     assert is_known_event('queries', 'query_recorded')
-    assert is_known_event('salience_decisions', 'salience_decision')
     # The adoption ledger is a keyed materialized summary, not an event log.
     assert 'adoption_ledger' not in LOG_SCHEMAS
 
@@ -366,48 +365,6 @@ def test_verify_event_logs_checks_rotated_segments(tmp_path) -> None:
     assert report.records_checked == 2
     assert [(issue.code, issue.file, issue.line) for issue in report.issues] == [
         ('invalid_json', 'mcp_events.jsonl.1', 1),
-    ]
-
-
-def test_verify_event_logs_validates_salience_decisions(tmp_path) -> None:
-    from daecore.observability.semconv import verify_event_logs
-
-    (tmp_path / 'salience_decisions.jsonl').write_text(
-        '\n'.join([
-            json.dumps({
-                'ts': '2026-07-28T00:00:00.000Z',
-                'decision': 'fire',
-                'top_score': 0.8,
-                'token_cost': 42,
-                'fired': 1,
-                'reasons': [],
-            }),
-            json.dumps({
-                'ts': '2026-07-28T00:00:01.000Z',
-                'decision': 'fire',
-                'top_score': 0.7,
-                'token_cost': 'forty-two',
-                'fired': 1,
-                'reasons': [],
-            }),
-            json.dumps({
-                'ts': '2026-07-28T00:00:02.000Z',
-                'decision': 'launched',
-                'top_score': 0.7,
-                'token_cost': 42,
-                'fired': 1,
-                'reasons': [],
-            }),
-        ]) + '\n',
-        encoding='utf-8',
-    )
-
-    report = verify_event_logs(tmp_path)
-
-    assert report.records_checked == 3
-    assert [(issue.code, issue.field) for issue in report.issues] == [
-        ('invalid_type', 'token_cost'),
-        ('invalid_value', 'decision'),
     ]
 
 

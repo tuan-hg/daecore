@@ -27,8 +27,8 @@ def memory_context_filter_reason(
 
     Reactive search is lossless across attention states, so dormancy filters
     only when a proactive consumer explicitly excludes it
-    (``include_dormant=False`` — orientation and Salience pin this because
-    dormancy gates unsolicited delivery). Retired revisions stay hidden from
+    (``include_dormant=False`` — orientation pins this because dormancy
+    gates unsolicited delivery). Retired revisions stay hidden from
     current-state context unconditionally. This post-hydration check
     deliberately mirrors the index candidate predicate: canonical store state
     can advance before its projection does.

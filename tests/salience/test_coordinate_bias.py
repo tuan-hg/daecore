@@ -3,7 +3,7 @@
 Pure re-scorer over MemoryRecords + a QueryContext. Covers each coordinate
 extractor in isolation, the null-axis rule, the empty-context neutrality guard
 (reactive recall is unaffected), the conservative bounded bias effect, and
-the [retrieval.spatial_bias] config plumbing.
+the coefficient defaults.
 """
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.config.schema import SpatialBiasConfig
 from daecore.memory.schema import MemoryRecord, TierMode
-from daecore.retrieval.coordinate_bias import (
+from daecore.salience.coordinate_bias import (
     QueryContext,
+    SpatialBiasConfig,
     apply_coordinate_bias,
     causal_proximity,
     code_anchor_overlap,
@@ -224,18 +224,11 @@ def test_edge_cases_empty_and_single():
     assert out[0][1] == pytest.approx(1.2)   # base_norm 1.0 + gamma(0.2)*zone(1.0)
 
 
-# --- config -----------------------------------------------------------------
+# --- coefficients -----------------------------------------------------------
 
 def test_spatial_bias_defaults_match_canon():
     c = SpatialBiasConfig()
     assert (c.alpha, c.beta, c.gamma, c.delta, c.epsilon, c.zeta) == (1.0, 0.5, 0.2, 0.2, 0.1, 0.1)
-
-
-def test_parse_spatial_bias_override_and_fallback():
-    from daecore.config.loader import _parse_spatial_bias
-    assert _parse_spatial_bias({}) == SpatialBiasConfig()
-    c = _parse_spatial_bias({'gamma': 0.5})
-    assert c.gamma == 0.5 and c.delta == 0.2  # overridden key + defaulted key
 
 
 def test_apply_fuses_all_four_terms_with_normalization():

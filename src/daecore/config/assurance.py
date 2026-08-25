@@ -37,7 +37,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:update",
             "cli:use",
             "cli:version",
-            "mcp:daecore_session_token_budget",
             "mcp:health",
             "mcp:set_active_workspace",
         ),

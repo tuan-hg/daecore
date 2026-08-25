@@ -1,8 +1,8 @@
 # Claude Code integration
 
-`daecore setup --host claude` writes per-turn reinforcement into Claude's
-hook surface plus sentinel-aware patches into `~/.claude/settings.json`
-and `~/.claude/CLAUDE.md`.
+`daecore setup --host claude` writes session and subagent boundary adapters
+into Claude's hook surface plus sentinel-aware patches into
+`~/.claude/settings.json` and `~/.claude/CLAUDE.md`.
 The default install is user-scoped so one setup reaches every Claude
 Code workspace on the machine.
 
@@ -17,16 +17,8 @@ workspace.
 ├── hooks/
 │   ├── session/session-daecore-first-banner.js   # SessionStart — receipt + orientation capsule
 │   ├── session/session-start-daecore-daemon.js   # SessionStart — daemon auto-spawn
-│   ├── prompt/prompt-salience-relay.js            # UserPromptSubmit — salience relay
-│   ├── post/post-tooluse-salience-relay.js        # PostToolUse — tool-anchored salience relay
-│   ├── pre/pre-daecore-subagent-reminder.js      # PreToolUse:Agent — recall-only boundary
-│   ├── precompact/precompact-salience-budget-reset.js  # PreCompact — reset salience budget
-│   └── lib/                                    # shared HTTP/outbox helpers
-│       ├── daecore-client.js
-│       ├── daecore-write-outbox.js
-│       ├── daecore-dedup.js
-│       └── daecore-telemetry.js
-├── settings.json                            # 6 hook entries via sentinel patch
+│   └── pre/pre-daecore-subagent-reminder.js      # PreToolUse:Agent — recall-only boundary
+├── settings.json                            # 3 hook entries via sentinel patch
 └── CLAUDE.md                                # Daecore instruction primer section
 ```
 
@@ -46,20 +38,16 @@ MCP wiring are config-only; this env doesn't affect them.)
 |---|---|---|
 | `session-daecore-first-banner` | SessionStart | Calls the hidden context-binding bridge, reuses or creates a content-free conversation receipt, and hands Claude a bounded ephemeral orientation capsule. |
 | `session-start-daecore-daemon` | SessionStart | Provides shared daemon liveness helpers for Claude hooks. It does not start the daemon by default; the MCP launcher owns daemon autostart so Windows hosts do not get competing background spawn paths. Set `DAECORE_DAEMON_AUTOSTART=1` only if you intentionally want the legacy SessionStart spawn path. |
-| `prompt-salience-relay` | UserPromptSubmit | Relays each prompt to the daemon's `/salience/evaluate` endpoint and injects the pre-rendered `<system-reminder>` when salience fires. No client-side keyword classification. When the daemon is unavailable or `DAECORE_SALIENCE_ENABLED=0`, the hook emits nothing (day-0 quiet). |
-| `post-tooluse-salience-relay` | PostToolUse (Edit/Write/MultiEdit/Bash/PowerShell/TodoWrite) | Tool-anchored sibling of the prompt relay: after a matched tool runs, relays a situation composed from the tool event (touched file/command digest) to the same `/salience/evaluate` endpoint, so the agent gets a relevant trap/decision/lesson for what it just did. Shares the per-session token budget and dedup with the prompt path, does no client-side classification, and is warm-daemon-only (a cold/down daemon yields nothing — it never spawns one). |
 | `pre-daecore-subagent-reminder` | PreToolUse (Agent matcher) | Gives dispatched subagents the recall-only AUP-7 boundary: targeted recall is permitted, durable findings return to the parent, and the parent remains writer of record. Claude Code does not expose enforceable per-child MCP grants, so this boundary is advisory. `Explore` and `Plan` subagents are skipped to avoid noise. |
-| `precompact-salience-budget-reset` | PreCompact | Resets the per-session salience advisory-token budget so the pre-attentive reminder allowance starts fresh after a context compaction. |
 
 All hooks honor `DAECORE_DISABLE=1` to globally suppress; individual
 hooks honor their own opt-out env vars listed in the hook source.
-Prompt-time behavior has two separate knobs: `DAECORE_SALIENCE_ENABLED=0`
-disables daemon-backed salience relay injection, and `DAECORE_OUTBOX=0`
-disables failed-write outbox recovery.
-The salience relay also writes a local-only trace at
-`~/.claude/hooks/data/daecore-reflex-trace.jsonl` so operators can
-inspect fire/suppression behavior. Set `DAECORE_HOOK_DATA_DIR` to
-relocate this trace and the per-session dedup cache.
+
+Daecore does not turn prompts, edits, shell commands, command output, or
+compaction events into retrieval. After the bounded SessionStart orientation,
+the agent fetches task evidence explicitly through the MCP operations. Retired
+relay files are not part of setup's managed inventory and no compatibility
+cleanup path ships.
 
 ## settings.json patches
 
@@ -71,10 +59,6 @@ so adopter-authored hooks alongside them are never reordered.
 
 - **Banner doesn't fire on session start** — Claude Code caches hook
   manifests; restart the session after first install.
-- **Salience relay is quiet** — the daemon is unavailable, timed out,
-  cold, returned no salience result, or `DAECORE_SALIENCE_ENABLED=0`.
-  Fresh installs stay quiet until salience activation supplies procedural
-  rules. The MCP launcher is the default daemon autostart owner;
-  SessionStart spawning is opt-in with `DAECORE_DAEMON_AUTOSTART=1`.
-- **Stop nudge is too noisy** — set `DAECORE_NUDGE_MIN_TOOLS=20` (or
-  higher) in your project env to raise the threshold.
+- **Nothing is injected at prompt time** — that is the intended behavior.
+  The MCP launcher is the default daemon autostart owner; SessionStart
+  spawning is opt-in with `DAECORE_DAEMON_AUTOSTART=1`.

@@ -113,7 +113,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
             removed = [root / "any.js"]
             self.assertEqual(scrub_settings_json_orphan_blocks(root, removed), 0)
 
-    def test_removes_legacy_block_without_daecore_owned_marker(self):
+    def test_removes_matching_block_without_daecore_owned_marker(self):
         with TemporaryDirectory() as td:
             root = Path(td)
             _write_settings(root, {
@@ -124,7 +124,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                                 {
                                     "command": (
                                         "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/"
-                                        "prompt/prompt-salience-relay.js\""
+                                        "session/session-daecore-first-banner.js\""
                                     ),
                                 },
                             ],
@@ -142,9 +142,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                     ],
                 },
             })
-            removed = [
-                root / ".claude" / "hooks" / "prompt" / "prompt-salience-relay.js",
-            ]
+            removed = [root / ".claude/hooks/session/session-daecore-first-banner.js"]
             count = scrub_settings_json_orphan_blocks(root, removed)
             self.assertEqual(count, 1)
             after = json.loads((root / ".claude" / "settings.json").read_text())
@@ -167,7 +165,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                             "hooks": [
                                 {
                                     "command": (
-                                        'node "C:/custom/hooks/prompt-salience-relay.js"'
+                                        'node "C:/custom/hooks/session-daecore-first-banner.js"'
                                     ),
                                 },
                             ],
@@ -175,9 +173,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                     ],
                 },
             })
-            removed = [
-                root / ".claude" / "hooks" / "prompt" / "prompt-salience-relay.js",
-            ]
+            removed = [root / ".claude/hooks/session/session-daecore-first-banner.js"]
             count = scrub_settings_json_orphan_blocks(root, removed)
             self.assertEqual(count, 0)
             after = json.loads((root / ".claude" / "settings.json").read_text())
@@ -186,7 +182,9 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                 for entry in after["hooks"]["UserPromptSubmit"]
                 for hook in entry["hooks"]
             ]
-            self.assertEqual(commands, ['node "C:/custom/hooks/prompt-salience-relay.js"'])
+            self.assertEqual(
+                commands, ['node "C:/custom/hooks/session-daecore-first-banner.js"'],
+            )
 
 
 class ScrubDispatcherOrphanEntriesTests(unittest.TestCase):
@@ -241,7 +239,3 @@ class ScrubDispatcherOrphanEntriesTests(unittest.TestCase):
             root = Path(td)
             _write_dispatcher(root, "stop-chain.js", "module.exports = [];\n")
             self.assertEqual(scrub_dispatcher_orphan_entries(root, []), 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

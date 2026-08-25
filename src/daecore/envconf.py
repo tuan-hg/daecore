@@ -45,7 +45,6 @@ class OwnerCategory(str, Enum):
     SERVER = 'server'
     SECURITY = 'security'
     SETUP = 'setup'
-    SALIENCE = 'salience'
 
 
 # === Coercion ===
@@ -195,7 +194,8 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_ARTIFACT_PRUNE_DISABLED': EnvVar(
         'DAECORE_ARTIFACT_PRUNE_DISABLED', bool, False,
-        'Disable the daily artifact-hygiene prune scheduler task',
+        'Emergency override that disables the daily artifact-hygiene task; '
+        'normal policy is `[maintenance] artifact_prune_enabled`',
         OwnerCategory.DAEMON,
     ),
 
@@ -382,37 +382,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_REINDEX_LOG_PATH', Path, None,
         'Override reindex.jsonl path', OwnerCategory.OBSERVABILITY,
     ),
-    'DAECORE_SALIENCE_LOG': EnvVar(
-        'DAECORE_SALIENCE_LOG', bool, True,
-        'Enable Salience fire/nudge/skip decision-audit log writes',
-        OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_SALIENCE_LOG_PATH': EnvVar(
-        'DAECORE_SALIENCE_LOG_PATH', Path, None,
-        'Override salience_decisions.jsonl path', OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_NEAR_DUP_SHADOW': EnvVar(
-        'DAECORE_NEAR_DUP_SHADOW', str, 'metadata',
-        'Shadow capture of write-time near-duplicate gate decisions: '
-        '"off"/"0" disables, "metadata" (default) records content-free '
-        'evidence rows so the suppression rate accrues, "full" additionally '
-        'captures the suppressed candidate wording verbatim for a labeling '
-        'campaign — an explicit opt-in because the sink is plaintext outside '
-        'the encrypted store. Unrecognized values read as "metadata". Capture '
-        'is observation only and never changes what the gate does',
-        OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_NEAR_DUP_SHADOW_PATH': EnvVar(
-        'DAECORE_NEAR_DUP_SHADOW_PATH', Path, None,
-        'Override near_dup_shadow.jsonl path', OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_NEAR_DUP_SHADOW_MAX_BYTES': EnvVar(
-        'DAECORE_NEAR_DUP_SHADOW_MAX_BYTES', int, 67_108_864,
-        'Byte cap for near_dup_shadow.jsonl. At the cap capture saturates '
-        '(new rows drop, surfaced on stderr and in the report) rather than '
-        'rotating away old evidence. <= 0 removes the bound',
-        OwnerCategory.OBSERVABILITY,
-    ),
     'DAECORE_EVAL_CANDIDATES': EnvVar(
         'DAECORE_EVAL_CANDIDATES', bool, True,
         'Enable eval-candidate mining', OwnerCategory.OBSERVABILITY,
@@ -522,24 +491,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_UPDATE_CHECK', bool, True,
         'Allow passive stable-release checks and notices; set to 0 to disable. '
         'Explicit daecore update always checks live.', OwnerCategory.DAEMON,
-    ),
-
-    # === Salience ===
-    'DAECORE_SALIENCE_ENABLED': EnvVar(
-        'DAECORE_SALIENCE_ENABLED', bool, True,
-        'Enable the Salience efferent firing engine + /salience/evaluate route',
-        OwnerCategory.SALIENCE,
-    ),
-    'DAECORE_ADVISORY_TOKEN_BUDGET': EnvVar(
-        'DAECORE_ADVISORY_TOKEN_BUDGET', int, 15000,
-        'Per-session advisory token budget for pre-attentive Salience reminders',
-        OwnerCategory.SALIENCE,
-    ),
-    'DAECORE_NUDGE_COOLDOWN_SECONDS': EnvVar(
-        'DAECORE_NUDGE_COOLDOWN_SECONDS', int, 0,
-        'Frequency cap (seconds) on the generic "utilize Daecore" adoption '
-        'nudge; 0 disables nudging',
-        OwnerCategory.SALIENCE,
     ),
 
     # === Security ===

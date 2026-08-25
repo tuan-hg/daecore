@@ -1,8 +1,8 @@
 """Isolation for config-loader tests.
 
 ``load_config`` reads ``DAECORE_HOME`` and a small set of runtime controls.
-This fixture selects a fresh installation and clears current or retired names
-that individual negative tests may set so cases stay independent.
+This fixture selects a fresh installation and clears runtime names that
+individual negative tests may set so cases stay independent.
 """
 from __future__ import annotations
 
@@ -24,9 +24,6 @@ _CLEARED_ENV = (
     'DAECORE_EMBED_MODEL',
     'DAECORE_RERANKER',
     'DAECORE_MEMORY_HOME',
-    'DAECORE_SALIENCE_ENABLED',
-    'DAECORE_ADVISORY_TOKEN_BUDGET',
-    'DAECORE_NUDGE_COOLDOWN_SECONDS',
 )
 
 

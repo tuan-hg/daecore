@@ -23,6 +23,49 @@ Notable changes to Daecore are recorded here. The format follows
   and the misleading diagnostic for a mistyped option value (`--tier working`)
   are corrected.
 
+- **Removed: the proactive Salience surface has no production entry point
+  (2026-08-24).** Salience was never finished, but it was wired to run:
+  Claude prompt, tool, and compaction hooks relayed every event to daemon
+  `/salience/evaluate` and `/salience/reset` routes, a `[salience]` config
+  table and related environment switches tuned it, a daemon singleton warmed and
+  held its state, `daecore reports inspect salience` read its audit log, and a
+  plaintext decision log accrued beside the encrypted store. All of that is
+  gone. Daecore no longer turns a prompt, edit, shell command, command output,
+  task-list change, or compaction into retrieval, budget mutation, an audit
+  write, or unsolicited context. The engine and its direct tests remain in the
+  source tree as inert code for a later redesign, and its coordinate-bias scorer
+  moved in beside it. A negative architecture guard proves that ordinary CLI
+  construction, daemon startup, MCP connection,
+  setup, configuration, environment variables, and `DAECORE_SHOW_DEV` cannot
+  reach it. The exact retired hook files, settings entries, and logs were
+  removed once from the operator-controlled installation; no migration or
+  cleanup path ships. The `[salience]` and `[retrieval]`
+  configuration tables are now rejected with a message naming the retirement —
+  an existing `daecore.toml` that sets either one will refuse to load until the
+  table is removed, the same way the earlier `[embedder]`, `[reranker]`, and
+  `[induce]` retirements behave.
+
+- **Removed: `daecore_session_token_budget` (2026-08-24).** The MCP tool
+  returned a stateless arithmetic suggestion — remaining context divided into a
+  result count — presented as if it were measured telemetry. Nothing measured
+  anything. Callers should size their own requests; `recall` already bounds its
+  packet.
+
+- **Removed: the near-duplicate shadow evidence subsystem (2026-08-24).** The
+  calibration campaign it served is complete and no evaluation, script, or
+  release gate still reads it, so `daecore reports near-dup-shadow`, the
+  capture module, its three environment variables, its janitor exemption, and
+  the forget/correction redaction obligations it imposed are removed. The
+  retired shadow no longer writes plaintext candidate wording outside the
+  encrypted store, closing the exception that surface required. Existing
+  Daecore-owned shadow artifacts on the operator-controlled installation were
+  inventoried and deleted during the one-time cut; no reader, migration, or
+  cleanup utility remains in the product. The write-time near-duplicate gate itself is
+  unchanged — its match decision, bias-to-insert
+  failure behavior, reinforcement transaction, lifecycle event, returned
+  disposition, and degradation reporting are all product behavior and were
+  compared case by case at the remember boundary before and after removal.
+
 - **Added: one release-governed execution-profile authority for the three
   fixed model roles (2026-08-21).** Each installation now runs exactly one
   release-registered execution profile — CPU, DirectML, or the CUDA hybrid —

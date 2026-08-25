@@ -39,8 +39,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:memory sync-native",
             "cli:memory tier",
             "cli:remember",
-            "http:/salience/evaluate",
-            "http:/salience/reset",
             "job:coactivation-synthesis",
             "job:delivery-receipt-ack",
             "job:delivery-receipt-drain",

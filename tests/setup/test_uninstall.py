@@ -52,12 +52,12 @@ def _seed_install(fake_home: Path, project_root: Path) -> None:
     Mirrors what `daecore setup --host detected` would produce so the
     uninstall round-trip can be tested without invoking setup.
     """
-    # User-scope Stop hook with sentinel.
-    stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-    stop_hook.parent.mkdir(parents=True)
-    stop_hook.write_text(
+    # User-scope session hook with sentinel.
+    session_hook = fake_home / '.claude/hooks/session/session-daecore-first-banner.js'
+    session_hook.parent.mkdir(parents=True)
+    session_hook.write_text(
         '// daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890\n'
-        '// _daecore_owned: claude.hooks.stop-write-nudge@1\n'
+        '// _daecore_owned: claude.hooks.session-start-banner@1\n'
         "'use strict';\nfunction appendLedger() {}\n",
         encoding='utf-8',
     )
@@ -206,8 +206,8 @@ def test_uninstall_preserves_memory_store_by_default(fake_home, tmp_path):
     items = build_uninstall_plan(project, scope='all')
     apply_uninstall(items, dry_run=False)
 
-    # Stop hook gone.
-    assert not (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
+    # Session hook gone.
+    assert not (fake_home / '.claude/hooks/session/session-daecore-first-banner.js').exists()
     # Memory store intact.
     store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
     assert store.read_bytes() == b'encrypted-store-fixture'
@@ -272,15 +272,15 @@ def test_uninstall_dry_run_does_not_modify_disk(fake_home, tmp_path):
     project = tmp_path / 'project'
     project.mkdir()
     _seed_install(fake_home, project)
-    stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-    pre = stop_hook.read_text(encoding='utf-8')
+    session_hook = fake_home / '.claude/hooks/session/session-daecore-first-banner.js'
+    pre = session_hook.read_text(encoding='utf-8')
 
     items = build_uninstall_plan(project, scope='all')
     reports = apply_uninstall(items, dry_run=True)
 
     # File still on disk + bytewise identical.
-    assert stop_hook.exists()
-    assert stop_hook.read_text(encoding='utf-8') == pre
+    assert session_hook.exists()
+    assert session_hook.read_text(encoding='utf-8') == pre
     # The plan reported intent to remove.
     removed_reports = [r for r in reports if r.status == 'removed']
     assert any('dry-run' in r.detail for r in removed_reports)
@@ -291,9 +291,7 @@ def test_uninstall_stale_later_target_aborts_entire_host_plan(fake_home, tmp_pat
     project = tmp_path / 'project'
     project.mkdir()
     _seed_install(fake_home, project)
-    stop_hook = (
-        fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-    )
+    session_hook = fake_home / '.claude/hooks/session/session-daecore-first-banner.js'
     mcp = project / '.mcp.json'
     items = build_uninstall_plan(project, scope='all')
 
@@ -303,7 +301,7 @@ def test_uninstall_stale_later_target_aborts_entire_host_plan(fake_home, tmp_pat
 
     reports = apply_uninstall(items, dry_run=False)
 
-    assert stop_hook.exists(), 'plan-wide CAS must precede the first unlink'
+    assert session_hook.exists(), 'plan-wide CAS must precede the first unlink'
     assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
     assert any(
         report.status == 'error' and 'content changed' in report.detail
@@ -330,14 +328,14 @@ def test_uninstall_is_idempotent_on_partial_state(fake_home, tmp_path):
 def test_uninstall_refuses_to_delete_sentinel_missing_file(fake_home, tmp_path):
     """The 2026-05-14 silent-fail file class — uninstall stays conservative.
 
-    A pre-marker Stop hook (no `_daecore_owned` line) at the install
+    A pre-marker session hook (no `_daecore_owned` line) at the install
     target should NOT be unlinked blindly. That's `daecore doctor --fix`
     remediation is handled by ``daecore doctor --fix``.
     """
     project = tmp_path / 'project'
     project.mkdir()
     # Plant a sentinel-missing hook at the user-scope target.
-    stale = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+    stale = fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
     stale.parent.mkdir(parents=True)
     stale.write_text(
         "#!/usr/bin/env node\n'use strict';\n// pre-marker, no sentinel\n",

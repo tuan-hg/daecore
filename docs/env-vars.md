@@ -43,9 +43,6 @@ applies.
 | `DAECORE_EVAL_CANDIDATE_LOW_SCORE` | float | `0.45` | Score below which a candidate is flagged as weak-recall |
 | `DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR` | int | `3` | Minimum chunk count below which the response is flagged underfilled |
 | `DAECORE_LIVE_REINDEX_DEBUG` | bool | `False` | Verbose live-reindex tracing |
-| `DAECORE_NEAR_DUP_SHADOW` | str | `metadata` | Shadow capture of write-time near-duplicate gate decisions: "off"/"0" disables, "metadata" (default) records content-free evidence rows so the suppression rate accrues, "full" additionally captures the suppressed candidate wording verbatim for a labeling campaign — an explicit opt-in because the sink is plaintext outside the encrypted store. Unrecognized values read as "metadata". Capture is observation only and never changes what the gate does |
-| `DAECORE_NEAR_DUP_SHADOW_MAX_BYTES` | int | `67108864` | Byte cap for near_dup_shadow.jsonl. At the cap capture saturates (new rows drop, surfaced on stderr and in the report) rather than rotating away old evidence. <= 0 removes the bound |
-| `DAECORE_NEAR_DUP_SHADOW_PATH` | Path | _(unset)_ | Override near_dup_shadow.jsonl path |
 | `DAECORE_PROFILE_BUILD` | bool | `False` | Emit index-build stage profile events |
 | `DAECORE_PROFILE_LOG_PATH` | Path | _(unset)_ | Override profile.log path |
 | `DAECORE_PROFILE_RECALL` | bool | `False` | Emit per-recall profile events |
@@ -53,8 +50,6 @@ applies.
 | `DAECORE_QUERY_LOG` | bool | `True` | Enable query log writes |
 | `DAECORE_QUERY_LOG_PATH` | Path | _(unset)_ | Override queries.jsonl path |
 | `DAECORE_REINDEX_LOG_PATH` | Path | _(unset)_ | Override reindex.jsonl path |
-| `DAECORE_SALIENCE_LOG` | bool | `True` | Enable Salience fire/nudge/skip decision-audit log writes |
-| `DAECORE_SALIENCE_LOG_PATH` | Path | _(unset)_ | Override salience_decisions.jsonl path |
 
 ## paths
 
@@ -63,14 +58,6 @@ applies.
 | `DAECORE_HOME` | Path | _(unset)_ | Override for ~/.daecore |
 | `DAECORE_MODELS_HOME` | Path | _(unset)_ | Override for the model-asset directory |
 | `DAECORE_MODELS_READ_ONLY` | bool | `False` | Refuse to stage or modify model bundles |
-
-## salience
-
-| Name | Type | Default | Description |
-|---|---|---|---|
-| `DAECORE_ADVISORY_TOKEN_BUDGET` | int | `15000` | Per-session advisory token budget for pre-attentive Salience reminders |
-| `DAECORE_NUDGE_COOLDOWN_SECONDS` | int | `0` | Frequency cap (seconds) on the generic "utilize Daecore" adoption nudge; 0 disables nudging |
-| `DAECORE_SALIENCE_ENABLED` | bool | `True` | Enable the Salience efferent firing engine + /salience/evaluate route |
 
 ## search
 

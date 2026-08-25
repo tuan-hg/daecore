@@ -4,17 +4,9 @@
 directories of Claude Code, Cursor, and Codex. Six surfaces need to agree on
 that set — deployment, host registration teardown, project-copy detection,
 install orphan repair, Doctor sentinel inspection, and the drift audit's
-filename heuristic — and each one used to restate it. The copies drifted:
-install's orphan search knew four of the seven subdirectories, so a `post/`,
-`precompact/`, or `lib/` target was reported as an orphan while its file sat
-on disk and could never be repaired; Doctor watched four targets and counted
-the retired Stop hook among them.
-
-This module holds the set once. :data:`ACTIVE_HOOKS` is what an install
-deploys and a healthy host carries; :data:`RETIRED_HOOKS` is cleanup-only —
-still removable, never deployed, never a Doctor requirement. Consumers derive
-filesystem paths through :func:`hook_path`; nothing else may restate a
-filename.
+filename heuristic — and each one used to restate it. This module holds the
+set once. Consumers derive filesystem paths through :func:`hook_path`;
+nothing else may restate a filename.
 
 Host patch templates keep ownership of registration *syntax* — which event a
 hook binds to, its matcher, and its timeout. What lives here is the
@@ -49,11 +41,9 @@ class ManagedHook:
     """One managed executable hook file.
 
     ``source`` is a packaged template path relative to the setup template
-    root, and is ``None`` exactly for a retired entry: a tombstone is
-    recognisable for removal but has no bytes left to install. Shared template
-    bytes may realise more than one host target — the Claude session banner,
-    the Cursor bind hook, and the Codex bind hook all render from
-    ``shared/host-context-bind.js`` under different ownership keys.
+    root. Shared template bytes may realise more than one host target — the
+    Claude session banner, the Cursor bind hook, and the Codex bind hook all
+    render from ``shared/host-context-bind.js`` under different ownership keys.
     """
 
     host: str
@@ -62,12 +52,8 @@ class ManagedHook:
     ownership_key: str
     """The `_daecore_owned` key the installed file carries, without `@version`."""
     scopes: tuple[str, ...]
-    source: str | None = None
+    source: str
     registration: HookRegistration | None = None
-
-    @property
-    def retired(self) -> bool:
-        return self.source is None
 
     @property
     def subdir(self) -> str:
@@ -108,26 +94,6 @@ ACTIVE_HOOKS: tuple[ManagedHook, ...] = (
     ),
     ManagedHook(
         host='claude',
-        source=f'{_CLAUDE_TEMPLATES}/prompt/prompt-salience-relay.js',
-        target=f'{_CLAUDE_HOOKS}/prompt/prompt-salience-relay.js',
-        ownership_key='claude.hooks.user-prompt-salience',
-        scopes=_BOTH_SCOPES,
-        registration=HookRegistration(
-            'claude.hooks.user-prompt-salience@1', '/hooks/UserPromptSubmit',
-        ),
-    ),
-    ManagedHook(
-        host='claude',
-        source=f'{_CLAUDE_TEMPLATES}/post/post-tooluse-salience-relay.js',
-        target=f'{_CLAUDE_HOOKS}/post/post-tooluse-salience-relay.js',
-        ownership_key='claude.hooks.posttooluse-salience',
-        scopes=_BOTH_SCOPES,
-        registration=HookRegistration(
-            'claude.hooks.posttooluse-salience@1', '/hooks/PostToolUse',
-        ),
-    ),
-    ManagedHook(
-        host='claude',
         source=f'{_CLAUDE_TEMPLATES}/pre/pre-daecore-subagent-reminder.js',
         target=f'{_CLAUDE_HOOKS}/pre/pre-daecore-subagent-reminder.js',
         ownership_key='claude.hooks.pre-agent-daecore-reminder',
@@ -135,47 +101,6 @@ ACTIVE_HOOKS: tuple[ManagedHook, ...] = (
         registration=HookRegistration(
             'claude.hooks.pre-agent-daecore-reminder@1', '/hooks/PreToolUse',
         ),
-    ),
-    ManagedHook(
-        host='claude',
-        source=f'{_CLAUDE_TEMPLATES}/precompact/precompact-salience-budget-reset.js',
-        target=f'{_CLAUDE_HOOKS}/precompact/precompact-salience-budget-reset.js',
-        ownership_key='claude.hooks.salience-budget-reset',
-        scopes=_BOTH_SCOPES,
-        registration=HookRegistration(
-            'claude.hooks.salience-budget-reset@1', '/hooks/PreCompact',
-        ),
-    ),
-    # Library modules the hook scripts `require()`. Deployed and torn down like
-    # any other managed file; never registered with the host, which is why
-    # `registration` is None rather than a placeholder.
-    ManagedHook(
-        host='claude',
-        source=f'{_CLAUDE_TEMPLATES}/lib/daecore-client.js',
-        target=f'{_CLAUDE_HOOKS}/lib/daecore-client.js',
-        ownership_key='claude.hooks.lib-daecore-client',
-        scopes=_BOTH_SCOPES,
-    ),
-    ManagedHook(
-        host='claude',
-        source=f'{_CLAUDE_TEMPLATES}/lib/daecore-write-outbox.js',
-        target=f'{_CLAUDE_HOOKS}/lib/daecore-write-outbox.js',
-        ownership_key='claude.hooks.lib-daecore-write-outbox',
-        scopes=_BOTH_SCOPES,
-    ),
-    ManagedHook(
-        host='claude',
-        source=f'{_CLAUDE_TEMPLATES}/lib/daecore-dedup.js',
-        target=f'{_CLAUDE_HOOKS}/lib/daecore-dedup.js',
-        ownership_key='claude.hooks.lib-daecore-dedup',
-        scopes=_BOTH_SCOPES,
-    ),
-    ManagedHook(
-        host='claude',
-        source=f'{_CLAUDE_TEMPLATES}/lib/daecore-telemetry.js',
-        target=f'{_CLAUDE_HOOKS}/lib/daecore-telemetry.js',
-        ownership_key='claude.hooks.lib-daecore-telemetry',
-        scopes=_BOTH_SCOPES,
     ),
     ManagedHook(
         host='cursor',
@@ -199,35 +124,9 @@ ACTIVE_HOOKS: tuple[ManagedHook, ...] = (
     ),
 )
 
-RETIRED_HOOKS: tuple[ManagedHook, ...] = (
-    # The V2 Stop-time adoption observer. V3 records receipt creation and
-    # bounded handoff acknowledgements at SessionStart, so the Stop heuristic
-    # would measure the behavior V3 replaced. Kept here so an install that
-    # predates the retirement still has its file deleted and its settings
-    # block removed.
-    ManagedHook(
-        host='claude',
-        source=None,
-        target=f'{_CLAUDE_HOOKS}/stop/stop-daecore-write-nudge.js',
-        ownership_key='claude.hooks.stop-write-nudge',
-        scopes=_BOTH_SCOPES,
-        registration=HookRegistration(
-            'claude.hooks.stop-write-nudge@1', '/hooks/Stop',
-        ),
-    ),
-)
-
-ALL_HOOKS: tuple[ManagedHook, ...] = ACTIVE_HOOKS + RETIRED_HOOKS
-
-
 def active_hooks(host: str, *, scope: str | None = None) -> tuple[ManagedHook, ...]:
     """Every active entry for ``host``, optionally narrowed to one scope."""
     return _select(ACTIVE_HOOKS, host, scope)
-
-
-def managed_hooks(host: str, *, scope: str | None = None) -> tuple[ManagedHook, ...]:
-    """Active entries followed by retired tombstones, for teardown surfaces."""
-    return _select(ALL_HOOKS, host, scope)
 
 
 def _select(
@@ -283,10 +182,6 @@ def hook_path(
 
 def source_path(entry: ManagedHook) -> Path:
     """Packaged template file that realises ``entry``."""
-    if entry.source is None:
-        raise ValueError(
-            f'retired hook {entry.target!r} has no packaged source to install',
-        )
     from . import template_root
     return template_root().joinpath(*entry.source.split('/'))
 
@@ -295,7 +190,7 @@ def registrations(host: str) -> tuple[tuple[ManagedHook, HookRegistration], ...]
     """Every managed hook of ``host`` that the host config registers."""
     return tuple(
         (entry, entry.registration)
-        for entry in managed_hooks(host)
+        for entry in active_hooks(host)
         if entry.registration is not None
     )
 
@@ -311,7 +206,7 @@ def _validate() -> None:
 
     seen: set[tuple[str, str, str]] = set()
     seen_filenames: set[tuple[str, str]] = set()
-    for entry in ALL_HOOKS:
+    for entry in ACTIVE_HOOKS:
         if entry.host not in HOSTS:
             raise ValueError(f'managed hook has unknown host {entry.host!r}')
         if not entry.scopes or any(scope not in SCOPES for scope in entry.scopes):
@@ -346,15 +241,6 @@ def _validate() -> None:
             if key in seen:
                 raise ValueError(f'duplicate managed hook target for {key}')
             seen.add(key)
-    active = {(entry.host, entry.target) for entry in ACTIVE_HOOKS}
-    retired = {(entry.host, entry.target) for entry in RETIRED_HOOKS}
-    overlap = sorted(active & retired)
-    if overlap:
-        raise ValueError(f'hook is both active and retired: {overlap}')
-    if any(entry.source is None for entry in ACTIVE_HOOKS):
-        raise ValueError('an active managed hook must declare a packaged source')
-    if any(entry.source is not None for entry in RETIRED_HOOKS):
-        raise ValueError('a retired managed hook must not declare a source')
 
 
 _validate()
@@ -362,16 +248,13 @@ _validate()
 
 __all__ = [
     'ACTIVE_HOOKS',
-    'ALL_HOOKS',
     'HOSTS',
-    'RETIRED_HOOKS',
     'SCOPES',
     'HookRegistration',
     'ManagedHook',
     'active_hooks',
     'hook_path',
     'host_root',
-    'managed_hooks',
     'registrations',
     'source_path',
 ]

@@ -624,7 +624,6 @@ def _plan_cursor(
             strip_render=True,
         )
     )
-
     hooks_target = cursor_root / 'hooks.json'
     hooks_tmpl_path = template_root() / 'cursor' / 'hooks.json.patch'
     hooks_tmpl_raw = hooks_tmpl_path.read_text(encoding='utf-8')

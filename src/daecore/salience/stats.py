@@ -1,9 +1,9 @@
-"""Per-session firing state for the inference firing pipeline.
+"""Per-session firing state for the retained, unshipped inference pipeline.
 
-The firing daemon is a singleton serving concurrent sessions, so per-session
-state (shown-content hashes for dedup, the token budget, and the adoption-nudge
-cooldown) lives in memory keyed by session_id — never in a shared persistent
-table, which would clobber across sessions. The cooldown is a single
+The engine models concurrent sessions, so per-session state (shown-content
+hashes for dedup, the token budget, and the adoption-nudge cooldown) lives in
+memory keyed by session_id — never in a shared persistent table, which would
+clobber across sessions. The cooldown is a single
 ``last_nudge_at`` scalar (the generic frequency cap on the "utilize Daecore"
 adoption reminder), NOT a per-rule cooldown dict — explicit firing rules are
 gone; inference is the sole firing model.
@@ -98,8 +98,8 @@ class SessionState:
 class SessionStateRegistry:
     """In-memory map of session_id -> SessionState.
 
-    Keyed in memory because the daemon is a singleton serving concurrent
-    sessions; a shared persisted counter would clobber across them. A missing
+    Keyed in memory because one engine may serve concurrent sessions; a shared
+    persisted counter would clobber across them. A missing
     session_id collapses to one shared default bucket rather than failing.
     """
 
@@ -115,8 +115,7 @@ class SessionStateRegistry:
     def lock_for(self, session_id: str | None) -> threading.Lock:
         """Per-session lock serializing one session's read-gate-commit + reset.
 
-        The daemon serves ``/salience/evaluate`` off a thread pool; without this,
-        two concurrent same-session evaluations could both read the same
+        Without this, two concurrent same-session evaluations could both read the same
         remaining budget / cooldown / fire count and both commit (double-spend).
         Distinct sessions get distinct locks (no cross-session contention)."""
         key = self._key(session_id)

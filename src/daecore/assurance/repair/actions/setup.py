@@ -41,7 +41,7 @@ def _resolve_setup_plan(
         project_root=ctx.project_root.resolve(),
         interactive=False,
         prompt_on_tty=False,
-        migrate=True,
+        migrate=False,
         # Doctor dry-run stops after validating the resolved plan, so it is
         # safe to inspect source-backed wiring. Real repairs retain setup's
         # normal isolation gate.
@@ -59,7 +59,7 @@ def _resolve_setup_plan(
 
 
 def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
-    """Re-run setup's hidden cleanup path to clear drift findings.
+    """Re-run ordinary setup planning to clear current-template drift.
 
     Covers the host-templates arms whose root cause is a stale template +
     stale dispatcher reference combo from a prior install. This deliberately
@@ -181,9 +181,15 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
         for host_plan in setup_plan.host_plans
         for item in host_plan.items
     }
-    retired_backups = [
-        backup for backup in backups if backup.target not in planned_targets
-    ]
+    unplanned = sorted(
+        (backup.target for backup in backups if backup.target not in planned_targets),
+        key=str,
+    )
+    if unplanned:
+        return RemediationOutcome(
+            status='error',
+            detail=f'orphan target is outside the active setup manifest: {unplanned[0]}',
+        )
     for host_plan in setup_plan.host_plans:
         for item in host_plan.items:
             if item.target_path not in backup_paths:
@@ -239,27 +245,6 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
         return RemediationOutcome(
             status='error', detail=f'setup re-render exited with code {rc}',
         )
-    if not ctx.dry_run:
-        for backup in retired_backups:
-            try:
-                current = backup.target.read_bytes()
-            except OSError as exc:
-                return RemediationOutcome(
-                    status='error',
-                    detail=f'retired orphan target changed: {exc}',
-                )
-            if hashlib.sha256(current).hexdigest() != backup.target_hash:
-                return RemediationOutcome(
-                    status='error',
-                    detail=f'retired orphan target changed: {backup.target}',
-                )
-            try:
-                backup.target.unlink()
-            except OSError as exc:
-                return RemediationOutcome(
-                    status='error',
-                    detail=f'could not retire orphan hook: {exc}',
-                )
     parts: list[str] = []
     if backups:
         parts.append(

@@ -251,12 +251,12 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         self.assertEqual(merged['corpus_date'], '2026-05-31')
 
         # End-to-end: the merged sealed/imported entry must NOT be floor-eligible.
-        from daecore.memory.coordinates import salience_floor
         from daecore.salience.candidate import SalienceCandidate
+        from daecore.salience.gate import structural_floor
         cand = SalienceCandidate.from_corpus_hit(merged)
         self.assertEqual(cand.standing, 'provisional')
         self.assertEqual(cand.corpus_state, 'sealed')
-        self.assertFalse(salience_floor(
+        self.assertFalse(structural_floor(
             in_index=True,
             from_corpus=cand.source != 'generated_memory',
             attention=cand.attention,

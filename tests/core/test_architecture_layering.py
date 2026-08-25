@@ -118,7 +118,7 @@ ALLOWED: dict[str, set[str]] = {
         "parsers",
         "storage",
     },
-    "salience": {"config", "memory", "retrieval"},
+    "salience": {"memory"},
     # The discovery walker sources default noise patterns from the one
     # packaged configuration authority.
     "auto_init": {"config"},

@@ -92,8 +92,7 @@ CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
 MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
-        "annotate_memory", "daecore_session_token_budget", "health",
-        "inspect_memory", "merge_memories",
+        "annotate_memory", "health", "inspect_memory", "merge_memories",
         "recall", "recall_history", "recall_timeline",
         "refresh_archive", "remember", "revert_correction",
         "revive_memory", "set_active_workspace", "set_memory_tier",
@@ -123,8 +122,6 @@ HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     "/admin/maintenance/quiesce": _op("http", "maintenance quiesce"),
     "/admin/maintenance/reopen": _op("http", "maintenance reopen"),
     "/health": _op("http", "health"),
-    "/salience/evaluate": _op("http", "salience evaluate"),
-    "/salience/reset": _op("http", "salience reset"),
 }
 
 INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
@@ -719,7 +716,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         if safe:
             claims = _claims((Authority.CONTROL_PLANE, Effect.OBSERVE))
         elif name in {
-            "daecore_session_token_budget",
             "inspect_memory",
             # The relevance and continuity reads observe the store and index;
             # they mutate nothing. Delivery evidence is committed only at the
@@ -745,7 +741,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             safe=safe,
             idempotency=(
                 Idempotency.READ_ONLY
-                if name in {"health", "daecore_session_token_budget", "inspect_memory"}
+                if name in {"health", "inspect_memory"}
                 # Public MCP calls do not accept a caller-stable invocation
                 # key or persist an atomic result ledger. The relay therefore
                 # never replays an ambiguous tools/call, even when the
@@ -843,11 +839,9 @@ def _build_registry() -> dict[str, OperationDescriptor]:
 
     for path, operation_type in HTTP_ENTRYPOINT_OPERATION_TYPES.items():
         safe = path in {"/health", "/admin/maintenance/quiesce", "/admin/maintenance/reopen"}
-        # `/salience/reset` clears daemon-held salience state — a control
-        # mutation, not a read, despite living beside the evaluate endpoint.
         claims = (
             _claims((Authority.CONTROL_PLANE, Effect.MUTATE if path != "/health" else Effect.OBSERVE))
-            if safe or path in {"/admin/replace", "/salience/reset"}
+            if safe or path == "/admin/replace"
             else _READ_CLAIMS
         )
         descriptors[operation_type] = _descriptor(

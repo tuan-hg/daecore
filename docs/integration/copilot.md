@@ -29,9 +29,8 @@ Content outside the markers is preserved verbatim across updates.
 
 ## Caveats
 
-- Copilot's adherence to custom instructions is best-effort, not
-  hook-enforced. The Daecore section will not be invoked per-turn the
-  way Claude Code's UserPromptSubmit hint is.
+- Copilot's adherence to custom instructions is best-effort. Daecore does not
+  install prompt-submission retrieval hooks for any host.
 - Copilot in Visual Studio reads the same file; behaviour matches.
 - For Copilot Workspace, the instructions file is read at workspace
   load. No mid-session refresh path exists today.
