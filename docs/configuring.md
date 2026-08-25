@@ -9,16 +9,20 @@ Daecore has one operator-owned configuration file per installation:
 `DAECORE_HOME` relocates the whole installation, including this file. There is
 no `--config` flag and no `DAECORE_CONFIG` selector. Repository-local
 `daecore.toml` and `.daecoreignore` files are not live configuration. `absorb`
-or `update` may import them once during migration; later edits are inert.
+or an initial install may intake them once while registering a workspace;
+later edits are inert.
 
 `~/.daecore/config.toml` is different: it is the machine-written workspace
 registry. Do not put operator settings in it.
 
 ## Document shape
 
-The authority uses `schema_version = 2`. Installation-wide settings live at
-the top level. Every registered workspace, including a disabled one, has
-exactly one stanza keyed by its stable workspace ID.
+The authority carries `schema_version = 2` as an internal format check. It is
+not a user-selectable configuration generation: the product has one
+`daecore.toml`, one shipped `global-config.toml` template, and no parallel
+"v2" configuration surface. Installation-wide settings live at the top
+level. Every registered workspace, including a disabled one, has exactly one
+stanza keyed by its stable workspace ID.
 
 Run bare `daecore use` to show registered IDs. `daecore absorb <path>` creates
 the registry entry and authority stanza together.
@@ -46,7 +50,7 @@ exclude_globs = ["docs/notes/private/*"]
 ```
 
 The shipped starting file is
-`src/daecore/templates/global-config-v2.toml`. It carries the default ignore
+`src/daecore/templates/global-config.toml`. It carries the default ignore
 list and a commented workspace example. Those shipped ignore rules remain the
 minimum noise floor even when a hand-authored file omits `[ignore]` or leaves
 its pattern list empty. Later authored rules may still deliberately re-allow a

@@ -428,7 +428,7 @@ class Config:
     # location is operator-controlled; model geometry comes from the release.
     # Published generations persist this exact value so refresh/status compare against served reality, not merely
     # the daemon's boot state.  None is reserved for synthetic/legacy Config
-    # objects that were not resolved from the schema-v2 authority.
+    # objects that were not resolved from the configuration authority.
     authority_geometry_hash: str | None = None
     # Effective corpus ignore policy carried from the configuration
     # authority: the installation `[ignore]` layer for the top-level config,

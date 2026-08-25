@@ -84,23 +84,6 @@ def build_parser() -> argparse.ArgumentParser:
         help='Inspect package-owned data migrations',
     )
     drift_plan_p.set_defaults(_skip_autonomous_housekeeping=True)
-    config_migrate_p = sub.add_parser(
-        '_config-migrate',
-        help='Migrate the global configuration authority',
-    )
-    config_migrate_p.add_argument(
-        '--apply', action='store_true',
-        help='Perform the migration (default: report the plan only).',
-    )
-    config_migrate_p.add_argument(
-        '--check', action='store_true',
-        help='Emit a JSON currency probe and exit without writing.',
-    )
-    config_migrate_p.add_argument(
-        '--interactive', action='store_true',
-        help='Permit migration choices that require direct operator input.',
-    )
-    config_migrate_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Noun-group parents ---------------------------------------------------
     # Members attach to these `<group>_sub` handles; each group parent is

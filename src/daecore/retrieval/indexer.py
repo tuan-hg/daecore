@@ -301,7 +301,7 @@ def _pin_build_authority_revision(config: Config, registry) -> Config:
     its process config but before it enters the build core.  Re-resolving the
     corpus plane here makes that already-committed snapshot the build preimage
     while preserving the caller's process-stable and hard-geometry settings.
-    Synthetic configs carry no schema-v2 geometry identity and stay untouched.
+    Synthetic configs carry no configuration geometry identity and stay untouched.
     """
     if getattr(config, 'authority_geometry_hash', None) is None:
         return config

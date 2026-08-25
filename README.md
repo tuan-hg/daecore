@@ -347,7 +347,7 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 | [`docs/quickstart.md`](docs/quickstart.md) | Fastest path from zero to first useful query |
 | [`docs/cli-approvals.md`](docs/cli-approvals.md) | `--yes`, typed purge intent, dry-run, and install readiness contracts |
 | [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) | Optional source-layout patterns — four logical shapes, archive-rotation threshold |
-| [`docs/configuring.md`](docs/configuring.md) | The schema-v2 authority, workspace sources and ignore policy, and save reactivity |
+| [`docs/configuring.md`](docs/configuring.md) | The configuration authority, workspace sources and ignore policy, and save reactivity |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |
 | [`LIMITATIONS.md`](LIMITATIONS.md) | Explicit non-goals — single-user, English-focused default models, ~50K-100K chunk practical ceiling, local parser-bounded source watching |

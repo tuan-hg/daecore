@@ -150,7 +150,7 @@ def hard_refresh_required(config) -> bool:
     what makes an ``[index].path`` relocation observable after the authority
     stops pointing at the old generation: synchronization must refuse it, and
     plain ``daecore refresh`` selects the full cold build. An existing
-    generation with no identity is likewise stale; schema-v2 is a clean break
+    generation with no identity is likewise stale; the current schema is a clean break
     and one cold refresh removes ambiguity rather than carrying a guess.
     """
     requested = getattr(config, 'authority_geometry_hash', None)

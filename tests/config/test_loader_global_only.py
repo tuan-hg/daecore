@@ -3,7 +3,7 @@
 Verifies:
   - No registry file -> is_global=True, index_path == home()/'index.db',
     registry_signature not None, default config valid (>=1 source).
-  - corrupt + legacy [[projects]] files still raise even after the None->empty change.
+  - corrupt registry files still raise rather than becoming an empty registry.
 """
 from __future__ import annotations
 
@@ -61,22 +61,12 @@ class TestNoRegistryGlobalOnly:
 
 
 class TestRegistryErrorsStillRaise:
-    """Corrupt / legacy [[projects]] files must still raise after None->empty change."""
+    """Malformed current registry state must not degrade to an empty registry."""
 
     def test_corrupt_toml_raises(self, tmp_path):
         from daecore.workspace.registry import load_registry, registry_path
         registry_path().write_text('not [[[ valid toml', encoding='utf-8')
         with pytest.raises(ValueError):
-            load_registry()
-
-    def test_legacy_projects_key_raises(self, tmp_path):
-        from daecore.workspace.registry import load_registry, registry_path
-        registry_path().write_text(
-            'registry_version = 1\n\n[[projects]]\n'
-            'workspace_id = "ws-x"\nroot_path = "/x"\n',
-            encoding='utf-8',
-        )
-        with pytest.raises(ValueError, match='legacy'):
             load_registry()
 
     def test_missing_required_field_raises(self, tmp_path):

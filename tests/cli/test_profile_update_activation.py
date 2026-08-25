@@ -74,7 +74,6 @@ class ProfileUpdateActivationTests(unittest.TestCase):
         self.assertEqual(record.pending['profile'], 'dml.v1')
         self.assertEqual(self.flow._install_versions, ['9.9.9+dml'])
         self.assertIn('daecore-9.9.9', str(record.pending['runtime_target']))
-        self.assertFalse(any('_config-migrate' in c for c in calls), calls)
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
         self.assertTrue(any(c[-2:] == ['models', 'prepare'] for c in calls), calls)
 
@@ -102,21 +101,16 @@ class ProfileUpdateActivationTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
 
-    def test_models_prepare_runs_before_activation(self):
+    def test_models_prepare_runs_through_the_candidate_runtime(self):
         rc, calls, _, _ = self._run_full()
         self.assertEqual(rc, 0)
-        prepare_idx = next(
-            i for i, command in enumerate(calls)
+        self.assertFalse(any('_config-migrate' in c for c in calls), calls)
+        prepare_cmd = next(
+            command for command in calls
             if command[-2:] == ['models', 'prepare']
         )
-        migrate_idx = next(
-            i for i, command in enumerate(calls) if '_config-migrate' in command
-        )
-        prepare_cmd = calls[prepare_idx]
         self.assertIn('daecore-9.9.9', str(prepare_cmd[0]))
         self.assertIn('-m', prepare_cmd)
-        self.assertIn('--apply', calls[migrate_idx])
-        self.assertLess(prepare_idx, migrate_idx)
 
     def test_candidate_prepare_sees_the_target_profile(self):
         from daecore.inference import profile
@@ -175,16 +169,7 @@ class ProfileUpdateActivationTests(unittest.TestCase):
         self.assertEqual(self.flow._install_versions, [])
         self.assertFalse(any(c[-2:] == ['models', 'prepare'] for c in calls), calls)
 
-    def test_failed_config_migration_aborts_the_update(self):
-        def fail_migrate(cmd):
-            return 1 if '_config-migrate' in cmd else None
-
-        rc, calls, _, _ = self._run_full(run_override=fail_migrate)
-        self.assertEqual(rc, exit_codes.FAILED)
-        self.assertTrue(any('_config-migrate' in c for c in calls), calls)
-        self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
-
-    def test_update_lock_covers_migration_and_restart(self):
+    def test_update_lock_covers_reconcile_and_restart(self):
         rc, calls, _, lock_idle = self._run_full(remaining_rules=['schema'])
         self.assertEqual(rc, 0)
         self.assertEqual(calls[-1][-1], 'restart', calls)

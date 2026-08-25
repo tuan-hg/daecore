@@ -1,12 +1,12 @@
-"""Schema-v2 configuration authority — ``<home>/daecore.toml``.
+"""Configuration authority — ``<home>/daecore.toml``.
 
 One file owns installation configuration and workspace corpus policy:
 installation-wide tables at top level, plus exactly one
 ``[workspace."ws-<id>"]`` stanza per registered workspace carrying that
 workspace's declared ``[[sources]]``, ``ignore`` patterns, and ``discovery``
 choice. The registry (``config.toml``) stays machine-owned membership only;
-repository-local ``daecore.toml`` / ``.daecoreignore`` files are migration
-input and otherwise inert.
+repository-local ``daecore.toml`` / ``.daecoreignore`` files are one-time
+workspace source inputs and otherwise inert.
 
 This module owns the document model: byte-exact identity, strict parsing,
 the stanza allow-list, and registry cross-validation. Effective per-workspace
@@ -39,9 +39,9 @@ RECOVERY_FILENAME = 'daecore.toml.last-valid'
 WORKSPACE_ID_RE = re.compile(r'^ws-[a-z0-9]+$')
 STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery'})
 
-# Schema-v2 is deliberately closed and strictly typed. A misspelled setting or
-# quoted number must never be accepted by the observer and then coerced into a
-# different runtime value. Nested mappings describe child tables; scalar
+# The authority schema is deliberately closed and strictly typed. A
+# misspelled setting or quoted number must never be accepted by the observer
+# and then coerced into a different runtime value. Nested mappings describe child tables; scalar
 # leaves carry their exact TOML type. Numeric fields accept TOML integers or
 # floats where the runtime consumes a real number, but never booleans (Python's
 # ``bool`` is an ``int`` subclass).
@@ -107,7 +107,7 @@ class WorkspaceStanza:
 
 @dataclass(frozen=True)
 class AuthorityDocument:
-    """Parsed and validated schema-v2 document."""
+    """Parsed and validated configuration document."""
 
     path: Path | None
     raw: dict = field(repr=False)
@@ -297,8 +297,8 @@ def parse_authority_document(
         raise _fail(
             source,
             f'schema_version = {AUTHORITY_SCHEMA_VERSION} is required '
-            f'(found {schema_version!r}); run \'daecore update\' to migrate '
-            'an older installation',
+            f'(found {schema_version!r}); this release does not read or '
+            'migrate older configuration layouts',
         )
 
     if 'sources' in data:
@@ -360,8 +360,8 @@ def parse_authority_document(
 
 @lru_cache(maxsize=1)
 def packaged_authority_template_bytes() -> bytes:
-    """Exact bytes of the one shipped schema-v2 authority template."""
-    path = Path(__file__).parent.parent / 'templates' / 'global-config-v2.toml'
+    """Exact bytes of the one shipped configuration template."""
+    path = Path(__file__).parent.parent / 'templates' / 'global-config.toml'
     return path.read_bytes()
 
 
@@ -406,7 +406,7 @@ def load_authority_document(path: Path | None = None) -> AuthorityDocument:
     """Read and parse the active authority document.
 
     A missing file raises the typed :class:`AuthorityMissingError` so callers
-    can distinguish "restore or migrate" from "fix the file".
+    can distinguish "restore the current authority" from "fix its contents".
     """
     target = path if path is not None else authority_config_path()
     try:
@@ -414,7 +414,8 @@ def load_authority_document(path: Path | None = None) -> AuthorityDocument:
     except FileNotFoundError as exc:
         raise AuthorityMissingError(
             f'{target}: configuration authority not found; restore it from '
-            f'{RECOVERY_FILENAME} or run \'daecore update\''
+            f'{RECOVERY_FILENAME}; this release does not synthesize authority '
+            'for an established installation'
         ) from exc
     return parse_authority_document(payload, source=target)
 
@@ -563,9 +564,9 @@ def geometry_identity(
     This small value is persisted in every published generation.  Comparing
     the live authority against what the served generation actually carries is
     the sole hard-refresh decision; a daemon boot stamp cannot prove that an
-    index was rebuilt. The v2 schema deliberately drops retired model-selector
-    fields rather than carrying compatibility slots; an older generation must
-    pass through the governed refresh path once.
+    index was rebuilt. The current schema deliberately drops retired
+    model-selector fields rather than carrying compatibility slots; an older
+    generation must pass through the governed refresh path once.
     """
     def canonical_path(value: Path | str | None) -> str | None:
         if value is None:

@@ -106,8 +106,6 @@ APPROVED_RETIREMENTS: frozenset[str] = frozenset({
     'verify anchor',
     # Host continuity replaces the receipt protocol
     '_context-bind',
-    # One-time migration machinery; it disappears with the schema-v2 cutover
-    '_config-migrate',
 })
 """Live spellings that become unparseable in the phase that replaces them."""
 

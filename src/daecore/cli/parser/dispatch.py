@@ -110,7 +110,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Host-internal, never advertised.
         '_context-bind': lazy('context_binding_commands', 'cmd_context_bind'),
         '_drift-plan': lazy('drift_commands', 'cmd_drift_plan'),
-        '_config-migrate': lazy('config_migrate', 'cmd_config_migrate'),
         # Hidden (DEV_ONLY)
         'serve': lazy('daemon_commands.serve', 'cmd_serve'),
         'verify': _cmd_verify,
@@ -132,10 +131,7 @@ def _maybe_release_notice(args) -> None:
     """
     command = getattr(args, 'cmd', None)
     if (
-        command in {
-            None, 'update', 'serve', '_context-bind', '_drift-plan',
-            '_config-migrate',
-        }
+        command in {None, 'update', 'serve', '_context-bind', '_drift-plan'}
         or _machine_output_requested(args)
         or not sys.stdout.isatty()
     ):

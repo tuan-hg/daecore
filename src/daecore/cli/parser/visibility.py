@@ -97,7 +97,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # operator or developer command, and never appears in help.
     '_context-bind': VisibilityClass.INTERNAL,
     '_drift-plan': VisibilityClass.INTERNAL,
-    '_config-migrate': VisibilityClass.INTERNAL,
 }
 
 _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -234,12 +233,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'Update probes the new runtime for package-owned data migrations.',
         owner='cli/update_commands.py',
         evidence="'_drift-plan'",
-    ),
-    '_config-migrate': RecoveryDisclosure(
-        DiscoveryKind.CALLER,
-        'Update runs the configuration authority migration in a child process.',
-        owner='cli/update_commands.py',
-        evidence="'_config-migrate', '--apply'",
     ),
     'maintenance status': RecoveryDisclosure(
         DiscoveryKind.FINDING,

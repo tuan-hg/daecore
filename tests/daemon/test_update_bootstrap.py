@@ -25,8 +25,8 @@ def _probe(code: str, *, env: dict[str, str]) -> subprocess.CompletedProcess:
 
 
 @pytest.mark.smoke
-def test_legacy_candidate_import_is_config_pure_but_boot_fails_closed(tmp_path):
-    """An old updater can import a candidate before config migration."""
+def test_candidate_import_is_config_pure_but_boot_requires_current_authority(tmp_path):
+    """Import stays pure; serving never invents missing installation authority."""
     established_home = tmp_path / 'established-home'
     established_home.mkdir()
     (established_home / 'config.toml').write_text(

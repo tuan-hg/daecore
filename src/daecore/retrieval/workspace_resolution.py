@@ -257,7 +257,7 @@ def _autodetect_workspace_config(
             snapshot_store.close()
             snapshot_store = None
         # Discovery contributes only source rows. Every installation-wide
-        # value still comes from the schema-v2 authority; synthesizing a
+        # value still comes from the configuration authority; synthesizing a
         # complete v1 Config here used to resurrect a second default stack.
         installation = (
             base_config

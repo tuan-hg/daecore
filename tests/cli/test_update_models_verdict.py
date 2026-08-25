@@ -30,7 +30,6 @@ def test_hard_model_preparation_failure_refuses_activation():
     rc, calls, _, _ = _run_update(_models_rc(1))
     assert rc == exit_codes.FAILED
     assert not any(c[-1] == 'restart' for c in calls), calls
-    assert not any('_config-migrate' in c for c in calls), calls
 
 
 def test_degraded_model_preparation_keeps_the_update_ok():

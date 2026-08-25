@@ -900,7 +900,7 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
 
         # The server fixture already registered ws-test and authored its
         # matching authority stanza. Use that valid pair; inventing a second
-        # registry-only workspace violates the schema-v2 bijection.
+        # registry-only workspace violates the authority/registry bijection.
         write_active_workspace('ws-test')
 
         self.assertNotIn('corpus_workspace_unresolved', self._recall())

@@ -28,7 +28,6 @@ def assurance_declarations() -> FeatureDeclarations:
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
-            "cli:_config-migrate",
             "cli:_drift-plan",
             "cli:disable",
             "cli:enable",

@@ -14,9 +14,9 @@ without touching a single file in the running one, then atomically flips
 ``runtime/current`` (``daemon.runtime`` owns the pointer, the flip, and the
 rollback marker). Because no busy executable is ever overwritten, there is no
 detached handoff and no platform split — one continuous process on Windows and
-POSIX alike. The first update on a legacy pipx-only install provisions the
-runtime root (the one-time migration); every later update installs beside the
-active runtime and flips.
+POSIX alike. The first update from a pipx-only install provisions the
+side-by-side runtime root; every later update installs beside the active
+runtime and flips.
 
 Self-replacement discipline still holds: this process's in-memory modules are
 the OLD runtime's, so every post-flip step (models, setup, drift planning, restart)
@@ -389,42 +389,6 @@ def _remaining_reconcile_rules(
         return actions
     except (OSError, ValueError):
         return None
-
-
-def _config_migrate_apply_command(exe: str) -> list[str]:
-    """The bridge apply invocation, granting prompts only on a real TTY.
-
-    The migration's overlap and conflict decisions are hard interactive
-    prompts a generic --yes cannot answer; ``--interactive`` is passed only
-    when this update itself has an operator terminal to forward.
-    """
-    cmd = [exe, '_config-migrate', '--apply']
-    try:
-        if sys.stdin.isatty():
-            cmd.append('--interactive')
-    except Exception:  # noqa: BLE001 — an unknown stdin is non-interactive
-        pass
-    return cmd
-
-
-def _config_migration_needed(exe: str) -> bool:
-    """True when `_config-migrate --check` reports a pending migration.
-
-    Fail-soft toward not-pending: a runtime too old to carry the bridge (or
-    an unreadable probe) cannot block the currency check — the install path
-    always runs the migration through the freshly installed runtime, so a
-    real pending migration still converges on the next code update.
-    """
-    try:
-        proc = subprocess.run(
-            [exe, '_config-migrate', '--check'],
-            capture_output=True, text=True, encoding='utf-8', errors='replace',
-            env=_isolated_runtime_env(),
-        )
-        payload = json.loads(proc.stdout or '{}')
-        return payload.get('ok') is True and bool(payload.get('needed'))
-    except (OSError, ValueError):
-        return False
 
 
 def _pending_reconcile_hint(
@@ -1149,9 +1113,9 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     Side-by-side, never in place: the update runs FROM the current
     runtime and provisions a fresh ``~/.daecore/runtime/daecore-<version>/``
     without touching a single file in the running one, so there is no busy-exe
-    lock to dodge and no detached handoff on any platform. The first update on a
-    legacy pipx-only install provisions the runtime root (the one-time
-    migration); every later update installs beside the active runtime and flips.
+    lock to dodge and no detached handoff on any platform. The first update
+    from a pipx-only install provisions the side-by-side runtime root; every
+    later update installs beside the active runtime and flips.
 
     Package data migration is part of update completion. The freshly installed
     runtime runs the owning normal rebuild commands and must re-plan cleanly.
@@ -1181,8 +1145,8 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     from daecore.daemon import runtime, update
 
     current_rt = runtime.current_target()
-    migrating = current_rt is None and _is_pipx_venv(plan.venv_root)
-    # The pre-update executable: the active runtime's, or (first migration) this
+    adopting_runtime = current_rt is None and _is_pipx_venv(plan.venv_root)
+    # The pre-update executable: the active runtime's, or (first adoption) this
     # pipx venv's. Used only for the currency probe and the GPU-flavor carry-over.
     pre_venv = current_rt if current_rt is not None else plan.venv_root
     daecore_exe_pre = str(_exe(pre_venv, 'daecore'))
@@ -1435,7 +1399,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
 
     templates_stale = False
     reconcile_pending = False
-    config_pending = False
     try:
         intent_pending = _assurance_intent_reconciliation_pending()
     except (OSError, ValueError, RuntimeError):
@@ -1443,7 +1406,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
     reconcile_rules: list[_ReconcileAction] | None = []
     if code_current:
         templates_stale = not _templates_current(daecore_exe_pre)
-        config_pending = _config_migration_needed(daecore_exe_pre)
         reconcile_rules = _remaining_reconcile_rules(
             daecore_exe_pre,
             reconcile_cwd,
@@ -1454,7 +1416,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         code_current
         and not templates_stale
         and not reconcile_pending
-        and not config_pending
         and not accelerator_pending
         and not runtime_repair_pending
         and not launcher_pending
@@ -1497,9 +1458,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         # Nothing to install. Converge every remaining owned surface through
         # the active runtime; a run with nothing pending stays a one-line no-op.
         setup_rc = 0
-        config_rc = 0
-        restart_rc = 0
-        daemon_was_stopped = False
         launcher_error: str | None = None
         if profile_state_pending:
             # The runtime already realizes the target profile (the provider
@@ -1531,67 +1489,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     stream=sys.stderr,
                 )
                 return exit_codes.FAILED
-        if config_pending:
-            # Configuration must converge before any data migration: the
-            # owning rebuild commands resolve workspaces through the
-            # authority file. The bridge requires a stopped daemon, and a
-            # daemon stop is runtime mutation — it runs only under the same
-            # maintenance lease the install path holds, so uninstall/purge
-            # can never interleave with the stop+migrate window.
-            from daecore.daemon.lifecycle_gate import (
-                LifecycleGateError,
-                LifecycleMode,
-                acquire_lifecycle_lease,
-            )
-
-            if flow is not None:
-                flow.stage(
-                    'apply',
-                    'Migrating configuration authority',
-                    detail='pending schema-v2 migration on the current runtime',
-                )
-            config_lease = None
-            try:
-                config_attempt = acquire_lifecycle_lease(
-                    LifecycleMode.MAINTENANCE,
-                    operation='update',
-                )
-                config_lease = config_attempt.lease
-            except (LifecycleGateError, OSError):
-                config_lease = None
-            if config_lease is None:
-                config_rc = 1
-                term.step(
-                    'fail',
-                    'configuration migration blocked',
-                    detail=(
-                        'the lifecycle maintenance lease is unavailable; '
-                        'retry after the conflicting operation finishes'
-                    ),
-                    stream=sys.stderr,
-                )
-            else:
-                try:
-                    daemon_was_stopped = _stop_daemon()
-                    config_rc = _run(
-                        _config_migrate_apply_command(daecore_exe_pre),
-                        check=False,
-                        quiet=False,
-                        isolated_python=True,
-                    )
-                finally:
-                    config_lease.release()
-                if config_rc != 0:
-                    term.step(
-                        'fail',
-                        'configuration migration did not converge',
-                        detail=(
-                            f'`daecore _config-migrate --apply` exited '
-                            f'{config_rc}; resolve the reported configuration '
-                            'state and re-run `daecore update`'
-                        ),
-                        stream=sys.stderr,
-                    )
         if templates_stale:
             if flow is not None:
                 flow.stage(
@@ -1619,7 +1516,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                     stream=sys.stderr,
                 )
         migration_error: str | None = None
-        if reconcile_pending and config_rc == 0:
+        if reconcile_pending:
             _ok, migration_error = _converge_data_migrations(
                 daecore_exe_pre,
                 reconcile_cwd,
@@ -1628,23 +1525,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             if migration_error is not None:
                 term.step(
                     'fail', 'data migration', detail=migration_error,
-                    stream=sys.stderr,
-                )
-        if daemon_was_stopped and not bool(getattr(args, 'no_restart', False)):
-            restart_rc = _run(
-                [daecore_exe_pre, 'restart'],
-                check=False,
-                quiet=False,
-                isolated_python=True,
-            )
-            if restart_rc != 0:
-                term.step(
-                    'fail',
-                    'daemon restart',
-                    detail=(
-                        f'restart exited {restart_rc}; run `daecore restart` '
-                        'after resolving the reported update failure'
-                    ),
                     stream=sys.stderr,
                 )
         intent_error = _reconcile_assurance_intents() if intent_pending else None
@@ -1657,8 +1537,6 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             )
         if (
             setup_rc != 0
-            or config_rc != 0
-            or restart_rc != 0
             or launcher_error is not None
             or migration_error is not None
             or intent_error is not None
@@ -1673,9 +1551,11 @@ def _cmd_update(args, *, activate_flow=None) -> int:
             term.summary('already up to date', ok=True, stream=sys.stdout)
         return exit_codes.OK
 
-    if migrating:
-        term.step('info', 'one-time migration',
-                  detail='provisioning the side-by-side runtime root', stream=sys.stdout)
+    if adopting_runtime:
+        term.step(
+            'info', 'runtime adoption',
+            detail='provisioning the side-by-side runtime root', stream=sys.stdout,
+        )
 
     # --- Resolve the target: build the wheel (--source) or PyPI latest. ---
     t_start = time.monotonic()
@@ -2170,43 +2050,11 @@ def _cmd_update(args, *, activate_flow=None) -> int:
         _stage('apply', 'Daemon quiesced', 'stopped before runtime activation')
         _touch_lock(lock)
 
-        # 2b. Migrate the configuration authority through the NEW runtime —
-        # the only code guaranteed to understand the target schema. The
-        # daemon is stopped and the maintenance lease is held. The command
-        # streams (not quiet): its overlap and conflict decisions are hard
-        # interactive prompts a generic --yes cannot answer. A failed or
-        # refused migration stops the update here, before any further
-        # convergence step runs against an unmigrated configuration.
-        _stage(
-            'apply',
-            'Migrating configuration authority',
-            'single-file schema-v2 migration through the new runtime',
-        )
-        migrate_rc = _run(
-            _config_migrate_apply_command(new_exe),
-            check=False,
-            quiet=False,
-            isolated_python=True,
-        )
-        _touch_lock(lock)
-        if migrate_rc != 0:
-            term.step(
-                'fail',
-                'configuration migration did not converge',
-                detail=(
-                    f'`daecore _config-migrate --apply` exited {migrate_rc}; '
-                    'resolve the reported configuration state and re-run '
-                    '`daecore update`'
-                ),
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-
-        # 3. Model preparation already happened through the candidate BEFORE
+        # Model preparation already happened through the candidate BEFORE
         # the flip (see `_prepare_candidate`): a candidate whose models could
         # not be delivered and probed never becomes the active runtime.
 
-        # 4. Host configs — global; refresh through the NEW exe.
+        # 2. Host configs — global; refresh through the NEW exe.
         _stage('apply', 'Refreshing host configurations', 'through the new runtime')
         host_rc = _refresh_host_configs(new_exe)
         _touch_lock(lock)
@@ -2222,7 +2070,7 @@ def _cmd_update(args, *, activate_flow=None) -> int:
                 stream=sys.stdout,
             )
 
-        # 5. Keep the stable pipx entry deliberately small and current. The
+        # 3. Keep the stable pipx entry deliberately small and current. The
         # seed's full dependency set is not a second runtime contract; only its
         # stdlib handoff module is copied and then re-read for verification.
         _stage('apply', 'Refreshing stable launcher', 'verified pipx handoff')

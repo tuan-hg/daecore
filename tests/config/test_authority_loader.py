@@ -1,8 +1,8 @@
 """Loader resolution under the single configuration authority.
 
 ``load_config()`` with no explicit path reads ``<home>/daecore.toml``
-(schema v2) — never a repository-local file. A fresh home (no registry, no
-index, no store) falls back to the packaged v2 template so tests and
+— never a repository-local file. A fresh home (no registry, no
+index, no store) falls back to the packaged configuration template so tests and
 first-run flows work; an established installation with a missing authority
 file fails closed. The global staleness fold derives from per-workspace
 policy hashes, and ``index_signature`` hashes the policy carried on the
@@ -19,6 +19,7 @@ import pytest
 from daecore.config.authority import AuthorityConfigError, AuthorityMissingError
 from daecore.config.loader import (
     _compute_registry_signature,
+    _load_authority_for_install,
     load_config,
 )
 from daecore.config.schema import Config, ConfigError, FusionConfig
@@ -133,6 +134,16 @@ def test_fresh_home_falls_back_to_packaged_template(_isolate_config_env) -> None
     assert 'node_modules/' in cfg.ignore_patterns
 
 
+def test_install_loader_rejects_an_old_authority(_isolate_config_env) -> None:
+    home = _isolate_config_env
+    (home / 'daecore.toml').write_text(
+        'schema_version = 1\n', encoding='utf-8',
+    )
+
+    with pytest.raises(AuthorityConfigError, match='does not read or migrate'):
+        _load_authority_for_install()
+
+
 def test_established_home_with_missing_authority_fails_closed(
     _isolate_config_env,
 ) -> None:
@@ -236,30 +247,6 @@ def test_registry_signature_never_resolves_workspaces(
     )
     registry = load_registry()
     assert _compute_registry_signature(registry, 'embed-x', 'rerank-x')
-
-
-def test_registry_parser_tolerates_and_drops_sources_origin(
-    _isolate_config_env,
-) -> None:
-    home = _isolate_config_env
-    (home / 'config.toml').write_text(
-        f'registry_version = {REGISTRY_VERSION}\n\n'
-        '[[workspaces]]\n'
-        'workspace_id = "ws-alpha"\n'
-        'display_name = "alpha"\n'
-        'root_path = "C:/repos/alpha"\n'
-        'sources_origin = "autodetect"\n'
-        'added_at = "2026-01-01T00:00:00Z"\n',
-        encoding='utf-8',
-    )
-    registry = load_registry()
-    entry = registry.workspaces[0]
-    assert entry.workspace_id == 'ws-alpha'
-    assert not hasattr(entry, 'sources_origin')
-
-    from daecore.workspace.registry import _emit_registry
-
-    assert 'sources_origin' not in _emit_registry(registry)
 
 
 def test_index_signature_hashes_carried_policy_not_disk(tmp_path: Path) -> None:

@@ -172,7 +172,7 @@ class RealMcpImportTests:
             "- PATTERN: Real MCP smoke lesson for brief.\n",
             encoding="utf-8",
         )
-        # The shared daemon owns one schema-v2 authority under DAECORE_HOME.
+        # The shared daemon owns one configuration authority under DAECORE_HOME.
         # Put the fixture at that production-owned path so the smoke proves
         # the real resolution contract instead of accidentally falling back
         # to the production default model. (Corpus sources live in workspace

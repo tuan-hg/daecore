@@ -1,4 +1,4 @@
-"""Shared test helper: author a schema-v2 configuration authority file.
+"""Shared test helper: author a configuration authority file.
 
 Most suites isolate ``DAECORE_HOME`` to a tmp dir; any test that registers
 workspaces must also give the installation its authority document (the
@@ -17,7 +17,7 @@ def write_authority(
     stanza_bodies: dict[str, str] | None = None,
     top_level: str = '',
 ) -> Path:
-    """Write ``<home>/daecore.toml`` (schema v2) and return its path.
+    """Write ``<home>/daecore.toml`` and return its path.
 
     ``stanza_bodies`` maps a workspace id to raw TOML lines placed under its
     stanza (sources/ignore/discovery tables, already fully qualified).

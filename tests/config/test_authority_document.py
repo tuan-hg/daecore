@@ -1,4 +1,4 @@
-"""Schema-v2 authority document parsing and validation.
+"""Configuration authority document parsing and validation.
 
 The installation's single configuration authority is ``~/.daecore/daecore.toml``
 (``schema_version = 2``): installation-wide tables plus exactly one
@@ -96,8 +96,8 @@ def test_schema_version_missing_rejected() -> None:
         parse_authority_document(b'[ignore]\npatterns = []\n', source=None)
 
 
-def test_schema_version_one_names_migration() -> None:
-    with pytest.raises(AuthorityConfigError, match="daecore update"):
+def test_schema_version_one_is_explicitly_unsupported() -> None:
+    with pytest.raises(AuthorityConfigError, match="does not read or migrate"):
         parse_authority_document(b"schema_version = 1\n", source=None)
 
 

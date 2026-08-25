@@ -29,6 +29,11 @@ from pathlib import Path
 from daecore.paths import home
 
 REGISTRY_VERSION = 1
+_REGISTRY_KEYS = frozenset({'registry_version', 'workspaces'})
+_WORKSPACE_KEYS = frozenset({
+    'workspace_id', 'display_name', 'root_path', 'git_remote', 'added_at',
+    'disabled',
+})
 _ACTIVE_WORKSPACE_WRITE_LOCK = threading.Lock()
 _REGISTRY_LOCK_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LOCK_POLL_SECONDS = 0.01
@@ -242,16 +247,11 @@ def load_registry() -> Registry:
             data = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ValueError(f"daecore registry at {path} is unreadable: {exc}") from exc
-    # Fail LOUD on a legacy registry written by pre-rename code: a `[[projects]]`
-    # file is structurally valid TOML, so a silent `data.get("workspaces", [])`
-    # would degrade to an empty registry (is_global True, zero workspaces — the
-    # exact "your workspaces vanished" swallow this module forbids). Clean break,
-    # but visible.
-    if "projects" in data and "workspaces" not in data:
+    unknown_top = sorted(set(data) - _REGISTRY_KEYS)
+    if unknown_top:
         raise ValueError(
-            f"daecore registry at {path} uses the legacy [[projects]] schema "
-            "(renamed to [[workspaces]]). Re-run `daecore absorb <path>` for each "
-            "repo, or delete the file to reset."
+            f'daecore registry at {path} carries unsupported top-level key(s) '
+            + ', '.join(unknown_top)
         )
     if 'registry_version' not in data:
         raise ValueError(
@@ -279,6 +279,13 @@ def load_registry() -> Registry:
             raise ValueError(
                 f'daecore registry at {path} requires workspaces[{index}] to be a table'
             )
+        unknown = sorted(set(raw) - _WORKSPACE_KEYS)
+        if unknown:
+            raise ValueError(
+                f'daecore registry at {path} requires workspaces[{index}] to '
+                'carry only current fields; unsupported key(s) '
+                + ', '.join(unknown)
+            )
         wsid = raw.get("workspace_id")
         root = raw.get("root_path")
         if not isinstance(wsid, str) or not wsid:
@@ -304,10 +311,6 @@ def load_registry() -> Registry:
                 f'daecore registry at {path} requires '
                 f'workspaces[{index}].disabled to be true or false'
             )
-        # `sources_origin` predates the single configuration authority (how a
-        # workspace's sources resolve is now the authority document's job).
-        # A pre-migration registry may still carry the key: tolerated on read,
-        # never validated, never re-emitted.
         workspaces.append(
             WorkspaceEntry(
                 workspace_id=wsid,

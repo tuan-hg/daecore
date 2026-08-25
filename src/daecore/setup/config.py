@@ -26,7 +26,7 @@ class SetupConfig:
 
 
 def load_setup_config() -> SetupConfig:
-    """Resolve ``[setup.*]`` through the one schema-v2 authority loader.
+    """Resolve ``[setup.*]`` through the configuration authority loader.
 
     This intentionally exposes no alternate path argument. Tests and isolated
     installations select a different authority with ``DAECORE_HOME``; setup

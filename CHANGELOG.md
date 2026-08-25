@@ -6,6 +6,21 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Removed: the temporary configuration cutover bridge
+  (2026-08-25).** The operator-controlled installation on this host was first
+  verified on the current `schema_version = 2` authority, current workspace
+  registry, and byte-identical recovery copy from a fresh process. The hidden
+  `_config-migrate` command, update-time migration subprocesses, retired
+  registry-field tolerance, and compatibility-only tests are now deleted
+  without an alias or fallback reader. Install and update accept the current
+  authority only; an older or missing schema marker produces one explicit
+  unsupported-layout error. Before activation, an update candidate now loads
+  the real installation authority and registry rather than proving itself
+  against an empty synthetic home. The current workspace registry remains
+  machine-owned, and `absorb` or an initial install may still intake a
+  repository-local source declaration once; that separate adoption input is
+  scheduled for retirement with the source-consistency work.
+
 - **Changed: the CLI refuses to build a half-registered command (2026-08-24).**
   Help finalization, handler ownership, and visibility classification are now
   derived from one walk of the parser that actually shipped, so a command
@@ -408,7 +423,7 @@ Notable changes to Daecore are recorded here. The format follows
   workspace stanzas (2026-08-13).** Operator settings live only in
   `~/.daecore/daecore.toml` (`schema_version = 2`); the machine-owned registry
   remains `~/.daecore/config.toml`. Repository `daecore.toml` and
-  `.daecoreignore` files are one-time migration inputs and otherwise inert, and
+  `.daecoreignore` files are one-time intake inputs and otherwise inert, and
   the retired `--config` / `DAECORE_CONFIG` selectors are removed. The daemon
   validates stable saves within about one to two seconds, automatically runs
   cache-aware corpus rebuilds for ordinary workspace policy changes, and
@@ -418,12 +433,13 @@ Notable changes to Daecore are recorded here. The format follows
   work and native-memory mirroring continue without changing the host files.
   Corpus edits remain queued while policy work is paused, and repeated
   automatic rebuild failures stop at a durable manual-retry boundary instead
-  of retrying without limit. Candidate server imports remain configuration-pure
-  for older updaters, while current candidate checks load isolated bootstrap
-  state explicitly, so an established pre-v2 installation can reach its
-  configuration migration instead of rejecting the update first. Managed host
-  refresh no longer inherits the directory where `daecore update` was launched,
-  and setup rejects duplicate planned targets before its first write.
+  of retrying without limit. Candidate server imports remain
+  configuration-pure; before activation, the candidate now loads the exact
+  live configuration authority and registry it is about to serve. The temporary
+  configuration cutover bridge was removed after the controlled local cut. Managed
+  host refresh no longer inherits the directory where `daecore update` was
+  launched, and setup rejects duplicate planned targets before its first
+  write.
 
 - **Added: the five-facet classifier successor completed qualification
   (2026-08-13).** The Standard GLiClass Base v3.0 fine-tune uses 59,886

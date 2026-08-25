@@ -258,13 +258,3 @@ class TestMalformed:
         )
         with pytest.raises(ValueError):
             load_registry()
-
-    def test_legacy_projects_schema_raises(self):
-        """A legacy [[projects]] file raises even after the None→empty change."""
-        registry_path().write_text(
-            "registry_version = 1\n\n[[projects]]\n"
-            "workspace_id = \"ws-x\"\nroot_path = \"/x\"\n",
-            encoding="utf-8",
-        )
-        with pytest.raises(ValueError, match="legacy"):
-            load_registry()

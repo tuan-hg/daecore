@@ -131,7 +131,7 @@ def test_cascade_explicit_does_not_flip_signature(tmp_path):
 def test_carried_ignore_policy_flips_signature(tmp_path):
     """Ignore policy lives on the config (authority-composed), not on disk:
     the carried patterns flip the signature; a repo `.daecoreignore` is
-    inert (see also tests/config/test_loader_v2.py)."""
+    inert (see also tests/config/test_authority_loader.py)."""
     import dataclasses
 
     root = tmp_path

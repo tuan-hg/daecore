@@ -1,6 +1,6 @@
 """Test-only schema-v1 Config factory.
 
-Production has one configuration loader: the schema-v2 installation
+Production has one configuration loader: the installation
 authority.  Tests that exercise lower-level Config parsing or build behavior
 still need compact, isolated Config objects; this helper keeps that fixture
 surface out of the shipped package.

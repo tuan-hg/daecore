@@ -143,7 +143,7 @@ def _stub_deps() -> None:
 # ---------------------------------------------------------------------------
 
 def _load_server_with_config(toml_text: str):
-    """Build an isolated schema-v2 authority and reload the server against it.
+    """Build an isolated configuration authority and reload the server against it.
 
     Returns (server_module, tmp_toml_path).  Callers are responsible for
     deleting the temp file (``os.unlink(tmp_toml_path)``); many callers

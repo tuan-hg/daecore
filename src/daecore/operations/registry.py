@@ -51,7 +51,6 @@ _CLI_PATHS = (
     "sync", "refresh", "absorb",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
-    "_config-migrate",
     "maintenance status", "maintenance recover", "_context-bind",
     "search", "remember", "memory search", "memory assess",
     "memory tier", "memory revive", "memory erase-query",
@@ -523,12 +522,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.CONFIGURATION, Effect.OBSERVE),
             (Authority.CANONICAL_STORE, Effect.OBSERVE),
             (Authority.INDEX_GENERATION, Effect.OBSERVE),
-        ),
-    },
-    "_config-migrate": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.MUTATE),
-            (Authority.CANONICAL_STORE, Effect.OBSERVE),
         ),
     },
     # Host and configuration writers. `install --confirm-detected` imports

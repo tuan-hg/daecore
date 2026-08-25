@@ -1,4 +1,4 @@
-"""The packaged v2 template is the single noise-default authority.
+"""The packaged configuration template is the single noise-default authority.
 
 The walker reads its fallback patterns from this template rather than carrying
 a shadow list, and the template parses as a valid empty-installation document.
@@ -13,11 +13,11 @@ from daecore.workspace.registry import Registry
 
 TEMPLATE = (
     Path(__file__).resolve().parents[2]
-    / 'src' / 'daecore' / 'templates' / 'global-config-v2.toml'
+    / 'src' / 'daecore' / 'templates' / 'global-config.toml'
 )
 
 
-def test_template_parses_as_valid_v2_document() -> None:
+def test_template_parses_as_valid_authority_document() -> None:
     doc = parse_authority_document(TEMPLATE.read_bytes(), source=TEMPLATE)
     assert doc.stanzas == {}
 

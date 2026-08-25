@@ -92,7 +92,6 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             detail=str(exc),
             stream=sys.stderr,
         )
-        term.fix_hint('daecore update', stream=sys.stderr)
     elif isinstance(exc, AuthorityConfigError):
         term.step(
             'fail',

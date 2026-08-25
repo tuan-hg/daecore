@@ -5,9 +5,9 @@ configuration authority ``~/.daecore/daecore.toml`` (schema_version = 2,
 parsed and validated by ``config.authority``): corpus sources and ignore
 policy live in per-workspace stanzas there, never in repository-local
 files. A fresh home (no registry, no index, no memory store) falls back to
-the packaged v2 template; an established installation with a missing
-authority file fails closed. Schema-v1 parsing exists only in the bounded
-migration/intake paths.
+the packaged configuration template; an established installation with a
+missing authority file fails closed. Schema-v1 parsing exists only for bounded
+repository intake while registering a workspace.
 
 Legacy schema-v1 shape (explicit-path loads only; sections optional unless
 marked required):
@@ -388,11 +388,11 @@ def load_config(*, repo_root: str | Path | None = None) -> Config:
     """Load the effective configuration.
 
     The installation's configuration authority
-    (``~/.daecore/daecore.toml``, schema v2) is the only file consulted —
+    (``~/.daecore/daecore.toml``) is the only file consulted —
     repository-local ``daecore.toml`` files are inert and the retired
     ``$DAECORE_CONFIG``/``--config`` selectors no longer exist. A missing
-    authority file falls back to the packaged v2 template on a fresh home
-    and fails closed (``AuthorityMissingError``) on an established
+    authority file falls back to the packaged configuration template on a
+    fresh home and fails closed (``AuthorityMissingError``) on an established
     installation.
 
     Repo root resolution (used for resolving relative source paths):
@@ -412,9 +412,9 @@ def load_legacy_workspace_policy(
 ) -> Config:
     """Load only the repository fields that may enter a workspace stanza.
 
-    Installation-wide tables in a legacy repository file cannot silently
+    Installation-wide tables in a repository intake file cannot silently
     govern the intake build and then disappear after registration. They must
-    be moved to the schema-v2 authority (or handled by ``daecore update``).
+    already live in the configuration authority.
     """
     found_path = Path(config_path).expanduser().resolve()
     try:
@@ -428,7 +428,7 @@ def load_legacy_workspace_policy(
         raise ConfigError(
             f'{found_path}: installation-wide table(s) '
             f'{", ".join(unsupported)} cannot live in a workspace import; '
-            'move them to ~/.daecore/daecore.toml or run daecore update'
+            'move them to ~/.daecore/daecore.toml before importing the workspace'
         )
     explicit_root = Path(repo_root) if repo_root is not None else None
     return _build_config(data, found_path, explicit_root)
@@ -459,7 +459,7 @@ def _installation_is_established() -> bool:
 
 
 def _packaged_authority_template():
-    """Parse the packaged schema-v2 template as an in-memory document.
+    """Parse the packaged configuration template as an in-memory document.
 
     Fresh installations (and DAECORE_HOME-isolated tests) get the shipped
     defaults — including the noise ``[ignore]`` layer — without a file on

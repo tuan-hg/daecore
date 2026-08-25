@@ -403,10 +403,12 @@ grammar.
 **Cause:** the installation authority at `~/.daecore/daecore.toml` is from an
 older layout or its required schema marker was edited or removed.
 
-**Fix:** run `daecore update` to migrate an older installation. For a hand-edit
-mistake, restore `schema_version = 2`, then run `daecore doctor`. Do not
-downgrade the authority to schema 1; repository schema-1 files are only
-one-time migration inputs and are not live configuration.
+**Fix:** this release reads only the current configuration authority and has no
+automatic converter. If the marker was hand-edited, restore
+`schema_version = 2`, then run `daecore doctor`. If the whole authority is an
+older layout, restore a verified current-schema backup or perform a clean install;
+do not relabel old bytes as schema 2. Repository schema-1 files are bounded
+workspace-intake inputs, not live installation configuration.
 
 ## MCP wiring
 

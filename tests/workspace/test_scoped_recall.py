@@ -1199,21 +1199,6 @@ class TestMemoryScopeCoherence:
         assert not hasattr(cfg, "scope")
 
 
-class TestLegacyRegistryGuard:
-    def test_legacy_projects_schema_fails_loud(self, tmp_path):
-        # A pre-rename [[projects]] registry must raise (visible clean break),
-        # never silently degrade to an empty registry ("workspaces vanished").
-        cfg_path = tmp_path / "home" / "config.toml"
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(
-            "registry_version = 1\n\n[[projects]]\n"
-            'project_id = "proj-old"\nroot_path = "C:/x"\n',
-            encoding="utf-8",
-        )
-        with pytest.raises(ValueError, match="legacy"):
-            load_registry()
-
-
 # ---------------------------------------------------------------------------
 # set_active_workspace MCP tool
 # ---------------------------------------------------------------------------

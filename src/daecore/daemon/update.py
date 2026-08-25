@@ -21,7 +21,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -823,15 +822,14 @@ def _pre_activation_error(
 
 
 def validate_runtime_candidate(venv_dir: Path) -> None:
-    """Fail unless a candidate imports the real MCP v2 server and has a clean
-    installed dependency graph.
+    """Fail unless a candidate loads this installation and has clean deps.
 
     The probe runs in the candidate interpreter. The updater itself is still
     executing old in-memory code, so importing in-process would validate the
-    wrong runtime. Candidate import also uses an empty temporary home: the
-    live installation may still need the configuration migration that runs
-    only after activation, and must not make a healthy candidate reject
-    itself before that bridge can run.
+    wrong runtime. The candidate receives the exact live home and must load its
+    configuration authority and workspace registry before activation;
+    validating an empty bootstrap home would not prove that the promoted
+    runtime can serve the installation it is about to own.
     """
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
@@ -847,32 +845,33 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
         ([str(python), '-c', import_probe], 'server import'),
         ([str(python), '-m', 'pip', 'check'], 'dependency check'),
     )
-    import subprocess as _sp
+    from daecore.paths import home
 
-    with tempfile.TemporaryDirectory(prefix='daecore-runtime-probe-') as probe_home:
-        probe_env = os.environ.copy()
-        probe_env['DAECORE_HOME'] = probe_home
-        for command, label in checks:
-            try:
-                proc = _sp.run(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    encoding='utf-8',
-                    errors='replace',
-                    timeout=120,
-                    env=probe_env,
-                )
-            except (OSError, _sp.TimeoutExpired) as exc:
-                raise RuntimeError(f'{label} could not run: {exc}') from exc
-            if proc.returncode != 0:
-                detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
-                if len(detail) > 2000:
-                    detail = detail[-2000:]
-                raise RuntimeError(
-                    f'{label} failed'
-                    + (f': {detail}' if detail else f' (exit {proc.returncode})')
-                )
+    probe_env = os.environ.copy()
+    probe_env.pop('PYTHONPATH', None)
+    probe_env.pop('PYTHONHOME', None)
+    probe_env['DAECORE_HOME'] = str(home())
+    for command, label in checks:
+        try:
+            proc = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                timeout=120,
+                env=probe_env,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f'{label} could not run: {exc}') from exc
+        if proc.returncode != 0:
+            detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
+            if len(detail) > 2000:
+                detail = detail[-2000:]
+            raise RuntimeError(
+                f'{label} failed'
+                + (f': {detail}' if detail else f' (exit {proc.returncode})')
+            )
 
 
 def _runtime_is_complete(venv_dir: Path) -> bool:

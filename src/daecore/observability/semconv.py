@@ -236,6 +236,8 @@ _DAEMON_EVENTS = {
     }, {
         'prior_dir': NULLABLE_STR,
     }),
+    # Historical-only vocabulary. The configuration cutover producer and route
+    # are retired, but retained rotation rings still contain its valid receipt.
     'update.config_migrated': _schema({
         'workspaces': INT,
         'content_sha256': STR,

@@ -109,7 +109,7 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
 
 
 def test_retired_top_level_commands_are_not_parseable() -> None:
-    for command in ('_adoption-record', '_adoption-summary', 'console'):
+    for command in ('_adoption-record', '_adoption-summary', '_config-migrate', 'console'):
         result = _run_cli(command)
         assert result.returncode != 0
         assert command not in _screen_commands(_run_cli('--help').stdout)
