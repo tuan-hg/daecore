@@ -1,5 +1,5 @@
 """Execution-profile metadata fixtures shared by index read/write tests."""
-from daecore import storage
+from daecore import paths, storage
 from daecore.inference.profile import (
     ModelRole,
     active_profile,
@@ -7,6 +7,8 @@ from daecore.inference.profile import (
     profile_for_mode,
     write_activation,
 )
+
+ONNX_RUNTIME_VERSION = '1.24.4'
 
 
 def write_execution_profile(mode: str = 'cpu', runtime_target=None):
@@ -16,7 +18,7 @@ def write_execution_profile(mode: str = 'cpu', runtime_target=None):
         requested_source='explicit',
         profile=profile_for_mode(mode),
         runtime_target=str(runtime_target) if runtime_target is not None else None,
-        onnx_runtime_version='1.24.4',
+        onnx_runtime_version=ONNX_RUNTIME_VERSION,
         selection_reason='test fixture',
         verification_detail='provider and models proven by the fixture',
     )
@@ -44,19 +46,26 @@ def _stamp(connection, selected) -> None:
         ('query_embed_realization', query.realization),
     ):
         storage.set_meta(connection, key, value)
-def allow_cpu_rollback(monkeypatch, runtime_commands, rollback_target) -> None:
-    """Pin one valid CPU rollback target for CLI behavior tests."""
-    from types import SimpleNamespace
 
-    from daecore.inference import profile
 
+def allow_cpu_rollback(monkeypatch, rollback_target) -> None:
+    """Satisfy the activation owner's rollback preflight for a CPU target.
+
+    The owner refuses a rollback unless a recorded marker names the target,
+    the active profile record is authoritative, and the target runtime
+    realizes the same corpus embedding as the active one. Establishes all
+    three against the caller's ``DAECORE_HOME``: a real ``current.rollback``
+    marker, a persisted CPU record, and a runtime identity probe that answers
+    CPU for the target's interpreter.
+    """
+    from daecore.inference import accelerator
+
+    rollback_target.mkdir(parents=True, exist_ok=True)
+    marker = paths.home() / 'runtime' / 'current.rollback'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f'{rollback_target}\n', encoding='utf-8')
     monkeypatch.setattr(
-        runtime_commands, '_resolve_rollback_profile',
-        lambda _target: (profile, profile.get_profile('cpu.v1'), 'cpu', '1.24.4'),
+        accelerator, 'inspect_runtime_identity',
+        lambda _python: ('cpu', ONNX_RUNTIME_VERSION),
     )
-    monkeypatch.setattr(profile, 'load_state', lambda: SimpleNamespace(record=None))
-    monkeypatch.setattr(profile, 'write_activation', lambda **_kwargs: None)
-    monkeypatch.setattr(
-        runtime_commands.runtime, 'health',
-        lambda: SimpleNamespace(has_rollback=True, rollback_target=rollback_target),
-    )
+    write_execution_profile('cpu')

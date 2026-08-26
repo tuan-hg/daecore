@@ -57,6 +57,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     )
     from daecore.scripts.mcp_launcher import (
         _health_claims_daecore,
+        _launcher_package_version,
         _pidfile_daemon_pid,
         _pidfile_path,
         _read_daemon_health,
@@ -119,7 +120,34 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         flow.stage('apply', 'Draining and stopping daemon', detail=f'{host}:{port}')
         with term.task('Draining and stopping daemon', stream=sys.stdout) as step:
             stop_detail = None
-            _request_daemon_replace(host, port)
+            candidate_version = _launcher_package_version()
+            if candidate_version is None:
+                step.stop('fail', detail='runtime version unavailable')
+                term.step(
+                    'fail',
+                    'the active runtime version could not be verified',
+                    detail='no process was terminated; run `daecore update`',
+                    stream=sys.stderr,
+                )
+                return exit_codes.FAILED
+            drain = _request_daemon_replace(
+                host, port, target_version=candidate_version,
+            )
+            if drain == 'refused':
+                # The daemon proved it is newer than the runtime this restart
+                # would spawn. Terminating it would downgrade the serving
+                # code; converging the pointer belongs to the update owner.
+                step.stop('fail', detail='replacement refused')
+                term.step(
+                    'fail',
+                    'the running daemon is newer than the active runtime',
+                    detail=(
+                        'no process was terminated; run `daecore update` to '
+                        'converge the runtime and daemon'
+                    ),
+                    stream=sys.stderr,
+                )
+                return exit_codes.FAILED
             # A termination the poll budget could not confirm is not yet a
             # reason to abandon the restart: rebinding needs the port free,
             # and a loaded host can release the listener well before the

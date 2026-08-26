@@ -917,24 +917,50 @@ def _health_claims_compatible_runtime(payload: dict | None) -> bool:
     )
 
 
-def _request_daemon_replace(host: str, port: int, timeout: float = 5.0) -> bool:
-    """Ask a live Daecore daemon to enter its replacement drain state."""
+def _request_daemon_replace(
+    host: str,
+    port: int,
+    *,
+    target_version: str | None = None,
+    timeout: float = 5.0,
+) -> str:
+    """Ask a live Daecore daemon to enter its replacement drain state.
+
+    ``target_version`` is the validated identity of the runtime that will
+    replace the daemon; the daemon compares it against its own active version
+    and refuses a strictly older candidate before any drain begins. The
+    identity is evidence the daemon verifies, never authority to select a
+    runtime. Passing ``None`` sends a plain drain request with no candidate
+    claim — the shape a transaction restoration or lifecycle shutdown uses,
+    because neither replaces the daemon with a candidate it advertises.
+
+    Returns ``'accepted'`` when the daemon acknowledged the drain,
+    ``'refused'`` when it rejected the candidate as a downgrade, and
+    ``'unavailable'`` when the request could not be delivered or answered.
+    A refusal means the daemon was left untouched; the caller must not
+    proceed to terminate it.
+    """
+    import json as _json
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
-    body = b"{}"
+    payload: dict = {"schema": 1}
+    if target_version:
+        payload["target_version"] = target_version
     request = Request(
         _admin_endpoint(host, port, "/admin/replace"),
-        data=body,
+        data=_json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
         with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
             response.read(65536)
-            return 200 <= response.status < 300
-    except (HTTPError, OSError, TimeoutError, URLError):
-        return False
+            return "accepted" if 200 <= response.status < 300 else "unavailable"
+    except HTTPError as exc:
+        return "refused" if exc.code == 409 else "unavailable"
+    except (OSError, TimeoutError, URLError):
+        return "unavailable"
 
 
 def _pidfile_daemon_pid(
@@ -1059,6 +1085,54 @@ def _wait_for_tcp_down(host: str, port: int, timeout_sec: float = 10.0) -> bool:
     return not _tcp_alive(host, port, timeout=0.5)
 
 
+def _launcher_package_version() -> str | None:
+    """The Daecore version the next launcher spawn would serve, or ``None``.
+
+    A side-by-side ``runtime/current`` target wins over the package importing
+    this launcher, exactly as it does in :func:`_daemon_python_executable`.
+    Falling back to this distribution is correct only when no usable managed
+    target exists. Unreadable target metadata returns ``None`` so a caller
+    cannot terminate a daemon under a version claim for different code.
+    """
+    target_python = _current_target_python()
+    if target_python is not None:
+        from daecore.daemon.identity import runtime_version_for_install
+
+        try:
+            target_root = Path(target_python).resolve().parent.parent
+        except OSError:
+            return None
+        observed = runtime_version_for_install(target_root)
+        if observed is not None:
+            return observed
+        # A journaled activation binds the active receipt to one exact runtime
+        # target. It is a safe repair fallback when that target's dist-info is
+        # temporarily unreadable; a receipt for any other target proves
+        # nothing about what restart would spawn.
+        try:
+            from daecore.daemon.update import read_update_state
+
+            receipt = read_update_state()
+            receipt_target = (
+                Path(receipt.runtime_target).resolve()
+                if receipt is not None
+                else None
+            )
+        except (OSError, ValueError):
+            return None
+        return (
+            receipt.installed_version
+            if receipt is not None and receipt_target == target_root
+            else None
+        )
+    try:
+        from importlib.metadata import version
+
+        return version("daecore")
+    except Exception:  # noqa: BLE001 - a version probe must never block recovery
+        return None
+
+
 def _recover_untrusted_daemon(host: str, port: int) -> bool:
     """Replace a live Daecore daemon that fails trust or health checks.
 
@@ -1088,7 +1162,27 @@ def _recover_untrusted_daemon(host: str, port: int) -> bool:
         "does not match the current launcher environment.",
         file=sys.stderr,
     )
-    _request_daemon_replace(host, port)
+    candidate_version = _launcher_package_version()
+    if candidate_version is None:
+        print(
+            "daecore launcher: replacement refused because the active runtime "
+            "version could not be verified; run `daecore update`.",
+            file=sys.stderr,
+        )
+        return False
+    if (
+        _request_daemon_replace(host, port, target_version=candidate_version)
+        == "refused"
+    ):
+        # The daemon proved it is newer than the runtime this launcher would
+        # spawn. Replacing it would be a downgrade; converging the pointer is
+        # the update owner's job, so leave the daemon untouched.
+        print(
+            "daecore launcher: the running daemon is newer than the active "
+            "runtime; run `daecore update` to converge them.",
+            file=sys.stderr,
+        )
+        return False
     if not _terminate_pid(pid):
         return False
     if not _wait_for_tcp_down(host, port):

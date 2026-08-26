@@ -1,11 +1,14 @@
 """Launcher recovery, spawn ownership, and packaged-entry behavior."""
 from __future__ import annotations
 
+import json
 import os
 import runpy
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -292,10 +295,13 @@ def test_recover_untrusted_daemon_terminates_pidfile_daemon(monkeypatch, tmp_pat
         },
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
+    monkeypatch.setattr(launcher, "_launcher_package_version", lambda: "0.2.0")
     monkeypatch.setattr(
         launcher,
         "_request_daemon_replace",
-        lambda host, port: calls.append(("replace", host, port)) or False,
+        lambda host, port, **_kwargs: (
+            calls.append(("replace", host, port)) or "unavailable"
+        ),
     )
     monkeypatch.setattr(
         launcher,
@@ -308,6 +314,8 @@ def test_recover_untrusted_daemon_terminates_pidfile_daemon(monkeypatch, tmp_pat
         lambda host, port: calls.append(("down", host, port)) or True,
     )
 
+    # An undeliverable drain is not a refusal: the daemon never answered, so
+    # the proven PID is still the one this launcher must clear.
     assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is True
     assert calls == [
         ("replace", "127.0.0.1", 7424),
@@ -315,6 +323,144 @@ def test_recover_untrusted_daemon_terminates_pidfile_daemon(monkeypatch, tmp_pat
         ("down", "127.0.0.1", 7424),
     ]
     assert not pidfile.exists()
+
+
+def _recoverable_daemon(monkeypatch, tmp_path, launcher) -> Path:
+    """Publish the pidfile + health pair that licenses a recovery signal."""
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    pidfile = home / "daemon.pid"
+    pidfile.write_text(
+        '{"pid": 4321, "host": "127.0.0.1", "port": 7424}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setattr(
+        launcher,
+        "_read_daemon_health",
+        lambda host, port: {
+            "pid": 4321,
+            "version": "0.1.0",
+            "drain": {"state": "active"},
+        },
+    )
+    monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
+    return pidfile
+
+
+def test_recover_untrusted_daemon_claims_the_launcher_runtime_version(
+    monkeypatch,
+    tmp_path,
+):
+    """The replacement carries the version of the runtime it would spawn.
+
+    Without that claim the daemon has nothing to compare against and can only
+    accept every replacement, including one that installs an older runtime.
+    """
+    launcher = load_launcher(monkeypatch, tmp_path)
+    _recoverable_daemon(monkeypatch, tmp_path, launcher)
+    captured: dict = {}
+
+    monkeypatch.setattr(launcher, "_launcher_package_version", lambda: "9.9.9")
+    monkeypatch.setattr(
+        launcher,
+        "_request_daemon_replace",
+        lambda host, port, **kwargs: captured.update(kwargs) or "accepted",
+    )
+    monkeypatch.setattr(launcher, "_terminate_pid", lambda pid: True)
+    monkeypatch.setattr(launcher, "_wait_for_tcp_down", lambda host, port: True)
+
+    assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is True
+    assert captured == {"target_version": "9.9.9"}
+
+
+def test_replacement_claim_names_runtime_current_not_the_importing_launcher(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    target = tmp_path / 'runtime' / 'daecore-2.0.0'
+    python = target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(launcher, '_current_target_python', lambda: str(python))
+    monkeypatch.setattr(
+        'daecore.daemon.identity.runtime_version_for_install',
+        lambda root: '2.0.0' if root == target.resolve() else None,
+    )
+
+    assert launcher._launcher_package_version() == '2.0.0'
+
+
+def test_replacement_claim_uses_the_exact_active_receipt_when_metadata_is_unreadable(
+    monkeypatch, tmp_path,
+):
+    from daecore.daemon import update
+
+    launcher = load_launcher(monkeypatch, tmp_path)
+    target = tmp_path / 'runtime' / 'daecore-2.0.0'
+    python = target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(launcher, '_current_target_python', lambda: str(python))
+    monkeypatch.setattr(
+        'daecore.daemon.identity.runtime_version_for_install', lambda _root: None,
+    )
+    monkeypatch.setattr(
+        update, 'read_update_state',
+        lambda: update.UpdateState(
+            source_kind='published', installed_version='2.0.0',
+            runtime_target=str(target),
+        ),
+    )
+
+    assert launcher._launcher_package_version() == '2.0.0'
+
+
+def test_recover_untrusted_daemon_leaves_a_refusing_daemon_untouched(
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    """A refusal proves the running daemon is newer than this launcher's
+    runtime. Replacing it would downgrade the service, so nothing is signalled
+    and the operator is pointed at the verb that converges the two."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+    pidfile = _recoverable_daemon(monkeypatch, tmp_path, launcher)
+
+    monkeypatch.setattr(launcher, "_launcher_package_version", lambda: "0.1.0")
+    monkeypatch.setattr(
+        launcher, "_request_daemon_replace", lambda *_args, **_kwargs: "refused",
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_terminate_pid",
+        lambda pid: pytest.fail("a refused replacement must not signal the daemon"),
+    )
+
+    assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is False
+    assert pidfile.exists()
+    err = capsys.readouterr().err
+    assert "newer than the active runtime" in err
+    assert "daecore update" in err
+
+
+def test_recover_untrusted_daemon_requires_a_candidate_version(
+    monkeypatch, tmp_path, capsys,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    _recoverable_daemon(monkeypatch, tmp_path, launcher)
+    monkeypatch.setattr(launcher, "_launcher_package_version", lambda: None)
+    monkeypatch.setattr(
+        launcher, "_request_daemon_replace",
+        lambda *a, **k: pytest.fail("an unversioned candidate reached drain"),
+    )
+    monkeypatch.setattr(
+        launcher, "_terminate_pid",
+        lambda pid: pytest.fail("an unversioned candidate was allowed to replace"),
+    )
+
+    assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is False
+    assert "version could not be verified" in capsys.readouterr().err
 
 
 def test_recover_untrusted_daemon_never_signals_a_pid_health_does_not_own(
@@ -808,3 +954,130 @@ def test_process_alive_rejects_pid_that_cannot_exist(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
 
     assert launcher._process_alive(0x7FFFFFFC) is False
+
+
+# --------------------------------------------------------------------------- #
+# Replacement request wire behavior: three outcomes and one request body.
+# --------------------------------------------------------------------------- #
+
+
+class _FakeResponse:
+    """What `urlopen` yields: a context manager exposing status and read()."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self, _size=None):
+        return b'{"state": "drained", "triggered": true}'
+
+
+def _pin_replace_transport(monkeypatch, outcome):
+    """Answer the replacement POST with ``outcome``; collect the sent requests.
+
+    ``outcome`` is either an HTTP status the daemon returns or an exception the
+    transport raises. `_request_daemon_replace` imports ``urlopen`` inside the
+    call, so the seam is the urllib module rather than a launcher attribute.
+    """
+    sent: list = []
+
+    def fake_urlopen(request, timeout=None):
+        sent.append(request)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return _FakeResponse(outcome)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    return sent
+
+
+def test_replacement_request_accepts_a_success_status(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    _pin_replace_transport(monkeypatch, 200)
+
+    assert launcher._request_daemon_replace("127.0.0.1", 7424) == "accepted"
+
+
+def test_replacement_request_reads_409_as_a_downgrade_refusal(monkeypatch, tmp_path):
+    """409 is the daemon's own verdict on the candidate, not a delivery
+    failure — the only status a caller must never answer by terminating."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+    _pin_replace_transport(
+        monkeypatch,
+        HTTPError("http://127.0.0.1:7424/admin/replace", 409, "conflict", None, None),
+    )
+
+    assert launcher._request_daemon_replace(
+        "127.0.0.1", 7424, target_version="0.0.1",
+    ) == "refused"
+
+
+def test_replacement_request_reads_other_http_errors_as_unavailable(
+    monkeypatch,
+    tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    _pin_replace_transport(
+        monkeypatch,
+        HTTPError("http://127.0.0.1:7424/admin/replace", 500, "boom", None, None),
+    )
+
+    assert launcher._request_daemon_replace("127.0.0.1", 7424) == "unavailable"
+
+
+def test_replacement_request_reads_a_transport_failure_as_unavailable(
+    monkeypatch,
+    tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    _pin_replace_transport(monkeypatch, URLError("connection refused"))
+
+    assert launcher._request_daemon_replace("127.0.0.1", 7424) == "unavailable"
+
+
+def test_replacement_request_without_a_candidate_sends_a_plain_drain(
+    monkeypatch,
+    tmp_path,
+):
+    """Shutdowns and restorations replace the daemon with nothing, so they
+    must not advertise a version the daemon would then compare against."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+    sent = _pin_replace_transport(monkeypatch, 200)
+
+    launcher._request_daemon_replace("127.0.0.1", 7424)
+
+    request = sent[0]
+    assert request.full_url == "http://127.0.0.1:7424/admin/replace"
+    assert request.get_method() == "POST"
+    assert json.loads(request.data.decode("utf-8")) == {"schema": 1}
+
+
+def test_replacement_request_carries_the_supplied_candidate_version(
+    monkeypatch,
+    tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    sent = _pin_replace_transport(monkeypatch, 200)
+
+    launcher._request_daemon_replace("127.0.0.1", 7424, target_version="1.2.3")
+
+    assert json.loads(sent[0].data.decode("utf-8")) == {
+        "schema": 1,
+        "target_version": "1.2.3",
+    }
+
+
+def test_replacement_request_omits_an_empty_candidate_version(monkeypatch, tmp_path):
+    """An unreadable distribution version resolves to a falsy value; sending it
+    would be a claim the daemon cannot verify."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+    sent = _pin_replace_transport(monkeypatch, 200)
+
+    launcher._request_daemon_replace("127.0.0.1", 7424, target_version="")
+
+    assert json.loads(sent[0].data.decode("utf-8")) == {"schema": 1}

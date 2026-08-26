@@ -347,7 +347,9 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     monkeypatch.setattr(
         mcp_launcher, "_pidfile_claims_daemon", lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", lambda *_args: True)
+    monkeypatch.setattr(
+        mcp_launcher, "_request_daemon_replace", lambda *_args: "accepted",
+    )
     monkeypatch.setattr(
         mcp_launcher, "_pidfile_daemon_pid", lambda *_args, **_kwargs: 4242,
     )
@@ -400,7 +402,7 @@ def _stop_helper_seams(
     monkeypatch.setattr(
         mcp_launcher,
         "_request_daemon_replace",
-        lambda *_args: calls.setdefault("drained", True),
+        lambda *_args: (calls.setdefault("drained", True), "accepted")[1],
     )
     monkeypatch.setattr(
         mcp_launcher, "_pidfile_daemon_pid", lambda *_args, **_kwargs: pid,
@@ -558,7 +560,7 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
         nonlocal drained
         drained = True
         pidfile.unlink()
-        return True
+        return "accepted"
 
     monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", _pid_before_drain)
     monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", _drain)

@@ -104,9 +104,10 @@ def relay_script_path(daecore_home: Path | None = None) -> Path:
     The relay (``daecore.scripts.mcp_relay``) is stdlib-only by design so it can
     be copied OUT of the versioned runtime and survive runtime GC. Host MCP
     configs point their launcher here — ``<home>/relay/mcp_relay.py`` — never
-    into ``runtime/daecore-<ver>/…`` which the keep-2 GC sweeps, so a host wired
+    into ``runtime/daecore-<ver>/…`` which ordinary runtime GC may sweep, so a host wired
     against a since-collected runtime never dangles. Setup writes this copy and
-    ``daecore update`` refreshes it after each flip.
+    the activation transaction replaces it before each flip and restores it
+    when that transition does not commit.
     """
     root = daecore_home if daecore_home is not None else home()
     return root / "relay" / "mcp_relay.py"

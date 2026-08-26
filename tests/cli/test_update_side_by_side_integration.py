@@ -1,9 +1,10 @@
 """Integration coverage for `daecore update`'s side-by-side install.
 
-Unlike test_update_command.py, this file lets the real `install_side_by_side`
--> `runtime.flip_to` chain run under an isolated DAECORE_HOME. Only the
-network/subprocess seams (wheel build, pip install,
-venv creation, and `_run`) are faked; pointer, rollback, and GC stay real.
+Unlike test_update_command.py, this file lets the real staging ->
+`activation.run_update_transition` -> `runtime.flip_to` chain run under an
+isolated DAECORE_HOME. Only the network/process seams (wheel build, pip
+install, venv creation, and the subprocesses the CLI and the activation owner
+spawn) are faked; staging, journal, pointer, and GC stay real.
 """
 from __future__ import annotations
 
@@ -14,13 +15,13 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from daecore.cli import update_commands as up
-from daecore.daemon import runtime, update
-from daecore.inference import profile as execution_profile
+from daecore.daemon import activation, runtime, update
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
@@ -39,19 +40,22 @@ def _fake_create_venv(target_dir: Path) -> None:
 
 
 class _Harness:
-    """Drives `up.cmd_update(--source)` through the real install/flip chain
-    under an isolated DAECORE_HOME. Context manager, mirroring
+    """Drives `up.cmd_update(--source)` through the real staging/activation
+    chain under an isolated DAECORE_HOME. Context manager, mirroring
     tests/daemon/test_runtime.py's `_Sandbox`: `with _Harness() as h: h.update()`.
 
     Seams faked: wheel build (`_build_wheel_once`), the source-tree fingerprint
     (`source_tree_hash`, so a test can force a new runtime dir by changing
     `h.source_hash` between `update()` calls), the pip-install closure
     (`_runtime_pip_install`), venv creation (`_default_create_venv`), the
-    reconcile-pending probe (best-effort but not hermetic -- see review), the
-    GPU-flavor probe, the installed-version probe, daemon stop, and `_run`
-    itself (recorded into `h.calls`, return code selectable via `h.run_rc_for`).
-    Left REAL: `install_side_by_side`, `runtime.flip_to`/`current_target`/
-    `health`/`rollback`, and `_gc_runtimes`.
+    reconcile-pending probe, the GPU-flavor probe, the installed-version
+    probe, the daemon-liveness / stop / wait boundary, and both subprocess
+    spawners -- the CLI's `_run` and the activation owner's `subprocess.run`
+    -- which record into `h.calls` with return codes selectable via
+    `h.run_rc_for`.
+    Left REAL: `install_side_by_side`, `activation.run_update_transition` and
+    its journal, `runtime.flip_to`/`current_target`/`health`, and
+    `activation.gc_runtimes`.
     """
 
     def __enter__(self) -> _Harness:
@@ -84,11 +88,54 @@ class _Harness:
         self.source_hash = 'abcd1234ef'
         self.calls: list[list[str]] = []
         self.run_rc_for = lambda cmd: 0
+        # Armed by a test to fail ONE activation after staging completes.
+        self.stop_daemon_error: Exception | None = None
 
         def _record_run(cmd, **_kw):
             self.calls.append(list(cmd))
             return self.run_rc_for(cmd)
 
+        real_subprocess_run = activation.subprocess.run
+        # Resolved, because a temp dir can arrive as an 8.3 short path while
+        # the runtime root the CLI builds renders the long form.
+        candidate_root = expected_runtime_root.resolve()
+
+        def _record_subprocess(cmd, **kw):
+            """Stand in for the activation owner's process boundary.
+
+            Provider overlay installs and model preparation both spawn the
+            CANDIDATE interpreter, so recording those keeps the ordering and
+            executable assertions real without a runnable venv. Every other
+            spawn reaching this module-level seam (the workspace and revision
+            git probes) stays real, so faking one boundary cannot silently
+            rewrite an unrelated one.
+            """
+            argv = list(cmd)
+            try:
+                spawns_candidate = Path(argv[0]).resolve().is_relative_to(candidate_root)
+            except (IndexError, OSError, ValueError):
+                spawns_candidate = False
+            if not spawns_candidate:
+                return real_subprocess_run(cmd, **kw)
+            self.calls.append(argv)
+            return SimpleNamespace(
+                returncode=self.run_rc_for(argv), stdout='', stderr='',
+            )
+
+        def _stop_daemon(**_kw):
+            if self.stop_daemon_error is not None:
+                error, self.stop_daemon_error = self.stop_daemon_error, None
+                raise error
+            return False
+
+        self._stack.enter_context(mock.patch.object(
+            activation.subprocess, 'run', side_effect=_record_subprocess))
+        self._stack.enter_context(mock.patch.object(
+            activation, 'request_daemon_stop', side_effect=_stop_daemon))
+        self._stack.enter_context(mock.patch.object(
+            activation, 'wait_for_daemon_absence', return_value=None))
+        self._stack.enter_context(mock.patch.object(
+            activation, '_default_snapshot_alive', return_value=False))
         self._stack.enter_context(mock.patch.object(
             up, '_build_wheel_once',
             return_value=('C:/fake/daecore-9.9.9-py3-none-any.whl', '9.9.9')))
@@ -96,11 +143,10 @@ class _Harness:
             up, 'source_tree_hash', side_effect=lambda _spec: self.source_hash))
         self._stack.enter_context(mock.patch.object(
             up, '_runtime_pip_install', return_value=(lambda venv_dir, ver: None)))
-        self._stack.enter_context(mock.patch(
+        self.create_venv = self._stack.enter_context(mock.patch(
             'daecore.daemon.update._default_create_venv',
             side_effect=_fake_create_venv))
         self._stack.enter_context(mock.patch.object(up, '_run', side_effect=_record_run))
-        self._stack.enter_context(mock.patch.object(up, '_stop_daemon', return_value=True))
         self._stack.enter_context(mock.patch(
             'daecore.inference.accelerator.inspect_runtime_identity',
             return_value=('cpu', '1.24.4')))
@@ -115,6 +161,10 @@ class _Harness:
         ))
         self._stack.enter_context(mock.patch.object(
             up, '_installed_version', return_value='9.9.9'))
+        self._stack.enter_context(mock.patch(
+            'daecore.daemon.identity.runtime_version_for_install',
+            return_value='9.9.9',
+        ))
         # The exact-runtime detection probe is mocked because the fake new exe
         # cannot answer `_drift-plan`; its invocations are still recorded so
         # ordering, executable, and cwd assertions remain real.
@@ -169,11 +219,14 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertEqual(setup_call[0], new_exe)
             self.assertEqual([p[0] for p in h.reconcile_probes], [new_exe])
 
-    def test_second_update_records_rollback_and_leaves_first_runtime_untouched(self):
+    def test_second_update_promotes_a_new_runtime_and_closes_the_rollback_window(self):
+        """A committed activation ends the predecessor's protection: the
+        rollback marker is consumed and the old runtime becomes eligible for
+        ordinary collection. Operator-chosen rollback is not a product
+        surface -- a defect is corrected by applying a newer release."""
         with _Harness() as h:
             h.update()
             first = runtime.current_target()
-            first_mtime_before = first.stat().st_mtime
 
             h.source_hash = 'ffff00002a'
             rc = h.update()
@@ -185,66 +238,37 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
 
             health = runtime.health()
             self.assertEqual(health.current_target, second)
-            self.assertEqual(health.rollback_target, first)
+            self.assertFalse(health.has_rollback)
+            self.assertIsNone(health.rollback_target)
+            self.assertFalse((h.home / 'runtime' / 'current.rollback').exists())
+            self.assertTrue(first.exists(), 'one predecessor gets a process-safety grace')
 
-            # Side-by-side must never touch an existing runtime dir's
-            # contents -- the first dir's mtime is untouched by the second
-            # update (only a NEW dir is created; nothing is written into `first`).
-            self.assertEqual(first.stat().st_mtime, first_mtime_before)
-
-    def test_rollback_returns_to_the_prior_runtime(self):
+    def test_retry_after_a_failed_activation_reuses_the_staged_runtime(self):
+        """An activation that fails AFTER staging leaves a complete candidate
+        on disk. The retry must reuse that build rather than rebuild it, and
+        the reused dir must survive the commit's collection sweep."""
         with _Harness() as h:
-            h.update()
-            first = runtime.current_target()
+            h.stop_daemon_error = RuntimeError('daemon refused to stop')
+            self.assertNotEqual(h.update(), 0)
 
-            h.source_hash = 'ffff00002a'
-            h.update()
-            second = runtime.current_target()
-            self.assertNotEqual(second, first)
+            # Nothing was promoted, but the proven candidate stayed on disk.
+            self.assertIsNone(runtime.current_target())
+            staged = h.home / 'runtime' / 'daecore-9.9.9+srcabcd1234ef'
+            self.assertTrue(staged.is_dir())
+            builds_after_first = h.create_venv.call_count
 
-            restored = runtime.rollback()
-            self.assertEqual(restored, first)
-            self.assertEqual(runtime.current_target(), first)
-
-    def test_reupdate_after_rollback_reflips_and_preserves_live_runtime(self):
-        """Regression (adversarial review, CRITICAL): update -> rollback ->
-        re-update the SAME source must re-flip `current` onto the target and
-        must NOT let GC delete the live runtime.
-
-        Re-adopting an existing target must flip back to it without garbage
-        collecting either the live runtime or its new rollback target."""
-        with _Harness() as h:
-            h.update()
-            first = runtime.current_target()
-            first_profile = execution_profile.load_state_strict()
-
-            h.source_hash = 'ffff00002a'
-            h.update()
-            second = runtime.current_target()
-            self.assertNotEqual(second, first)
-
-            # Roll back the complete runtime/profile pair, leaving `second`
-            # on disk but no longer current.
-            outcome = up._undo_activation(previous_record=first_profile, execution_profile=execution_profile)
-            self.assertTrue(outcome.startswith('previous runtime restored'))
-            self.assertEqual(runtime.current_target(), first)
-
-            # Re-update the SAME source that produced `second` (same hash ->
-            # same target dir, which still exists and is complete on disk).
-            h.source_hash = 'ffff00002a'
             rc = h.update()
+
             self.assertEqual(rc, 0)
+            # Resolve both sides: the harness home may arrive as an 8.3 short
+            # path while the pointer readback renders the long form.
+            self.assertEqual(runtime.current_target().resolve(), staged.resolve())
+            self.assertTrue(staged.is_dir(), 'the live runtime was collected')
+            self.assertEqual(
+                h.create_venv.call_count, builds_after_first,
+                'the retry rebuilt a candidate it should have reused')
 
-            # The re-update RE-ADOPTED the existing build: current flipped back
-            # onto `second`, not left on `first`.
-            self.assertEqual(runtime.current_target(), second)
-            # And the data-loss guard held: the live runtime survives GC, and
-            # `first` is retained as the fresh rollback target.
-            self.assertTrue(second.exists())
-            self.assertTrue(first.exists())
-            self.assertEqual(runtime.health().rollback_target, first)
-
-    def test_third_update_gcs_the_oldest_runtime_keeping_current_and_rollback(self):
+    def test_third_update_keeps_only_the_active_runtime_and_one_predecessor(self):
         with _Harness() as h:
             h.update()
             first = runtime.current_target()
@@ -259,10 +283,10 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             third = runtime.current_target()
 
             self.assertFalse(first.exists(), 'oldest runtime dir should have been GC-ed')
-            self.assertTrue(second.exists())
+            self.assertTrue(second.exists(), 'one predecessor survives until the next commit')
             self.assertTrue(third.exists())
 
-            # Scope to `daecore-*` dirs (mirrors `_gc_runtimes`/`find_repair_target`'s
+            # Scope to `daecore-*` dirs (mirrors `gc_runtimes`/`find_repair_target`'s
             # own glob) rather than every dir entry: `runtime/current` also lives in
             # this directory, and on a platform where `_flip_pointer` succeeds with a
             # REAL symlink (POSIX, or Windows with Developer Mode) `Path.is_dir()`

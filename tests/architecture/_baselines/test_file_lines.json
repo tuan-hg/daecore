@@ -4,7 +4,6 @@
   "tests/cli/test_cli_refresh.py": 1424,
   "tests/cli/test_portable_encrypted.py": 1735,
   "tests/cli/test_uninstall_bundle.py": 1679,
-  "tests/cli/test_update_command.py": 1212,
   "tests/eval/test_classifier_label_campaign.py": 3192,
   "tests/eval/test_decision_grade_runner.py": 1267,
   "tests/eval/test_multihop_evaluator.py": 1291,

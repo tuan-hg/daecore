@@ -224,7 +224,7 @@ class TestPersistedState:
         profile.record_pending(
             profile=profile.get_profile('cpu.v1'),
             runtime_target='daecore-1.1',
-            reason='embedding-contract-change',
+            reason='corpus-execution-change',
             served_generation=7,
             home=tmp_path,
         )
@@ -275,6 +275,39 @@ class TestPersistedState:
         restored = profile.active_profile(tmp_path)
         assert restored.provenance == 'record'
         assert restored.profile.profile_id == 'dml.v1'
+
+    def test_a_staged_candidate_realizes_the_pending_profile_only_inside_itself(
+        self, tmp_path, monkeypatch,
+    ):
+        candidate = tmp_path / 'runtime' / 'daecore-1.1+cuda'
+        candidate.mkdir(parents=True)
+        profile.write_activation(
+            requested_mode='auto',
+            requested_source='auto',
+            profile=profile.get_profile('dml.v1'),
+            runtime_target='daecore-1.0+dml',
+            onnx_runtime_version='1.24.4',
+            selection_reason='test',
+            verification_detail='test',
+            home=tmp_path,
+        )
+        profile.record_pending(
+            profile=profile.get_profile('cuda-hybrid.v1'),
+            runtime_target=str(candidate),
+            reason='corpus-execution-change',
+            served_generation=None,
+            home=tmp_path,
+        )
+        # Every ordinary process keeps the authoritative old profile...
+        assert profile.active_profile(tmp_path).profile.profile_id == 'dml.v1'
+        # ...while a process whose interpreter lives inside the staged
+        # candidate realizes the pending profile — that is the "rebuild
+        # through the candidate" mechanism.
+        monkeypatch.setattr('sys.prefix', str(candidate))
+        profile.invalidate_cache()
+        active = profile.active_profile(tmp_path)
+        assert active.provenance == 'pending-candidate'
+        assert active.profile.profile_id == 'cuda-hybrid.v1'
 
 
 class TestCircuitBreaker:

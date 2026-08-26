@@ -165,15 +165,15 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     needs no package on the path. That path is the STABLE, version-independent
     ``relay_script_path()`` (``<home>/relay/mcp_relay.py``) -- NEVER the
     versioned runtime copy ``_resolve_relay_path`` locates, which the
-    side-by-side updater's keep-2 GC can sweep after two version flips, leaving
-    a wired host with a dangling script path ("cannot connect to Daecore MCP
+    side-by-side updater's ordinary GC can sweep once that runtime is no
+    longer current, leaving a wired host with a dangling script path ("cannot connect to Daecore MCP
     server"). ``_resolve_relay_path`` still decides WHETHER a relay ships in
     this runtime at all (the feature-detection gate below); once it says yes,
     the arg baked into the config is always the stable path. ``daecore setup``
     provisions that stable copy (``daecore.setup.execute.provision_stable_relay``)
-    and ``daecore update`` publishes the candidate copy before every runtime flip
-    (``daecore.daemon.update._refresh_stable_relay``), so the file is in
-    place before any host actually launches the relay.
+    and the activation transaction journals and publishes the candidate copy
+    before every runtime flip (``daecore.daemon.update.refresh_stable_relay``),
+    restoring the predecessor copy on any uncommitted transition.
 
     Fallback (non-venv install, or base interpreter unresolvable): the installed
     ``daecore-mcp`` console script, then the Python-module launcher. Those re-lock
@@ -208,7 +208,8 @@ def _daecore_cli_command() -> str:
     2. Venv-relative resolution — only when this process is NOT running
        under the managed ``runtime/`` root: a plain venv install's own
        script is stable, but a versioned ``runtime/daecore-<ver>/`` script
-       is exactly what the side-by-side updater's keep-2 GC later sweeps.
+       is exactly what the side-by-side updater's ordinary GC later
+       sweeps.
     3. The bare name, resolved by PATH at hook runtime.
     """
     stable = _stable_daecore_console_script()

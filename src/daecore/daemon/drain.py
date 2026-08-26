@@ -30,7 +30,7 @@ import threading
 import time
 from enum import Enum
 
-from daecore.daemon._version_util import parse_version_tuple as _parse
+from packaging.version import InvalidVersion, Version
 
 DEFAULT_FORCE_CLOSE_TIMEOUT_SEC: float = 30.0
 """Force-close deadline: how long the drain loop waits for in-flight requests
@@ -234,14 +234,15 @@ def reset_controller_for_tests() -> None:
 def _is_downgrade(target: str, current: str) -> bool:
     """Return True when `target` is a strictly older version than `current`.
 
-    Comparison is by numeric tuple of dot-separated parts; non-numeric
-    suffixes (e.g. `0.1.0a1`) are treated as their leading numeric
-    portion to keep the protocol forgiving when callers send a PEP 440
-    release-candidate string.  Equal versions are NOT a downgrade (the
-    explicit updater would not trigger a replace in that case, so
-    the endpoint should not flag it as one).
+    Release candidates and local release identities follow PEP 440. A malformed
+    identity fails closed as a refusal: an unparseable caller must never gain
+    permission to drain a known running daemon. Equal versions are not a
+    downgrade.
     """
-    return _parse(target) < _parse(current)
+    try:
+        return Version(target) < Version(current)
+    except InvalidVersion:
+        return True
 
 
 __all__ = [

@@ -1106,10 +1106,10 @@ def _apply_uninstall_plan(
 
 def _stop_daemon_for_uninstall(system_home: Path) -> tuple[str, str]:
     """Stop the daemon and prove the singleton is absent before mutation."""
-    from daecore.cli.update_commands import _stop_daemon
+    from daecore.daemon.activation import request_daemon_stop
     from daecore.daemon.lock import _probe_lock_held, read_lock_owner
 
-    stopped = _stop_daemon()
+    stopped = request_daemon_stop()
     lock_path = Path(system_home) / 'daemon.lock'
     owner = read_lock_owner(lock_path)
     if owner is not None:

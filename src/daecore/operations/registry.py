@@ -283,6 +283,20 @@ _RUNTIME_REPLACE: _CliSpec = {
     "recovery": RecoveryKind.RETRY_FROM_START,
     "resource": "heavy-io",
 }
+# The rollback verb runs the same journaled pair transaction as an update:
+# its recovery truth is the transition journal, not a fresh retry — the
+# rollback marker is consumed at commit and cannot be retried from the start.
+_RUNTIME_ROLLBACK: _CliSpec = {
+    "claims": _claims(
+        (Authority.CONTROL_PLANE, Effect.MUTATE),
+        (Authority.CONFIGURATION, Effect.MUTATE),
+        (Authority.RUNTIME, Effect.REPLACE),
+        (Authority.HOST_INTEGRATION, Effect.MUTATE),
+    ),
+    "recovery": RecoveryKind.JOURNAL_LED,
+    "recovery_owner": "daemon.activation",
+    "resource": "heavy-io",
+}
 _UPDATE_REPLACE: _CliSpec = {
     "claims": _claims(
         (Authority.CONTROL_PLANE, Effect.MUTATE),
@@ -294,7 +308,8 @@ _UPDATE_REPLACE: _CliSpec = {
         (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         (Authority.KEY_MATERIAL, Effect.OBSERVE),
     ),
-    "recovery": RecoveryKind.RETRY_FROM_START,
+    "recovery": RecoveryKind.JOURNAL_LED,
+    "recovery_owner": "daemon.activation",
     "resource": "heavy-io",
 }
 def _offline_spec(
@@ -537,7 +552,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Runtime replacement.
     "update": _UPDATE_REPLACE,
     "restart": _RUNTIME_REPLACE,
-    "runtime rollback": _RUNTIME_REPLACE,
+    "runtime rollback": _RUNTIME_ROLLBACK,
     # Uninstall splits by blast radius: a dry run is read-only, a scoped run
     # unwires host integration on the live lane, and full-system removal is
     # an OFFLINE destructive operation that binds the exclusive admission
@@ -921,11 +936,12 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         claims=_claims(
             (Authority.CONTROL_PLANE, Effect.MUTATE),
             (Authority.CONFIGURATION, Effect.MUTATE),
+            (Authority.HOST_INTEGRATION, Effect.MUTATE),
             (Authority.INDEX_GENERATION, Effect.REPLACE),
             (Authority.RUNTIME, Effect.REPLACE),
         ),
         recovery=RecoveryKind.JOURNAL_LED,
-        recovery_owner="inference.profile.transition",
+        recovery_owner="daemon.activation",
         resource="heavy-io",
         idempotency=Idempotency.KEYED,
     )

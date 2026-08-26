@@ -57,7 +57,6 @@ def runtime_fingerprint() -> str:
     return _fingerprint(package_root, version, evidence)
 
 
-@lru_cache(maxsize=8)
 def runtime_fingerprint_for_install(runtime_root: Path) -> str | None:
     """Read the fingerprint a side-by-side runtime will report.
 
@@ -67,19 +66,56 @@ def runtime_fingerprint_for_install(runtime_root: Path) -> str | None:
     importing that runtime into this process and confusing launcher identity
     with daemon identity.
     """
+    evidence = _installed_distribution_evidence(runtime_root)
+    if evidence is not None:
+        package_root, version, record = evidence
+        return _fingerprint(package_root, version, record)
+    # A committed activation receipt can recover identity when wheel metadata
+    # is unreadable but the installed package tree remains intact. The
+    # target-path equality is load-bearing: a receipt for another runtime is
+    # not evidence about this one.
+    package_root = _installed_package_root(runtime_root)
+    if package_root is None:
+        return None
     try:
-        root = Path(runtime_root).expanduser().resolve()
-    except OSError:
-        return None
+        from daecore.daemon.update import read_update_state
 
-    candidates = [root / "Lib" / "site-packages"]
-    for base in ("lib", "lib64"):
-        candidates.extend(sorted((root / base).glob("python*/site-packages")))
-    sites = [site for site in candidates if (site / "daecore" / "__init__.py").is_file()]
-    if len(sites) != 1:
+        receipt = read_update_state()
+        receipt_target = (
+            Path(receipt.runtime_target).resolve()
+            if receipt is not None
+            else None
+        )
+        target = Path(runtime_root).resolve()
+    except (OSError, ValueError):
         return None
+    if receipt is None or receipt_target != target:
+        return None
+    return _fingerprint(
+        package_root,
+        receipt.installed_version,
+        _source_tree_snapshot(package_root),
+    )
 
-    site = sites[0]
+
+def runtime_version_for_install(runtime_root: Path) -> str | None:
+    """Read a side-by-side runtime's current distribution version.
+
+    This value revalidates a staged candidate immediately before activation.
+    Caching it would compare the candidate with the first observation and hide
+    metadata changed during staging.
+    """
+    evidence = _installed_distribution_evidence(runtime_root)
+    return evidence[1] if evidence is not None else None
+
+
+def _installed_distribution_evidence(
+    runtime_root: Path,
+) -> tuple[Path, str, str] | None:
+    package_root = _installed_package_root(runtime_root)
+    if package_root is None:
+        return None
+    site = package_root.parent
     dist_dirs = sorted(path for path in site.glob("daecore-*.dist-info") if path.is_dir())
     if len(dist_dirs) != 1:
         return None
@@ -99,7 +135,25 @@ def runtime_fingerprint_for_install(runtime_root: Path) -> str | None:
     )
     if not version:
         return None
-    return _fingerprint((site / "daecore").resolve(), version, record)
+    return package_root, version, record
+
+
+def _installed_package_root(runtime_root: Path) -> Path | None:
+    """Resolve the one installed Daecore package tree without trusting metadata."""
+    try:
+        root = Path(runtime_root).expanduser().resolve()
+    except OSError:
+        return None
+    candidates = [root / "Lib" / "site-packages"]
+    for base in ("lib", "lib64"):
+        candidates.extend(sorted((root / base).glob("python*/site-packages")))
+    sites = [site for site in candidates if (site / "daecore" / "__init__.py").is_file()]
+    if len(sites) != 1:
+        return None
+    try:
+        return (sites[0] / "daecore").resolve()
+    except OSError:
+        return None
 
 
 def _source_tree_snapshot(package_root: Path) -> str:
@@ -120,5 +174,6 @@ def _source_tree_snapshot(package_root: Path) -> str:
 __all__ = [
     "runtime_fingerprint",
     "runtime_fingerprint_for_install",
+    "runtime_version_for_install",
     "RELAY_PROTOCOL_VERSION",
 ]

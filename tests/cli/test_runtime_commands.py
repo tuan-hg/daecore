@@ -1,13 +1,15 @@
-"""Tests for `daecore runtime` -- rollback + version inventory.
+"""Tests for `daecore runtime` -- rollback rendering + version inventory.
 
-Covers the router dispatch, the rollback verb's precondition/failure/success
-paths (including the semantic distinction between the version rolled back TO
-and the version rolled back FROM -- `daemon.runtime.rollback`'s return value
-equals the post-rollback current target, so the FROM side must be captured
-separately or the event's two path fields collapse to the same value), the
-versions verb's directory listing + annotation + history rendering, and a
-semconv round-trip for the `update.rollback` daemon event this module
-registers.
+The rollback verb is a thin adapter over the activation owner: it renders the
+lifecycle rail, forwards a notifier, and turns one typed `ActivationOutcome`
+into operator output and an exit code. These cases pin that translation for
+every outcome shape the owner can return -- especially the three failure
+classes, which must stay visibly distinct (a refused precondition, a failure
+the owner already restored, and a failure whose restoration did not complete).
+The transaction itself is covered against the owner in
+tests/daemon/test_runtime_profile_restore.py. The versions verb's directory
+listing, annotation, and history rendering are covered here too, plus a
+semconv round-trip for the `update.rollback` daemon event.
 """
 from __future__ import annotations
 
@@ -28,141 +30,178 @@ if str(SRC) not in sys.path:
 
 from daecore.cli import exit_codes  # noqa: E402
 from daecore.cli import runtime_commands as rtc  # noqa: E402
-from tests._helpers.execution_profile import allow_cpu_rollback  # noqa: E402
+from daecore.daemon import activation  # noqa: E402
 
 
-def test_rollback_precondition_fails_with_no_rollback_target(monkeypatch, capsys):
-    monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(has_rollback=False))
-    stop_calls = []
-    monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: stop_calls.append(1))
+def _pin_pointers(monkeypatch, *, current=None, rollback_target=None):
+    """Fix what the verb reads before and around the owner call."""
+    monkeypatch.setattr(rtc.runtime, 'current_target', lambda: current)
+    monkeypatch.setattr(
+        rtc.runtime, 'health',
+        lambda: SimpleNamespace(
+            has_rollback=rollback_target is not None,
+            rollback_target=rollback_target,
+        ),
+    )
+
+
+def _pin_outcome(monkeypatch, outcome, *, notify_calls=None):
+    """Answer the owner call with one typed outcome, capturing the notifier."""
+    def _rollback(*, notify=None, **_kwargs):
+        if notify_calls is not None:
+            notify_calls.append(notify)
+            notify('stage', 'Stopping daemon', 'proving shutdown before the flip')
+            notify('warn', 'activation rollback', 'verification failed')
+        return outcome
+
+    monkeypatch.setattr(activation, 'rollback_to_recorded_predecessor', _rollback)
+
+
+def test_rollback_renders_both_sides_of_a_committed_flip(monkeypatch, capsys):
+    old = Path('/runtime/daecore-1.1.0')       # active before the call
+    restored = Path('/runtime/daecore-1.0.0')  # the owner's committed target
+    notifiers: list = []
+
+    _pin_pointers(monkeypatch, current=old, rollback_target=restored)
+    _pin_outcome(
+        monkeypatch,
+        activation.ActivationOutcome(
+            status='committed',
+            detail='active pointer restored to daecore-1.0.0',
+            target_dir=restored,
+            daemon_restarted=True,
+        ),
+        notify_calls=notifiers,
+    )
+    monkeypatch.setattr(rtc.update_commands, '_installed_version', lambda p: '1.0.0')
 
     result = rtc.cmd_runtime_rollback(SimpleNamespace())
 
-    assert result == exit_codes.FAILED
-    assert stop_calls == []
-    err = capsys.readouterr().err
-    assert 'no rollback target' in err
-    assert 'daecore update' in err
+    assert result == exit_codes.OK
+    # The owner receives a notifier. Stage kinds advance the lifecycle rail
+    # (silent off a TTY); every other kind renders as a visible step.
+    assert len(notifiers) == 1
+    out = capsys.readouterr().out
+    assert 'activation rollback' in out
+    assert 'verification failed' in out
+    assert 'Stopping daemon' not in out
+    # The two path sides describe DIFFERENT states: what was restored, and
+    # what was active immediately before the flip.
+    assert 'daecore-1.0.0 (1.0.0)' in out
+    assert 'daecore-1.1.0' in out
+    assert 'restarted on restored runtime' in out
+    assert out.count('lifecycle: Runtime rollback') == 1
+    assert out.count('  Success! —') == 1
 
 
-def test_rollback_returning_none_fails_even_when_health_reports_rollback(monkeypatch):
-    # Health saw a target, but runtime.rollback() came back empty-handed (marker vanished,
-    # sandbox check failed, or the target disappeared between the two reads).
-    target = Path('/runtime/daecore-0.9.0')
-    allow_cpu_rollback(monkeypatch, rtc, target)
-    monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: True)
-    monkeypatch.setattr(rtc.runtime, 'current_target', lambda: Path('/runtime/daecore-1.0.0'))
-    monkeypatch.setattr(rtc.runtime, 'rollback', lambda: None)
-
-    result = rtc.cmd_runtime_rollback(SimpleNamespace())
-
-    assert result == exit_codes.FAILED
-
-
-def test_successful_rollback_stops_daemon_emits_distinct_event_and_restarts(
+def test_rollback_reports_a_deferred_daemon_when_none_was_restarted(
     monkeypatch, capsys,
 ):
-    old = Path('/runtime/daecore-1.1.0')       # active before this call: rolled back FROM
-    restored = Path('/runtime/daecore-1.0.0')  # runtime.rollback()'s return: rolled back TO
-
-    stop_calls = []
-    run_calls = []
-    emitted = {}
-
-    allow_cpu_rollback(monkeypatch, rtc, restored)
-    monkeypatch.setattr(
-        rtc.update_commands, '_stop_daemon',
-        lambda: (stop_calls.append(1), True)[1],
-    )
-    monkeypatch.setattr(rtc.runtime, 'current_target', lambda: old)
-    monkeypatch.setattr(rtc.runtime, 'rollback', lambda: restored)
-    monkeypatch.setattr(rtc.update_commands, '_installed_version', lambda p: '1.0.0')
-
-    def _fake_emit(kind, level, **fields):
-        emitted['kind'] = kind
-        emitted['level'] = level
-        emitted.update(fields)
-        return True
-
-    monkeypatch.setattr('daecore.observability.event_log.append_daemon_event', _fake_emit)
-    monkeypatch.setattr(
-        rtc.update_commands, '_run',
-        lambda cmd, **kw: (run_calls.append((cmd, kw)), 0)[1],
-    )
-
-    result = rtc.cmd_runtime_rollback(SimpleNamespace())
-
-    assert result == exit_codes.OK
-    assert stop_calls == [1]
-    # The two path fields must describe DIFFERENT states: target_dir is what
-    # we rolled back TO (runtime.rollback()'s return), prior_dir is what was
-    # active immediately before this call (captured ahead of the flip).
-    # Naively reusing runtime.rollback()'s return for both -- easy to do,
-    # since it equals the post-rollback current_target() too -- would
-    # collapse them to the same value.
-    assert emitted['kind'] == 'update.rollback'
-    assert emitted['level'] == 'info'
-    assert emitted['target_version'] == '1.0.0'
-    assert emitted['target_dir'] == str(restored)
-    assert emitted['prior_dir'] == str(old)
-    assert emitted['target_dir'] != emitted['prior_dir']
-    assert len(run_calls) == 1
-    restart_cmd, restart_kwargs = run_calls[0]
-    assert restart_cmd[-1] == 'restart'
-    assert restart_kwargs.get('check') is False
-    rendered = capsys.readouterr().out
-    assert rendered.count('lifecycle: Runtime rollback') == 1
-    assert rendered.count('  Success! —') == 1
-
-
-def test_rollback_version_probe_failure_still_emits_event(monkeypatch):
-    # _installed_version is best-effort and can return None (a broken/partial
-    # install in the restored dir); the event must still land, not be skipped.
-    old = Path('/runtime/daecore-1.1.0')
     restored = Path('/runtime/daecore-1.0.0')
-    emitted = {}
 
-    allow_cpu_rollback(monkeypatch, rtc, restored)
-    monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: True)
-    monkeypatch.setattr(rtc.runtime, 'current_target', lambda: old)
-    monkeypatch.setattr(rtc.runtime, 'rollback', lambda: restored)
+    _pin_pointers(monkeypatch, current=None, rollback_target=restored)
+    _pin_outcome(
+        monkeypatch,
+        activation.ActivationOutcome(
+            status='committed',
+            detail='active pointer restored to daecore-1.0.0',
+            target_dir=restored,
+            daemon_restarted=False,
+        ),
+    )
+    # The version probe is best-effort; a broken install must not swallow the
+    # committed result.
     monkeypatch.setattr(rtc.update_commands, '_installed_version', lambda p: None)
-    monkeypatch.setattr(
-        'daecore.observability.event_log.append_daemon_event',
-        lambda kind, level, **f: (emitted.update({'kind': kind, **f}), True)[1],
-    )
-    monkeypatch.setattr(rtc.update_commands, '_run', lambda cmd, **kw: 0)
-
-    result = rtc.cmd_runtime_rollback(SimpleNamespace())
-
-    assert result == exit_codes.OK
-    assert emitted['kind'] == 'update.rollback'
-    assert emitted['target_version'] is None
-
-
-def test_rollback_restart_failure_is_reported_as_deferred(monkeypatch, capsys):
-    old = Path('/runtime/daecore-1.1.0')
-    restored = Path('/runtime/daecore-1.0.0')
-
-    allow_cpu_rollback(monkeypatch, rtc, restored)
-    monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: True)
-    monkeypatch.setattr(rtc.runtime, 'current_target', lambda: old)
-    monkeypatch.setattr(rtc.runtime, 'rollback', lambda: restored)
-    monkeypatch.setattr(rtc.update_commands, '_installed_version', lambda p: '1.0.0')
-    monkeypatch.setattr(
-        'daecore.observability.event_log.append_daemon_event',
-        lambda *args, **kwargs: True,
-    )
-    monkeypatch.setattr(rtc.update_commands, '_run', lambda cmd, **kw: 1)
 
     result = rtc.cmd_runtime_rollback(SimpleNamespace())
 
     assert result == exit_codes.OK
     out = capsys.readouterr().out
-    assert 'daemon restart deferred' in out
+    # Both a failed version probe and an unreadable current pointer render as
+    # 'unknown' rather than dropping their row.
+    assert 'daecore-1.0.0 (unknown)' in out
+    assert out.count('unknown') == 2
     assert 'relaunches on next tool call' in out
-    assert 'daecore restart' in out
+    assert 'restart deferred' in out
     assert 'restarted on restored runtime' not in out
+
+
+def test_rollback_refusal_fails_and_points_at_update(monkeypatch, capsys):
+    _pin_pointers(monkeypatch, current=None, rollback_target=None)
+    _pin_outcome(
+        monkeypatch,
+        activation.ActivationOutcome(
+            status='refused-state',
+            detail='no rollback target is recorded; run `daecore update`',
+        ),
+    )
+
+    result = rtc.cmd_runtime_rollback(SimpleNamespace())
+
+    assert result == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'runtime rollback did not complete' in err
+    assert 'no rollback target' in err
+    assert 'fix: daecore update' in err
+    assert 'automatic restoration is incomplete' not in err
+
+
+def test_rollback_restored_failure_reports_notes_without_a_repair_hint(
+    monkeypatch, capsys,
+):
+    # The owner already put the previous pair back, so there is nothing for
+    # the operator to repair -- offering a fix command here would invent work.
+    _pin_pointers(monkeypatch, current=Path('/runtime/daecore-1.1.0'))
+    _pin_outcome(
+        monkeypatch,
+        activation.ActivationOutcome(
+            status='failed-restored',
+            detail=(
+                'verified startup did not succeed; the exact previous runtime '
+                'and profile record are active again'
+            ),
+            notes=('the restored daemon did not verify its profile state',),
+        ),
+    )
+
+    result = rtc.cmd_runtime_rollback(SimpleNamespace())
+
+    assert result == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'runtime rollback did not complete' in err
+    assert 'the restored daemon did not verify its profile state' in err
+    assert 'automatic restoration is incomplete' not in err
+    assert 'fix:' not in err
+
+
+def test_rollback_incomplete_restoration_renders_a_distinct_failure(
+    monkeypatch, capsys,
+):
+    # An unfinished restoration is not an ordinary failure: state is neither
+    # the old pair nor the new one, so it gets its own headline and both
+    # recovery commands.
+    _pin_pointers(monkeypatch, current=Path('/runtime/daecore-1.1.0'))
+    _pin_outcome(
+        monkeypatch,
+        activation.ActivationOutcome(
+            status='restoration-failed',
+            detail=(
+                'automatic restoration could not complete; the transition '
+                'journal was preserved'
+            ),
+            notes=('the candidate daemon could not be stopped',),
+        ),
+    )
+
+    result = rtc.cmd_runtime_rollback(SimpleNamespace())
+
+    assert result == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'rollback failed and automatic restoration is incomplete' in err
+    assert 'the candidate daemon could not be stopped' in err
+    assert 'fix: daecore update' in err
+    assert 'fix: daecore doctor' in err
+    assert 'runtime rollback did not complete' not in err
 
 
 # --- cmd_runtime_versions -------------------------------------------------------
@@ -278,10 +317,10 @@ def test_update_rollback_event_is_registered_and_round_trips(tmp_path, monkeypat
 
 
 def test_update_rollback_event_allows_null_target_version(tmp_path, monkeypatch):
-    # target_version is registered NULLABLE_STR because the version probe is
-    # best-effort and can legitimately fail; a required non-nullable STR
-    # would silently drop the event on exactly that path (the semconv trap
-    # append_daemon_event's docs warn about).
+    # target_version is registered NULLABLE_STR, and the owner emits this
+    # event with target_version=None on every rollback -- the null case is
+    # the only case. A required non-nullable STR would silently drop the
+    # event outright (the semconv trap append_daemon_event's docs warn about).
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.observability.event_log import append_daemon_event
 

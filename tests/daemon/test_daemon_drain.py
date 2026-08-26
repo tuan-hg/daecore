@@ -8,10 +8,15 @@ runtime-replacement boundary so an explicit update cannot install a regression.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 import threading
 import time
+import types
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -184,12 +189,206 @@ class DowngradeRefusedTests:
         assert _is_downgrade('1.0.0', '0.9.9') is False
 
     def test_prerelease_suffix_handled(self):
-        """`0.1.0a1` should be treated as `0.1.0` for the comparison.
+        assert _is_downgrade('1.0.0rc1', '1.0.0rc2') is True
+        assert _is_downgrade('1.0.0rc2', '1.0.0rc1') is False
+        assert _is_downgrade('1.0.0rc2', '1.0.0') is True
+        assert _is_downgrade('1.0.0', '1.0.0rc2') is False
 
-        The endpoint refuses comparison only when target is strictly older;
-        equal-after-suffix-strip should not be flagged as a downgrade.
+    def test_malformed_target_fails_closed(self):
+        assert _is_downgrade('not-a-version', '1.0.0') is True
+
+
+_DAEMON_VERSION = '1.2.3'
+
+
+def _build_replace_app(monkeypatch, events: list):
+    """Wrap a stub server module so the real `/admin/replace` route is reachable.
+
+    The handler is a closure inside `_register_admin_routes_once`, so building
+    the wrapped app is the only seam that reaches it without a bound daemon.
+    Two module globals are pinned because the route resolves them at request
+    time: the daemon's own version, which every downgrade verdict compares
+    against, and the pidfile advertisement, which would otherwise write into
+    the ambient installation home.
+    """
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    from daecore.server import transport
+
+    async def _content_route(_request):
+        return PlainTextResponse('served')
+
+    inner = Starlette(routes=[Route('/mcp', _content_route, methods=['POST'])])
+    stub = types.SimpleNamespace(
+        _admin_routes_registered=False,
+        mcp=types.SimpleNamespace(streamable_http_app=lambda *_a, **_kw: inner),
+    )
+    monkeypatch.setattr(transport, '_server_mod', lambda: stub)
+    monkeypatch.setattr(transport, 'maintenance_admission_refusal', lambda: None)
+    monkeypatch.setattr(transport, '_daecore_version_inline', lambda: _DAEMON_VERSION)
+    monkeypatch.setattr(
+        transport,
+        '_publish_pidfile_state_draining',
+        lambda: events.append('pidfile-draining'),
+    )
+    transport._register_admin_routes_once()
+    return stub.mcp.streamable_http_app()
+
+
+def _post(app, path: str, body: bytes) -> tuple[int, bytes]:
+    """Drive one POST over a minimal ASGI scope; return status and body."""
+    async def _run() -> list[dict]:
+        messages: list[dict] = []
+
+        async def receive():
+            return {'type': 'http.request', 'body': body, 'more_body': False}
+
+        async def send(message):
+            messages.append(dict(message))
+
+        await app(
+            {
+                'type': 'http',
+                'http_version': '1.1',
+                'method': 'POST',
+                'path': path,
+                'raw_path': path.encode(),
+                'query_string': b'',
+                'headers': [(b'content-type', b'application/json')],
+                'scheme': 'http',
+                'server': ('127.0.0.1', 80),
+                'client': ('127.0.0.1', 1234),
+                'root_path': '',
+            },
+            receive,
+            send,
+        )
+        return messages
+
+    messages = asyncio.run(_run())
+    status = next(m['status'] for m in messages if m['type'] == 'http.response.start')
+    payload = b''.join(
+        m.get('body', b'') for m in messages if m['type'] == 'http.response.body'
+    )
+    return status, payload
+
+
+def _post_replace(app, body: bytes) -> tuple[int, dict]:
+    """POST one replacement request and decode the daemon's JSON verdict."""
+    status, payload = _post(app, '/admin/replace', body)
+    return status, json.loads(payload.decode('utf-8'))
+
+
+class ReplaceEndpointVersionGateTests:
+    """The live route, not just `_is_downgrade`.
+
+    The refusal's whole value is that it lands BEFORE `request_drain`, so a
+    rejected candidate leaves the daemon serving. Only the endpoint can prove
+    that ordering; the comparison helper cannot.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _isolated_controller(self):
+        # The route drains the process singleton, so an endpoint case would
+        # otherwise leave every later reader of `get_controller()` in a
+        # terminal state.
+        reset_controller_for_tests()
+        yield
+        reset_controller_for_tests()
+
+    def test_the_route_rides_the_real_wrapped_daemon_app(self, monkeypatch):
+        """Anchors every verdict below in the daemon's own app.
+
+        A bare router carrying an `/admin/replace` route would answer the
+        version cases identically. Serving the inner transport before the
+        drain and refusing it afterwards proves the drain gate is installed
+        and that the endpoint's drain really closed admission.
         """
-        assert _is_downgrade('0.1.0a1', '0.1.0') is False
+        app = _build_replace_app(monkeypatch, [])
+        assert _post(app, '/mcp', b'')[0] == 200
+
+        assert _post_replace(app, b'{}')[0] == 200
+
+        assert _post(app, '/mcp', b'')[0] == 503
+
+    def test_body_without_a_schema_drains_as_a_plain_request(self, monkeypatch):
+        """Shutdowns and transaction restorations send this compat shape."""
+        events: list = []
+        app = _build_replace_app(monkeypatch, events)
+
+        status, body = _post_replace(app, b'{}')
+
+        assert status == 200
+        assert body['state'] == DrainState.DRAINED.value
+        assert body['triggered'] is True
+        assert body['target_version'] is None
+        assert events == ['pidfile-draining']
+        assert get_controller().state == DrainState.DRAINED
+
+    def test_an_older_candidate_is_refused_before_any_drain(self, monkeypatch):
+        events: list = []
+        app = _build_replace_app(monkeypatch, events)
+
+        status, body = _post_replace(app, b'{"schema": 1, "target_version": "1.0.0"}')
+
+        assert status == 409
+        assert body == {
+            'error': 'downgrade refused',
+            'current': _DAEMON_VERSION,
+            'target': '1.0.0',
+        }
+        assert get_controller().state == DrainState.ACTIVE
+        assert events == []
+
+    def test_an_equal_candidate_is_accepted(self, monkeypatch):
+        """A reinstall of the same version is a replacement, not a regression."""
+        app = _build_replace_app(monkeypatch, [])
+
+        status, body = _post_replace(app, b'{"schema": 1, "target_version": "1.2.3"}')
+
+        assert status == 200
+        assert body['current_version'] == _DAEMON_VERSION
+        assert body['target_version'] == '1.2.3'
+        assert get_controller().state == DrainState.DRAINED
+
+    def test_a_newer_candidate_is_accepted(self, monkeypatch):
+        app = _build_replace_app(monkeypatch, [])
+
+        status, body = _post_replace(app, b'{"schema": 1, "target_version": "2.0.0"}')
+
+        assert status == 200
+        assert body['state'] == DrainState.DRAINED.value
+        assert body['target_version'] == '2.0.0'
+        assert get_controller().state == DrainState.DRAINED
+
+    def test_an_unknown_schema_fails_closed(self, monkeypatch):
+        """This daemon cannot know what a future request shape obligates it
+        to check, so it refuses rather than draining on an unread promise."""
+        events: list = []
+        app = _build_replace_app(monkeypatch, events)
+
+        status, body = _post_replace(app, b'{"schema": 2}')
+
+        assert status == 400
+        assert body == {
+            'error': 'unsupported replacement request schema',
+            'schema': 2,
+        }
+        assert get_controller().state == DrainState.ACTIVE
+        assert events == []
+
+    def test_a_non_string_candidate_version_is_rejected(self, monkeypatch):
+        """The comparison is defined over version strings; any other type
+        would settle the downgrade question by accident."""
+        app = _build_replace_app(monkeypatch, [])
+
+        status, body = _post_replace(app, b'{"schema": 1, "target_version": 123}')
+
+        assert status == 400
+        assert body == {'error': 'target_version must be a string'}
+        assert get_controller().state == DrainState.ACTIVE
 
 
 class GlobalControllerTests:

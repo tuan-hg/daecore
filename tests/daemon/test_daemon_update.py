@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -138,6 +139,18 @@ class UpdateStateTests:
 
         assert update.read_update_state(path) == state
         assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
+
+    def test_notice_fields_do_not_change_installed_provenance(self, tmp_path):
+        state = UpdateState(
+            source_kind="published", installed_version="1.0.0",
+            runtime_target=str(tmp_path / "runtime"), checked_at=1.0,
+        )
+        refreshed = replace(
+            state, checked_at=2.0, latest_version="1.1.0",
+            human_notified_at=3.0, human_notified_target="1.1.0",
+        )
+
+        assert update.same_update_provenance(state, refreshed)
 
     def test_legacy_or_partial_shapes_are_rejected(self, tmp_path):
         path = tmp_path / "update-state.json"
@@ -515,146 +528,12 @@ class UpdateLockTests:
 
 
 class InstallPrimitiveTests:
-    @pytest.fixture(autouse=True)
-    def _isolate_non_relay_primitive_tests(self, monkeypatch):
-        monkeypatch.setattr(update, '_refresh_stable_relay', lambda _target: None)
+    """The install primitive stages a candidate; it never moves the pointer.
 
-    def test_side_by_side_install_does_not_touch_running_venv(self, tmp_path):
-        runtime_root = tmp_path / 'runtime'
-        running = runtime_root / 'daecore-0.1.0'
-        running.mkdir(parents=True)
-        sentinel = running / 'sentinel.txt'
-        sentinel.write_text('do-not-touch', encoding='utf-8')
-        def fake_create(target):
-            target.mkdir(parents=True, exist_ok=True)
-            (target / 'pyvenv.cfg').write_text('fake', encoding='utf-8')
-        def fake_pip(v, t):
-            (v / 'installed.txt').write_text(t, encoding='utf-8')
-        def fake_flip(link, target):
-            link.write_text(str(target), encoding='utf-8')
-        outcome = install_side_by_side(
-            target_version='0.2.0', runtime_root=runtime_root,
-            create_venv=fake_create, pip_install=fake_pip, flip_current_symlink=fake_flip,
-        )
-        assert outcome.status == 'installed'
-        assert outcome.target_dir == runtime_root / 'daecore-0.2.0'
-        assert sentinel.read_text(encoding='utf-8') == 'do-not-touch'
-        assert (runtime_root / 'daecore-0.2.0' / 'installed.txt').read_text(encoding='utf-8') == '0.2.0'
-
-    def test_symlink_flip_uses_atomic_rename(self, tmp_path):
-        runtime_root = tmp_path / 'runtime'
-        runtime_root.mkdir()
-        calls = []
-        def fake_flip(link, target):
-            tmp = link.with_name(link.name + '.daecore-tmp')
-            tmp.write_text(str(target), encoding='utf-8')
-            os.replace(tmp, link)
-            calls.append(('flip', target))
-        outcome = install_side_by_side(
-            target_version='0.2.0', runtime_root=runtime_root,
-            create_venv=lambda p: p.mkdir(parents=True, exist_ok=True),
-            pip_install=lambda v, t: None, flip_current_symlink=fake_flip,
-        )
-        assert outcome.status == 'installed'
-        assert calls == [('flip', runtime_root / 'daecore-0.2.0')]
-        assert (runtime_root / 'current').read_text(encoding='utf-8').endswith('daecore-0.2.0')
-
-    def test_old_daemon_lazy_import_during_flip_succeeds(self, tmp_path):
-        runtime_root = tmp_path / 'runtime'
-        old = runtime_root / 'daecore-0.1.0'
-        old.mkdir(parents=True)
-        for name in ('site-packages.txt', 'pyvenv.cfg', 'pip.txt'):
-            (old / name).write_text(f'sentinel-{name}', encoding='utf-8')
-        install_side_by_side(
-            target_version='0.2.0', runtime_root=runtime_root,
-            create_venv=lambda p: p.mkdir(parents=True, exist_ok=True),
-            pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
-        )
-        for name in ('site-packages.txt', 'pyvenv.cfg', 'pip.txt'):
-            assert (old / name).read_text(encoding='utf-8') == f'sentinel-{name}'
-
-    def test_install_failed_leaves_no_halfbuilt_dir(self, tmp_path):
-        runtime_root = tmp_path / 'runtime'
-        def create(target):
-            target.mkdir(parents=True, exist_ok=True)
-            (target / 'pyvenv.cfg').write_text('fake', encoding='utf-8')
-        def boom(v, t):
-            raise RuntimeError('pip install failed mid-stream')
-        flip_called = []
-        outcome = install_side_by_side(
-            target_version='0.2.0', runtime_root=runtime_root,
-            create_venv=create, pip_install=boom,
-            flip_current_symlink=lambda link, tgt: flip_called.append(True),
-        )
-        assert outcome.status == 'error'
-        assert 'pip install failed' in outcome.detail
-        assert not (runtime_root / 'daecore-0.2.0').exists()
-        assert flip_called == []
-
-    def test_failed_pre_activation_check_never_flips_or_keeps_fresh_candidate(
-        self, tmp_path,
-    ):
-        """A fully installed but unloadable runtime is not eligible to become
-        ``current``. Fresh invalid candidates are removed so a later update
-        cannot accidentally adopt one based only on console-script presence.
-        """
-        runtime_root = tmp_path / 'runtime'
-        old = runtime_root / 'daecore-0.1.0'
-        old.mkdir(parents=True)
-        (runtime_root / 'current').write_text(str(old), encoding='utf-8')
-        flips = []
-
-        def create(target):
-            target.mkdir(parents=True, exist_ok=True)
-
-        outcome = install_side_by_side(
-            target_version='0.2.0',
-            runtime_root=runtime_root,
-            create_venv=create,
-            pip_install=lambda _venv, _version: None,
-            pre_activate=lambda _venv: (_ for _ in ()).throw(
-                RuntimeError('daecore.server import failed'),
-            ),
-            flip_current_symlink=lambda _link, target: flips.append(target),
-        )
-
-        assert outcome.status == 'error'
-        assert 'pre-activation validation failed' in outcome.detail
-        assert 'daecore.server import failed' in outcome.detail
-        assert flips == []
-        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(old)
-        assert not (runtime_root / 'daecore-0.2.0').exists()
-
-    def test_existing_candidate_is_revalidated_before_adoption(
-        self, tmp_path, monkeypatch,
-    ):
-        """A complete-looking directory may still have broken dependencies.
-        Re-adoption must apply the same readiness gate as a fresh build.
-        """
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        runtime_root = tmp_path / 'runtime'
-        old = runtime_root / 'daecore-0.1.0'
-        target = runtime_root / 'daecore-0.2.0'
-        old.mkdir(parents=True)
-        self._make_complete_runtime(target)
-        (runtime_root / 'current').write_text(str(old), encoding='utf-8')
-        flips = []
-
-        outcome = install_side_by_side(
-            target_version='0.2.0',
-            runtime_root=runtime_root,
-            pre_activate=lambda _venv: (_ for _ in ()).throw(
-                RuntimeError('dependency check failed'),
-            ),
-            flip_current_symlink=lambda _link, candidate: flips.append(candidate),
-        )
-
-        assert outcome.status == 'error'
-        assert 'dependency check failed' in outcome.detail
-        assert flips == []
-        assert target.exists(), 'an adopted rollback candidate is not disposable'
-        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(old)
+    Activation -- the journaled pointer/record swap and its `update.installed`
+    event -- belongs to `daecore.daemon.activation`, so every case here also
+    pins that `current` is exactly where it was before the call.
+    """
 
     @staticmethod
     def _make_complete_runtime(target_dir):
@@ -668,58 +547,167 @@ class InstallPrimitiveTests:
         (scripts / f'daecore{suffix}').write_text('', encoding='utf-8')
         (scripts / f'python{suffix}').write_text('', encoding='utf-8')
 
+    def test_side_by_side_install_does_not_touch_running_venv(self, tmp_path):
+        runtime_root = tmp_path / 'runtime'
+        running = runtime_root / 'daecore-0.1.0'
+        running.mkdir(parents=True)
+        sentinel = running / 'sentinel.txt'
+        sentinel.write_text('do-not-touch', encoding='utf-8')
+        (runtime_root / 'current').write_text(str(running), encoding='utf-8')
+
+        def fake_create(target):
+            target.mkdir(parents=True, exist_ok=True)
+            (target / 'pyvenv.cfg').write_text('fake', encoding='utf-8')
+
+        def fake_pip(v, t):
+            (v / 'installed.txt').write_text(t, encoding='utf-8')
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=runtime_root,
+            create_venv=fake_create, pip_install=fake_pip,
+        )
+        assert outcome.status == 'staged'
+        assert outcome.reused_existing is False
+        assert outcome.target_dir == runtime_root / 'daecore-0.2.0'
+        assert sentinel.read_text(encoding='utf-8') == 'do-not-touch'
+        assert (runtime_root / 'daecore-0.2.0' / 'installed.txt').read_text(encoding='utf-8') == '0.2.0'
+        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(running)
+
+    def test_install_failed_leaves_no_halfbuilt_dir(self, tmp_path):
+        runtime_root = tmp_path / 'runtime'
+
+        def create(target):
+            target.mkdir(parents=True, exist_ok=True)
+            (target / 'pyvenv.cfg').write_text('fake', encoding='utf-8')
+
+        def boom(v, t):
+            raise RuntimeError('pip install failed mid-stream')
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=runtime_root,
+            create_venv=create, pip_install=boom,
+        )
+        assert outcome.status == 'error'
+        assert 'pip install failed' in outcome.detail
+        assert outcome.target_dir is None
+        assert not (runtime_root / 'daecore-0.2.0').exists()
+        assert not (runtime_root / 'current').exists()
+
+    def test_failed_validation_discards_a_fresh_candidate(self, tmp_path):
+        """A fully installed but unloadable runtime is not eligible to stage.
+        Fresh invalid candidates are removed so a later update cannot reuse
+        one based only on console-script presence.
+        """
+        runtime_root = tmp_path / 'runtime'
+        old = runtime_root / 'daecore-0.1.0'
+        old.mkdir(parents=True)
+        (runtime_root / 'current').write_text(str(old), encoding='utf-8')
+
+        def create(target):
+            target.mkdir(parents=True, exist_ok=True)
+
+        outcome = install_side_by_side(
+            target_version='0.2.0',
+            runtime_root=runtime_root,
+            create_venv=create,
+            pip_install=lambda _venv, _version: None,
+            validate=lambda _venv: (_ for _ in ()).throw(
+                RuntimeError('daecore.server import failed'),
+            ),
+        )
+
+        assert outcome.status == 'error'
+        assert 'candidate validation failed' in outcome.detail
+        assert 'daecore.server import failed' in outcome.detail
+        assert outcome.target_dir is None, 'a discarded fresh candidate has no staged dir'
+        assert not (runtime_root / 'daecore-0.2.0').exists()
+        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(old)
+
+    def test_existing_candidate_is_revalidated_before_reuse(
+        self, tmp_path, monkeypatch,
+    ):
+        """A complete-looking directory may still have broken dependencies.
+        Reuse must apply the same readiness gate as a fresh build -- and,
+        unlike a fresh build, must leave the existing dir on disk.
+        """
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        runtime_root = tmp_path / 'runtime'
+        old = runtime_root / 'daecore-0.1.0'
+        target = runtime_root / 'daecore-0.2.0'
+        old.mkdir(parents=True)
+        self._make_complete_runtime(target)
+        (runtime_root / 'current').write_text(str(old), encoding='utf-8')
+
+        outcome = install_side_by_side(
+            target_version='0.2.0',
+            runtime_root=runtime_root,
+            validate=lambda _venv: (_ for _ in ()).throw(
+                RuntimeError('dependency check failed'),
+            ),
+        )
+
+        assert outcome.status == 'error'
+        assert 'dependency check failed' in outcome.detail
+        assert outcome.target_dir == target
+        assert target.exists(), 'a reusable rollback candidate is not disposable'
+        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(old)
+
     def test_existing_complete_dir_already_current_is_noop(self, tmp_path, monkeypatch):
         """A complete runtime dir that `current` already points at is a true
-        no-op — no rebuild, no re-flip."""
+        no-op -- no rebuild, and nothing left to stage."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         target = runtime_root / 'daecore-0.2.0'
         self._make_complete_runtime(target)
         (runtime_root / 'current').write_text(str(target), encoding='utf-8')
-        create_called, flip_called = [], []
+        create_called = []
         outcome = install_side_by_side(
             target_version='0.2.0', runtime_root=runtime_root,
             create_venv=lambda p: create_called.append(True),
             pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: flip_called.append(True),
         )
         assert outcome.status == 'noop'
+        assert outcome.reused_existing is False
         assert create_called == []
-        assert flip_called == []
+        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(target)
 
-    def test_existing_complete_dir_not_current_is_adopted_and_flipped(self, tmp_path, monkeypatch):
-        """A complete runtime dir that `current` does NOT point at is re-adopted:
-        the build is reused (no rebuild) and `current` is flipped onto it. This
-        is the update->rollback->re-update path that must NOT be a bare no-op."""
+    def test_existing_complete_dir_not_current_is_staged_for_reuse(
+        self, tmp_path, monkeypatch,
+    ):
+        """A complete runtime dir that `current` does NOT point at is REUSED:
+        the build is not rebuilt and not discarded, it is staged so activation
+        can adopt it. This is the update->rollback->re-update path, which must
+        be neither a bare no-op nor a wasted rebuild."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         target = runtime_root / 'daecore-0.2.0'
         self._make_complete_runtime(target)
         # `current` points at a DIFFERENT runtime (the rolled-back one).
-        (runtime_root / 'current').write_text(
-            str(runtime_root / 'daecore-0.1.0'), encoding='utf-8')
-        create_called, flips = [], []
+        rolled_back = runtime_root / 'daecore-0.1.0'
+        (runtime_root / 'current').write_text(str(rolled_back), encoding='utf-8')
+        create_called = []
         outcome = install_side_by_side(
             target_version='0.2.0', runtime_root=runtime_root,
             create_venv=lambda p: create_called.append(True),
             pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: flips.append(tgt),
         )
-        assert outcome.status == 'installed'
-        assert outcome.operation == 'adopted-existing'
-        assert create_called == []          # adopted, not rebuilt
-        assert flips == [target]            # current flipped onto the existing build
+        assert outcome.status == 'staged'
+        assert outcome.reused_existing is True
+        assert outcome.target_dir == target
+        assert create_called == []          # reused, not rebuilt
+        # Staging alone never promotes the reused build.
+        assert (runtime_root / 'current').read_text(encoding='utf-8') == str(rolled_back)
 
     def test_existing_incomplete_dir_is_rebuilt(self, tmp_path, monkeypatch):
         """A dir that exists but is INCOMPLETE (venv skeleton, no daecore
-        console script) is removed and rebuilt rather than adopted — flipping
-        `current` onto a half-built runtime would serve a broken CLI."""
+        console script) is removed and rebuilt rather than reused -- staging a
+        half-built runtime would hand activation a broken CLI."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         target = runtime_root / 'daecore-0.2.0'
         target.mkdir(parents=True)
         (target / 'pyvenv.cfg').write_text('skeleton', encoding='utf-8')  # exists but incomplete
-        create_called, flips = [], []
+        create_called = []
 
         def _create(p):
             create_called.append(True)
@@ -729,21 +717,26 @@ class InstallPrimitiveTests:
             target_version='0.2.0', runtime_root=runtime_root,
             create_venv=_create,
             pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: flips.append(tgt),
         )
-        assert outcome.status == 'installed'
+        assert outcome.status == 'staged'
+        assert outcome.reused_existing is False
+        assert outcome.target_dir == target
         assert create_called == [True]      # rebuilt
-        assert flips == [target]
+        assert not (runtime_root / 'current').exists()
 
 
 class StableRelayRefreshTests:
-    """Activation publishes the candidate relay before switching runtimes."""
+    """Activation publishes the candidate relay before switching runtimes.
+
+    The publication primitive is called directly: staging does not publish,
+    and the activation owner invokes `refresh_stable_relay` itself.
+    """
 
     @staticmethod
     def _build_runtime_with_relay(target_dir, relay_body: bytes) -> None:
         """Populate `target_dir` with a complete runtime (daecore console
-        script + python interpreter, mirroring `_make_complete_runtime`)
-        PLUS a `daecore/scripts/mcp_relay.py` under its site-packages."""
+        script + python interpreter) PLUS a `daecore/scripts/mcp_relay.py`
+        under its site-packages."""
         import sys as _sys
         sub = 'Scripts' if _sys.platform == 'win32' else 'bin'
         suffix = '.exe' if _sys.platform == 'win32' else ''
@@ -759,54 +752,61 @@ class StableRelayRefreshTests:
         relay_dir.mkdir(parents=True, exist_ok=True)
         (relay_dir / 'mcp_relay.py').write_bytes(relay_body)
 
-    def test_flip_refreshes_stable_relay_from_new_runtime(self, monkeypatch, tmp_path):
+    def test_refresh_publishes_the_candidate_relay(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        runtime_root = tmp_path / 'runtime'
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
         relay_body = b'# relay v2 -- stdlib-only\n'
+        self._build_runtime_with_relay(candidate, relay_body)
 
-        def fake_create(target):
-            self._build_runtime_with_relay(target, relay_body)
-
-        outcome = install_side_by_side(
-            target_version='0.2.0', runtime_root=runtime_root,
-            create_venv=fake_create,
-            pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
-        )
-        assert outcome.status == 'installed'
+        update.refresh_stable_relay(candidate)
 
         from daecore.paths import relay_script_path
         stable = relay_script_path()
-        assert stable.is_file(), 'a runtime flip must refresh the stable relay copy'
+        assert stable.is_file(), 'activation must refresh the stable relay copy'
         assert stable.read_bytes() == relay_body
 
-    def test_flip_relay_refresh_overwrites_across_repeated_updates(self, monkeypatch, tmp_path):
-        """A SECOND flip (a later `daecore update`) must overwrite the stable
-        copy with the NEW runtime's relay body -- not silently keep the
-        first one, which would ship stale relay code forever after the
-        first update."""
+    def test_refresh_overwrites_across_repeated_updates(self, monkeypatch, tmp_path):
+        """A SECOND publication (a later `daecore update`) must overwrite the
+        stable copy with the NEW runtime's relay body -- not silently keep the
+        first one, which would ship stale relay code forever after the first
+        update."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
 
-        def _install(version, body):
-            def fake_create(target):
-                self._build_runtime_with_relay(target, body)
-            return install_side_by_side(
-                target_version=version, runtime_root=runtime_root,
-                create_venv=fake_create,
-                pip_install=lambda v, t: None,
-                flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
-            )
-
-        _install('0.2.0', b'# relay v2\n')
-        outcome = _install('0.3.0', b'# relay v3\n')
-        assert outcome.status == 'installed'
+        for version, body in (('0.2.0', b'# relay v2\n'), ('0.3.0', b'# relay v3\n')):
+            candidate = runtime_root / f'daecore-{version}'
+            self._build_runtime_with_relay(candidate, body)
+            update.refresh_stable_relay(candidate)
 
         from daecore.paths import relay_script_path
         assert relay_script_path().read_bytes() == b'# relay v3\n'
 
+    def test_candidate_without_a_relay_is_refused(self, monkeypatch, tmp_path):
+        """A candidate runtime missing the relay source cannot publish -- the
+        failure is raised, not swallowed into a silently stale stable copy."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        candidate.mkdir(parents=True)
+
+        with pytest.raises(RuntimeError, match='does not contain daecore/scripts/mcp_relay.py'):
+            update.refresh_stable_relay(candidate)
+
+    def test_refresh_finds_a_posix_lib64_site_packages_layout(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
+        relay = candidate / 'lib64/python3.12/site-packages/daecore/scripts/mcp_relay.py'
+        relay.parent.mkdir(parents=True)
+        relay.write_bytes(b'# lib64 relay\n')
+
+        update.refresh_stable_relay(candidate)
+
+        from daecore.paths import relay_script_path
+        assert relay_script_path().read_bytes() == b'# lib64 relay\n'
+
     def test_refresh_uses_atomic_replace_no_partial_dest_on_failure(self, monkeypatch, tmp_path):
-        """A failed relay copy preserves both relay and runtime predecessor."""
+        """A failed relay copy preserves the previously published relay."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.paths import relay_script_path
         stable = relay_script_path()
@@ -814,67 +814,27 @@ class StableRelayRefreshTests:
         old_body = b'# old relay body -- must survive an interrupted refresh\n'
         stable.write_bytes(old_body)
 
-        runtime_root = tmp_path / 'runtime'
+        candidate = tmp_path / 'runtime' / 'daecore-0.2.0'
         new_body = b'# new relay body\n'
-
-        def fake_create(target):
-            self._build_runtime_with_relay(target, new_body)
+        self._build_runtime_with_relay(candidate, new_body)
 
         def _boom(*args, **kwargs):
             raise OSError('disk full before publication')
 
         with monkeypatch.context() as mp:
             mp.setattr(os, 'fsync', _boom)
-            outcome = install_side_by_side(
-                target_version='0.2.0', runtime_root=runtime_root,
-                create_venv=fake_create,
-                pip_install=lambda v, t: None,
-                flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
-            )
-        assert outcome.status == 'error'
-        assert 'stable relay publication failed before runtime activation' in outcome.detail
-        assert not (runtime_root / 'current').exists()
+            with pytest.raises(RuntimeError, match='could not atomically publish'):
+                update.refresh_stable_relay(candidate)
 
         assert stable.read_bytes() == old_body
         leftovers = [p for p in stable.parent.iterdir() if p != stable]
         assert leftovers == [], f'interrupted refresh left temp file(s) behind: {leftovers}'
 
-        # A subsequent, unpatched flip must still replace cleanly.
-        outcome2 = install_side_by_side(
-            target_version='0.3.0', runtime_root=runtime_root,
-            create_venv=lambda target: self._build_runtime_with_relay(target, new_body),
-            pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
-        )
-        assert outcome2.status == 'installed'
+        # A subsequent, unpatched publication must still replace cleanly.
+        update.refresh_stable_relay(candidate)
         assert stable.read_bytes() == new_body
         leftovers = [p for p in stable.parent.iterdir() if p != stable]
         assert leftovers == [], f'successful refresh left temp file(s) behind: {leftovers}'
-
-    def test_gc_incomplete_dir_rebuild_also_refreshes_relay(self, monkeypatch, tmp_path):
-        """The rebuild-on-incomplete-dir branch (a prior install left a venv
-        skeleton) reaches the same `_flip_and_emit` tail, so it must refresh
-        the stable relay copy too -- not just the fresh-build happy path."""
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        runtime_root = tmp_path / 'runtime'
-        target = runtime_root / 'daecore-0.2.0'
-        target.mkdir(parents=True)
-        (target / 'pyvenv.cfg').write_text('skeleton', encoding='utf-8')  # incomplete
-        relay_body = b'# rebuilt relay\n'
-
-        def _create(p):
-            self._build_runtime_with_relay(p, relay_body)
-
-        outcome = install_side_by_side(
-            target_version='0.2.0', runtime_root=runtime_root,
-            create_venv=_create,
-            pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
-        )
-        assert outcome.status == 'installed'
-
-        from daecore.paths import relay_script_path
-        assert relay_script_path().read_bytes() == relay_body
 
 
 class VersionParsingTests:
@@ -885,40 +845,26 @@ class VersionParsingTests:
 
 
 class UpdateHistoryTests:
-    @pytest.fixture(autouse=True)
-    def _isolate_history_from_relay_publication(self, monkeypatch):
-        monkeypatch.setattr(update, '_refresh_stable_relay', lambda _target: None)
+    """`read_update_history` reads the daemon event log; it never writes it.
 
-    def test_install_emits_update_event(self, tmp_path, monkeypatch):
-        """A successful install writes one update.installed event to the log."""
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        runtime_root = tmp_path / 'runtime'
-        outcome = install_side_by_side(
-            target_version='0.2.0',
-            runtime_root=runtime_root,
-            create_venv=lambda p: p.mkdir(parents=True, exist_ok=True),
-            pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
+    The `update.installed` record is emitted by the activation owner at flip
+    time, so these cases seed the log the way any producer leaves it.
+    """
+
+    @staticmethod
+    def _seed_installs(home, versions):
+        """Write one `update.installed` record per version, oldest first."""
+        (home / 'daemon_events.jsonl').write_text(
+            '\n'.join(
+                json.dumps({'kind': 'update.installed', 'target_version': v})
+                for v in versions
+            ) + '\n',
+            encoding='utf-8',
         )
-        assert outcome.status == 'installed'
-
-        from daecore.daemon.update import read_update_history
-        history = read_update_history()
-        assert len(history) == 1
-        assert history[0]['target_version'] == '0.2.0'
-        assert history[0]['kind'] == 'update.installed'
 
     def test_read_update_history_returns_newest_first(self, tmp_path, monkeypatch):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        runtime_root = tmp_path / 'runtime'
-        for v in ('0.2.0', '0.3.0', '0.4.0'):
-            install_side_by_side(
-                target_version=v,
-                runtime_root=runtime_root,
-                create_venv=lambda p: p.mkdir(parents=True, exist_ok=True),
-                pip_install=lambda v_, t: None,
-                flip_current_symlink=lambda link, tgt: None,
-            )
+        self._seed_installs(tmp_path, ('0.2.0', '0.3.0', '0.4.0'))
         from daecore.daemon.update import read_update_history
         history = read_update_history()
         versions = [r['target_version'] for r in history]
@@ -926,15 +872,7 @@ class UpdateHistoryTests:
 
     def test_read_update_history_limit_caps_result(self, tmp_path, monkeypatch):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        runtime_root = tmp_path / 'runtime'
-        for v in ('0.2.0', '0.3.0', '0.4.0', '0.5.0'):
-            install_side_by_side(
-                target_version=v,
-                runtime_root=runtime_root,
-                create_venv=lambda p: p.mkdir(parents=True, exist_ok=True),
-                pip_install=lambda v_, t: None,
-                flip_current_symlink=lambda link, tgt: None,
-            )
+        self._seed_installs(tmp_path, ('0.2.0', '0.3.0', '0.4.0', '0.5.0'))
         from daecore.daemon.update import read_update_history
         history = read_update_history(limit=2)
         assert len(history) == 2

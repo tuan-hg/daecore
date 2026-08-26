@@ -641,7 +641,14 @@ def remove_state(home: Path | None = None) -> None:
     an installation that never had one."""
     path = state_path(home)
     with _locked(path):
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        else:
+            from daecore._atomic_file import _fsync_parent
+
+            _fsync_parent(path)
     invalidate_cache()
 
 

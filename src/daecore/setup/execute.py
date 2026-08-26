@@ -264,13 +264,13 @@ def provision_stable_relay(
 
     Host MCP configs render the relay-script arg as
     ``daecore.paths.relay_script_path()`` -- ``<home>/relay/mcp_relay.py`` --
-    never the versioned runtime copy the side-by-side updater's keep-2 GC can
+    never the versioned runtime copy the side-by-side updater's ordinary GC can
     later sweep (see ``relay_script_path``'s own docstring for the full
     rationale). ``daecore setup`` calls this on every real (non-check,
     non-dry-run) run so the copy exists before any host tries to launch it;
-    ``daecore.daemon.update`` publishes the candidate relay before every
-    runtime flip so activation cannot select a daemon that only the old,
-    request-bounded relay knows how to reach.
+    the activation transaction journals and publishes the candidate relay
+    before every runtime flip and restores the predecessor relay whenever the
+    transition does not commit.
 
     ``source`` is the file to copy; defaults to the CURRENTLY IMPORTABLE
     ``daecore.scripts.mcp_relay`` module's own file. Setup always runs INSIDE

@@ -98,8 +98,10 @@ daecore refresh
 
 That completes the transition: existing chunks are re-embedded through the
 staged candidate, then runtime, profile record, and rebuilt index activate
-together under one journal. Failed daemon verification restores both prior
-pointers; crash recovery completes a whole new pair or restores a half-pair.
+together with the stable relay under one journal. Failed daemon verification
+restores both prior pointers, the predecessor relay, and the exact prior active
+and pending update provenance; crash recovery always
+restores or abandons an uncommitted transition and never completes it forward.
 Re-running the command converges. The staged
 candidate is protected from runtime and model garbage collection while the
 transition is pending; cancelling it (activating any other profile) releases
@@ -113,7 +115,11 @@ artifact manifests.
 
 **Fix:** remove `[embedder]`, `[reranker]`, and any `lora_dir` settings, then
 run `daecore models prepare`. Official model changes arrive with a Daecore
-update and retain the previous runtime's exact bundles for rollback.
+update, which keeps the previous runtime's exact bundles protected until the
+update verifies and commits; an update that cannot complete restores that
+previous runtime and its bundles automatically. If that automatic restoration
+itself cannot finish, the update says so distinctly and preserves its
+transition journal — re-run `daecore update` to resume recovery.
 
 ### `models status` says cache collection is constrained
 
@@ -124,9 +130,9 @@ offline rollback or another installation sharing `DAECORE_MODELS_HOME`.
 
 **Fix:** run `daecore models prepare` from each current runtime sharing that
 model home. The command replaces an invalid lease with the exact bundles it can
-prove now. An older rollback runtime may predate ownership records; in that
-case collection stays safely constrained until the rollback runtime is
-replaced. Do not delete a lease merely to recover disk space. The exact reason
+prove now. An older installed runtime may predate ownership records; in that
+case collection stays safely constrained until that runtime is replaced or
+collected. Do not delete a lease merely to recover disk space. The exact reason
 and path appear in `models status` and its JSON `collection_blockers`.
 
 When a previously leased runtime disappears, Daecore records that observation

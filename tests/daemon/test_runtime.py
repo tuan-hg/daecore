@@ -1,4 +1,4 @@
-"""Tests for ``daecore.daemon.runtime`` — state machine + flip/rollback contracts.
+"""Tests for ``daecore.daemon.runtime`` — state machine + flip contracts.
 
 Each test runs in a sandboxed ``DAECORE_HOME`` (temp dir); the runtime
 module reads everything through ``paths.home()`` so a single env-var
@@ -11,9 +11,8 @@ Coverage:
 - ``health()`` resolves all 6 states correctly across edge combinations
   of ``daemon.lock`` + ``daemon.pid`` + ``runtime/current``.
 - ``flip_to`` writes ``current.rollback`` BEFORE flipping the pointer
-  and rejects missing targets.
-- ``rollback`` is single-step, sandbox-checked, and idempotent on
-  recovery from interrupted flip.
+  and rejects missing targets; the journaled activation transaction owns
+  every consumer of that marker.
 - ``find_repair_target`` orders by mtime, not version-string lex.
 - ``_read_pid_state`` parses legacy integer form and current JSON form.
 - POSIX symlink / Windows text-marker dual mode is transparent to
@@ -47,7 +46,6 @@ from daecore.daemon.runtime import (  # noqa: E402
     find_repair_target,
     flip_to,
     health,
-    rollback,
 )
 
 # === Helpers =================================================================
@@ -297,74 +295,6 @@ class FlipToTests(unittest.TestCase):
             flip_to(a)
             rollback_path = home_dir / "runtime" / "current.rollback"
             self.assertFalse(rollback_path.exists())
-
-
-class RollbackTests(unittest.TestCase):
-    def test_rollback_returns_none_when_no_rollback_file(self):
-        with _Sandbox():
-            self.assertIsNone(rollback())
-
-    def test_rollback_returns_prior_target_and_unlinks_file(self):
-        with _Sandbox() as home_dir:
-            a = _make_target(home_dir, "daecore-1.0.0")
-            b = _make_target(home_dir, "daecore-1.1.0")
-            flip_to(a)
-            flip_to(b)
-            recovered = rollback()
-            self.assertEqual(recovered, a)
-            self.assertEqual(current_target(), a)
-            self.assertFalse((home_dir / "runtime" / "current.rollback").exists())
-
-    def test_rollback_is_single_step_only(self):
-        """Chained ``flip_to`` calls preserve only the most-recent prior."""
-        with _Sandbox() as home_dir:
-            a = _make_target(home_dir, "daecore-1.0.0")
-            b = _make_target(home_dir, "daecore-1.1.0")
-            c = _make_target(home_dir, "daecore-1.2.0")
-            flip_to(a)
-            flip_to(b)
-            flip_to(c)
-            rolled = rollback()
-            self.assertEqual(rolled, b)
-            self.assertEqual(current_target(), b)
-            # No further rollback target available — ``a`` is unreachable.
-            self.assertIsNone(rollback())
-
-    def test_rollback_rejects_path_outside_runtime_sandbox(self):
-        """Operator-writable rollback file pointing outside ``runtime/`` is ignored."""
-        with _Sandbox() as home_dir:
-            target = _make_target(home_dir)
-            (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-            # Hand-craft a malicious rollback target.
-            evil = home_dir / "evil_outside_runtime"
-            evil.mkdir()
-            (home_dir / "runtime" / "current.rollback").write_text(str(evil) + "\n")
-            self.assertIsNone(rollback())
-            # ``current`` is untouched.
-            self.assertEqual(current_target(), target)
-
-    def test_rollback_returns_none_when_prior_target_missing(self):
-        with _Sandbox() as home_dir:
-            target = _make_target(home_dir)
-            (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-            ghost = home_dir / "runtime" / "daecore-ghost"
-            (home_dir / "runtime" / "current.rollback").write_text(str(ghost) + "\n")
-            self.assertIsNone(rollback())
-
-    def test_rollback_idempotent_when_rollback_target_equals_current(self):
-        """Recovery from a crash mid-flip leaves rollback == current; NOOP."""
-        with _Sandbox() as home_dir:
-            target = _make_target(home_dir)
-            (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-            # Simulate the "process died after writing rollback, before
-            # flipping" case: rollback points at the still-current target.
-            (home_dir / "runtime" / "current.rollback").write_text(str(target) + "\n")
-            recovered = rollback()
-            self.assertEqual(recovered, target)
-            self.assertEqual(current_target(), target)
-
-
-# === find_repair_target =====================================================
 
 
 class FindRepairTargetTests(unittest.TestCase):

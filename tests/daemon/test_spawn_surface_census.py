@@ -158,14 +158,34 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         '_spawn_and_wait_with_backoff',
     )
 
-    update = _function_source('src/daecore/cli/update_commands.py', '_cmd_update')
-    assert 'acquire_lifecycle_lease' in update
-    assert 'LifecycleMode.MAINTENANCE' in update
-    assert "operation='update'" in update
-    assert "[new_exe, 'restart']" in update
-    assert update.index('acquire_lifecycle_lease') < update.index('_stop_daemon()')
-    assert update.index('lifecycle_lease.release()') < update.index(
-        "[new_exe, 'restart']",
+    # The update transition owner holds the lifecycle maintenance lease from
+    # before the daemon stop and provably releases it before any replacement
+    # daemon spawns: a spawn under an active maintenance lease is refused, so
+    # the release must precede the restart on every path.
+    transaction = _function_source(
+        'src/daecore/daemon/activation.py', 'run_update_transition',
+    )
+    assert 'acquire_lifecycle_lease' in transaction
+    assert 'LifecycleMode.MAINTENANCE' in transaction
+    assert 'operation="update"' in transaction
+    locked = _function_source(
+        'src/daecore/daemon/activation.py', '_run_update_transition_locked',
+    )
+    assert locked.index('stop_active_daemon') < locked.index('_move_pair')
+    verify = _function_source(
+        'src/daecore/daemon/activation.py', '_PairSwap.verify_and_commit',
+    )
+    assert verify.index('self.release_lease()') < verify.index(
+        'self.seams.restart_daemon',
+    )
+    # Restoration restarts the predecessor through the same spawn gate, so
+    # restore_pair must release the lease before its restart too — it is
+    # reached from paths that never enter verify_and_commit's release.
+    restore = _function_source(
+        'src/daecore/daemon/activation.py', '_PairSwap.restore_pair',
+    )
+    assert restore.index('self.release_lease()') < restore.index(
+        'self.seams.restart_daemon',
     )
 
 

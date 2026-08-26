@@ -3,8 +3,10 @@
 Only ``daecore update`` may install code. The daemon may refresh a bounded
 release notice in the background, but that path can only update
 ``~/.daecore/update-state.json``; it cannot build, flip, restart, or otherwise
-change a runtime. The same module owns the side-by-side install primitive used
-by the explicit command so runtime replacement still has one implementation.
+change a runtime. This module owns candidate construction — the side-by-side
+staging primitive, its validation probes, and the stable relay/seed-launcher
+publication — while the journaled pointer/record activation itself is owned
+by ``daecore.daemon.activation``.
 
 In-place ``pipx upgrade`` would overwrite the running venv on disk;
 Python's lazy module loading means the running daemon would hit
@@ -28,7 +30,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
+from daecore._atomic_file import _fsync_parent, atomic_copy_file, atomic_write_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.filelock import (
     HeldFileLock,
@@ -212,9 +214,21 @@ _UPDATE_STATE_FIELDS = frozenset({
 })
 
 
-def update_state_path() -> Path:
-    from daecore.paths import home
-    return home() / 'update-state.json'
+def update_state_path(home: Path | None = None) -> Path:
+    if home is None:
+        from daecore.paths import home as daecore_home
+
+        home = daecore_home()
+    return home / 'update-state.json'
+
+
+def pending_update_state_path(home: Path | None = None) -> Path:
+    """Provenance for a verified candidate awaiting paired index activation."""
+    if home is None:
+        from daecore.paths import home as daecore_home
+
+        home = daecore_home()
+    return home / 'pending-update-state.json'
 
 
 def _optional_string(value: object, *, field: str) -> str | None:
@@ -299,6 +313,18 @@ def _state_mapping(state: UpdateState) -> dict[str, object]:
         'human_notified_at': state.human_notified_at,
         'human_notified_target': state.human_notified_target,
     }
+
+
+def update_state_payload(state: UpdateState) -> dict[str, object]:
+    """Validated journal-safe representation of one update-state record."""
+    payload = _state_mapping(state)
+    _state_from_mapping(payload)
+    return payload
+
+
+def update_state_from_payload(payload: object) -> UpdateState:
+    """Validate a journal/pending payload through the canonical state parser."""
+    return _state_from_mapping(payload)
 
 
 def direct_artifact_origin(dist_name: str = 'daecore') -> str | None:
@@ -387,6 +413,56 @@ def write_update_state(state: UpdateState, path: Path | None = None) -> None:
             raise OSError(f'could not atomically publish {target}')
 
 
+def read_pending_update_state(home: Path | None = None) -> UpdateState | None:
+    return read_update_state(pending_update_state_path(home))
+
+
+def write_pending_update_state(
+    state: UpdateState, home: Path | None = None,
+) -> None:
+    write_update_state(state, pending_update_state_path(home))
+
+
+def clear_pending_update_state(home: Path | None = None) -> None:
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        target = pending_update_state_path(home)
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            return
+        _fsync_parent(target)
+
+
+def restore_update_state(
+    state: UpdateState | None, home: Path | None = None,
+) -> None:
+    """Restore active update provenance during journal-led compensation."""
+    if state is not None:
+        write_update_state(state, update_state_path(home))
+        return
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        target = update_state_path(home)
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            return
+        _fsync_parent(target)
+
+
 def committed_revision(source_path: str | Path) -> str | None:
     """Return a local source tree's committed Git revision, never dirty bytes."""
     try:
@@ -432,6 +508,13 @@ def _provenance_key(state: UpdateState | None) -> tuple[object, ...] | None:
         state.source_hash,
         state.source_revision,
     )
+
+
+def same_update_provenance(
+    left: UpdateState | None, right: UpdateState | None,
+) -> bool:
+    """Whether two receipts identify the same installed artifact and source."""
+    return _provenance_key(left) == _provenance_key(right)
 
 
 def _newer_committed_revision(
@@ -649,13 +732,12 @@ def default_runtime_root() -> Path:
 
 @dataclass
 class InstallOutcome:
-    """Result of the install primitive."""
+    """Result of the staging primitive."""
 
-    status: str  # 'installed' | 'noop' | 'refused' | 'error'
+    status: str  # 'staged' | 'noop' | 'error'
     target_dir: Path | None = None
     detail: str = ''
-    # 'installed' | 'adopted-existing' | 'staged' | 'noop' | 'error'
-    operation: str = 'installed'
+    reused_existing: bool = False
 
 
 def install_side_by_side(
@@ -665,16 +747,15 @@ def install_side_by_side(
     requirement_version: str | None = None,
     create_venv: Callable[[Path], None] | None = None,
     pip_install: Callable[[Path, str], None] | None = None,
-    pre_activate: Callable[[Path], None] | None = None,
-    flip_current_symlink: Callable[[Path, Path], None] | None = None,
-    activate: bool = True,
+    validate: Callable[[Path], None] | None = None,
 ) -> InstallOutcome:
-    """Provision a side-by-side venv and flip the ``current`` symlink.
+    """Provision and validate a side-by-side venv without moving any pointer.
 
-    ``activate=False`` stages only: the candidate is built (or adopted) and
-    fully validated but the ``current`` pointer never moves — the outcome
-    carries operation ``'staged'`` and the caller owns recording the pending
-    candidate and its eventual paired activation.
+    Staging only: the candidate is built (or an existing complete build is
+    reused) and fully validated, and the ``current`` pointer never moves.
+    Activation — the journaled pointer/record pair swap — is owned by
+    ``daecore.daemon.activation``, which is also where an interrupted
+    activation recovers.
 
     ``target_version`` names the runtime DIRECTORY; ``requirement_version``
     is what pip is asked to resolve, defaulting to the same string. They
@@ -683,42 +764,28 @@ def install_side_by_side(
     separate provider install afterwards and is not part of any published
     requirement — asking pip for ``daecore==1.2.3+cuda`` can only fail.
 
-    The callables (``create_venv``, ``pip_install``, ``pre_activate``,
-    ``flip_current_symlink``) carry the production defaults but exist
-    as injection seams so tests can run the full primitive without
-    spawning subprocesses or touching real ``~/.daecore/runtime/``.
+    The callables (``create_venv``, ``pip_install``, ``validate``) carry the
+    production defaults but exist as injection seams so tests can run the
+    full primitive without spawning subprocesses or touching real
+    ``~/.daecore/runtime/``.
 
-    Production defaults (when callable args are None):
-      ``create_venv``           — stdlib ``venv.create()`` with pip
-      ``pip_install``           — subprocess to the new venv's pip
-      ``flip_current_symlink``  — ``os.replace`` of a temp symlink
-
-    An already-present target dir is NOT a blanket no-op. It is a true
-    ``noop`` only when it is a COMPLETE runtime that ``current`` already
-    points at. If the dir is complete but ``current`` points elsewhere — e.g.
-    a prior rollback left this build on disk while ``current`` points at the
-    rolled-back runtime — it is RE-ADOPTED: the build is reused and ``current``
-    is flipped onto it (``installed``). A bare ``noop`` there would report
-    success while the old runtime keeps serving, AND a caller GC'ing by the
-    returned target could then delete the dir ``current`` actually resolves to
-    and brick the pointer — do not "simplify" this back to GC-only handling.
-    A dir that exists but is INCOMPLETE (an interrupted install left a venv
-    skeleton without daecore) is removed and rebuilt. The pointer is read for
-    ``root`` (not the process-global ``current_target()``); this matches the
-    pointer the flip writes because every caller passes ``root ==
-    home()/runtime`` (the production default flip targets that path regardless
-    of its ``link`` argument).
+    An already-present target dir is NOT a blanket rebuild. A COMPLETE
+    runtime that ``current`` already points at is a true ``noop``. A complete
+    build the pointer does not name — e.g. a candidate a failed activation
+    left behind — is validated and REUSED (``reused_existing``), so a retry
+    converges without rebuilding healthy work. A dir that exists but is
+    INCOMPLETE (an interrupted install left a venv skeleton without daecore)
+    is removed and rebuilt. ``validate`` runs for both fresh and reused
+    candidates; a validation failure removes only a freshly built dir.
     """
     from daecore.daemon import runtime as _runtime
 
     root = runtime_root if runtime_root is not None else default_runtime_root()
     target_dir = root / f'daecore-{target_version}'
-    # Prior pointer target, captured before any flip so `update.installed`
-    # carries the rollback target for `daecore version` consumers.
     current_now = _runtime.pointer_target(root)
 
     if target_dir.exists() and _runtime_is_complete(target_dir):
-        validation_error = _pre_activation_error(target_dir, pre_activate)
+        validation_error = _validation_error(target_dir, validate)
         if validation_error is not None:
             return validation_error
         if current_now is not None and _same_path(current_now, target_dir):
@@ -726,22 +793,12 @@ def install_side_by_side(
                 status='noop',
                 target_dir=target_dir,
                 detail=f'already current: {target_dir}',
-                operation='noop',
             )
-        if not activate:
-            return InstallOutcome(
-                status='installed',
-                target_dir=target_dir,
-                detail=f'staged existing candidate: {target_dir}',
-                operation='staged',
-            )
-        # Adopt the existing complete build: skip create/pip, flip onto it.
-        # When `current` is broken (points at a deleted dir) this also repairs
-        # the pointer to a valid target.
-        return _flip_and_emit(
-            root, target_dir, target_version,
-            prior_dir=current_now, flip_current_symlink=flip_current_symlink,
-            operation='adopted-existing',
+        return InstallOutcome(
+            status='staged',
+            target_dir=target_dir,
+            detail=f'staged existing candidate: {target_dir}',
+            reused_existing=True,
         )
 
     # Absent, or an INCOMPLETE dir from an interrupted install: (re)build.
@@ -764,48 +821,38 @@ def install_side_by_side(
             status='error',
             target_dir=None,
             detail=f'install failed: {exc}',
-            operation='error',
         )
 
-    validation_error = _pre_activation_error(target_dir, pre_activate)
+    validation_error = _validation_error(target_dir, validate)
     if validation_error is not None:
         _safe_remove_tree(target_dir)
         return InstallOutcome(
             status='error',
             target_dir=None,
             detail=validation_error.detail,
-            operation='error',
         )
 
-    if not activate:
-        return InstallOutcome(
-            status='installed',
-            target_dir=target_dir,
-            detail=f'staged candidate: {target_dir}',
-            operation='staged',
-        )
-    return _flip_and_emit(
-        root, target_dir, target_version,
-        prior_dir=current_now, flip_current_symlink=flip_current_symlink,
-        operation='installed',
+    return InstallOutcome(
+        status='staged',
+        target_dir=target_dir,
+        detail=f'staged candidate: {target_dir}',
     )
 
 
-def _pre_activation_error(
+def _validation_error(
     target_dir: Path,
-    pre_activate: Callable[[Path], None] | None,
+    validate: Callable[[Path], None] | None,
 ) -> InstallOutcome | None:
-    """Run the caller's readiness gate before any current-pointer flip."""
-    if pre_activate is None:
+    """Run the caller's readiness gate against the staged candidate."""
+    if validate is None:
         return None
     try:
-        pre_activate(target_dir)
+        validate(target_dir)
     except Exception as exc:  # noqa: BLE001
         return InstallOutcome(
             status='error',
             target_dir=target_dir,
-            detail=f'pre-activation validation failed: {exc}',
-            operation='error',
+            detail=f'candidate validation failed: {exc}',
         )
     return None
 
@@ -874,11 +921,11 @@ def _runtime_is_complete(venv_dir: Path) -> bool:
     with no console script. The daecore console script is written by daecore's
     own install, so its presence is the completion signal — stricter than
     ``runtime.find_repair_target``'s interpreter-only probe. Dependency
-    completeness is NOT proven here. On the CLI update path a deps-broken
-    runtime fails loudly at the post-flip model-preparation/host steps; the daemon caller
-    runs no such steps, so there the launcher's own target re-validation
-    (``mcp_launcher._target_has_daecore``) is the net that catches it before a
-    daemon spawns against the runtime.
+    completeness is NOT proven here: the activation owner's candidate
+    validation (import probe plus ``pip check``) runs against every staged or
+    reused candidate before it can activate, and the launcher's own target
+    re-validation (``mcp_launcher._target_has_daecore``) is the net that
+    catches a broken pointer target before a daemon spawns against it.
     """
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
@@ -895,79 +942,16 @@ def _same_path(a: Path, b: Path) -> bool:
         return a == b
 
 
-def _flip_and_emit(
-    root: Path,
-    target_dir: Path,
-    target_version: str,
-    *,
-    prior_dir: Path | None,
-    flip_current_symlink: Callable[[Path, Path], None] | None,
-    operation: str,
-) -> InstallOutcome:
-    """Publish the candidate relay, flip ``current``, and record the event.
-
-    Shared tail of the fresh-build and adopt-existing paths — both end in the
-    same stable-relay publication + atomic flip + ``update.installed`` emit.
-    ``prior_dir`` (the pointer's target before the flip) rides the event as
-    the rollback target.
-
-    The stable relay is published before the pointer moves. New relay
-    processes are barred by ``update.lock`` during this window, while already
-    running relays keep their in-memory code. If publication fails, activation
-    has made no runtime change. After a crash between publication and flip, the
-    candidate relay's promotion-handoff compatibility can still speak to the
-    predecessor daemon; the more dangerous inverse (new daemon with an old
-    request-only relay) is impossible.
-    """
-    flip_fn = (
-        flip_current_symlink
-        if flip_current_symlink is not None
-        else _default_flip_current_symlink
-    )
-    current_link = root / 'current'
-    try:
-        _refresh_stable_relay(target_dir)
-    except Exception as exc:  # noqa: BLE001 - activation must fail before the flip
-        return InstallOutcome(
-            status='error',
-            target_dir=target_dir,
-            detail=(
-                'stable relay publication failed before runtime activation: '
-                f'{exc}'
-            ),
-            operation='error',
-        )
-    try:
-        flip_fn(current_link, target_dir)
-    except Exception as exc:  # noqa: BLE001
-        return InstallOutcome(
-            status='error',
-            target_dir=target_dir,
-            detail=f'symlink flip failed: {exc}',
-            operation='error',
-        )
-    _emit_install_event(
-        target_version=target_version,
-        target_dir=target_dir,
-        prior_dir=prior_dir,
-    )
-    return InstallOutcome(
-        status='installed',
-        target_dir=target_dir,
-        detail=(
-            f'{"adopted existing" if operation == "adopted-existing" else "installed"} '
-            f'{target_version} at {target_dir}'
-        ),
-        operation=operation,
-    )
-
-
-def _refresh_stable_relay(target_dir: Path) -> None:
+def refresh_stable_relay(target_dir: Path) -> None:
     """Publish the candidate runtime's ``mcp_relay.py`` to the stable,
     GC-immune path host MCP configs point at (``daecore.paths.relay_script_path``).
 
-    Runs before every explicit update flip, so a relay-code change ships and
-    stays protocol-compatible with the daemon the pointer is about to select.
+    The activation owner journals the replacement and publishes it immediately
+    before every runtime flip, so a relay-code change ships with the daemon the
+    pointer is about to select. New relay processes are barred by
+    ``update.lock`` during this window, while already running relays keep
+    their in-memory code. Any uncommitted transition republishes the exact
+    predecessor relay before clearing its journal.
 
     Located by path arithmetic under ``target_dir``, never by import: this
     process may still have an OLDER runtime's modules loaded, so ``import
@@ -987,7 +971,10 @@ def _refresh_stable_relay(target_dir: Path) -> None:
     require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     site_dirs = [target_dir / 'Lib' / 'site-packages']  # Windows venv layout
     try:
-        site_dirs.extend(sorted((target_dir / 'lib').glob('python*/site-packages')))  # POSIX
+        for base in ('lib', 'lib64'):
+            site_dirs.extend(sorted(
+                (target_dir / base).glob('python*/site-packages')
+            ))
     except OSError:
         pass
     source = None
@@ -1342,34 +1329,6 @@ def detect_seed_drift(environ: dict | None = None) -> SeedDrift | None:
     return SeedDrift(seed_version=seed_version, active_version=active)
 
 
-def _emit_install_event(
-    *,
-    target_version: str,
-    target_dir: Path,
-    prior_dir: Path | None = None,
-) -> None:
-    """Record a successful side-by-side install to daemon_events.jsonl.
-
-    ``daecore version`` consumes these records for update history.
-    Best-effort: a failed write does not roll back the install
-    — the on-disk venv is the durable artifact.
-
-    When the install replaced a previously-active target, ``prior_dir``
-    surfaces as the rollback target on the event record.
-    """
-    try:
-        from daecore.observability.event_log import append_daemon_event
-        append_daemon_event(
-            'update.installed',
-            'info',
-            target_version=target_version,
-            target_dir=str(target_dir),
-            prior_dir=str(prior_dir) if prior_dir is not None else None,
-        )
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def _iter_file_lines_newest_first(
     path: Path,
     *,
@@ -1459,19 +1418,6 @@ def _venv_pip_executable(venv_dir: Path) -> Path:
     return venv_dir / 'bin' / 'pip'
 
 
-def _default_flip_current_symlink(link: Path, target: Path) -> None:
-    """Production default — delegate to ``runtime.flip_to``.
-
-    The ``link`` parameter is vestigial under this default: ``runtime.flip_to``
-    resolves the pointer path itself (``home() / 'runtime' / 'current'``).
-    Tests that inject a custom flip via ``flip_current_symlink=`` keep
-    the ``(link, target)`` calling convention; the seam is preserved
-    purely for that ergonomic.
-    """
-    from daecore.daemon import runtime as _runtime
-    _runtime.flip_to(target)
-
-
 def _safe_remove_tree(path: Path) -> None:
     """Best-effort rmtree; swallows errors during install rollback."""
     if not path.exists():
@@ -1502,15 +1448,24 @@ __all__ = [
     'inspect_seed_launcher',
     'parse_version_tuple',
     'passive_update_checks_enabled',
+    'pending_update_state_path',
     'poll_pypi_latest',
     'read_update_state',
+    'read_pending_update_state',
     'read_update_history',
     'refresh_release_notice',
+    'refresh_stable_relay',
     'refresh_seed_launcher',
+    'restore_update_state',
+    'same_update_provenance',
     'start_release_notice_refresh',
     'update_in_progress',
     'update_state_path',
+    'update_state_from_payload',
+    'update_state_payload',
     'validate_runtime_candidate',
     'version_is_newer',
     'write_update_state',
+    'write_pending_update_state',
+    'clear_pending_update_state',
 ]

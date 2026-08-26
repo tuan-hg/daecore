@@ -510,11 +510,33 @@ def _apply_daemon_pidfile_plan(
             'demand would start a clean daemon and publish a complete pidfile',
         )
     try:
-        from daecore.scripts.mcp_launcher import _request_daemon_replace
+        from daecore.scripts.mcp_launcher import (
+            _launcher_package_version,
+            _request_daemon_replace,
+        )
 
         # Graceful drain is best-effort; the PID/generation proofs above are
-        # the authority for the bounded termination fallback.
-        _request_daemon_replace(plan.host, plan.port)
+        # the authority for the bounded termination fallback. The replacement
+        # the next MCP demand spawns is this runtime, so its version rides
+        # the request; a refusal means the running daemon is newer than this
+        # repair's own code, and terminating it would downgrade the service.
+        candidate_version = _launcher_package_version()
+        if candidate_version is None:
+            return RemediationOutcome(
+                'error',
+                'the active runtime version could not be verified; no process '
+                'was terminated. Run `daecore update`',
+            )
+        drain = _request_daemon_replace(
+            plan.host, plan.port, target_version=candidate_version,
+        )
+        if drain == 'refused':
+            return RemediationOutcome(
+                'error',
+                'the running daemon is newer than the active runtime; '
+                'replacement was refused. Run `daecore update` to converge '
+                'them',
+            )
         _terminate_pid(plan.owning_pid)
     except Exception as exc:  # noqa: BLE001 - surface the exact repair failure
         return RemediationOutcome(

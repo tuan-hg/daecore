@@ -17,11 +17,17 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from daecore._atomic_file import (
+    _fsync_parent,
+    _replace_with_retry,
+    atomic_write_bytes,
+)
 from daecore.paths import home
 
 
@@ -72,7 +78,7 @@ class RuntimeHealth:
 
 
 def current_target() -> Path | None:
-    """Resolve ``runtime/current`` to its target path; None if missing/broken."""
+    """Read ``runtime/current``; a broken target path is returned, not hidden."""
     return pointer_target(home() / "runtime")
 
 
@@ -202,9 +208,9 @@ def flip_to(target: Path) -> None:
     Sequence: the prior target is captured via ``_read_pointer``, then
     ``current.rollback`` is written with the prior path, then the
     ``current`` pointer is flipped. If the process dies between the
-    rollback-file write and the pointer flip, the next ``rollback()``
-    is a NOOP — rollback target equals current target, no flip happens.
-    Harmless.
+    rollback-file write and the pointer flip, the marker names the
+    still-current target; recovery decides by pointer observation, and a
+    rollback aimed at that marker converges as a no-op. Harmless.
 
     Raises ``RuntimeError`` if ``target`` does not exist — fail-fast
     over silent BROKEN state.
@@ -223,50 +229,12 @@ def flip_to(target: Path) -> None:
 
     prior = _read_pointer(current)
     if prior is not None:
-        rollback.write_text(str(prior) + "\n")
+        if not atomic_write_bytes(rollback, (str(prior) + "\n").encode("utf-8")):
+            raise RuntimeError(
+                f"flip_to: could not durably record predecessor {prior}"
+            )
 
     _flip_pointer(current, target)
-
-
-def rollback() -> Path | None:
-    """Consume ``current.rollback`` and re-flip ``current``; return prior target.
-
-    Use case: launcher health probe failed after a fresh ``flip_to``;
-    rollback file points at the previous (known-good) target. Re-flip
-    back, unlink the rollback file to avoid looping, return the path so
-    the launcher can emit ``update.rollback``.
-
-    Returns None if no rollback file exists, the rollback target is
-    missing, or the rollback target is outside the runtime sandbox —
-    the rollback file is operator-writable, so without that check a
-    crafted file could point ``current`` at an arbitrary path.
-    """
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-
-    require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
-    rollback_path = home() / "runtime" / "current.rollback"
-    if not rollback_path.exists():
-        return None
-    try:
-        prior = Path(rollback_path.read_text().strip())
-    except OSError:
-        return None
-
-    # Sandbox check — the rollback target must live under runtime/.
-    runtime_dir = (home() / "runtime").resolve()
-    try:
-        prior_resolved = prior.resolve()
-        prior_resolved.relative_to(runtime_dir)
-    except (OSError, ValueError):
-        return None
-
-    if not prior.exists():
-        return None
-
-    _flip_pointer(home() / "runtime" / "current", prior)
-    rollback_path.unlink(missing_ok=True)
-    return prior
 
 
 def restore_current_target(target: Path | None) -> None:
@@ -274,8 +242,10 @@ def restore_current_target(target: Path | None) -> None:
 
     Unlike :func:`flip_to`, this does not create a new rollback candidate: it
     is the rollback. ``None`` restores the pre-managed-runtime state used by a
-    first side-by-side migration. A concrete target must be an existing child
-    of the managed runtime directory.
+    first side-by-side migration. A concrete target must be a child of the
+    managed runtime directory, but need not still exist: a failed repair must
+    be able to restore the exact broken pointer it found rather than turn an
+    already-broken predecessor into a failed restoration.
     """
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
@@ -285,8 +255,8 @@ def restore_current_target(target: Path | None) -> None:
     current = runtime_dir / "current"
     rollback_path = runtime_dir / "current.rollback"
     if target is None:
-        current.unlink(missing_ok=True)
-        rollback_path.unlink(missing_ok=True)
+        _unlink_durably(current)
+        _unlink_durably(rollback_path)
         return
     try:
         resolved = Path(target).resolve()
@@ -295,12 +265,8 @@ def restore_current_target(target: Path | None) -> None:
         raise RuntimeError(
             f"restore_current_target: target is outside {runtime_dir}: {target}"
         ) from exc
-    if not resolved.exists():
-        raise RuntimeError(
-            f"restore_current_target: target does not exist: {resolved}"
-        )
     _flip_pointer(current, resolved)
-    rollback_path.unlink(missing_ok=True)
+    _unlink_durably(rollback_path)
 
 
 # === Internal helpers =========================================================
@@ -398,17 +364,39 @@ def _flip_pointer(link: Path, target: Path) -> None:
     from daecore.operations.contract import Authority, Effect
 
     require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
-    tmp = link.with_suffix(link.suffix + ".tmp")
-    if tmp.exists():
+    fd, tmp_name = tempfile.mkstemp(
+        dir=link.parent, prefix=f".{link.name}.", suffix=".tmp",
+    )
+    tmp = Path(tmp_name)
+    try:
+        os.close(fd)
+        fd = -1
         tmp.unlink()
-    if sys.platform == "win32":
-        try:
+        if sys.platform == "win32":
+            try:
+                os.symlink(target, tmp)
+            except OSError:
+                with tmp.open("wb") as handle:
+                    handle.write(str(target).encode("utf-8"))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        else:
             os.symlink(target, tmp)
-        except OSError:
-            tmp.write_text(str(target))
-    else:
-        os.symlink(target, tmp)
-    os.replace(tmp, link)
+        _replace_with_retry(tmp, link)
+        _fsync_parent(link)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+
+
+def _unlink_durably(path: Path) -> None:
+    """Remove one pointer artifact and persist its directory entry."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    _fsync_parent(path)
 
 
 __all__ = [
@@ -419,6 +407,5 @@ __all__ = [
     "find_repair_target",
     "health",
     "flip_to",
-    "rollback",
     "restore_current_target",
 ]

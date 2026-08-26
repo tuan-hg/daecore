@@ -1,12 +1,23 @@
-"""Profile-transition refresh owns one runtime/index activation boundary."""
+"""Profile-transition refresh drives the one runtime-activation owner.
+
+The refresh command no longer owns the pair swap: it decides that a staged
+transition should be completed, launches the candidate, and hands publication
+to `daecore.daemon.activation.PairActivationSession`. These cases cover the
+parent's decision and recovery reporting, and the session's journal, commit,
+and restoration behavior as the refresh path exercises it.
+"""
 from __future__ import annotations
 
-import contextlib
+import json
 import os
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from daecore.daemon import activation
+from daecore.daemon import update as daemon_update
 from daecore.inference import profile
 
 
@@ -22,23 +33,51 @@ def _record(profile_id: str, runtime_target: str):
     )
 
 
+def _candidate_exe(target: Path) -> str:
+    name = 'Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore'
+    return str(target / name)
+
+
+def _transition_scope():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    return operation_scope(
+        INTERNAL_OPERATION_TYPES['execution-profile-transition'],
+        initiator=Initiator.INTERNAL,
+    )
+
+
+@pytest.fixture
+def isolated_home(tmp_path, monkeypatch):
+    """A private Daecore home so journal and profile reads see no ambient state."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    profile.invalidate_cache()
+    return home
+
+
+# --- parent completion route ----------------------------------------------------
+
 def test_parent_completion_launches_vector_rebuild_through_candidate(
-    tmp_path, monkeypatch,
+    isolated_home, monkeypatch,
 ):
     from daecore.cli.retrieval_commands import refresh
 
-    candidate = tmp_path / 'runtime' / 'candidate'
+    candidate = isolated_home / 'runtime' / 'candidate'
     candidate.mkdir(parents=True)
-    plan = SimpleNamespace(
-        candidate=candidate, profile_id='dml.v1', mode='dml',
-    )
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.plan_pending_completion',
-        lambda: plan,
+        'daecore.daemon.activation.plan_pending_completion',
+        lambda: SimpleNamespace(candidate=candidate, profile_id='dml.v1', mode='dml'),
     )
     monkeypatch.setattr(
         'daecore.inference.profile.active_profile',
         lambda: SimpleNamespace(provenance='record'),
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.status.build_snapshot', lambda: {'alive': False},
     )
     commands = []
     monkeypatch.setattr(
@@ -51,21 +90,21 @@ def test_parent_completion_launches_vector_rebuild_through_candidate(
     assert refresh._maybe_complete_pending_profile_transition(cold=False) == 0
     assert commands == [[
         str(candidate / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')),
-        '-m', 'daecore', 'refresh', '--reembed-only',
+        '-m', 'daecore.cli', 'refresh', '--reembed-only',
         '--_complete-profile-transition',
     ]]
 
 
 def test_parent_preserves_a_successful_partial_candidate_verdict(
-    tmp_path, monkeypatch,
+    isolated_home, monkeypatch,
 ):
     from daecore.cli import exit_codes
     from daecore.cli.retrieval_commands import refresh
 
-    candidate = tmp_path / 'candidate'
+    candidate = isolated_home / 'candidate'
     candidate.mkdir()
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.plan_pending_completion',
+        'daecore.daemon.activation.plan_pending_completion',
         lambda: SimpleNamespace(candidate=candidate, profile_id='dml.v1'),
     )
     monkeypatch.setattr(
@@ -81,48 +120,46 @@ def test_parent_preserves_a_successful_partial_candidate_verdict(
     ) == exit_codes.DRIFT
 
 
-def test_parent_completion_recovers_and_verifies_a_completed_pair(monkeypatch):
+def test_parent_recovery_restores_the_predecessor_and_keeps_candidate_pending(
+    isolated_home, monkeypatch,
+):
+    # No recovery actor completes a transition forward. A crashed candidate
+    # always converges back to the previous pair; the staged candidate stays
+    # pending for the next `daecore refresh`.
     from daecore.cli.retrieval_commands import refresh
 
-    journal = SimpleNamespace(daemon_was_running=True)
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.read_transition_journal',
-        lambda: journal,
+        'daecore.daemon.activation.read_transition_journal',
+        lambda: SimpleNamespace(daemon_was_running=False),
     )
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.recover_incomplete_transition',
-        lambda: 'completed-pair',
-    )
-    monkeypatch.setattr(
-        refresh, '_profile_transition_authority', contextlib.nullcontext,
+        'daecore.daemon.activation.recover_incomplete_transition',
+        lambda: 'restored-pair',
     )
     monkeypatch.setattr(
         refresh.subprocess, 'run',
-        lambda *_args, **_kwargs: SimpleNamespace(returncode=0),
-    )
-    monkeypatch.setattr(
-        'daecore.cli.update_commands._verify_activated_daemon',
-        lambda executable, profile_id: (executable, profile_id) == ('daecore', 'dml.v1'),
+        lambda *_args, **_kwargs: pytest.fail('a daemon restart was not required'),
     )
 
-    recovered, detail = refresh._recover_failed_candidate_completion(
-        SimpleNamespace(profile_id='dml.v1'), daemon_was_running=True,
+    detail = refresh._recover_failed_candidate_completion(
+        SimpleNamespace(profile_id='dml.v1'), daemon_was_running=False,
     )
 
-    assert recovered
-    assert detail == 'the complete new pair was recovered and verified'
+    assert 'restored-pair' in detail
+    assert 'the previous pair remains authoritative' in detail
+    assert 'the candidate remains pending' in detail
 
 
 def test_parent_refuses_completion_when_prior_daemon_state_is_unknown(
-    tmp_path, monkeypatch,
+    isolated_home, monkeypatch,
 ):
     from daecore.cli import exit_codes
     from daecore.cli.retrieval_commands import refresh
 
-    candidate = tmp_path / 'candidate'
+    candidate = isolated_home / 'candidate'
     candidate.mkdir()
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.plan_pending_completion',
+        'daecore.daemon.activation.plan_pending_completion',
         lambda: SimpleNamespace(candidate=candidate, profile_id='dml.v1'),
     )
     monkeypatch.setattr(
@@ -139,57 +176,58 @@ def test_parent_refuses_completion_when_prior_daemon_state_is_unknown(
     ) == exit_codes.FAILED
 
 
-def test_failed_new_pair_verification_reports_old_daemon_restart_failure(
-    monkeypatch,
+def test_pair_failure_renderer_keeps_incomplete_restoration_distinct(capsys):
+    from daecore.cli.retrieval_commands import refresh
+
+    pair = SimpleNamespace(outcome=activation.ActivationOutcome(
+        status='restoration-failed',
+        detail='the predecessor could not be restored',
+        notes=('predecessor daemon did not verify',),
+    ))
+
+    refresh._render_pair_activation_failure(pair)
+
+    err = capsys.readouterr().err
+    assert 'automatic restoration is incomplete' in err
+    assert 'predecessor daemon did not verify' in err
+    assert 'fix: daecore update' in err
+    assert 'fix: daecore doctor' in err
+
+
+def test_failed_candidate_recovery_reports_old_daemon_restart_failure(
+    isolated_home, monkeypatch,
 ):
     from daecore.cli.retrieval_commands import refresh
 
-    journal = SimpleNamespace(daemon_was_running=True)
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.read_transition_journal',
-        lambda: journal,
+        'daecore.daemon.activation.read_transition_journal',
+        lambda: SimpleNamespace(daemon_was_running=True),
     )
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.recover_incomplete_transition',
-        lambda: 'completed-pair',
+        'daecore.daemon.activation.recover_incomplete_transition',
+        lambda: 'restored-pair',
     )
-    restored = []
-    monkeypatch.setattr(
-        'daecore.inference.profile.transition.rollback_transition',
-        restored.append,
-    )
-    monkeypatch.setattr(
-        refresh, '_profile_transition_authority', contextlib.nullcontext,
-    )
-    results = iter((0, 7))
-    monkeypatch.setattr(
-        refresh.subprocess, 'run',
-        lambda *_args, **_kwargs: SimpleNamespace(returncode=next(results)),
-    )
-    monkeypatch.setattr(
-        'daecore.cli.update_commands._verify_activated_daemon',
-        lambda *_args: False,
-    )
+    restarted = []
+    monkeypatch.setattr(refresh.subprocess, 'run', lambda *a, **k: restarted.append(a))
 
-    recovered, detail = refresh._recover_failed_candidate_completion(
+    detail = refresh._recover_failed_candidate_completion(
         SimpleNamespace(profile_id='dml.v1'), daemon_was_running=True,
     )
 
-    assert not recovered
-    assert restored == [journal]
-    assert 'daemon did not restart' in detail
+    assert 'restored-pair' in detail
+    assert restarted == []
 
 
 def test_cold_refresh_refuses_to_waste_work_while_transition_is_pending(
-    tmp_path, monkeypatch,
+    isolated_home, monkeypatch,
 ):
     from daecore.cli import exit_codes
     from daecore.cli.retrieval_commands import refresh
 
-    candidate = tmp_path / 'candidate'
+    candidate = isolated_home / 'candidate'
     candidate.mkdir()
     monkeypatch.setattr(
-        'daecore.inference.profile.transition.plan_pending_completion',
+        'daecore.daemon.activation.plan_pending_completion',
         lambda: SimpleNamespace(candidate=candidate, profile_id='dml.v1'),
     )
 
@@ -198,13 +236,11 @@ def test_cold_refresh_refuses_to_waste_work_while_transition_is_pending(
     ) == exit_codes.FAILED
 
 
-def test_corrupt_profile_state_blocks_refresh(tmp_path, monkeypatch):
+def test_corrupt_profile_state_blocks_refresh(isolated_home):
     from daecore.cli import exit_codes
     from daecore.cli.retrieval_commands import refresh
 
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    state = profile.state_path()
-    state.write_text('{broken', encoding='utf-8')
+    profile.state_path().write_text('{broken', encoding='utf-8')
     profile.invalidate_cache()
 
     assert refresh._maybe_complete_pending_profile_transition(
@@ -212,174 +248,360 @@ def test_corrupt_profile_state_blocks_refresh(tmp_path, monkeypatch):
     ) == exit_codes.FAILED
 
 
-def test_pair_activator_journals_both_pointers_before_moving_either(
-    tmp_path, monkeypatch,
+def test_journaled_transition_blocks_refresh_and_points_at_update(
+    isolated_home, capsys,
 ):
+    # Refresh must never build over an unresolved transition; only the
+    # activation owner may finish or unwind one.
+    from daecore.cli import exit_codes
     from daecore.cli.retrieval_commands import refresh
-    from daecore.inference.profile import transition
 
-    home = tmp_path / 'home'
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    profile.invalidate_cache()
-    old_runtime = home / 'runtime' / 'old'
-    new_runtime = home / 'runtime' / 'new'
-    old_runtime.mkdir(parents=True)
-    new_runtime.mkdir(parents=True)
-    old_index = home / 'index.db.gen-0007'
-    new_index = home / 'index.db.gen-0008'
-    old_index.touch()
-    new_index.touch()
-    previous = _record('cpu.v1', str(old_runtime))
-    profile.restore_record(previous)
-    plan = SimpleNamespace(
-        candidate=new_runtime,
-        profile_id='dml.v1',
-        served_generation=7,
-        activation_record=lambda: _record('dml.v1', str(new_runtime)),
-    )
-    activator = refresh._PendingPairActivation(plan, previous)
-    monkeypatch.setattr(
-        refresh, '_profile_transition_authority', contextlib.nullcontext,
-    )
-    monkeypatch.setattr(
-        'daecore.daemon.status.build_snapshot', lambda: {'alive': False},
-    )
-    monkeypatch.setattr(
-        'daecore.cli.update_commands._stop_daemon', lambda: False,
-    )
-    monkeypatch.setattr(
-        'daecore.daemon.runtime.current_target', lambda: old_runtime,
-    )
-    events = []
-    monkeypatch.setattr(
-        'daecore.daemon.runtime.flip_to',
-        lambda target: events.append(('runtime', target)),
-    )
-    monkeypatch.setattr(
-        'daecore.storage.index_generations.read_pointer',
-        lambda _base: SimpleNamespace(generation=7, path=old_index),
-    )
-    pointer = SimpleNamespace(generation=8, path=new_index)
-    monkeypatch.setattr(
-        'daecore.storage.index_generations.commit_generation',
-        lambda base, target, **_kwargs: events.append(('index', base, target))
-        or pointer,
-    )
-    monkeypatch.setattr(
-        'daecore.testing.crashpoints.crashpoint',
-        lambda name: events.append(('crashpoint', name)),
+    pending = isolated_home / 'runtime' / 'daecore-1.2.0'
+    pending.mkdir(parents=True)
+    activation.write_transition_journal(
+        activation.TransitionJournal(
+            phase='runtime-flip',
+            status='activating',
+            owner_pid=os.getpid(),
+            daemon_was_running=False,
+            old_runtime_target=None,
+            new_runtime_target=str(pending),
+            new_record=_record('cpu.v1', str(pending)).payload(),
+            previous_record=None,
+        ),
     )
 
-    installed = activator.activate(home / 'index.db', new_index, None)
+    assert refresh._maybe_complete_pending_profile_transition(
+        cold=False,
+    ) == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'a runtime transition is already journaled' in err
+    # A dead owner is recovered by the activation owner, not by a bare restart.
+    assert 'the prior owner stopped' in err
+    assert 'daecore update' in err
 
-    assert installed is pointer
-    journal = transition.read_transition_journal()
-    assert journal.old_runtime_target == str(old_runtime)
-    assert journal.new_runtime_target == str(new_runtime)
-    assert journal.old_index_target == str(old_index)
-    assert journal.new_index_target == str(new_index)
-    assert events.index(('runtime', new_runtime)) < events.index(
-        ('index', home / 'index.db', new_index)
+
+# --- PairActivationSession ------------------------------------------------------
+
+class _PairFixture:
+    """One staged pair plus the pointer seams a session moves."""
+
+    def __init__(self, home: Path, monkeypatch, *, daemon_alive: bool):
+        self.home = home
+        self.base = home / 'index.db'
+        self.old_runtime = home / 'runtime' / 'daecore-1.0.0'
+        self.new_runtime = home / 'runtime' / 'daecore-1.1.0'
+        self.old_runtime.mkdir(parents=True)
+        self.new_runtime.mkdir(parents=True)
+        self.old_index = home / 'index.db.gen-0007'
+        self.new_index = home / 'index.db.gen-0008'
+        self.old_index.touch()
+        self.new_index.touch()
+        self.previous = _record('cpu.v1', str(self.old_runtime))
+        profile.restore_record(self.previous)
+        profile.record_pending(
+            profile=profile.get_profile('dml.v1'),
+            runtime_target=str(self.new_runtime),
+            reason='corpus-execution-change',
+            served_generation=7,
+        )
+        self.previous = profile.load_state_strict()
+        candidate_update = daemon_update.UpdateState(
+            source_kind='published', installed_version='1.1.0',
+            runtime_target=str(self.new_runtime), checked_at=1.0,
+        )
+        daemon_update.write_update_state(daemon_update.UpdateState(
+            source_kind='published', installed_version='1.0.0',
+            runtime_target=str(self.old_runtime), checked_at=0.5,
+        ))
+        daemon_update.write_pending_update_state(candidate_update)
+        self.plan = activation.PendingCompletionPlan(
+            candidate=self.new_runtime,
+            candidate_version='1.1.0',
+            update_state=daemon_update.update_state_payload(candidate_update),
+            profile_id='dml.v1',
+            mode='dml',
+            requested_mode='auto',
+            requested_source='auto',
+            selection_reason='test pair',
+            onnx_runtime_version='1.24.4',
+            served_generation=7,
+        )
+        self.events: list = []
+        self.restarts: list[str] = []
+        self.pointer = SimpleNamespace(generation=7, path=self.old_index)
+
+        from daecore.daemon import runtime as runtime_mod
+
+        real_flip = runtime_mod.flip_to
+
+        def _flip(target):
+            self.events.append(('runtime', Path(target)))
+            real_flip(target)
+
+        def _commit(base, target, **_kwargs):
+            self.events.append(('index', Path(base), Path(target)))
+            self.pointer = SimpleNamespace(
+                generation=8 if Path(target) == self.new_index else 7,
+                path=Path(target),
+            )
+            return self.pointer
+
+        with _transition_scope():
+            real_flip(self.old_runtime)
+        monkeypatch.setattr('daecore.daemon.runtime.flip_to', _flip)
+        monkeypatch.setattr(
+            'daecore.storage.index_generations.read_pointer', lambda _base: self.pointer,
+        )
+        monkeypatch.setattr(
+            'daecore.storage.index_generations.commit_generation', _commit,
+        )
+        monkeypatch.setattr(
+            'daecore.testing.crashpoints.crashpoint',
+            lambda name: self.events.append(('crashpoint', name)),
+        )
+        self.daemon_alive = daemon_alive
+
+    def seams(self, **overrides):
+        defaults = {
+            'snapshot_alive': lambda: self.daemon_alive,
+            'stop_daemon': lambda **kwargs: self.events.append(
+                ('stop', kwargs.get('replacement_version'))
+            ) or False,
+            'wait_down': lambda: None,
+            'publish_relay': lambda target: self.events.append(('relay', Path(target))),
+            'runtime_version': lambda target: (
+                '1.1.0' if Path(target) == self.new_runtime else '1.0.0'
+            ),
+            'restart_daemon': lambda exe: self.restarts.append(exe) or True,
+            'verify_daemon': lambda _exe, _profile_id: True,
+        }
+        defaults.update(overrides)
+        return activation.ActivationSeams(**defaults)
+
+    def session(self, **overrides):
+        return activation.PairActivationSession(
+            self.plan, self.previous, seams=self.seams(**overrides),
+        )
+
+
+def test_pair_activation_journals_both_pointers_before_moving_either(
+    isolated_home, monkeypatch,
+):
+    from daecore.daemon import update as daemon_update
+
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=False)
+    session = pair.session()
+
+    installed = session.activate(pair.base, pair.new_index, None)
+
+    assert installed is pair.pointer
+    payload = json.loads(activation.journal_path().read_text(encoding='utf-8'))
+    assert payload['schema'] == 4
+    assert payload['status'] == 'activating'
+    assert payload['phase'] == 'pair-activation'
+    journal = activation.read_transition_journal()
+    assert journal.old_runtime_target == str(pair.old_runtime)
+    assert journal.new_runtime_target == str(pair.new_runtime)
+    assert journal.old_index_target == str(pair.old_index)
+    assert journal.new_index_target == str(pair.new_index)
+    # The journal exists before either pointer moves, and the runtime moves
+    # before the index so recovery can classify a crash by pointer position.
+    assert pair.events.index(('crashpoint', 'profile-pair-journal-written')) < (
+        pair.events.index(('runtime', pair.new_runtime))
+    )
+    assert ('stop', '1.1.0') in pair.events
+    assert pair.events.index(('relay', pair.new_runtime)) < pair.events.index(
+        ('runtime', pair.new_runtime),
+    )
+    assert pair.events.index(('runtime', pair.new_runtime)) < pair.events.index(
+        ('index', pair.base, pair.new_index),
     )
     assert profile.active_profile().profile.profile_id == 'dml.v1'
-    assert activator.verify_or_rollback()
-    assert transition.read_transition_journal() is None
-    assert activator.update_lock_handle is None
+
+    assert session.verify_or_rollback()
+
+    assert session.outcome.status == 'committed'
+    assert activation.read_transition_journal() is None
+    # Commit clears transition-only state while retaining one predecessor
+    # directory until the following successful update.
+    assert not (isolated_home / 'runtime' / 'current.rollback').exists()
+    assert pair.old_runtime.exists()
+    lock = daemon_update.acquire_update_lock(activation.update_lock_path())
+    assert lock is not None
+    lock.release()
 
 
-def test_offline_fence_may_have_stopped_the_daemon_before_activation(
-    tmp_path, monkeypatch,
+def test_pair_completion_refuses_an_older_staged_runtime_before_shutdown(
+    isolated_home, monkeypatch,
 ):
-    from daecore.cli.retrieval_commands import refresh
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
+    older_update = daemon_update.UpdateState(
+        source_kind='published', installed_version='0.9.0',
+        runtime_target=str(pair.new_runtime), checked_at=2.0,
+    )
+    daemon_update.write_pending_update_state(older_update)
+    pair.plan = replace(
+        pair.plan,
+        candidate_version='0.9.0',
+        update_state=daemon_update.update_state_payload(older_update),
+    )
+    session = pair.session(runtime_version=lambda target: (
+        '0.9.0' if Path(target) == pair.new_runtime else '1.0.0'
+    ))
 
-    old_runtime = tmp_path / 'runtime' / 'old'
-    new_runtime = tmp_path / 'runtime' / 'new'
-    old_runtime.mkdir(parents=True)
-    new_runtime.mkdir(parents=True)
-    old_index = tmp_path / 'index.db.gen-0001'
-    old_index.touch()
-    previous = _record('cpu.v1', str(old_runtime))
-    plan = SimpleNamespace(
-        served_generation=1,
-        candidate=new_runtime,
-        activation_record=lambda: _record('dml.v1', str(new_runtime)),
-    )
-    activator = refresh._PendingPairActivation(plan, previous)
-    activator.daemon_was_running = True
-    snapshots = iter(({'alive': False},))
-    monkeypatch.setattr(
-        'daecore.daemon.status.build_snapshot', lambda: next(snapshots),
-    )
-    monkeypatch.setattr('daecore.cli.update_commands._stop_daemon', lambda: False)
-    monkeypatch.setattr(
-        'daecore.storage.index_generations.read_pointer',
-        lambda _base: SimpleNamespace(generation=1, path=old_index),
-    )
-    monkeypatch.setattr(
-        'daecore.daemon.runtime.current_target', lambda: old_runtime,
-    )
-    monkeypatch.setattr(
-        'daecore.inference.profile.transition.write_transition_journal',
-        lambda _journal: (_ for _ in ()).throw(RuntimeError('reached journal')),
-    )
-    monkeypatch.setattr(
-        refresh, '_profile_transition_authority', contextlib.nullcontext,
-    )
+    with pytest.raises(activation.DowngradeRefusedError, match='staged candidate'):
+        session.activate(pair.base, pair.new_index, None)
 
-    # Reaching journal publication proves "already stopped by the fence" was
-    # accepted instead of being mistaken for a failed stop.
-    with pytest.raises(RuntimeError, match='reached journal'):
-        activator.activate(tmp_path / 'index.db', tmp_path / 'new.db', None)
+    assert not any(event[0] == 'stop' for event in pair.events)
+    assert activation.read_transition_journal() is None
 
 
-def test_rollback_restarts_the_previous_daemon(tmp_path, monkeypatch):
-    from daecore.cli.retrieval_commands import refresh
+def test_pair_completion_revalidates_the_pending_record_under_the_update_lock(
+    isolated_home, monkeypatch,
+):
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=False)
+    session = pair.session()
+    changed = profile.build_activation_record(
+        requested_mode='auto', requested_source='auto',
+        profile=profile.FLOOR_PROFILE, runtime_target=str(pair.old_runtime),
+        onnx_runtime_version='1.24.4', selection_reason='changed concurrently',
+        verification_detail='changed concurrently',
+    )
+    profile.restore_record(changed)
 
-    journal = SimpleNamespace()
-    activator = refresh._PendingPairActivation(SimpleNamespace(), SimpleNamespace())
-    activator.journal = journal
-    activator.daemon_was_running = True
-    monkeypatch.setattr(
-        refresh, '_profile_transition_authority', contextlib.nullcontext,
-    )
-    restored = []
-    monkeypatch.setattr(
-        'daecore.inference.profile.transition.rollback_transition',
-        restored.append,
-    )
-    commands = []
-    monkeypatch.setattr(
-        refresh.subprocess, 'run',
-        lambda command, **_kwargs: commands.append(command)
-        or SimpleNamespace(returncode=0),
-    )
+    with pytest.raises(RuntimeError, match='record changed before activation'):
+        session.activate(pair.base, pair.new_index, None)
 
-    assert activator.rollback()
-    assert restored == [journal]
-    assert commands == [['daecore', 'restart']]
-    assert activator.journal is None
+    assert not any(event[0] == 'stop' for event in pair.events)
+    assert activation.read_transition_journal() is None
+
+
+def test_pair_activation_keeps_a_fence_stopped_daemon_recorded_as_running(
+    isolated_home, monkeypatch,
+):
+    # The offline fence stops the daemon before the session runs, so the stop
+    # inside activation reports nothing to stop. The journal must still say a
+    # daemon was running, or restoration would leave the host without one.
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
+    session = pair.session(stop_daemon=lambda **_kwargs: False)
+    session.capture_daemon_state()
+    pair.daemon_alive = False
+
+    session.activate(pair.base, pair.new_index, None)
+
+    journal = activation.read_transition_journal()
+    assert journal.daemon_was_running is True
+    assert ('runtime', pair.new_runtime) in pair.events
+    session.rollback()
+    assert pair.restarts == [_candidate_exe(pair.old_runtime)]
+
+
+def test_failed_verification_restores_both_pointers_and_the_record(
+    isolated_home, monkeypatch,
+):
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
+    session = pair.session(
+        verify_daemon=lambda exe, _profile_id: exe != _candidate_exe(pair.new_runtime),
+    )
+    session.activate(pair.base, pair.new_index, None)
+
+    assert not session.verify_or_rollback()
+
+    assert session.outcome.status == 'failed-restored'
+    assert 'verified startup did not succeed' in session.outcome.detail
+    from daecore.daemon import runtime as runtime_mod
+
+    assert runtime_mod.current_target() == pair.old_runtime.resolve()
+    assert pair.pointer.path == pair.old_index
+    assert profile.active_profile().profile.profile_id == 'cpu.v1'
+    # The candidate was started and rejected; the predecessor was started and
+    # proved before the failure could be called restored.
+    assert pair.restarts == [
+        _candidate_exe(pair.new_runtime), _candidate_exe(pair.old_runtime),
+    ]
+    assert activation.read_transition_journal() is None
+
+
+def test_abandoned_activation_restores_and_restarts_the_previous_daemon(
+    isolated_home, monkeypatch,
+):
+    # The build failed after the pair moved; refresh abandons the activation.
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
+    session = pair.session()
+    session.activate(pair.base, pair.new_index, None)
+
+    assert session.rollback()
+
+    assert session.outcome.status == 'failed-restored'
+    from daecore.daemon import runtime as runtime_mod
+
+    assert runtime_mod.current_target() == pair.old_runtime.resolve()
+    assert pair.pointer.path == pair.old_index
+    assert profile.active_profile().profile.profile_id == 'cpu.v1'
+    assert pair.restarts == [_candidate_exe(pair.old_runtime)]
+    assert activation.read_transition_journal() is None
+
+
+def test_unproven_restoration_preserves_the_journal_as_restoring(
+    isolated_home, monkeypatch,
+):
+    # The pair state went back but the previous daemon never proved itself.
+    # That is neither a committed transition nor a clean failure, so the
+    # journal survives to resume recovery.
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
+    session = pair.session(restart_daemon=lambda _exe: False)
+    session.activate(pair.base, pair.new_index, None)
+
+    assert not session.rollback()
+
+    assert session.outcome.status == 'restoration-failed'
+    assert 'daecore update' in session.outcome.detail
+    assert any('did not restart' in note for note in session.outcome.notes)
+    payload = json.loads(activation.journal_path().read_text(encoding='utf-8'))
+    assert payload['status'] == 'restoring'
 
 
 def test_pair_activation_refuses_a_source_generation_changed_during_reembed(
-    tmp_path, monkeypatch,
+    isolated_home, monkeypatch,
 ):
-    from daecore.cli.retrieval_commands import refresh
-
-    pointer = SimpleNamespace(generation=7, path=tmp_path / 'index.db.gen-0007')
-    activator = refresh._PendingPairActivation(
-        SimpleNamespace(served_generation=7), SimpleNamespace(),
-    )
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=False)
+    session = pair.session()
     connection = SimpleNamespace(close=lambda: None)
-    monkeypatch.setattr(
-        'daecore.storage.open_db_readonly', lambda _base: connection,
-    )
-    monkeypatch.setattr(
-        'daecore.storage.get_meta', lambda _conn, _key: 'newer-write',
-    )
+    monkeypatch.setattr('daecore.storage.open_db_readonly', lambda _base: connection)
+    monkeypatch.setattr('daecore.storage.get_meta', lambda _conn, _key: 'newer-write')
 
     with pytest.raises(RuntimeError, match='changed while its replacement'):
-        activator._verify_source_generation(
-            tmp_path / 'index.db',
-            pointer,
+        session.activate(
+            pair.base,
+            pair.new_index,
+            None,
             expected_source_rebuild_nonce='copied-write',
         )
+
+    # The refusal lands before any pointer moves, so the journal is abandoned
+    # rather than left for recovery.
+    assert activation.read_transition_journal() is None
+    assert not session.activated
+    assert ('runtime', pair.new_runtime) not in pair.events
+
+
+def test_pre_move_pair_failure_preserves_journal_when_service_restore_fails(
+    isolated_home, monkeypatch,
+):
+    pair = _PairFixture(isolated_home, monkeypatch, daemon_alive=True)
+    session = pair.session(restart_daemon=lambda _exe: False)
+    connection = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr('daecore.storage.open_db_readonly', lambda _base: connection)
+    monkeypatch.setattr('daecore.storage.get_meta', lambda _conn, _key: 'newer-write')
+
+    with pytest.raises(RuntimeError, match='changed while its replacement'):
+        session.activate(
+            pair.base,
+            pair.new_index,
+            None,
+            expected_source_rebuild_nonce='copied-write',
+        )
+
+    assert session.outcome.status == 'restoration-failed'
+    assert activation.read_transition_journal().status == 'restoring'

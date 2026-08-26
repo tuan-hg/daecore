@@ -1,216 +1,100 @@
 """`daecore runtime` -- side-by-side runtime target inventory + rollback.
 
-Reads and mutates the same `runtime/current` + `current.rollback` pointer
-machinery `daecore update` writes, all of which is owned by
-`daecore.daemon.runtime` (the pointer flip, the health snapshot, the
-rollback-file consumption). This module only orchestrates the CLI-facing
-verbs on top of it: stopping and restarting the daemon around a rollback,
-emitting the audit event, and rendering the on-disk runtime inventory
-alongside recent update history. Daemon stop/restart and executable
-resolution are never reimplemented here -- they are imported directly from
-`daecore.cli.update_commands`, which already owns that logic for `daecore
-update` itself.
+The rollback verb is an adapter over the one runtime-activation owner
+(`daecore.daemon.activation`): it renders the lifecycle rail and typed
+outcome while the owner runs the same journaled, verified transaction as an
+update — authority acquisition, daemon stop, the pointer/record pair swap,
+daemon verification, and commit, with automatic restoration of the pair
+being rolled back from when the transaction cannot complete. The inventory
+verb renders on-disk runtime targets alongside recent update history.
 """
 from __future__ import annotations
 
+import json
 import sys
 
 from daecore import term
-from daecore.cli import exit_codes, machine, update_commands
+from daecore.cli import data, exit_codes, machine, update_commands
 from daecore.daemon import runtime
 from daecore.daemon.update import default_runtime_root, read_update_history
 
 
-def _resolve_rollback_profile(rollback_target):
-    """Prove a rollback keeps the served corpus realization unchanged."""
-    from daecore.inference import profile as execution_profile
-    from daecore.inference.accelerator import inspect_runtime_identity
-    from daecore.inference.profile import transition as profile_transition
-
-    if profile_transition.journal_path().exists():
-        raise RuntimeError(
-            'an execution-profile transition is unfinished; run '
-            '`daecore refresh` to recover it first'
-        )
-    active = execution_profile.active_profile()
-    if active.provenance != 'record':
-        raise RuntimeError(
-            'the active execution profile is not authoritative; run '
-            '`daecore update --accelerator auto` first'
-        )
-    restored_mode, restored_onnx_version = inspect_runtime_identity(
-        str(update_commands._exe(rollback_target, 'python')),
-    )
-    restored_profile = execution_profile.profile_for_mode(restored_mode)
-    current_corpus = active.profile.placement(
-        execution_profile.ModelRole.CORPUS_EMBEDDING,
-    )
-    restored_corpus = restored_profile.placement(
-        execution_profile.ModelRole.CORPUS_EMBEDDING,
-    )
-    current_query = active.profile.placement(
-        execution_profile.ModelRole.QUERY_EMBEDDING,
-    )
-    restored_query = restored_profile.placement(
-        execution_profile.ModelRole.QUERY_EMBEDDING,
-    )
-    if (
-        active.profile.embedding_compatibility.contract_id
-        != restored_profile.embedding_compatibility.contract_id
-        or current_corpus.provider != restored_corpus.provider
-        or current_corpus.realization != restored_corpus.realization
-        or current_query.realization != restored_query.realization
-    ):
-        raise RuntimeError(
-            'the rollback runtime uses a different corpus embedding '
-            'realization; use `daecore update --accelerator '
-            f'{restored_mode}` so Daecore rebuilds and switches the pair'
-        )
-    return (
-        execution_profile,
-        restored_profile,
-        restored_mode,
-        restored_onnx_version,
-    )
-
-
 def cmd_runtime_rollback(args) -> int:
-    """Flip the active runtime back to the previously-installed target.
+    """Return the active runtime to the previously-installed target.
 
-    Refuses when no rollback target is recorded -- that marker is written by
-    `daecore update`'s side-by-side install, so a fresh install or an
-    install-free home has nothing to roll back to. On a valid rollback the
-    running daemon is stopped first, since it holds the old runtime's
-    modules loaded in memory and would otherwise keep serving stale code
-    after the pointer flips. The pointer is then flipped back through
-    `daemon.runtime.rollback`, an `update.rollback` daemon event is recorded
-    for the audit trail, and the daemon is restarted on the restored runtime
-    so the reverted code is live immediately rather than waiting for the
-    next tool call to trigger a relaunch.
-
-    The pre-rollback current target is captured before the flip runs and
-    used for the event's `prior_dir` field (the version rolled back FROM);
-    `daemon.runtime.rollback`'s return value is the restored target (the
-    version rolled back TO) and is reused for `target_dir`, the version
-    probe, and the restart executable so the post-flip state is read once.
+    Refuses when no rollback target is recorded -- the marker is written
+    during a transition's pointer flip and consumed when that same
+    transition commits (the predecessor then becomes collectable), so any
+    committed history has nothing to roll back to. A marker only survives a
+    crash between commit steps or a history written before commits consumed
+    markers. The transition itself — stop, flip, record re-adoption,
+    restart, and verification — runs entirely inside the activation owner.
     """
-    health = runtime.health()
-    if not health.has_rollback:
-        term.precondition('no rollback target', 'update')
-        return exit_codes.FAILED
-    rollback_target = getattr(health, 'rollback_target', None)
-    if rollback_target is None:
-        term.precondition('rollback target is unreadable', 'update')
-        return exit_codes.FAILED
-    try:
-        (
-            execution_profile,
-            restored_profile,
-            restored_mode,
-            restored_onnx_version,
-        ) = (
-            _resolve_rollback_profile(rollback_target)
-        )
-    except Exception as exc:  # noqa: BLE001 - preflight must leave pointers intact
-        term.step(
-            'fail', 'runtime rollback is not safe', detail=str(exc),
-            stream=sys.stderr,
-        )
-        return exit_codes.FAILED
+    from daecore.daemon import activation
 
     with term.lifecycle('Runtime rollback', stream=sys.stdout) as flow:
         rolled_back_from = runtime.current_target()
         flow.stage(
             'resolved',
             'Resolving rollback target',
-            detail=(
-                str(getattr(health, 'rollback_target', None) or 'recorded target')
-            ),
+            detail=str(runtime.health().rollback_target or 'recorded target'),
         )
         flow.stage(
             'preflight',
             'Validating runtime pointers',
             detail=str(rolled_back_from or 'current target unavailable'),
         )
-        flow.stage('apply', 'Stopping daemon', detail='quiescing the active runtime')
-        if not update_commands._stop_daemon():
-            term.step('info', 'daemon', detail='already stopped', stream=sys.stdout)
 
-        flow.stage('apply', 'Restoring previous runtime', detail='atomic pointer flip')
-        restored = runtime.rollback()
-        if restored is None:
-            term.fix_hint('daecore update', stream=sys.stdout)
-            flow.finish('failed', detail='rollback target disappeared before pointer flip')
+        def _notify(kind: str, label: str, detail: str | None = None) -> None:
+            if kind == 'stage':
+                flow.stage('apply', label, detail=detail)
+            else:
+                term.step(
+                    'warn' if kind == 'warn' else 'info',
+                    label, detail=detail, stream=sys.stdout,
+                )
+
+        outcome = activation.rollback_to_recorded_predecessor(notify=_notify)
+        if outcome.status == 'refused-maintenance':
+            payload = outcome.maintenance_payload or {
+                'active': True,
+                'mode': None,
+                'operation': 'runtime rollback',
+                'retryable': True,
+                'reason': outcome.detail,
+            }
+            with term.suspend_live_output(stream=sys.stderr):
+                data.emit(json.dumps({
+                    'kind': 'daecore.lifecycle.maintenance',
+                    **payload,
+                }, sort_keys=True), stream=sys.stderr)
+            flow.finish('failed', detail=outcome.detail)
+            return exit_codes.FAILED
+        if outcome.status != 'committed':
+            for note in outcome.notes:
+                term.step('warn', 'rollback', detail=note, stream=sys.stderr)
+            if outcome.status == 'restoration-failed':
+                term.step(
+                    'fail',
+                    'rollback failed and automatic restoration is incomplete',
+                    detail=outcome.detail,
+                    stream=sys.stderr,
+                )
+                term.fix_hint('daecore update', stream=sys.stderr)
+                term.fix_hint('daecore doctor', stream=sys.stderr)
+            else:
+                term.step(
+                    'fail', 'runtime rollback did not complete',
+                    detail=outcome.detail, stream=sys.stderr,
+                )
+                if outcome.status == 'refused-state':
+                    term.fix_hint('daecore update', stream=sys.stderr)
+            flow.finish('failed', detail=outcome.detail)
             return exit_codes.FAILED
 
+        restored = outcome.target_dir
+        assert restored is not None
         target_version = update_commands._installed_version(restored)
-        flow.stage(
-            'verify',
-            'Recording rollback evidence',
-            detail=f'{restored.name} ({target_version or "unknown"})',
-        )
-        # The profile record and the runtime pointer are one pair: leaving
-        # the old record over the restored runtime would keep handing out
-        # placements (a DirectML chain, say) the restored runtime cannot
-        # create sessions for. Re-adopt what the restored runtime actually
-        # realizes; any staged pending transition dies with the rollback.
-        try:
-            prior = execution_profile.load_state().record
-            execution_profile.write_activation(
-                requested_mode=(
-                    prior.requested_mode if prior is not None else 'auto'
-                ),
-                requested_source=(
-                    prior.requested_source if prior is not None else 'auto'
-                ),
-                profile=restored_profile,
-                runtime_target=str(restored),
-                onnx_runtime_version=restored_onnx_version,
-                selection_reason=(
-                    f'adopted from the restored runtime ({restored_mode}) '
-                    'after an operator rollback'
-                ),
-                verification_detail=(
-                    'profile follows the restored runtime; re-run '
-                    '`daecore update --accelerator auto` to re-accelerate'
-                ),
-            )
-            term.step(
-                'info', 'execution profile',
-                detail=f'follows the restored runtime ({restored_mode})',
-                stream=sys.stdout,
-            )
-        except Exception as exc:  # noqa: BLE001 - the pointer flip stands; name the repair
-            term.step(
-                'warn', 'execution profile was not re-adopted',
-                detail=f'{exc}',
-                stream=sys.stdout,
-            )
-            term.fix_hint('daecore update --accelerator auto', stream=sys.stdout)
-        from daecore.observability.event_log import append_daemon_event
-        append_daemon_event(
-            'update.rollback', 'info',
-            target_version=target_version,
-            target_dir=str(restored),
-            prior_dir=str(rolled_back_from) if rolled_back_from is not None else None,
-        )
-
-        flow.stage('verify', 'Restarting daemon', detail='restored runtime serves immediately')
-        restart_rc = update_commands._run(
-            [str(update_commands._exe(restored, 'daecore')), 'restart'],
-            check=False, quiet=True,
-        )
-        if restart_rc != 0:
-            term.step(
-                'warn', 'daemon restart deferred',
-                detail=(
-                    'the restored runtime is active; the daemon relaunches on '
-                    'next tool call'
-                ),
-                stream=sys.stdout,
-            )
-            term.fix_hint('daecore restart', stream=sys.stdout)
-
         term.panel('runtime rollback', [
             ('rolled back to', f'{restored.name} ({target_version or "unknown"})'),
             (
@@ -220,15 +104,14 @@ def cmd_runtime_rollback(args) -> int:
             (
                 'daemon',
                 'restarted on restored runtime'
-                if restart_rc == 0 else 'relaunches on next tool call',
+                if outcome.daemon_restarted else 'relaunches on next tool call',
             ),
         ], stream=sys.stdout)
         flow.finish(
             'complete',
             detail=(
-                f'active pointer restored to {restored.name}; daemon restarted'
-                if restart_rc == 0
-                else f'active pointer restored to {restored.name}; daemon restart deferred'
+                f'active pointer restored to {restored.name}; daemon '
+                + ('restarted' if outcome.daemon_restarted else 'restart deferred')
             ),
         )
         return exit_codes.OK

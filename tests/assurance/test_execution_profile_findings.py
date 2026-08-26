@@ -68,7 +68,7 @@ def test_pending_profile_rebuild_is_a_distinct_warning(tmp_path, monkeypatch) ->
     profile.record_pending(
         profile=profile.get_profile("cpu.v1"),
         runtime_target="daecore-9",
-        reason="embedding-contract-change",
+        reason="corpus-execution-change",
         served_generation=None,
     )
     provider = AccelerationProvider(

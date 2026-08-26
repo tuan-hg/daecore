@@ -65,13 +65,28 @@ realization exists — the CPU profile serves fusion order and reports it.
 
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and
-its models prepared and probed before any pointer moves; the runtime flip
-and profile record then converge under a durable transition journal, the
-activated daemon is immediately verified, and a failed verification undoes
-the activation automatically. A transition that changes corpus embedding
-execution stays pending — protected from garbage collection — until
-`daecore refresh` re-embeds the served chunks through the candidate and
-activates the runtime/index pair together under one journal. Steady-state
+its models prepared and probed before any pointer moves; one activation
+transaction then owns the rest — a durable transition journal written before
+the first authoritative change, a proven daemon stop, the runtime flip and
+profile record (plus an index generation when required) moving with the stable
+relay and installed-source provenance as one recoverable set, immediate
+verification — the restarted daemon's
+exact install fingerprint and profile, or the pointer-and-record
+readback when no daemon restart was requested — and a commit that alone
+makes the new pair durable. Any
+failure or interruption before commit restores and verifies the exact
+predecessor pair; a restoration that cannot complete is reported distinctly
+with its journal preserved for the next attempt to resume. A transition that
+changes corpus embedding execution stays pending — protected from garbage
+collection — until `daecore refresh` re-embeds the served chunks through the
+candidate and activates the runtime/index pair together under the same
+transaction. The staged candidate has a separate pending-provenance record;
+commit promotes it to the active update record, while restoration puts back
+the exact prior active and pending records. The update lock remains held until
+host-template and required data convergence finish. A committed update clears
+the operator rollback marker but keeps
+its immediate predecessor directory through one later successful commit so a
+just-exiting process is never deleted under POSIX rename semantics. Steady-state
 accelerator
 failures retire the session, continue through the safe retrieval stages,
 mark the response and health degraded, and retry under one bounded shared
@@ -435,7 +450,7 @@ remains an unbanked claim.
 | `~/.daecore/index.db` | Logical global-index base; active immutable generation is selected by its pointer | `[index] path = ...` in `~/.daecore/daecore.toml` |
 | `~/.daecore/models/managed/` | Complete revision-addressed model bundles used for serving | `DAECORE_MODELS_HOME` |
 | `~/.daecore/models/blobs/sha256/` | Hard-linked content-addressed payload reuse across bundle revisions | `DAECORE_MODELS_HOME` |
-| `~/.daecore/models/leases/` | Exact bundle references for current, rollback, and other installed runtimes sharing this model store | `DAECORE_MODELS_HOME` |
+| `~/.daecore/models/leases/` | Exact bundle references for the current runtime, a staged pending candidate, and any other installed runtimes sharing this model store | `DAECORE_MODELS_HOME` |
 
 ## What Daecore is NOT
 

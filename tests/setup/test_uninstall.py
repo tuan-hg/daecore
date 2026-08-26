@@ -293,15 +293,16 @@ def _uninstall_args(**overrides) -> SimpleNamespace:
 
 
 def _never_stop_daemon(monkeypatch, *, stopped: bool = False) -> None:
-    """Pin `_stop_daemon` so no test ever touches a real pidfile/process.
+    """Pin the daemon stop so no test ever touches a real pidfile/process.
 
-    Patch the module OBJECT (fetched from sys.modules), not a dotted-string
-    target: an unrelated cold-start test (test_cli_warmup) pops `daecore.cli`
-    from sys.modules, which leaves the `update_commands` submodule unresolvable
-    through a string path while the module object itself stays importable.
+    Uninstall resolves `request_daemon_stop` from its module at call time, so
+    patching the attribute on the module OBJECT is the seam the live lookup
+    reads. A dotted-string target instead depends on sys.modules staying
+    populated, which an unrelated cold-start test (test_cli_warmup) — it pops
+    `daecore.cli` — does not guarantee.
     """
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', lambda: stopped)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: stopped)
 
 
 def test_cmd_uninstall_removes_runtime_root(fake_home, monkeypatch):
@@ -350,8 +351,8 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
 
 def test_cmd_uninstall_stops_running_daemon_first(fake_home, monkeypatch):
     calls: list[bool] = []
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', lambda: (calls.append(True), True)[1])
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: (calls.append(True), True)[1])
 
     rc = cmd_uninstall(_uninstall_args())
 
@@ -378,8 +379,8 @@ def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
     def _boom():
         raise AssertionError('stale-plan refusal must precede daemon stop')
 
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _boom)
 
     rc = cmd_uninstall(_uninstall_args(yes=False))
 
@@ -405,8 +406,8 @@ def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
 
     monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
     stopped: list[bool] = []
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', lambda: (stopped.append(True), True)[1])
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: (stopped.append(True), True)[1])
 
     rc = cmd_uninstall(_uninstall_args(yes=False))
 
@@ -433,8 +434,8 @@ def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
         observed.append('stop')
         return True
 
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _stop)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _stop)
     original_step = __import__('daecore.term', fromlist=['step']).step
 
     def _step(status, label, **kwargs):
@@ -464,8 +465,8 @@ def test_cmd_uninstall_maintenance_contention_refuses_before_mutation(
     def _boom() -> bool:
         raise AssertionError('maintenance contention must precede daemon stop')
 
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _boom)
     owner = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE, operation='other-maintenance',
     )
@@ -484,8 +485,8 @@ def test_cmd_uninstall_dry_run_never_stops_daemon(fake_home, monkeypatch):
     def _boom():
         raise AssertionError('dry-run must not stop the daemon')
 
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _boom)
 
     rc = cmd_uninstall(_uninstall_args(dry_run=True))
 
@@ -529,8 +530,8 @@ def test_cmd_uninstall_purge_yes_alone_refuses_before_mutation(
     def _boom_stop():
         raise AssertionError('refusal must happen before daemon stop')
 
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom_stop)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _boom_stop)
 
     def _boom_confirm(*_a, **_kw):
         raise AssertionError('typed_confirm must not be called when --yes is passed')
@@ -554,8 +555,8 @@ def test_cmd_uninstall_confirm_purge_alone_refuses_noninteractive(
     def _boom():
         raise AssertionError('refusal must happen before daemon stop')
 
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _boom)
 
     rc = cmd_uninstall(_uninstall_args(
         purge=True, yes=False, confirm_purge='PURGE',
@@ -573,8 +574,8 @@ def test_cmd_uninstall_purge_wrong_composite_token_refuses_before_mutation(
     def _boom():
         raise AssertionError('refusal must happen before daemon stop')
 
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _boom)
 
     rc = cmd_uninstall(_uninstall_args(purge=True, yes=True, confirm_purge='purge'))
 
@@ -609,8 +610,8 @@ def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
         raise AssertionError('purge dry-run must neither prompt nor stop the daemon')
 
     monkeypatch.setattr('daecore.term.typed_confirm', _boom)
-    import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', _boom)
 
     rc = cmd_uninstall(_uninstall_args(
         purge=True, dry_run=True, yes=False, confirm_purge=None,

@@ -93,3 +93,44 @@ def test_runtime_fingerprint_for_install_matches_runtime_algorithm(tmp_path):
     digest.update(record.encode("utf-8", errors="surrogateescape"))
 
     assert identity.runtime_fingerprint_for_install(runtime) == digest.hexdigest()[:32]
+    assert identity.runtime_version_for_install(runtime) == "0.1.0"
+
+
+def test_runtime_version_revalidates_changed_candidate_metadata(tmp_path):
+    from daecore.daemon import identity
+
+    runtime = tmp_path / "runtime"
+    site = runtime / "Lib" / "site-packages"
+    package = site / "daecore"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    dist = site / "daecore-0.1.0.dist-info"
+    dist.mkdir()
+    metadata = dist / "METADATA"
+    metadata.write_text("Name: daecore\nVersion: 0.1.0\n", encoding="utf-8")
+    (dist / "RECORD").write_text("record-v1\n", encoding="utf-8")
+
+    assert identity.runtime_version_for_install(runtime) == "0.1.0"
+    metadata.write_text("Name: daecore\nVersion: 0.2.0\n", encoding="utf-8")
+    assert identity.runtime_version_for_install(runtime) == "0.2.0"
+
+
+def test_runtime_fingerprint_uses_exact_receipt_when_dist_info_is_unreadable(
+    tmp_path, monkeypatch,
+):
+    from daecore.daemon import identity, update
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    runtime = tmp_path / 'runtime' / 'daecore-0.2.0'
+    package = runtime / 'Lib' / 'site-packages' / 'daecore'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('__version__ = "0.2.0"\n', encoding='utf-8')
+    update.write_update_state(update.UpdateState(
+        source_kind='published', installed_version='0.2.0',
+        runtime_target=str(runtime),
+    ))
+
+    expected = identity._fingerprint(
+        package.resolve(), '0.2.0', identity._source_tree_snapshot(package.resolve()),
+    )
+    assert identity.runtime_fingerprint_for_install(runtime) == expected

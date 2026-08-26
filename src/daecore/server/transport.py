@@ -1109,7 +1109,26 @@ def _register_admin_routes_once() -> None:
 
             def _replace_sync():
                 controller = get_controller()
+                # The versioned replacement request: schema 1 may carry the
+                # candidate runtime's validated identity, which is evidence
+                # this daemon verifies before honoring the drain — never
+                # authority to select a runtime. A body without a schema is
+                # the plain drain request restorations and shutdowns send.
+                # An unknown schema fails closed: this daemon cannot know
+                # what a future request shape obligates it to check.
+                schema = payload.get('schema')
+                if schema is not None and schema != 1:
+                    return ({
+                        'error': 'unsupported replacement request schema',
+                        'schema': schema,
+                    }, 400)
                 target_version = payload.get('target_version')
+                if target_version is not None and not isinstance(
+                    target_version, str,
+                ):
+                    return ({
+                        'error': 'target_version must be a string',
+                    }, 400)
                 current = _daecore_version_inline()
                 if target_version and _is_downgrade(target_version, current):
                     return ({
@@ -1288,17 +1307,20 @@ def _execution_profile_health() -> dict | None:
 def _reassert_execution_profile() -> None:
     """Boot-time convergence and realization check for the recorded profile.
 
-    Completes or abandons a crashed transition journal, then verifies this
-    process's in-process ONNX provider list actually realizes the recorded
-    mode. A mismatch is persisted as a profile-wide suspect marker naming the
-    repair; a clean match clears a stale one. Never re-derives the profile
-    from whatever provider happens to import.
+    Converges a dead-owned transition journal where doing so is coherent
+    (the activation owner's boot policy), then verifies this process's
+    in-process ONNX provider list actually realizes the recorded mode. A
+    mismatch is persisted as a profile-wide suspect marker naming the repair;
+    a clean match clears a stale one. Never re-derives the profile from
+    whatever provider happens to import. A journal owned by a live transition
+    — the normal state while an update verifies this very daemon — defers to
+    that owner and serves normally.
     """
+    from daecore.daemon import activation
     from daecore.inference import profile as execution_profile
-    from daecore.inference.profile import transition as profile_transition
 
-    recovered = None
-    if profile_transition.journal_path().exists():
+    recovered = deferred = None
+    if activation.journal_path().exists():
         from daecore.operations.contract import Initiator
         from daecore.operations.registry import INTERNAL_OPERATION_TYPES
         from daecore.operations.runtime import operation_scope
@@ -1307,10 +1329,15 @@ def _reassert_execution_profile() -> None:
             INTERNAL_OPERATION_TYPES['execution-profile-transition'],
             initiator=Initiator.INTERNAL,
         ):
-            recovered = profile_transition.recover_incomplete_transition()
+            recovered, deferred = activation.recover_at_daemon_boot()
     if recovered:
         print(
-            f"daecore: profile transition {recovered} at boot",
+            f"daecore: runtime transition {recovered} at boot",
+            file=sys.stderr,
+        )
+    if deferred:
+        print(
+            f"daecore: runtime transition recovery deferred: {deferred}",
             file=sys.stderr,
         )
     active = execution_profile.active_profile()

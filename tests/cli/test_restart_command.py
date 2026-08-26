@@ -45,7 +45,8 @@ def _health(fingerprint, version='0.2.0'):
 class RestartFlowTests(unittest.TestCase):
     def _patches(self, tmp, *, alive=True, old_fp='aaaa1111', new_fp='bbbb2222',
                  pid=4242, terminate_ok=True, tcp_down_ok=True, spawn_ok=True,
-                 daecore_health=True, process_exit_ok=True):
+                 daecore_health=True, process_exit_ok=True, drain='accepted',
+                 candidate_version='0.3.0'):
         old_payload = (
             _health(old_fp) if daecore_health else {'version': 'x'}  # no drain → not daecore
         )
@@ -61,7 +62,13 @@ class RestartFlowTests(unittest.TestCase):
             ),
             '_tcp_alive': mock.patch(f'{_LAUNCHER}._tcp_alive', return_value=alive),
             '_request_daemon_replace': mock.patch(
-                f'{_LAUNCHER}._request_daemon_replace', return_value=True,
+                f'{_LAUNCHER}._request_daemon_replace', return_value=drain,
+            ),
+            # The dev environment has no installed distribution, so the real
+            # probe would send None; pin it so the version claim is asserted
+            # against a value the runtime actually produces.
+            '_launcher_package_version': mock.patch(
+                f'{_LAUNCHER}._launcher_package_version', return_value=candidate_version,
             ),
             '_pidfile_daemon_pid': mock.patch(
                 f'{_LAUNCHER}._pidfile_daemon_pid', return_value=pid,
@@ -135,9 +142,36 @@ class RestartFlowTests(unittest.TestCase):
     def test_running_daemon_is_drained_terminated_and_respawned(self):
         code, mocks = self._run()
         self.assertEqual(code, 0)
-        mocks['_request_daemon_replace'].assert_called_once()
+        # The replacement carries the candidate runtime's version so the
+        # daemon can refuse a downgrade before any drain begins.
+        mocks['_request_daemon_replace'].assert_called_once_with(
+            '127.0.0.1', 7424, target_version='0.3.0',
+        )
         mocks['_terminate_pid'].assert_called_once_with(4242)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+
+    def test_a_refused_replacement_leaves_the_newer_daemon_running(self):
+        # The live daemon proved it is ahead of the runtime this restart would
+        # spawn. Terminating it would downgrade the serving code, so the
+        # command stops at the refusal and names the verb that converges them.
+        code, _out, err = self._run_streams(drain='refused')
+        self.assertEqual(code, 1)
+        self.assertIn('newer than the active runtime', err)
+        self.assertIn('daecore update', err)
+
+    def test_a_refused_replacement_never_terminates_or_respawns(self):
+        code, mocks = self._run(drain='refused')
+        self.assertEqual(code, 1)
+        mocks['_terminate_pid'].assert_not_called()
+        mocks['_wait_for_tcp_down'].assert_not_called()
+        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
+
+    def test_unverified_candidate_version_never_terminates_or_respawns(self):
+        code, mocks = self._run(candidate_version=None)
+        self.assertEqual(code, 1)
+        mocks['_request_daemon_replace'].assert_not_called()
+        mocks['_terminate_pid'].assert_not_called()
+        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
 
     def test_success_has_one_connected_lifecycle_verdict(self):
         code, out = self._run_captured()
@@ -171,6 +205,20 @@ class RestartFlowTests(unittest.TestCase):
         self.assertEqual(code, 0)
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
+        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+
+    def test_transaction_restart_bypasses_the_mcp_update_gate(self):
+        # The activation owner keeps update.lock through daemon verification.
+        # Only the MCP launcher refuses demand-spawn while that lock is held;
+        # the explicit restart command must still reach its lifecycle-guarded
+        # spawn path or every running-daemon update deadlocks itself.
+        with mock.patch(
+            f'{_LAUNCHER}._update_in_progress',
+            side_effect=AssertionError('restart consulted the MCP update gate'),
+        ):
+            code, mocks = self._run(alive=False)
+
+        self.assertEqual(code, 0)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
     def test_lifecycle_maintenance_refuses_restart_without_deferred_claim(self):

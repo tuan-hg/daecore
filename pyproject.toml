@@ -37,6 +37,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
+    # Runtime/update replacement compares release and prerelease identities
+    # with PEP 440 semantics before allowing a daemon drain.
+    "packaging>=24",
     # MCP 2 renamed FastMCP to MCPServer and moved the server modules. Keep
     # resolution on that API line; MCP 1 cannot import this server.
     "mcp>=2.0.0,<3",

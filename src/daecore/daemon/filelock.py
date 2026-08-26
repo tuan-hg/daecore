@@ -70,6 +70,10 @@ class HeldFileLock:
     _unlock: Callable[[int], None]
     _released: bool = False
 
+    @property
+    def is_held(self) -> bool:
+        return not self._released
+
     def touch(self) -> None:
         """Refresh the lock mtime as a non-authoritative progress hint."""
         if self._released:
