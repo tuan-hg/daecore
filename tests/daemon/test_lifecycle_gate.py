@@ -75,12 +75,15 @@ def test_control_directory_is_external_to_the_installation_home(
 
 def test_uninstall_journal_uses_persistent_external_state_namespace(
     isolated_control: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Durable crash recovery must not live in reboot-cleared runtime state."""
-    import inspect
+    runtime_only = tmp_path / 'runtime-only'
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(runtime_only))
 
     assert uninstall_journal_path().parent == lifecycle_state_dir()
-    assert 'XDG_RUNTIME_DIR' not in inspect.getsource(lifecycle_state_dir)
+    assert not lifecycle_state_dir().is_relative_to(runtime_only)
 
 
 def test_control_directory_inside_removable_home_fails_closed(

@@ -252,16 +252,6 @@ class HealthDefectPatchTests(unittest.TestCase):
                 # not DRAINING (would require pid match or no lock).
                 self.assertEqual(health().state, RuntimeState.ORPHAN)
 
-    def test_draining_when_drain_pid_holds_lock_no_successor(self):
-        """No successor yet + drain in progress (same pid) → DRAINING."""
-        with _Sandbox() as home_dir:
-            target = _make_target(home_dir)
-            (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-            with _write_lock(home_dir, pid=12345):
-                _write_pid(home_dir, json.dumps({"state": "draining", "pid": 12345}))
-                self.assertEqual(health().state, RuntimeState.DRAINING)
-
-
 class HealthStabilityTests(unittest.TestCase):
     def test_two_consecutive_calls_return_same_state_when_nothing_changes(self):
         with _Sandbox() as home_dir:

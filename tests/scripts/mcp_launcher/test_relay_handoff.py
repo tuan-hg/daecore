@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.scripts import mcp_relay
-from tests.server.mcp_launcher_test_support import load_launcher
+from tests.scripts.mcp_launcher._support import load_launcher
 
 URL = "http://127.0.0.1:7424/mcp"
 HOST = "127.0.0.1"

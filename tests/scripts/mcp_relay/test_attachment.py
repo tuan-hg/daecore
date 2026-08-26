@@ -1,0 +1,333 @@
+"""Conversation attachment acquire, renewal, release, and endpoint safety."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import time
+from http.server import BaseHTTPRequestHandler
+
+import pytest
+
+from daecore.daemon import pidfile as daemon_pidfile
+from daecore.scripts import mcp_relay
+from tests.scripts.mcp_launcher._support import load_launcher
+from tests.scripts.mcp_relay._attachment_support import TOKEN
+from tests.scripts.mcp_relay._support import load_relay as _load_relay
+from tests.scripts.mcp_relay._support import run_http_server
+
+
+@pytest.fixture
+def relay():
+    return _load_relay()
+
+
+class _AttachmentHandler(BaseHTTPRequestHandler):
+    token = ""
+    seen: list[str] = []
+    renewals = 0
+
+    def do_GET(self):  # noqa: N802 - stdlib handler contract
+        if self.path != "/health":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.dumps(
+            {
+                "pid": os.getpid(),
+                "version": "test",
+                "drain": {},
+            }
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):  # noqa: N802 - stdlib handler contract
+        type(self).seen.append(self.path)
+        payload = {}
+        if self.headers.get("X-Daecore-Attach") != type(self).token:
+            self.send_response(403)
+        elif self.path == "/attach/renew":
+            type(self).renewals += 1
+            self.send_response(200)
+            payload = {"expires_in_sec": 3.0}
+        elif self.path == "/attach":
+            self.send_response(200)
+            payload = {
+                "attachment_id": "attachment-under-test",
+                "expires_in_sec": 3.0,
+            }
+        elif self.path == "/attach/release":
+            self.send_response(200)
+        else:
+            self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode("utf-8"))
+
+    def log_message(self, *_args):
+        pass
+
+
+@contextlib.contextmanager
+def _attachment_daemon(seen: list[str], token: str):
+    class Handler(_AttachmentHandler):
+        pass
+
+    Handler.token = token
+    Handler.seen = seen
+    Handler.renewals = 0
+    with run_http_server(Handler) as (_host, port):
+        yield port, Handler
+
+
+def _wait_for(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_conversation_attachment_acquires_renews_and_releases(
+    monkeypatch,
+    tmp_path,
+):
+    seen: list[str] = []
+    token = "session-token"
+    with _attachment_daemon(seen, token) as (port, handler):
+        monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+        daemon_pidfile.write_pidfile(
+            tmp_path / "daemon.pid",
+            daemon_pidfile.running_record(
+                pid=os.getpid(),
+                host="127.0.0.1",
+                port=port,
+                started_at=time.time(),
+                tool_timeout_sec=30.0,
+                version="test",
+                runtime_fingerprint="test",
+                python_executable=sys.executable,
+                config="test",
+                attach_token=token,
+            ),
+        )
+        attachment = mcp_relay._ConversationAttachment(
+            "127.0.0.1",
+            port,
+            1.0,
+        )
+        attachment.start()
+        assert _wait_for(lambda: handler.renewals >= 1)
+        attachment.close()
+
+    assert seen[0] == "/attach"
+    assert "/attach/renew" in seen
+    assert seen[-1] == "/attach/release"
+
+
+def test_conversation_attachment_reacquires_after_renewal_fails(monkeypatch):
+    posts: list[tuple[str, str | None]] = []
+    attachment = mcp_relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    monkeypatch.setattr(
+        mcp_relay,
+        "_attachment_credentials",
+        lambda *_args: ("127.0.0.1", 7424, TOKEN),
+    )
+
+    def _post(_host, _port, path, _token, payload, *, timeout):
+        posts.append((path, payload.get("attachment_id")))
+        if path == "/attach":
+            count = sum(item[0] == "/attach" for item in posts)
+            if count == 2:
+                attachment._stop.set()
+            return 200, {"attachment_id": f"lease-{count}", "expires_in_sec": 3.0}
+        return (404, {}) if path == "/attach/renew" else (200, {})
+
+    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+    monkeypatch.setattr(
+        attachment._stop,
+        "wait",
+        lambda _delay: attachment._stop.is_set(),
+    )
+
+    attachment._run()
+
+    assert [path for path, _ in posts].count("/attach") == 2
+    assert ("/attach/release", "lease-1") in posts
+
+
+def test_run_relay_releases_the_conversation_attachment_on_eof(monkeypatch):
+    events: list[str] = []
+
+    class _Attachment:
+        def __init__(self, *_args, **_kwargs):
+            events.append("init")
+
+        def start(self):
+            events.append("start")
+
+        def close(self):
+            events.append("close")
+
+    monkeypatch.setattr(mcp_relay, "_ConversationAttachment", _Attachment)
+
+    mcp_relay.run_relay(
+        io.StringIO(""),
+        io.StringIO(),
+        url="http://127.0.0.1:7424/mcp",
+        host="127.0.0.1",
+        port=7424,
+        timeout=1.0,
+        spawn_timeout=1.0,
+        hold_conversation=True,
+        allow_spawn=True,
+    )
+
+    assert events == ["init", "start", "close"]
+
+
+def test_unavailable_attachment_boundary_backs_off_instead_of_busy_polling(
+    monkeypatch,
+):
+    waits: list[float] = []
+    monkeypatch.setattr(
+        mcp_relay,
+        "_attachment_credentials",
+        lambda *_args, **_kwargs: None,
+    )
+    attachment = mcp_relay._ConversationAttachment(
+        "127.0.0.1",
+        7424,
+        1.0,
+    )
+
+    def _wait(delay):
+        waits.append(delay)
+        if len(waits) >= 2:
+            attachment._stop.set()
+            return True
+        return False
+
+    monkeypatch.setattr(attachment, "_ensure_daemon", lambda: None)
+    monkeypatch.setattr(attachment._stop, "wait", _wait)
+
+    attachment._run()
+
+    assert waits == [0.5, 1.0]
+
+
+@pytest.mark.parametrize("kind", ["launcher", "relay"])
+def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = {"pid": 123, "host": "::1", "port": 7424}
+    (home / "daemon.pid").write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+
+    url, host, port, explicit = module._resolve_daemon_url()
+
+    assert url == "http://[::1]:7424/mcp"
+    assert (host, port, explicit) == ("::1", 7424, False)
+
+
+@pytest.mark.parametrize("kind", ["launcher", "relay"])
+def test_boolean_pidfile_port_falls_back_to_default(monkeypatch, tmp_path, kind):
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = {"pid": 123, "host": "127.0.0.1", "port": True}
+    (home / "daemon.pid").write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setenv("DAECORE_DAEMON_PORT", "7424")
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+
+    assert module._resolve_daemon_url() == (
+        "http://127.0.0.1:7424/mcp",
+        "127.0.0.1",
+        7424,
+        False,
+    )
+
+
+@pytest.mark.parametrize("kind", ["launcher", "relay"])
+def test_out_of_range_default_port_is_refused(monkeypatch, tmp_path, kind):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setenv("DAECORE_DAEMON_PORT", "0")
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+
+    with pytest.raises(ValueError, match="between 1 and 65535"):
+        module._resolve_daemon_url()
+
+
+@pytest.mark.parametrize("kind", ["launcher", "relay"])
+def test_invalid_explicit_endpoint_is_refused(monkeypatch, tmp_path, kind):
+    monkeypatch.setenv("DAECORE_DAEMON_URL", "http://127.0.0.1:0/mcp")
+    module = load_launcher(monkeypatch, tmp_path) if kind == "launcher" else _load_relay()
+
+    with pytest.raises(ValueError, match="between 1 and 65535"):
+        module._resolve_daemon_url()
+
+
+def test_explicit_endpoint_recovery_never_starts_a_local_daemon(monkeypatch):
+    relay_module = _load_relay()
+    frame = {"jsonrpc": "2.0", "id": 7, "method": "tools/list"}
+    state = relay_module._RelayState()
+    state.observe_downstream(frame)
+    out = io.StringIO()
+    monkeypatch.setattr(relay_module, "_tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        relay_module,
+        "_maybe_spawn_daemon",
+        lambda *_a, **_k: pytest.fail("explicit endpoint must not spawn"),
+    )
+
+    recovered = relay_module._recover_unreachable_daemon(
+        "http://remote.example:7424/mcp",
+        "remote.example",
+        7424,
+        frame,
+        state,
+        {"id": None, "timeout": 5.0},
+        out,
+        5.0,
+        allow_spawn=False,
+    )
+
+    assert recovered is False
+    response = json.loads(out.getvalue())
+    assert response["id"] == 7
+    assert response["error"]["code"] == -32000
+    assert "retry" in response["error"]["message"]
+
+
+def test_native_free_relay_treats_non_utf8_pidfile_as_unreadable(
+    monkeypatch,
+    tmp_path,
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "daemon.pid").write_bytes(b"\xff\xfe")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    relay_module = _load_relay()
+
+    assert relay_module._read_pidfile_record() is None
+    assert relay_module._resolve_daemon_url() == (
+        "http://127.0.0.1:7424/mcp",
+        "127.0.0.1",
+        7424,
+        False,
+    )

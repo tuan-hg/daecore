@@ -17,8 +17,6 @@
   "tests/eval/test_shadow_replay_skeleton.py": 1662,
   "tests/indexing/test_indexer.py": 1205,
   "tests/memory/test_native_import.py": 1376,
-  "tests/server/test_mcp_launcher.py": 1419,
-  "tests/server/test_mcp_relay_native_free.py": 2103,
   "tests/server/test_server_watcher.py": 1399,
   "tests/setup/test_install.py": 3618,
   "tests/setup/test_setup_cli.py": 1552,

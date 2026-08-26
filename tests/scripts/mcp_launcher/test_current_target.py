@@ -9,25 +9,7 @@ version diverges from doctor/update reports.
 from __future__ import annotations
 
 import os
-import sys
-import types
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-
-def _stub_sqlite_vec():
-    if 'sqlite_vec' not in sys.modules:
-        mod = types.ModuleType('sqlite_vec')
-        mod.load = lambda _conn: None
-        mod.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = mod
-
-
-_stub_sqlite_vec()
 
 
 def _make_target_with_interpreter(

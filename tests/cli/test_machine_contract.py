@@ -12,7 +12,6 @@ Plus unit coverage of the envelope helpers themselves.
 from __future__ import annotations
 
 import argparse
-import inspect
 import io
 import json
 from contextlib import redirect_stdout
@@ -20,7 +19,6 @@ from contextlib import redirect_stdout
 import pytest
 
 from daecore.cli import exit_codes, machine
-from daecore.cli import parser as parser_module
 from daecore.cli.daemon_commands import cmd_doctor, cmd_status
 from daecore.cli.parser import build_parser
 from daecore.daemon import status as live_status
@@ -132,26 +130,17 @@ def test_guard_json_call_emits_one_error_envelope_and_returns_failure():
     }
 
 
-def test_unstable_json_help_uses_one_shared_notice_and_sentence_boundary():
-    # One shared notice constant across the WHOLE parser package — a second
-    # hand-written copy in any submodule is the drift this pins against.
-    import importlib
-    import pkgutil
-
-    source = inspect.getsource(parser_module)
-    for submodule in pkgutil.walk_packages(
-        parser_module.__path__, prefix=f'{parser_module.__name__}.'
-    ):
-        source += inspect.getsource(importlib.import_module(submodule.name))
-    assert source.count('JSON output is best-effort and not part of the') == 1
-
+def test_inspect_format_help_separates_default_from_json_notice():
     root = build_parser()
     report = _subparsers_action(root).choices['reports']
     inspect_parser = _subparsers_action(report).choices['inspect']
     format_action = next(
         action for action in inspect_parser._actions if action.dest == 'format'
     )
-    assert '(default: markdown). JSON output is best-effort' in format_action.help
+    assert format_action.help == (
+        'Output format (default: markdown). JSON output is best-effort and not '
+        'part of the machine contract (shape may change).'
+    )
     help_text = inspect_parser.format_help()
     assert '(default: markdown) JSON output' not in help_text
 

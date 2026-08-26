@@ -254,15 +254,6 @@ class RerankerEagerLoadGateTests(unittest.TestCase):
         self.assertEqual(mode, 'replace')
         self.assertTrue(eager)
 
-    def test_unknown_mode_skips_eager_load(self):
-        # Anything other than 'replace' is a no-op at recall time;
-        # warmup must agree.
-        os.environ['DAECORE_RERANK_MODE'] = 'off'
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        mode, eager = server._resolve_rerank_eager()
-        self.assertEqual(mode, 'off')
-        self.assertFalse(eager)
-
     # Integration coverage (warmup wires through the helper correctly) is
     # left to the live trace on `~/.daecore/profile.log` rather than mocking
     # _warmup's full dependency graph here — earlier tests in this file

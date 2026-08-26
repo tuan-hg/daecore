@@ -8,38 +8,12 @@ operator-proxied endpoints such as /v1/mcp are respected.
 """
 from __future__ import annotations
 
-import importlib.util
 import os
-import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py"
-
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-
-def _load_launcher(tmp_home: Path):
-    """Load mcp_launcher as an isolated module, pointing DAECORE_HOME at tmp_home."""
-    old_cwd = Path.cwd()
-    old_env = os.environ.get("DAECORE_HOME")
-    os.environ["DAECORE_HOME"] = str(tmp_home)
-    spec = importlib.util.spec_from_file_location("mcp_launcher_url_test", LAUNCHER)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        os.chdir(old_cwd)
-        if old_env is None:
-            os.environ.pop("DAECORE_HOME", None)
-        else:
-            os.environ["DAECORE_HOME"] = old_env
-    return module
+from tests.scripts.mcp_launcher._support import load_launcher_isolated
 
 
 class EnsureMcpPathTests(unittest.TestCase):
@@ -49,7 +23,9 @@ class EnsureMcpPathTests(unittest.TestCase):
     def setUpClass(cls):
         import tempfile
         cls._tmp = tempfile.mkdtemp()
-        cls.launcher = _load_launcher(Path(cls._tmp))
+        cls.launcher = load_launcher_isolated(
+            Path(cls._tmp), module_name="mcp_launcher_url_test",
+        )
 
     def test_url_without_path_gets_mcp_appended(self):
         result = self.launcher._ensure_mcp_path('http://127.0.0.1:7424')
@@ -83,7 +59,9 @@ class HealthIdentityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import tempfile
-        cls.launcher = _load_launcher(Path(tempfile.mkdtemp()))
+        cls.launcher = load_launcher_isolated(
+            Path(tempfile.mkdtemp()), module_name="mcp_launcher_health_test",
+        )
 
     def test_health_requires_one_positive_integer_process_id(self):
         for pid in (None, True, 0, -1, '4321'):
@@ -108,7 +86,9 @@ class ResolveDaemonUrlExplicitTests(unittest.TestCase):
     def setUpClass(cls):
         import tempfile
         cls._tmp = tempfile.mkdtemp()
-        cls.launcher = _load_launcher(Path(cls._tmp))
+        cls.launcher = load_launcher_isolated(
+            Path(cls._tmp), module_name="mcp_launcher_resolve_url_test",
+        )
 
     def test_explicit_url_without_path_resolves_to_mcp(self):
         with mock.patch.dict(os.environ, {'DAECORE_DAEMON_URL': 'http://127.0.0.1:7424'}, clear=False):

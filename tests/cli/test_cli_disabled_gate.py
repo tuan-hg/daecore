@@ -375,7 +375,7 @@ def test_project_sentinel_does_not_refuse_the_cross_workspace_daemon(
     `serve` is the shared daemon every workspace proxies to, and project scope
     means "stay quiet in this project", never "stop the daemon other
     workspaces depend on" -- the same boundary
-    tests/server/test_mcp_launcher.py::test_project_disabled_launcher_exits_without_stopping_shared_daemon
+    tests/scripts/mcp_launcher/test_identity.py::test_project_disabled_launcher_exits_without_stopping_shared_daemon
     already pins on the launcher side. Reachable in practice: `enable` run from
     inside a project-disabled directory spawns the daemon as `python -m
     daecore.cli serve`, and the child inherits that cwd.
@@ -648,7 +648,7 @@ def test_mcp_stdio_entry_point_never_reaches_this_gate():
     It is a separate console script (`daecore-mcp` ->
     `daecore.scripts.mcp_launcher:main`) whose own gate exits 0 with one
     stderr line, covered by
-    tests/server/test_mcp_launcher.py::test_user_disabled_launcher_exits_before_proxy_or_spawn.
+    tests/scripts/mcp_launcher/test_identity.py::test_user_disabled_launcher_exits_before_proxy_or_spawn.
     Registering an `mcp` verb on this parser would silently route that traffic
     through the refusal above and turn a clean host no-op into an error, so the
     absence of such a verb is pinned here rather than assumed.

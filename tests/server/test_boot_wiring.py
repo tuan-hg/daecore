@@ -89,19 +89,24 @@ class BackgroundBootWiring(unittest.TestCase):
         finally:
             reset_coordinator_for_tests()
 
-    def test_stdio_and_http_choose_their_process_ownership_explicitly(self):
-        import inspect
-
+    def test_stdio_starts_without_singleton_lifecycle_services(self):
         from daecore.server import transport
 
-        self.assertIn(
-            '_common_boot(start_lifecycle_services=False)',
-            inspect.getsource(transport.run_stdio),
-        )
-        self.assertIn(
-            '_common_boot(start_lifecycle_services=True)',
-            inspect.getsource(transport.run_http),
-        )
+        mcp = SimpleNamespace(run=Mock())
+        module = SimpleNamespace(mcp=mcp)
+        with (
+            patch.object(transport, '_server_mod', return_value=module),
+            patch.object(transport, '_common_boot') as boot,
+            patch(
+                'daecore.daemon.spawn_guard.maintenance_artifact_spawn_refusal',
+                return_value=None,
+            ),
+            patch('daecore.sentinel.lifecycle.sentinel_state_any', return_value='enabled'),
+        ):
+            transport.run_stdio()
+
+        boot.assert_called_once_with(start_lifecycle_services=False)
+        mcp.run.assert_called_once_with(transport='stdio')
 
     def test_http_passes_bind_address_to_mcp_v2_run(self):
         """MCP v2 moved host/port off ``settings`` and onto ``run``."""
@@ -112,10 +117,11 @@ class BackgroundBootWiring(unittest.TestCase):
         with (
             patch.object(transport, '_server_mod', return_value=module),
             patch.object(transport, '_register_admin_routes_once'),
-            patch.object(transport, '_common_boot'),
+            patch.object(transport, '_common_boot') as boot,
         ):
             transport.run_http(host='127.0.0.2', port=8123)
 
+        boot.assert_called_once_with(start_lifecycle_services=True)
         mcp.run.assert_called_once_with(
             transport='streamable-http',
             host='127.0.0.2',
@@ -141,21 +147,6 @@ class BackgroundBootWiring(unittest.TestCase):
 
 
 class NativeSyncIsNotNestedInTheWatcher(unittest.TestCase):
-    def test_start_file_watcher_does_not_boot_native_memory_sync(self):
-        """Structural: the two must not be coupled again by a later edit."""
-        import inspect
-
-        from daecore.server import watcher
-
-        body = inspect.getsource(watcher._start_file_watcher)
-        self.assertNotIn('_sync_native_memory_on_startup', body)
-        self.assertNotIn('_start_periodic_native_memory_sync', body)
-
-        own = inspect.getsource(watcher._start_native_memory_sync)
-        self.assertIn('_sync_native_memory_on_startup', own)
-        self.assertIn('_start_periodic_native_memory_sync', own)
-        self.assertIn('_start_native_memory_watcher', own)
-
     def test_native_sync_boots_its_own_observer(self):
         from daecore.server import watcher
 

@@ -318,3 +318,108 @@ def duplicate_test_names_by_scope() -> list[str]:
                         )
                     seen[stmt.name] = stmt.lineno
     return problems
+
+
+def test_body_fingerprint(
+    statement: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str:
+    """Fingerprint one test without erasing sync-vs-async semantics."""
+    executable = list(statement.body)
+    if (
+        executable
+        and isinstance(executable[0], ast.Expr)
+        and isinstance(executable[0].value, ast.Constant)
+        and isinstance(executable[0].value.value, str)
+    ):
+        executable.pop(0)
+    normalized = type(statement)(
+        name='test',
+        args=statement.args,
+        body=executable,
+        decorator_list=statement.decorator_list,
+        returns=statement.returns,
+        type_comment=statement.type_comment,
+        type_params=getattr(statement, 'type_params', []),
+    )
+    return ast.dump(normalized, include_attributes=False)
+
+
+def duplicate_test_bodies() -> list[tuple[str, ...]]:
+    """Tests with the same decorators, signature, and executable body.
+
+    Function names, locations, and docstrings are deliberately excluded. A
+    second label or explanation does not make an identical proof exercise a
+    different behavior.
+    """
+    fingerprints: dict[str, list[str]] = {}
+    for path in test_files():
+        tree = ast.parse(path.read_text(encoding='utf-8', errors='replace'))
+        scopes: list[tuple[str, list[ast.stmt]]] = [('', tree.body)]
+        scopes.extend(
+            (node.name, node.body)
+            for node in tree.body if isinstance(node, ast.ClassDef)
+        )
+        for scope_name, body in scopes:
+            for statement in body:
+                if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+                if not statement.name.startswith('test_'):
+                    continue
+                fingerprint = test_body_fingerprint(statement)
+                scope = f'{scope_name}::' if scope_name else ''
+                node_id = (
+                    f'{path.relative_to(REPO).as_posix()}::{scope}'
+                    f'{statement.name}'
+                )
+                fingerprints.setdefault(fingerprint, []).append(node_id)
+    return sorted(
+        tuple(sorted(node_ids))
+        for node_ids in fingerprints.values()
+        if len(node_ids) > 1
+    )
+
+
+def test_surface_directories() -> list[Path]:
+    """Immediate test directories that contain repository-relevant files."""
+    surfaces: list[Path] = []
+    for directory in sorted(path for path in (REPO / 'tests').iterdir() if path.is_dir()):
+        meaningful_files = [
+            path
+            for path in directory.rglob('*')
+            if path.is_file() and '__pycache__' not in path.parts
+        ]
+        if meaningful_files:
+            surfaces.append(directory)
+    return surfaces
+
+
+def empty_test_packages() -> list[str]:
+    """Package directories containing no behavior or fixture data beyond markers."""
+    empty: list[str] = []
+    for marker in sorted((REPO / 'tests').rglob('__init__.py')):
+        directory = marker.parent
+        meaningful_files = [
+            path
+            for path in directory.rglob('*')
+            if path.is_file()
+            and path.name != '__init__.py'
+            and '__pycache__' not in path.parts
+        ]
+        if not meaningful_files:
+            empty.append(directory.relative_to(REPO).as_posix())
+    return empty
+
+
+def string_constant_locations(root: Path, fragment: str) -> list[str]:
+    """Return one source location for every string constant containing fragment."""
+    locations: list[str] = []
+    for path in sorted(root.rglob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and fragment in node.value
+            ):
+                locations.append(path.relative_to(REPO).as_posix())
+    return locations

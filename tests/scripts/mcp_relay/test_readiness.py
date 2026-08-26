@@ -1,0 +1,636 @@
+"""Authenticated readiness polling and non-execution drain classification."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import time
+from http.server import BaseHTTPRequestHandler
+
+import pytest
+
+from daecore.daemon import pidfile as daemon_pidfile
+from tests.scripts.mcp_relay._attachment_support import TOKEN
+from tests.scripts.mcp_relay._attachment_support import (
+    current_pidfile_document as _current_document,
+)
+from tests.scripts.mcp_relay._attachment_support import write_pidfile as _write_pidfile
+from tests.scripts.mcp_relay._support import LOOPBACK, run_http_server
+from tests.scripts.mcp_relay._support import load_relay as _load_relay
+
+
+@pytest.fixture
+def relay():
+    return _load_relay()
+
+
+# --------------------------------------------------------------------------- #
+# Stub daemon harness (real sockets, ephemeral port).
+# --------------------------------------------------------------------------- #
+
+
+class _StubHandler(BaseHTTPRequestHandler):
+    """Minimal stdlib daemon stand-in; subclasses implement ``do_POST``."""
+
+    seen: list
+
+    def log_message(self, *args):  # noqa: A003 - stdlib hook, silence the access log
+        pass
+
+    def do_GET(self):  # noqa: N802 - stdlib handler contract
+        if self.path == "/health":
+            self._reply_json(
+                200,
+                {
+                    "pid": 4321,
+                    "version": "test",
+                    "drain": {},
+                },
+            )
+            return
+        self._reply_json(404, {"error": "not found"})
+
+    def _record(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode("utf-8") if length else ""
+        try:
+            body = json.loads(raw) if raw else None
+        except ValueError:
+            body = raw
+        request = {
+            "path": self.path,
+            "token": self.headers.get("X-Daecore-Attach"),
+            "content_type": self.headers.get("Content-Type"),
+            "body": body,
+        }
+        self.seen.append(request)
+        return request
+
+    def _reply(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _reply_json(self, status: int, payload: dict) -> None:
+        self._reply(status, json.dumps(payload).encode("utf-8"), "application/json")
+
+
+@contextlib.contextmanager
+def _stub_daemon(handler_cls):
+    with run_http_server(handler_cls) as endpoint:
+        yield endpoint
+
+
+def _readiness_daemon(seen: list, payload: dict):
+    class _Readiness(_StubHandler):
+        def do_POST(self):
+            self._record()
+            self._reply_json(200, {"readiness": payload})
+
+    _Readiness.seen = seen
+    return _Readiness
+
+
+def _refusing_daemon(seen: list, status: int, body: bytes, content_type: str):
+    class _Refusing(_StubHandler):
+        def do_POST(self):
+            self._record()
+            self._reply(status, body, content_type)
+
+    _Refusing.seen = seen
+    return _Refusing
+
+
+# --------------------------------------------------------------------------- #
+# (c) The authenticated readiness boundary.
+# --------------------------------------------------------------------------- #
+
+
+def test_attach_ready_authenticates_with_the_pidfile_token_and_returns_terminal_phase(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    """The poll carries the published token and stops at a terminal phase.
+
+    Possession of the token proves the caller can read the installation's
+    pidfile -- the same user-scoped trust plane as the store itself.
+    """
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    ready = {"phase": "ready", "posture": "model-free"}
+    with _stub_daemon(_readiness_daemon(seen, ready)) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        started = time.monotonic()
+        readiness = relay._wait_daemon_ready(host, port, 30.0)
+        elapsed = time.monotonic() - started
+
+    assert readiness == ready
+    assert elapsed < 10.0, "a terminal phase must not burn the whole budget"
+    assert len(seen) == 1
+    assert seen[0]["path"] == "/attach/ready"
+    assert seen[0]["token"] == TOKEN
+    assert seen[0]["content_type"] == "application/json"
+    # The long-poll hint is capped so one request can never outlive the budget.
+    assert 0 < seen[0]["body"]["wait_sec"] <= 55.0
+
+
+def test_attach_ready_returns_a_failed_boundary_payload_unchanged(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    """A failed boundary is an answer, not an error: the caller names the repair."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    failed = {
+        "phase": "failed",
+        "posture": "model-backed",
+        "failure_class": "embedder_unavailable",
+        "repair": "daecore models prepare",
+        "detail": "no execution profile",
+    }
+    with _stub_daemon(_readiness_daemon(seen, failed)) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        readiness = relay._wait_daemon_ready(host, port, 30.0)
+
+    assert readiness == failed
+    assert len(seen) == 1
+
+
+def test_attach_ready_stops_polling_a_draining_daemon(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    """A known drain cannot become ready again in the current process."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    body = json.dumps(
+        {
+            "error": "daemon draining",
+            "state": "draining",
+            "retryable": True,
+        }
+    ).encode("utf-8")
+    handler = _refusing_daemon(seen, 503, body, "application/json")
+    with _stub_daemon(handler) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        started = time.monotonic()
+        readiness = relay._wait_daemon_ready(host, port, 30.0)
+        elapsed = time.monotonic() - started
+
+    assert readiness is None
+    assert elapsed < 2.0
+    assert len(seen) == 1
+
+
+def test_attach_ready_stops_polling_during_maintenance(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    body = json.dumps(
+        {
+            "kind": "daecore.lifecycle.maintenance",
+            "error": "installation maintenance is active",
+        }
+    ).encode("utf-8")
+    handler = _refusing_daemon(seen, 503, body, "application/json")
+    with _stub_daemon(handler) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        started = time.monotonic()
+        readiness = relay._wait_daemon_ready(host, port, 30.0)
+        elapsed = time.monotonic() - started
+
+    assert readiness is None
+    assert elapsed < 2.0
+    assert len(seen) == 1
+
+
+def test_attach_ready_returns_the_last_non_terminal_phase_at_budget_expiry(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    """A daemon still starting yields its latest phase, never a silent None.
+
+    Collapsing a known-but-non-terminal phase to None would hide a daemon that
+    is progressing from one that never published a boundary at all.
+    """
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    starting = {"phase": "starting", "posture": "unknown"}
+    with _stub_daemon(_readiness_daemon(seen, starting)) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        readiness = relay._wait_daemon_ready(host, port, 0.5)
+
+    assert readiness == starting
+    assert seen, "a non-terminal phase must keep polling within the budget"
+
+
+@pytest.mark.parametrize(
+    ("label", "document"),
+    [
+        ("bare-int", "4321"),
+        ("pre-schema-dict", json.dumps({"pid": 4321, "host": LOOPBACK, "port": 7424})),
+        ("unsupported-schema", json.dumps({"schema": 99, "pid": 4321})),
+    ],
+)
+def test_attach_ready_skips_the_boundary_for_an_untrusted_pidfile(
+    relay,
+    monkeypatch,
+    tmp_path,
+    label,
+    document,
+):
+    """No current-schema pidfile means no boundary to wait on -- and no request.
+
+    A legacy or newer daemon publishes no attach token, so polling it would
+    only burn the budget before the caller falls back to legacy behavior.
+    """
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    with _stub_daemon(_readiness_daemon(seen, {"phase": "ready"})) as (host, port):
+        _write_pidfile(tmp_path, document)
+        started = time.monotonic()
+        readiness = relay._wait_daemon_ready(host, port, 30.0)
+        elapsed = time.monotonic() - started
+
+    assert readiness is None, label
+    assert seen == [], "an untrusted pidfile must not be polled"
+    assert elapsed < 10.0
+
+
+def test_attach_ready_never_polls_without_a_token_and_gives_the_budget_back(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    """A current document missing its token cannot authenticate; it must not try."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    document = json.dumps(
+        {
+            "schema": daemon_pidfile.PIDFILE_SCHEMA,
+            "state": "running",
+            "pid": 4321,
+            "host": LOOPBACK,
+            "port": 7424,
+        }
+    )
+    seen: list = []
+    with _stub_daemon(_readiness_daemon(seen, {"phase": "ready"})) as (host, port):
+        _write_pidfile(tmp_path, document)
+        readiness = relay._wait_daemon_ready(host, port, 0.5)
+
+    assert readiness is None
+    assert seen == []
+
+
+def test_attach_ready_never_sends_a_local_token_to_a_different_endpoint(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    """An explicit foreign URL cannot borrow this home's bearer token."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    with _stub_daemon(_readiness_daemon(seen, {"phase": "ready"})) as (host, port):
+        _write_pidfile(
+            tmp_path,
+            _current_document(host="192.0.2.10", port=port),
+        )
+        readiness = relay._wait_daemon_ready(host, port, 30.0)
+
+    assert readiness is None
+    assert seen == []
+
+
+def test_attach_ready_never_discloses_a_stale_token_after_port_reuse(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(tmp_path, _current_document())
+    monkeypatch.setattr(
+        relay,
+        "_read_daemon_health",
+        lambda *_a, **_k: {"pid": 9999, "version": "other", "drain": {}},
+    )
+    monkeypatch.setattr(
+        relay,
+        "urlopen",
+        lambda *_a, **_k: pytest.fail("bearer token was sent to a reused port"),
+    )
+
+    assert relay._wait_daemon_ready(LOOPBACK, 7424, 0.1) is None
+
+
+def test_local_identity_binds_health_pid_to_the_pidfile(relay, monkeypatch):
+    monkeypatch.setattr(
+        relay,
+        "_read_daemon_health",
+        lambda *_a, **_k: {
+            "pid": 4242,
+            "version": "0.2.0",
+            "drain": {},
+        },
+    )
+    monkeypatch.setattr(
+        relay,
+        "_read_pidfile_record",
+        lambda: {
+            "kind": "current",
+            "state": "running",
+            "fields": {
+                "pid": 4242,
+                "host": "127.0.0.1",
+                "port": 7424,
+            },
+        },
+    )
+
+    assert relay._local_daemon_identity("127.0.0.1", 7424) is True
+
+    monkeypatch.setattr(
+        relay,
+        "_read_daemon_health",
+        lambda *_a, **_k: {
+            "pid": 9999,
+            "version": "foreign",
+            "drain": {},
+        },
+    )
+    assert relay._local_daemon_identity("127.0.0.1", 7424) is False
+
+
+def test_attachment_credentials_accept_equivalent_loopback_spellings(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(
+        tmp_path,
+        _current_document(host="localhost", port=7424),
+    )
+    monkeypatch.setattr(
+        relay,
+        "_read_daemon_health",
+        lambda *_a, **_k: {"pid": 4321, "version": "test", "drain": {}},
+    )
+
+    assert relay._attachment_credentials("127.0.0.1", 7424) == (
+        "localhost",
+        7424,
+        TOKEN,
+    )
+
+
+def test_attachment_credentials_reject_port_reuse_before_disclosing_the_token(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(tmp_path, _current_document(pid=4321))
+    monkeypatch.setattr(
+        relay,
+        "_read_daemon_health",
+        lambda *_a, **_k: {"pid": 9999, "version": "other", "drain": {}},
+    )
+
+    assert relay._attachment_credentials("127.0.0.1", 7424) is None
+
+
+def test_attach_ready_posts_to_the_endpoint_that_published_the_token(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(
+        tmp_path,
+        _current_document(host="::1", port=7424),
+    )
+    requested_urls: list[str] = []
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"readiness":{"phase":"ready","posture":"model-free"}}'
+
+    def _urlopen(request, *, timeout):
+        del timeout
+        requested_urls.append(request.full_url)
+        return _Response()
+
+    monkeypatch.setattr(relay, "urlopen", _urlopen)
+    monkeypatch.setattr(
+        relay,
+        "_read_daemon_health",
+        lambda *_a, **_k: {"pid": 4321, "version": "test", "drain": {}},
+    )
+
+    assert relay._wait_daemon_ready("127.0.0.1", 7424, 1.0) == {
+        "phase": "ready",
+        "posture": "model-free",
+    }
+    assert requested_urls == ["http://[::1]:7424/attach/ready"]
+
+
+def test_attachment_credentials_reject_a_boolean_port(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(tmp_path, _current_document(port=True))
+
+    assert relay._attachment_credentials("127.0.0.1", 1) is None
+
+
+def test_attachment_credentials_reject_a_non_ascii_token(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(tmp_path, _current_document(attach_token="caf\u00e9"))
+
+    assert relay._attachment_credentials("127.0.0.1", 7424) is None
+
+
+def test_attachment_posts_to_the_endpoint_that_published_the_token(
+    relay,
+    monkeypatch,
+):
+    posts: list[tuple[str, int, str]] = []
+    monkeypatch.setattr(
+        relay,
+        "_attachment_credentials",
+        lambda *_args: ("::1", 7424, TOKEN),
+    )
+
+    def _post(host, port, path, _token, _payload, *, timeout):
+        posts.append((host, port, path))
+        if path == "/attach":
+            return 200, {
+                "attachment_id": "attachment-under-test",
+                "expires_in_sec": 90.0,
+            }
+        return 200, {}
+
+    monkeypatch.setattr(relay, "_post_attachment", _post)
+    attachment = relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+
+    def _stop_after_acquire(_timeout):
+        attachment._stop.set()
+        return True
+
+    monkeypatch.setattr(attachment._stop, "wait", _stop_after_acquire)
+    attachment._run()
+
+    assert posts == [
+        ("::1", 7424, "/attach"),
+        ("::1", 7424, "/attach/release"),
+    ]
+
+
+def test_explicit_endpoint_attachment_worker_never_probes_or_spawns(relay, monkeypatch):
+    attachment = relay._ConversationAttachment(
+        "remote.example",
+        7424,
+        1.0,
+        allow_spawn=False,
+    )
+    monkeypatch.setattr(
+        relay,
+        "_tcp_alive",
+        lambda *_a, **_k: pytest.fail("explicit endpoint was locally probed"),
+    )
+    monkeypatch.setattr(
+        relay,
+        "_maybe_spawn_daemon",
+        lambda *_a, **_k: pytest.fail("explicit endpoint was locally spawned"),
+    )
+
+    attachment._ensure_daemon()
+
+
+def test_attach_ready_returns_within_its_budget_when_no_pidfile_appears(
+    relay,
+    monkeypatch,
+    tmp_path,
+):
+    """The window between spawn and first publish must expire, never hang."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    assert not (tmp_path / "daemon.pid").exists()
+
+    started = time.monotonic()
+    readiness = relay._wait_daemon_ready(LOOPBACK, 7424, 0.5)
+    elapsed = time.monotonic() - started
+
+    assert readiness is None
+    assert elapsed < 10.0, "the readiness wait must be bounded by its budget"
+
+
+def test_attach_ready_exhausts_a_nonpositive_budget_immediately(relay, monkeypatch, tmp_path):
+    """A caller with no budget left gets an answer, not a negative-timeout poll."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(tmp_path, _current_document())
+
+    started = time.monotonic()
+    assert relay._wait_daemon_ready(LOOPBACK, 7424, 0.0) is None
+    assert time.monotonic() - started < 5.0
+
+
+# --------------------------------------------------------------------------- #
+# (d) Drain refusal classification.
+# --------------------------------------------------------------------------- #
+
+DRAIN_BODY = json.dumps({"error": "daemon draining", "state": "draining"}).encode("utf-8")
+
+
+def _post(relay, host, port, timeout=5.0):
+    return relay._post_jsonrpc(
+        f"http://{host}:{port}/mcp",
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "recall", "arguments": {}},
+        },
+        session_id="session-under-test",
+        timeout=timeout,
+    )
+
+
+def test_attach_drain_refusal_is_classified_as_provably_never_sent(relay):
+    """The drain gate refuses BEFORE dispatch, so the tool provably never ran.
+
+    That is the same non-execution proof as a refused connection, and it is
+    what lets recovery deliver the frame exactly once to a successor daemon
+    instead of failing it back to the host with retry-me.
+    """
+    seen: list = []
+    with _stub_daemon(
+        _refusing_daemon(seen, 503, DRAIN_BODY, "application/json"),
+    ) as (host, port):
+        with pytest.raises(relay._DaemonUnreachable) as exc:
+            _post(relay, host, port)
+
+    assert exc.value.never_sent is True
+    assert "daemon draining" in str(exc.value)
+    assert len(seen) == 1
+
+
+def test_attach_unrelated_503_is_answered_not_reclassified(relay):
+    """Only the drain gate's own body proves non-execution.
+
+    Any other 503 may have reached a dispatching daemon, so it stays on the
+    answer path -- reclassifying it would authorise replaying a call that
+    might already have applied.
+    """
+    body = json.dumps({"error": "server overloaded", "state": "running"}).encode("utf-8")
+    seen: list = []
+    with _stub_daemon(_refusing_daemon(seen, 503, body, "application/json")) as (host, port):
+        frames, session_id = _post(relay, host, port)
+
+    assert frames == [{"error": "server overloaded", "state": "running"}]
+    assert session_id == "session-under-test"
+
+
+def test_attach_unparseable_503_is_neither_drain_nor_a_forged_frame(relay):
+    """A 503 with no JSON body yields no frames -- and no non-execution claim."""
+    seen: list = []
+    with _stub_daemon(
+        _refusing_daemon(seen, 503, b"service unavailable", "text/plain"),
+    ) as (host, port):
+        frames, session_id = _post(relay, host, port)
+
+    assert frames == []
+    assert session_id == "session-under-test"
+
+
+def test_attach_drain_refusal_survives_an_sse_content_type(relay):
+    """The drain gate is a transport refusal; its body is JSON whatever the
+    endpoint's normal content type is."""
+    seen: list = []
+    with _stub_daemon(
+        _refusing_daemon(seen, 503, DRAIN_BODY, "text/event-stream"),
+    ) as (host, port):
+        with pytest.raises(relay._DaemonUnreachable) as exc:
+            _post(relay, host, port)
+
+    assert exc.value.never_sent is True

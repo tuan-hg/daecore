@@ -1,32 +1,9 @@
 from __future__ import annotations
 
-import importlib.util
 import os
-import sys
-from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py"
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-
-def _load_launcher(tmp_home: Path):
-    old_env = os.environ.get("DAECORE_HOME")
-    os.environ["DAECORE_HOME"] = str(tmp_home)
-    spec = importlib.util.spec_from_file_location("mcp_launcher_budget_test", LAUNCHER)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        if old_env is None:
-            os.environ.pop("DAECORE_HOME", None)
-        else:
-            os.environ["DAECORE_HOME"] = old_env
-    return module
+from tests.scripts.mcp_launcher._support import load_launcher_isolated
 
 
 def test_spawn_budget_tracks_remaining_time(monkeypatch):
@@ -53,7 +30,9 @@ def test_spawn_budget_caps_per_attempt_timeout(monkeypatch):
 
 
 def test_launcher_stops_retrying_when_overall_budget_exhausted(tmp_path, monkeypatch):
-    launcher = _load_launcher(tmp_path)
+    launcher = load_launcher_isolated(
+        tmp_path, module_name="mcp_launcher_budget_test",
+    )
     wait_timeouts: list[float] = []
 
     def wait_for_daemon(_host, _port, timeout_sec, **_kwargs):

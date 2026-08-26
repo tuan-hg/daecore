@@ -343,7 +343,7 @@ _BASIC_TOML = (
 # Deliberately clock-free. ``Thread.join`` uses the ``time.monotonic`` that
 # ``threading`` bound at import, whereas reading the clock here would go
 # through whatever ``time.monotonic`` currently is -- and
-# ``test_launcher_spawn_budget.py`` patches that module attribute
+# ``scripts/mcp_launcher/test_spawn_budget.py`` patches that module attribute
 # process-wide with a finite iterator, so a bare ``time.monotonic()`` in this
 # teardown raises StopIteration into an unrelated test.
 _ABANDONED_INDEX_WRITER_PREFIXES = (

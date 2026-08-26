@@ -689,18 +689,29 @@ def pytest_collect_file(parent, file_path):
         _visited_test_files.add(str(file_path.resolve()))
 
 
+def _is_full_suite_selection(config) -> bool:
+    """Treat equivalent spellings of the configured test root as one selection."""
+    testpaths = list(config.getini("testpaths"))
+    cli_args = list(config.args) or testpaths
+
+    def _resolve(raw: str) -> str:
+        if "::" in raw:
+            return raw  # a node id is necessarily a targeted run
+        path = Path(raw.replace("\\", "/"))
+        if not path.is_absolute():
+            path = config.rootpath / path
+        return os.path.normcase(str(path.resolve()))
+
+    return sorted(map(_resolve, cli_args)) == sorted(map(_resolve, testpaths))
+
+
 def pytest_collection_modifyitems(config, items):
     """Fail loudly if a visited test file collects zero tests.
 
     Only runs on full-suite invocations (args == testpaths). Targeted runs
     like `pytest tests/test_foo.py` are intentionally skipped.
     """
-    testpaths = config.getini("testpaths")
-    # Normalise CLI args to forward-slash for comparison.
-    cli_args = [a.replace("\\", "/") for a in config.args]
-    testpaths_norm = [tp.replace("\\", "/") for tp in testpaths]
-    # Guard only fires when the CLI args exactly match testpaths (full suite).
-    if sorted(cli_args) != sorted(testpaths_norm):
+    if not _is_full_suite_selection(config):
         return
 
     # Use item.path (pathlib.Path, pytest >= 7) for absolute resolved paths.

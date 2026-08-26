@@ -10,39 +10,13 @@ Covers:
 """
 from __future__ import annotations
 
-import importlib.util
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py"
-
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-
-def _load_launcher(tmp_home: Path):
-    """Load mcp_launcher as an isolated module with DAECORE_HOME overridden."""
-    old_cwd = Path.cwd()
-    old_env = os.environ.get("DAECORE_HOME")
-    os.environ["DAECORE_HOME"] = str(tmp_home)
-    spec = importlib.util.spec_from_file_location("mcp_launcher_retry_test", LAUNCHER)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        os.chdir(old_cwd)
-        if old_env is None:
-            os.environ.pop("DAECORE_HOME", None)
-        else:
-            os.environ["DAECORE_HOME"] = old_env
-    return module
+from tests.scripts.mcp_launcher._support import load_launcher_isolated
 
 
 class SpawnAndWaitBackoffTests(unittest.TestCase):
@@ -51,7 +25,9 @@ class SpawnAndWaitBackoffTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._tmp = tempfile.mkdtemp()
-        cls.launcher = _load_launcher(Path(cls._tmp))
+        cls.launcher = load_launcher_isolated(
+            Path(cls._tmp), module_name="mcp_launcher_retry_test",
+        )
 
     def _patch_spawn_timeout(self, value: str = '10'):
         """Patch DAECORE_SPAWN_TIMEOUT via envconf."""
