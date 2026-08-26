@@ -110,6 +110,13 @@ class CliParserTests:
             build_parser().parse_args(['--upgrade'])
         assert exc.value.code == 2
 
+    def test_scope_flag_is_removed(self):
+        """Every managed target is user-scoped; a scope selector cannot return."""
+        from daecore.setup.install import build_parser
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(['--scope', 'user'])
+        assert exc.value.code == 2
+
     def test_host_detected_and_plan_are_explicit_mutually_exclusive_strategies(
         self, tmp_path,
     ):
@@ -156,6 +163,7 @@ class OrchestratorTests:
         codex_home = fake_home / '.codex'
         codex_home.mkdir()
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
         (tmp_path / 'AGENTS.md').write_text('# Project\n', encoding='utf-8')
@@ -166,7 +174,6 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -194,15 +201,16 @@ class OrchestratorTests:
         from daecore.setup import install
 
         fake_home = tmp_path / '_home'
-        (fake_home / '.codex').mkdir(parents=True)
+        codex_home = fake_home / '.codex'
+        codex_home.mkdir(parents=True)
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
-        monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+        monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
         monkeypatch.setenv('DAECORE_HOME', str(fake_home / '.daecore'))
         monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
-        target = tmp_path / 'AGENTS.md'
+        target = codex_home / 'AGENTS.md'
         target.write_text('# Original\n', encoding='utf-8')
-        applied: list[str] = []
 
         def approve_and_race(_plan):
             target.write_text('# Operator edit after approval\n', encoding='utf-8')
@@ -214,8 +222,7 @@ class OrchestratorTests:
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            host=('agents_md',),
-            scope=None,
+            host=('codex',),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -223,23 +230,26 @@ class OrchestratorTests:
         rc = install.run_install(opts)
 
         assert rc == 1
-        assert applied == []
-        assert not (tmp_path / 'home' / 'daecore.toml').exists()
+        assert not (fake_home / '.daecore' / 'daecore.toml').exists()
         assert target.read_text(encoding='utf-8') == '# Operator edit after approval\n'
 
     def test_install_refuses_selected_host_planning_error_before_approval(
-        self, tmp_path, monkeypatch,
+        self, tmp_path, monkeypatch, capsys,
     ):
         from daecore.setup import install
 
         fake_home = tmp_path / '_home'
-        (fake_home / '.codex').mkdir(parents=True)
+        codex_home = fake_home / '.codex'
+        codex_home.mkdir(parents=True)
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
-        monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+        monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
         monkeypatch.setenv('DAECORE_HOME', str(fake_home / '.daecore'))
         monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
-        (tmp_path / 'AGENTS.md').write_bytes(b'\xff\xfe')
+        # A selected host whose own target cannot be decoded: the refusal must
+        # come from that host's plan, not from rejecting the host name.
+        (codex_home / 'AGENTS.md').write_bytes(b'\xff\xfe')
         monkeypatch.setattr(
             install,
             '_approve_install_plan',
@@ -250,13 +260,15 @@ class OrchestratorTests:
             yes=True,
             refresh_templates=False,
             project_root=tmp_path,
-            host=('agents_md',),
-            scope=None,
+            host=('codex',),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
 
         assert install.run_install(opts) == 1
+        # Names the failing host's plan — a rejected host *selector* would
+        # refuse with a ValueError before any host plan is resolved.
+        assert 'codex planning failed' in capsys.readouterr().err
 
     def test_install_confirm_detected_imports_native_codex_memory(
         self, tmp_path, monkeypatch,
@@ -283,7 +295,6 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=True,
             force_virtualized_fs=True,
             confirm_detected=True,
@@ -335,7 +346,6 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -351,16 +361,26 @@ class OrchestratorTests:
         assert records == []
         assert '--yes does not select among detected sources' in out
         assert '--confirm-detected' in out
+
     def test_default_install_setup_wires_claude_on_fresh_project(
         self, tmp_path, monkeypatch,
     ):
+        """Detection-backed setup installs both user-scoped Claude artifacts.
+
+        Every managed target is user-scoped: the continuity rule and the MCP
+        registration. Nothing lands in the project tree, and the retired
+        `~/.claude` hook/settings wiring must not come back.
+        """
+        from daecore.agent_use.constitution import constitution_identity
         from daecore.setup import install
 
         fake_home = tmp_path / '_home'
         fake_home.mkdir()
+        (fake_home / '.claude').mkdir()
         codex_home = fake_home / '.codex'
         codex_home.mkdir()
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
         monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
@@ -374,7 +394,6 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -382,37 +401,58 @@ class OrchestratorTests:
         rc = install.run_install(opts)
 
         assert rc == 4
-        assert (
-            fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js'
-        ).exists()
-        assert not (fake_home / '.claude' / 'hooks' / 'prompt').exists()
-        from daecore.agent_use.policy import POLICY_VERSION
+        continuity_rule = fake_home / '.claude' / 'rules' / 'daecore-continuity.md'
+        assert continuity_rule.exists()
+        assert constitution_identity() in continuity_rule.read_text(encoding='utf-8')
+        assert (fake_home / '.claude.json').exists()
+        # Retired surfaces: no hooks and no settings.json under ~/.claude, and
+        # no project-scoped host file anywhere under the workspace root.
+        assert not (fake_home / '.claude' / 'hooks').exists()
+        assert not (fake_home / '.claude' / 'settings.json').exists()
+        assert not (tmp_path / '.claude').exists()
+        assert not (tmp_path / 'CLAUDE.md').exists()
 
-        user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
-        assert user_claude_md.exists()
-        assert (
-            f'Daecore agent-use policy ({POLICY_VERSION})'
-            in user_claude_md.read_text(encoding='utf-8')
-        )
+    def test_run_install_returns_1_when_step_fails(
+        self, tmp_path, capsys, monkeypatch,
+    ):
+        """A step that fails during apply — not at preflight — exits 1.
 
-    def test_run_install_returns_1_when_step_fails(self, tmp_path, monkeypatch):
+        The host's own rules directory is occupied by a file, so planning
+        resolves a clean CREATE and only the write fails. That keeps the
+        failure inside the step rail, where the verdict must name the step
+        rather than report a preflight refusal.
+        """
         from daecore.setup import install
-        # Force setup to fail by pointing project-root at a file (not dir),
-        # which makes detect_all raise.
-        bogus = tmp_path / 'not-a-dir.txt'
-        bogus.write_text('', encoding='utf-8')
+
+        fake_home = tmp_path / '_home'
+        (fake_home / '.claude').mkdir(parents=True)
+        (fake_home / '.claude' / 'rules').write_text('not a dir\n', encoding='utf-8')
+        monkeypatch.setenv('HOME', str(fake_home))
+        monkeypatch.setenv('USERPROFILE', str(fake_home))
+        monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
+        monkeypatch.setenv('DAECORE_HOME', str(fake_home / '.daecore'))
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(fake_home / '.daecore' / 'memory'))
+        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
+
         opts = install.InstallOptions(
-            skip=frozenset({'models', 'refresh', 'doctor'}),
+            skip=frozenset({'models', 'absorb', 'refresh', 'doctor'}),
             yes=True,
             refresh_templates=False,
-            project_root=bogus,
-            host=('detected',),
-            scope=None,
+            project_root=tmp_path,
+            host=('claude',),
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
+
         rc = install.run_install(opts)
+
+        captured = capsys.readouterr()
         assert rc == 1
+        assert 'steps requiring attention: setup' in captured.out
+        # A preflight refusal reports on stderr and never reaches the step
+        # rail; reading the wrong stream here would hide that regression.
+        assert 'preflight failed' not in captured.err
 
     def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch):
         """Second call on an already-configured workspace returns rc=0 and
@@ -424,6 +464,7 @@ class OrchestratorTests:
         codex_home = fake_home / '.codex'
         codex_home.mkdir()
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
         # Keep records.jsonl reads hermetic — no external memory records.
@@ -438,7 +479,6 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
@@ -465,92 +505,6 @@ class OrchestratorTests:
         assert second_state == first_state
         assert 'nothing to do' in out2
 
-    def test_partial_install_recovery_scrubs_orphan_block(
-        self, tmp_path, capsys, monkeypatch,
-    ):
-        """Seeding an orphan _daecore_owned block (hook file absent) and
-        running run_install triggers the pre-step drift-audit, which scrubs
-        the block from settings.json and logs the action. The requested skips
-        make the otherwise-successful run partial (rc=4).
-
-        Drift-audit only scrubs; it does NOT re-create missing hook files.
-        """
-        import json
-        from pathlib import Path
-
-        from daecore.setup import install
-
-        fake_home = tmp_path / '_home'
-        fake_home.mkdir()
-        monkeypatch.setenv('HOME', str(fake_home))
-        monkeypatch.setenv('USERPROFILE', str(fake_home))
-        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
-        # Keep records scan hermetic.
-        mem_home = fake_home / '.daecore' / 'memory'
-        mem_home.mkdir(parents=True)
-        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(mem_home))
-
-        project = tmp_path / 'project'
-        project.mkdir()
-
-        # Seed settings.json with an orphan daecore-owned block.
-        # The hook file it references does NOT exist on disk.
-        claude_dir = project / '.claude'
-        claude_dir.mkdir()
-        (claude_dir / 'settings.json').write_text(json.dumps({
-            'hooks': {'SessionStart': [{
-                '_daecore_owned': 'claude.hooks.session-start-banner@1',
-                'hooks': [{
-                    'command': (
-                        'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session'
-                        '/session-daecore-first-banner.js"'
-                    ),
-                    'type': 'command',
-                }],
-                'matcher': '*',
-            }]},
-        }), encoding='utf-8')
-        # Confirm: hook file does NOT exist.
-        hook = claude_dir / 'hooks' / 'session' / 'session-daecore-first-banner.js'
-        assert not hook.exists()
-
-        # Skip all five named steps — only drift-audit (which is unconditional
-        # and runs before the step loop) will do any work.
-        opts = install.InstallOptions(
-            skip=frozenset({'models', 'setup', 'refresh', 'doctor'}),
-            yes=True,
-            refresh_templates=False,
-            project_root=project,
-            host=('detected',),
-            scope=None,
-            force_virtualized_fs=True,
-        )
-
-        rc = install.run_install(opts)
-        assert rc == 4
-
-        # Drift-audit must have scrubbed the orphan block from settings.json.
-        settings_after = json.loads(
-            (claude_dir / 'settings.json').read_text(encoding='utf-8')
-        )
-        assert settings_after['hooks']['SessionStart'] == []
-
-        # Drift-audit logs the action to ~/.daecore/install_audit.jsonl.
-        audit_log = fake_home / '.daecore' / 'install_audit.jsonl'
-        assert audit_log.is_file(), 'audit log must be written when orphans are scrubbed'
-        entries = [
-            json.loads(line)
-            for line in audit_log.read_text(encoding='utf-8').splitlines()
-            if line.strip()
-        ]
-        assert len(entries) >= 1
-        assert entries[-1]['scrubbed_settings_blocks'], (
-            'audit entry must list the scrubbed block name(s)'
-        )
-        assert entries[-1]['errors'] == []
-
-        # Drift-audit does NOT re-create the hook file — scrub-only semantics.
-        assert not hook.exists()
 
     def test_invalid_legacy_workspace_config_is_refused_without_mutation(
         self, tmp_path,
@@ -569,7 +523,6 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=workspace,
             host=('detected',),
-            scope=None,
         )
 
         plan = install._resolve_workspace_intake_plan(opts)
@@ -609,7 +562,6 @@ class OrchestratorTests:
                 refresh_templates=False,
                 project_root=workspace,
                 host=('detected',),
-                scope=None,
             )
         )
 
@@ -640,7 +592,6 @@ class OrchestratorTests:
             refresh_templates=False,
             project_root=workspace,
             host=('detected',),
-            scope=None,
         )
 
         plan = install._resolve_workspace_intake_plan(opts)
@@ -675,7 +626,6 @@ class InstallReadinessTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
         )
 
     @staticmethod
@@ -1387,7 +1337,6 @@ class InstallPlanApprovalTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             force_virtualized_fs=True,
         )
 
@@ -1416,11 +1365,6 @@ class InstallPlanApprovalTests:
                 newly_selected=(source,),
             ),
         )
-        monkeypatch.setattr(
-            install,
-            '_resolve_drift_audit_plan',
-            lambda _root: install.DriftAuditPlan(('orphan-hook.js',)),
-        )
 
     def test_decline_applies_no_resolved_mutation(
         self, tmp_path, monkeypatch,
@@ -1438,11 +1382,6 @@ class InstallPlanApprovalTests:
             install,
             '_apply_native_memory_plan',
             lambda _plan, *, project_root: applied.append('native-memory'),
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_drift_audit_plan',
-            lambda _root, _plan: applied.append('drift-audit'),
         )
 
         class Tty:
@@ -1474,11 +1413,6 @@ class InstallPlanApprovalTests:
             '_apply_native_memory_plan',
             lambda _plan, *, project_root: applied.append('native-memory'),
         )
-        monkeypatch.setattr(
-            install,
-            '_apply_drift_audit_plan',
-            lambda _root, _plan: applied.append('drift-audit'),
-        )
 
         assert install.run_install(self._opts(tmp_path, yes=True)) == 4
         unattended = tuple(applied)
@@ -1495,7 +1429,6 @@ class InstallPlanApprovalTests:
         assert tuple(applied) == unattended == (
             'filesystem',
             'native-memory',
-            'drift-audit',
         )
 
     def test_authority_change_after_approval_precedes_accelerator(
@@ -1515,11 +1448,6 @@ class InstallPlanApprovalTests:
             install,
             '_resolve_native_memory_plan',
             lambda _opts: install.NativeMemoryPlan(),
-        )
-        monkeypatch.setattr(
-            install,
-            '_resolve_drift_audit_plan',
-            lambda _root: install.DriftAuditPlan(),
         )
         monkeypatch.setattr(
             install,
@@ -1553,7 +1481,6 @@ class InstallPlanApprovalTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             force_virtualized_fs=True,
         )
 
@@ -1611,11 +1538,6 @@ class InstallPlanApprovalTests:
             '_resolve_native_memory_plan',
             lambda _opts: install.NativeMemoryPlan(),
         )
-        monkeypatch.setattr(
-            install,
-            '_resolve_drift_audit_plan',
-            lambda _root: install.DriftAuditPlan(),
-        )
 
         frozen_roots = []
 
@@ -1640,7 +1562,6 @@ class InstallPlanApprovalTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             force_virtualized_fs=True,
         )
 
@@ -1998,7 +1919,6 @@ class AcceleratorPreflightTests:
             refresh_templates=False,
             project_root=project,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=False,
         )
 
@@ -2602,11 +2522,6 @@ class AcceleratorPreflightTests:
         )
         monkeypatch.setattr(
             install,
-            '_resolve_drift_audit_plan',
-            lambda _root: install.DriftAuditPlan(),
-        )
-        monkeypatch.setattr(
-            install,
             '_resolve_workspace_intake_plan',
             lambda _opts: install.WorkspaceIntakePlan(
                 'not-indexable', tmp_path, 'test workspace',
@@ -2651,11 +2566,6 @@ class AcceleratorPreflightTests:
             install,
             '_resolve_native_memory_plan',
             lambda _opts: install.NativeMemoryPlan(),
-        )
-        monkeypatch.setattr(
-            install,
-            '_resolve_drift_audit_plan',
-            lambda _root: install.DriftAuditPlan(),
         )
         monkeypatch.setattr(
             install,
@@ -2770,11 +2680,6 @@ class AcceleratorPreflightTests:
         )
         monkeypatch.setattr(
             install,
-            '_resolve_drift_audit_plan',
-            lambda _root: install.DriftAuditPlan(),
-        )
-        monkeypatch.setattr(
-            install,
             '_resolve_workspace_intake_plan',
             lambda _opts: install.WorkspaceIntakePlan(
                 'not-indexable', tmp_path, 'test workspace',
@@ -2809,7 +2714,6 @@ class AcceleratorPreflightTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=False,
         )
         rc = install.run_install(opts)
@@ -2830,7 +2734,6 @@ class InstallDependencyGraphTests:
         step_rcs=None,
         readiness_failure: bool = False,
         readiness_success: bool = False,
-        drift_advisory: bool = False,
         setup_action=None,
         orphan_manifest=None,
         recovery_result=None,
@@ -2891,7 +2794,6 @@ class InstallDependencyGraphTests:
         monkeypatch.setattr(install, '_resolve_acceleration_plan', lambda _opts: install.AcceleratorInstallPlan())
         monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (setup_plan, None))
         monkeypatch.setattr(install, '_resolve_native_memory_plan', lambda _opts: install.NativeMemoryPlan())
-        monkeypatch.setattr(install, '_resolve_drift_audit_plan', lambda _root: install.DriftAuditPlan())
         monkeypatch.setattr(
             install,
             '_resolve_workspace_intake_plan',
@@ -2915,14 +2817,6 @@ class InstallDependencyGraphTests:
             lambda *_args, **_kwargs: install.PlanApplyOutcome(
                 'native-memory' not in failures,
                 'native import failed' if 'native-memory' in failures else 'none selected',
-            ),
-        )
-        monkeypatch.setattr(
-            install,
-            '_apply_drift_audit_plan',
-            lambda *_args: install.PlanApplyOutcome(
-                not drift_advisory,
-                'drift audit aborted' if drift_advisory else 'no drift',
             ),
         )
         calls: list[str] = []
@@ -2983,7 +2877,6 @@ class InstallDependencyGraphTests:
             refresh_templates=False,
             project_root=tmp_path,
             host=('detected',),
-            scope=None,
         )
 
         rc = install.run_install(opts)
@@ -3153,21 +3046,18 @@ class InstallDependencyGraphTests:
         )
         assert '--refresh-templates' in captured['host_activations'][0].next_action
 
-    def test_success_records_every_selected_node_and_honest_advisory(
+    def test_success_records_every_selected_node(
         self, tmp_path, monkeypatch,
     ):
         rc, calls, captured = self._run(
             tmp_path,
             monkeypatch,
             readiness_success=True,
-            drift_advisory=True,
         )
 
         results = {result.name: result for result in captured['results']}
         assert rc == 0
         assert set(captured['plan'].nodes) == set(results)
-        assert results['drift-audit'].status == 'advisory'
-        assert results['drift-audit'].note == 'drift audit aborted'
         assert results['daemon+mcp'].status == 'ok'
         assert results['doctor'].status == 'ok'
         assert calls[-1] == 'doctor'
@@ -3185,7 +3075,6 @@ class FsVirtualizationInstallTests:
             refresh_templates=False,
             project_root=project,
             host=('detected',),
-            scope=None,
             allow_editable_runtime=False,
             force_virtualized_fs=force,
         )
@@ -3209,11 +3098,6 @@ class FsVirtualizationInstallTests:
             install,
             '_detect_and_report_memory_store',
             lambda **_kw: pytest.fail('memory-store detection must not run after hard refuse'),
-        )
-        monkeypatch.setattr(
-            install,
-            '_drift_audit',
-            lambda _project_root: pytest.fail('drift audit must not run after hard refuse'),
         )
 
         rc = install.run_install(self._opts(tmp_path))
@@ -3247,7 +3131,6 @@ class FsVirtualizationInstallTests:
             lambda found: acknowledgements.append(found) or (found.path / 'fs_virtualization_acknowledged.json'),
         )
         monkeypatch.setattr(install, '_detect_and_report_memory_store', lambda **_kw: None)
-        monkeypatch.setattr(install, '_drift_audit', lambda _project_root: None)
 
         rc = install.run_install(self._opts(tmp_path, force=True))
 
@@ -3313,189 +3196,6 @@ class FsVirtualizationInstallTests:
         assert 'could not verify' in captured.err
         assert 'resolve-failed' in captured.err
 
-
-class DriftAuditTests:
-    """Pre-install drift audit removes orphan refs from settings.json +
-    chain dispatchers and logs to `~/.daecore/install_audit.jsonl`."""
-
-    @pytest.fixture
-    def fake_home(self, tmp_path, monkeypatch):
-        home = tmp_path / '_home'
-        home.mkdir()
-        monkeypatch.setenv('HOME', str(home))
-        monkeypatch.setenv('USERPROFILE', str(home))
-        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
-        return home
-
-    def test_orphan_target_filenames_finds_settings_block_with_missing_target(
-        self, fake_home, tmp_path,
-    ):
-        import json
-
-        from daecore.setup.install import _orphan_target_filenames
-        project = tmp_path / 'project'
-        (project / '.claude').mkdir(parents=True)
-        (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'SessionStart': [{
-                '_daecore_owned': 'claude.hooks.session-start-banner@1',
-                'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
-                    'type': 'command',
-                }],
-                'matcher': '*',
-            }]},
-        }), encoding='utf-8')
-
-        orphans = _orphan_target_filenames(project)
-        assert 'session-daecore-first-banner.js' in orphans
-
-    def test_orphan_target_filenames_detects_when_only_user_scope_present(
-        self, fake_home, tmp_path,
-    ):
-        # Regression: settings.json + chain dispatchers reference
-        # project-anchored paths (`${CLAUDE_PROJECT_DIR}/...`, `../stop/...`).
-        # A same-named user-scope file at `~/.claude/hooks/...` does not
-        # satisfy those references, so the orphan detector must still
-        # report the missing project-scope target.
-        import json
-
-        from daecore.setup.install import _orphan_target_filenames
-        project = tmp_path / 'project'
-        (project / '.claude').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
-            '// user-scope present\n', encoding='utf-8',
-        )
-        (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'SessionStart': [{
-                '_daecore_owned': 'claude.hooks.session-start-banner@1',
-                'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
-                    'type': 'command',
-                }],
-                'matcher': '*',
-            }]},
-        }), encoding='utf-8')
-
-        orphans = _orphan_target_filenames(project)
-        assert 'session-daecore-first-banner.js' in orphans
-
-    def test_orphan_target_filenames_ignores_when_project_target_present(
-        self, fake_home, tmp_path,
-    ):
-        # Project-scope file exists at the path settings.json references →
-        # not an orphan. User-scope absent.
-        import json
-
-        from daecore.setup.install import _orphan_target_filenames
-        project = tmp_path / 'project'
-        (project / '.claude' / 'hooks' / 'session').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
-            '// project-scope present\n', encoding='utf-8',
-        )
-        (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'SessionStart': [{
-                '_daecore_owned': 'claude.hooks.session-start-banner@1',
-                'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
-                    'type': 'command',
-                }],
-                'matcher': '*',
-            }]},
-        }), encoding='utf-8')
-
-        orphans = _orphan_target_filenames(project)
-        assert orphans == []
-
-    def test_drift_audit_scrubs_and_logs(self, fake_home, tmp_path, capsys):
-        import json
-
-        from daecore.setup.install import _drift_audit
-        project = tmp_path / 'project'
-        (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
-            "const HOOKS = [\n"
-            "  ['session-daecore-first-banner', '../session/session-daecore-first-banner'],\n"
-            "  ['session-user-hook', '../session/session-user-hook'],\n"
-            "];\n",
-            encoding='utf-8',
-        )
-        (project / '.claude' / 'settings.json').write_text(json.dumps({
-            'hooks': {'SessionStart': [{
-                '_daecore_owned': 'claude.hooks.session-start-banner@1',
-                'hooks': [{
-                    'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/session/session-daecore-first-banner.js"',
-                    'type': 'command',
-                }],
-                'matcher': '*',
-            }]},
-        }), encoding='utf-8')
-
-        outcome = _drift_audit(project)
-
-        out = capsys.readouterr().out
-        assert 'auto-fixed' in out
-
-        dispatcher_after = (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').read_text(
-            encoding='utf-8'
-        )
-        assert 'session-daecore-first-banner' not in dispatcher_after
-        assert 'session-user-hook' in dispatcher_after
-
-        settings_after = json.loads(
-            (project / '.claude' / 'settings.json').read_text(encoding='utf-8')
-        )
-        assert settings_after['hooks']['SessionStart'] == []
-
-        audit_log = fake_home / '.daecore' / 'install_audit.jsonl'
-        assert audit_log.is_file()
-        log_entries = [
-            json.loads(line) for line in audit_log.read_text(encoding='utf-8').splitlines()
-            if line.strip()
-        ]
-        assert len(log_entries) == 1
-        assert log_entries[0]['scrubbed_settings_blocks']
-        assert log_entries[0]['scrubbed_dispatcher_lines']
-        assert log_entries[0]['errors'] == []
-        assert outcome.ok
-        assert 'auto-fixed' in outcome.detail
-
-    def test_drift_audit_noop_when_no_orphans(self, fake_home, tmp_path, capsys):
-        from daecore.setup.install import _drift_audit
-        project = tmp_path / 'project'
-        project.mkdir()
-
-        outcome = _drift_audit(project)
-
-        out = capsys.readouterr().out
-        assert 'auto-fixed' not in out
-        audit_log = fake_home / '.daecore' / 'install_audit.jsonl'
-        # No log file when no orphans (clean install = silent audit).
-        assert not audit_log.exists()
-        assert outcome.ok
-        assert outcome.detail == 'no orphan host wiring found'
-
-    def test_drift_audit_apply_failure_returns_advisory_evidence(
-        self, fake_home, tmp_path, monkeypatch, capsys,
-    ):
-        from daecore.setup import install
-
-        project = tmp_path / 'project'
-        project.mkdir()
-        monkeypatch.setattr(
-            install,
-            '_autofix_orphans',
-            lambda *_args: (_ for _ in ()).throw(OSError('locked settings')),
-        )
-
-        outcome = install._apply_drift_audit_plan(
-            project,
-            install.DriftAuditPlan(('orphan-hook.js',)),
-        )
-
-        assert not outcome.ok
-        assert 'OSError: locked settings' in outcome.detail
-        assert 'drift-audit aborted' in capsys.readouterr().err
 
 
 import unittest  # noqa: E402

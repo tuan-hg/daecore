@@ -201,7 +201,6 @@ def _cmd_uninstall(args, *, flow):
         validate_uninstall_plan,
     )
 
-    project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
     scope = getattr(args, 'scope', 'all')
     dry_run = bool(getattr(args, 'dry_run', False))
     purge = bool(getattr(args, 'purge', False))
@@ -212,11 +211,9 @@ def _cmd_uninstall(args, *, flow):
     # the retired split-memory-home selector has no uninstall semantics.
     system_home = home()
 
-    # Scope semantics: a scoped run (`--scope user|project`) unwires that
-    # scope's host integration ONLY. System removal — daemon stop, home
-    # reduction, bundle/manifest, purge — happens exclusively at the full
-    # scope; the global home serves every workspace, so a project-scoped
-    # command must never touch it.
+    # Scope semantics: `--scope user` unwires the user-scoped host
+    # integration ONLY. System removal — daemon stop, home reduction,
+    # bundle/manifest, purge — happens exclusively at the full scope.
     system_removal = scope == 'all'
     if purge and not system_removal:
         flow.stage(
@@ -226,7 +223,7 @@ def _cmd_uninstall(args, *, flow):
         )
         term.step(
             'fail', '--purge requires a full-system uninstall',
-            detail='--scope user/project cannot remove the entire system',
+            detail='--scope user cannot remove the entire system',
             stream=sys.stderr,
         )
         term.fix_hint('daecore uninstall --purge', stream=sys.stderr)
@@ -276,7 +273,7 @@ def _cmd_uninstall(args, *, flow):
         )
 
     try:
-        items = resolve_uninstall_plan(build_uninstall_plan(project_root, scope=scope))
+        items = resolve_uninstall_plan(build_uninstall_plan(scope=scope))
     except (SetupError, ValueError) as exc:
         term.step('fail', 'uninstall refused', detail=str(exc), stream=sys.stderr)
         flow.finish('failed', detail='uninstall plan refused; nothing changed')

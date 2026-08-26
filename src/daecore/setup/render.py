@@ -20,16 +20,7 @@ from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from daecore.agent_use.policy import (
-    POLICY_VERSION as AGENT_USE_POLICY_VERSION,
-)
-from daecore.agent_use.policy import (
-    RenderProfile as AgentUseRenderProfile,
-)
-from daecore.agent_use.policy import (
-    render_agent_use_policy,
-)
-from daecore.config.schema import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
+from daecore.agent_use.constitution import render_constitution
 from daecore.paths import relay_script_path
 
 
@@ -41,25 +32,12 @@ class RenderParams:
     environment introspection.
     """
 
-    python_executable: str
-    launcher_path: str
     daecore_version: str
     daemon_port: int
-    daemon_bind_host: str
-    embed_model: str
-    reranker_model: str
-    lora_onnx_dir: str
-    lora_reranker_dir: str
-    codex_command: str
-    codex_args: str
     codex_approval_mode: str
     mcp_command: str
     mcp_json_args: str
     daecore_command: str
-    daecore_root: str = ''
-    host_adapter_id: str = ''
-    host_hook_sentinel: str = ''
-    host_context_hook_command: str = ''
 
     @cached_property
     def _mapping(self) -> dict[str, str]:
@@ -74,38 +52,15 @@ class RenderParams:
             return p.replace('\\', '/')
 
         return {
-            'python_executable': _fwd(self.python_executable),
-            'launcher_path': _fwd(self.launcher_path),
             'daecore_version': self.daecore_version,
             'daemon_port': str(self.daemon_port),
-            'daemon_bind_host': self.daemon_bind_host,
-            'embed_model': self.embed_model,
-            'reranker_model': self.reranker_model,
-            'lora_onnx_dir': _fwd(self.lora_onnx_dir),
-            'lora_reranker_dir': _fwd(self.lora_reranker_dir),
-            'codex_command': _fwd(self.codex_command),
-            'codex_args': self.codex_args,
             'codex_approval_mode': self.codex_approval_mode,
             'mcp_command': _fwd(self.mcp_command),
             'mcp_json_args': self.mcp_json_args,
             'daecore_command': _fwd(self.daecore_command),
-            'daecore_root': _fwd(self.daecore_root),
-            'host_adapter_id': self.host_adapter_id,
-            'host_hook_sentinel': self.host_hook_sentinel,
-            'host_context_hook_command': _fwd(self.host_context_hook_command),
-            'agent_use_policy_version': AGENT_USE_POLICY_VERSION,
-            'agent_use_policy_parent': render_agent_use_policy(
-                AgentUseRenderProfile.PARENT
-            ),
-            'agent_use_policy_server': render_agent_use_policy(
-                AgentUseRenderProfile.SERVER
-            ),
-            'agent_use_policy_fallback': render_agent_use_policy(
-                AgentUseRenderProfile.FALLBACK
-            ),
-            'agent_use_policy_subagent_json': json.dumps(
-                render_agent_use_policy(AgentUseRenderProfile.SUBAGENT),
-                ensure_ascii=False,
+            'continuity_constitution': render_constitution(),
+            'constitution_json': json.dumps(
+                render_constitution(), ensure_ascii=False,
             ),
         }
 
@@ -118,12 +73,6 @@ def build_render_params(
     *,
     daecore_version: str,
     daemon_port: int = 7424,
-    daemon_bind_host: str = '127.0.0.1',
-    embed_model: str = DEFAULT_EMBED_MODEL,
-    reranker_model: str = DEFAULT_RERANKER_MODEL,
-    lora_onnx_dir: str = '',
-    lora_reranker_dir: str = '',
-    daecore_root: str = '',
     codex_approval_mode: str = 'approve',
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values.
@@ -137,27 +86,15 @@ def build_render_params(
     unrelated placeholder value.
     """
     python = _mcp_python_executable(sys.executable)
-    launcher = _resolve_launcher_path()
     mcp_command, mcp_args = _mcp_invocation(python)
-    codex_args = _args_literal(mcp_args)
     mcp_json_args = _args_literal(mcp_args)
     return RenderParams(
-        python_executable=python,
-        launcher_path=launcher,
         daecore_version=daecore_version,
         daemon_port=daemon_port,
-        daemon_bind_host=daemon_bind_host,
-        embed_model=embed_model,
-        reranker_model=reranker_model,
-        lora_onnx_dir=lora_onnx_dir,
-        lora_reranker_dir=lora_reranker_dir,
-        codex_command=mcp_command,
-        codex_args=codex_args,
         codex_approval_mode=codex_approval_mode,
         mcp_command=mcp_command,
         mcp_json_args=mcp_json_args,
         daecore_command=_daecore_cli_command(),
-        daecore_root=daecore_root,
     )
 
 
@@ -251,12 +188,6 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     if command:
         return command, []
     return python_executable, ['-m', 'daecore.scripts.mcp_launcher']
-
-
-def _codex_mcp_invocation(python_executable: str) -> tuple[str, str]:
-    """Return command/args rendered into Codex config.toml."""
-    command, args = _mcp_invocation(python_executable)
-    return command, _args_literal(args)
 
 
 def _daecore_cli_command() -> str:
@@ -373,39 +304,6 @@ def _args_literal(args: list[str]) -> str:
     return json.dumps(args)
 
 
-def _resolve_launcher_path() -> str:
-    """Return absolute path to the MCP auto-spawn launcher script.
-
-    Resolution order: `daecore.scripts.mcp_launcher` package resource
-    (wheel install) first, then the legacy `daecore.scripts/...` path
-    for older installs, finally the source-tree
-    `<repo>/scripts/mcp_launcher.py` for dev checkouts.
-
-    Returned string is OS-native. Raises `FileNotFoundError` if all
-    three locations miss — this is fatal because Codex config.toml
-    will be unusable without an absolute path baked in at install time.
-    """
-    for module_name in ('daecore.scripts', 'daecore'):
-        try:
-            ref = resources.files(module_name).joinpath(
-                'mcp_launcher.py' if module_name == 'daecore.scripts'
-                else 'scripts/mcp_launcher.py'
-            )
-            if ref.is_file():
-                return str(Path(str(ref)).resolve())
-        except (ModuleNotFoundError, AttributeError, FileNotFoundError):
-            continue
-
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        candidate = parent / 'scripts' / 'mcp_launcher.py'
-        if candidate.is_file():
-            return str(candidate)
-    raise FileNotFoundError(
-        'Could not locate mcp_launcher.py — not in package data, not in source tree.',
-    )
-
-
 def references_stable_relay(rendered_text: str) -> bool:
     """True when `rendered_text` -- an already-rendered template body -- launches
     the MCP relay via the stable path (`relay_script_path()`).
@@ -432,12 +330,11 @@ def _resolve_relay_path() -> str | None:
 
     The relay (``daecore.scripts.mcp_relay``) is launched by a non-venv
     interpreter via this absolute SCRIPT PATH (not ``-m``), because that
-    interpreter cannot import the ``daecore`` package. Mirrors
-    ``_resolve_launcher_path``'s package-data-then-source-tree resolution.
+    interpreter cannot import the ``daecore`` package. Resolution checks
+    packaged data first, then a source-tree checkout.
 
     Returns None (rather than raising) when the relay cannot be located so the
-    caller falls back to the venv launcher — the relay path is an enhancement,
-    not a hard install prerequisite like the Codex launcher path.
+    caller falls back to the installed console script or module launcher.
     """
     try:
         ref = resources.files('daecore.scripts').joinpath('mcp_relay.py')
@@ -519,7 +416,7 @@ _RENDER_RE = re.compile(r'\{\{\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\}\}')
 
 
 def render(template: str, params: RenderParams) -> str:
-    """Substitute `{{name}}` placeholders; leave `${VAR}` references intact."""
+    """Substitute the setup template's declared ``{{name}}`` placeholders."""
     mapping = params.as_mapping()
 
     def repl(match: re.Match[str]) -> str:

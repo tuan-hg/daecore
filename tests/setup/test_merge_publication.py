@@ -1,9 +1,9 @@
 """Managed-file publication: stale renders, direct-call safety, durability.
 
 Three contracts share this file because one change to the merge package broke
-all three at once: the wholly-owned engines classify a changed render the same
-way, an adapter called directly never overwrites a file its own plan refused,
-and publication is durable enough that a failure leaves the predecessor
+all three at once: a wholly-owned engine classifies a changed render as stale,
+an adapter called directly never overwrites a file its own plan refused, and
+publication is durable enough that a failure leaves the predecessor
 byte-identical.
 """
 from __future__ import annotations
@@ -19,7 +19,6 @@ from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.setup.merge import (
     JsonPatchEngine,
     MarkdownSectionEngine,
-    MdcEngine,
     MergeAction,
     MergePlan,
     TomlBlockEngine,
@@ -39,25 +38,10 @@ def authority():
         yield
 
 
-def _mdc(body: str) -> str:
-    return (
-        '---\n'
-        'description: Daecore evidence routing\n'
-        'globs: ["**/*"]\n'
-        'alwaysApply: true\n'
-        '_daecore_owned: cursor.rules.memory-layer@1\n'
-        '---\n'
-        '\n'
-        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
-        f'{body}\n'
-        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
-    )
-
-
 def _js(body: str) -> str:
     return (
         '#!/usr/bin/env node\n'
-        '// _daecore_owned: claude.hooks.session-start-banner@1\n'
+        '// _daecore_owned: cursor.hooks.continuity@1\n'
         f'{body}\n'
     )
 
@@ -72,17 +56,17 @@ def _hash(text: str) -> str:
 # installed, and they agree with each other whenever nobody edited the file.
 # Neither notices that the same template now RENDERS different bytes — a
 # runtime promotion rewrites the interpreter and script paths baked into these
-# files. `WholeFileSentinelEngine` compared the fresh render too; `MdcEngine`
-# did not, so a Cursor rule could stay frozen forever.
+# files, and a constitution revision rewrites the text baked into the owned
+# script. A wholly-owned engine that skipped the fresh-render comparison would
+# leave the installed file frozen forever with no re-run able to refresh it.
 
 
 @pytest.mark.parametrize(
     ('engine', 'build'),
     [
-        (MdcEngine(), _mdc),
         (WholeFileSentinelEngine('.js'), _js),
     ],
-    ids=['mdc', 'whole-file'],
+    ids=['whole-file'],
 )
 def test_an_unedited_file_whose_render_changed_is_stale_refresh(engine, build):
     template_hash = _hash(build('SOURCE'))
@@ -103,10 +87,9 @@ def test_an_unedited_file_whose_render_changed_is_stale_refresh(engine, build):
 @pytest.mark.parametrize(
     ('engine', 'build'),
     [
-        (MdcEngine(), _mdc),
         (WholeFileSentinelEngine('.js'), _js),
     ],
-    ids=['mdc', 'whole-file'],
+    ids=['whole-file'],
 )
 def test_an_unchanged_render_is_still_a_noop(engine, build):
     """The other side of the fix: currency must not become a rewrite loop."""
@@ -126,10 +109,9 @@ def test_an_unchanged_render_is_still_a_noop(engine, build):
 @pytest.mark.parametrize(
     ('engine', 'build'),
     [
-        (MdcEngine(), _mdc),
         (WholeFileSentinelEngine('.js'), _js),
     ],
-    ids=['mdc', 'whole-file'],
+    ids=['whole-file'],
 )
 def test_a_genuinely_edited_file_is_still_customized(engine, build):
     """Currency must not swallow an operator edit."""
@@ -162,10 +144,9 @@ def _customized_plan(engine, build, tmp_path: Path) -> tuple[Path, MergePlan, by
 @pytest.mark.parametrize(
     ('engine', 'build'),
     [
-        (MdcEngine(), _mdc),
         (WholeFileSentinelEngine('.js'), _js),
     ],
-    ids=['mdc', 'whole-file'],
+    ids=['whole-file'],
 )
 def test_a_direct_apply_never_overwrites_a_customized_file(
     engine, build, tmp_path, authority,
@@ -173,7 +154,7 @@ def test_a_direct_apply_never_overwrites_a_customized_file(
     """Only the executor may convert an APPROVED customized plan into a write.
 
     A plan alone does not prove an operator agreed to lose their edits, so an
-    engine invoked outside `apply_plans` must refuse. Four of the five engines
+    engine invoked outside `apply_plans` must refuse. Every engine but one
     keyed only on NOOP and would have written the payload.
     """
     target, plan, before = _customized_plan(engine, build, tmp_path)
@@ -208,10 +189,9 @@ def test_a_direct_apply_never_overwrites_a_sentinel_less_file(tmp_path, authorit
         MarkdownSectionEngine(),
         JsonPatchEngine(),
         TomlBlockEngine(),
-        MdcEngine(),
         WholeFileSentinelEngine('.js'),
     ],
-    ids=['markdown', 'json', 'toml', 'mdc', 'whole-file'],
+    ids=['markdown', 'json', 'toml', 'whole-file'],
 )
 def test_every_adapter_refuses_a_non_writable_plan(engine, tmp_path, authority):
     """One assertion per adapter, keyed on the shared `is_writable` rule."""
@@ -305,7 +285,6 @@ def test_a_failed_publication_is_reported_as_failed_not_written(
         template_text=template,
         template_hash=_hash(template),
         merge_plan=plan,
-        scope='user',
         expected_exists=False,
         expected_content_hash=None,
     )])])

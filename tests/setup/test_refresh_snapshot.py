@@ -256,7 +256,6 @@ def test_fresh_workspace_snapshot_uses_projected_authority_without_writing_it(
         refresh_templates=False,
         project_root=workspace,
         host=('detected',),
-        scope=None,
     ))
     assert plan.status == 'register'
     assert plan.entry is not None

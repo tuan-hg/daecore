@@ -14,7 +14,13 @@ from pathlib import Path
 from daecore.cli import machine
 
 _SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
-_INTERNAL_MACHINE_ONLY = {'_context-bind'}
+_INTERNAL_MACHINE_ONLY = {'serve', '_drift-plan'}
+"""Internal routes exempt from the published machine manifest.
+
+Every name here must still parse, or the exemption silently drops a live
+route's manifest requirement — which is exactly what a retired route left
+behind does.
+"""
 
 
 def test_every_invocable_route_declares_its_own_handler(routes):
@@ -33,6 +39,9 @@ def test_every_invocable_route_declares_its_own_handler(routes):
 def test_machine_manifest_exactly_matches_live_json_capable_routes(routes):
     classes = (machine.CONTRACTED, machine.DIRECT_CONTRACTED, machine.UNSTABLE)
     assert not any(a & b for i, a in enumerate(classes) for b in classes[i + 1 :])
+    live = {r.spelling for r in routes if r.invocable}
+    stale = _INTERNAL_MACHINE_ONLY - live
+    assert not stale, f'exemptions for routes that no longer parse: {sorted(stale)}'
     capable = {r.spelling for r in routes if r.invocable and r.json_capable}
     assert set().union(*classes) == capable - _INTERNAL_MACHINE_ONLY
 

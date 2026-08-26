@@ -5,7 +5,6 @@
   "tests/cli/test_portable_encrypted.py": 1735,
   "tests/cli/test_uninstall_bundle.py": 1679,
   "tests/cli/test_update_command.py": 1212,
-  "tests/eval/test_agent_use_v3_conformance.py": 2555,
   "tests/eval/test_classifier_label_campaign.py": 3192,
   "tests/eval/test_decision_grade_runner.py": 1267,
   "tests/eval/test_multihop_evaluator.py": 1291,
@@ -18,8 +17,7 @@
   "tests/indexing/test_indexer.py": 1205,
   "tests/memory/test_native_import.py": 1376,
   "tests/server/test_server_watcher.py": 1399,
-  "tests/setup/test_install.py": 3618,
-  "tests/setup/test_setup_cli.py": 1552,
-  "tests/setup/test_setup_merge.py": 1557,
+  "tests/setup/test_install.py": 3318,
+  "tests/setup/test_setup_merge.py": 1489,
   "tests/workspace/test_scoped_recall.py": 1292
 }

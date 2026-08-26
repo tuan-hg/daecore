@@ -614,17 +614,6 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
         lock.release()
 
 
-def agent_release_notice() -> str | None:
-    """Read the current release notice for one host-bound agent session."""
-    if not passive_update_checks_enabled():
-        return None
-    try:
-        state = read_update_state()
-    except UpdateStateError:
-        return None
-    return _release_notice_text(state, agent=True) if state is not None else None
-
-
 _NOTICE_REFRESH_LOCK = threading.Lock()
 
 
@@ -1506,7 +1495,6 @@ __all__ = [
     'UpdateStateError',
     'VersionPollResult',
     'acquire_update_lock',
-    'agent_release_notice',
     'claim_human_release_notice',
     'committed_revision',
     'default_runtime_root',

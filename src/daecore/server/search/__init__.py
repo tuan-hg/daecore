@@ -62,7 +62,6 @@ from daecore.server.search.history import (  # noqa: F401
     _HISTORY_MAX_RESULTS,
     _corpus_history_item,
     _memory_history_item,
-    _orientation_items_for_refs,
     _recent_corpus_items,
     _recent_memory_items,
     _row_col,

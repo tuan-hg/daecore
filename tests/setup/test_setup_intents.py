@@ -8,14 +8,13 @@ def test_setup_materializes_optional_capability_defaults(tmp_path, monkeypatch) 
     from daecore.setup import cli
     from daecore.setup import render as render_mod
 
-    root = tmp_path / "workspace"
-    root.mkdir()
-    user_home = root / "home"
+    user_home = tmp_path / "home"
     codex_home = user_home / ".codex"
     codex_home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(user_home))
     monkeypatch.setenv("USERPROFILE", str(user_home))
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("COPILOT_HOME", str(user_home / ".copilot"))
     monkeypatch.setenv("DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME", "1")
     monkeypatch.setattr(render_mod, "_base_python_executable", lambda: None)
     monkeypatch.setattr(render_mod, "_resolve_relay_path", lambda: None)
@@ -26,13 +25,7 @@ def test_setup_materializes_optional_capability_defaults(tmp_path, monkeypatch) 
     )
 
     with operation_scope("daecore.cli.setup", initiator=Initiator.CLI):
-        assert cli.main([
-            "--host",
-            "codex",
-            "--yes",
-            "--project-root",
-            str(root),
-        ]) == 0
+        assert cli.main(["--host", "codex", "--yes"]) == 0
 
     registry = read_intent_registry(user_home / ".daecore" / "assurance-intent.json")
     assert set(registry.records) == {"host.integrations", "models.acceleration"}

@@ -43,20 +43,18 @@ from daecore.health_readiness import HealthReadiness
 # Patch seam owned by this namespace: the fs-safety module resolves it back
 # through ``daecore.setup.install`` at call time.
 from daecore.setup.fs_probe import write_virtualization_ack  # noqa: F401
+from daecore.setup.hosts import HOST_INTEGRATIONS, HOST_KEYS
 from daecore.setup.install.apply import (  # noqa: F401
     _append_audit_log,
     _apply_acceleration_install_plan,
     _apply_authority_install_plan,
     _apply_doctor_install_plan,
-    _apply_drift_audit_plan,
     _apply_models_install_plan,
     _apply_refresh_install_plan,
     _apply_refresh_install_plan_inner,
     _apply_resolved_setup_plan,
     _apply_workspace_intake_plan,
-    _autofix_orphans,
     _cleanup_install_refresh_inputs,
-    _drift_audit,
     _run_refresh,
     _runtime_config_after_intake,
     _runtime_config_for_registry,
@@ -81,18 +79,15 @@ from daecore.setup.install.native_memory import (  # noqa: F401
 )
 from daecore.setup.install.planning import (  # noqa: F401
     _approve_install_plan,
-    _approved_setup_source_postimages,
     _blocked_install_dependencies,
     _freeze_install_dependencies,
     _install_corpus_applicability,
     _install_setup_unmet_postconditions,
     _new_discovery_inputs_since_indexed,
-    _orphan_target_filenames,
     _print_install_plan,
     _read_path_preimage,
     _refresh_install_plan_currentness,
     _resolve_acceleration_plan,
-    _resolve_drift_audit_plan,
     _resolve_runtime_config_plan,
     _resolve_setup_hosts,
     _resolve_setup_plan,
@@ -138,7 +133,6 @@ class InstallOptions:
     refresh_templates: bool
     project_root: Path
     host: tuple[str, ...]
-    scope: str | None
     allow_editable_runtime: bool = False
     force_virtualized_fs: bool = False
     confirm_detected: bool = False
@@ -260,14 +254,6 @@ class NativeMemoryPlan:
 
 
 @dataclass(frozen=True)
-class DriftAuditPlan:
-    """Exact orphan targets the automatic drift repair may remove."""
-
-    orphan_names: tuple[str, ...] = ()
-    error: str | None = None
-
-
-@dataclass(frozen=True)
 class FsInstallPlan:
     """Filesystem safety verdict with an optional deferred acknowledgement."""
 
@@ -355,7 +341,6 @@ class RefreshInstallPlan:
     registry: Any | None = None
     workspace_configs: tuple[tuple[str, Any], ...] = ()
     frozen_inputs: Any | None = None
-    approved_source_postimages: tuple[tuple[Path, str | None], ...] = ()
     build_mode: str = 'scoped'
     action: str = 'refresh'
     detail: str = 'workspace index requires refresh'
@@ -375,7 +360,6 @@ class InstallPlan:
     runtime_config: RuntimeConfigPlan
     accelerator: AcceleratorInstallPlan
     native_memory: NativeMemoryPlan
-    drift_audit: DriftAuditPlan
     orphan_manifest: dict | None
     setup: Any | None
     setup_hosts: tuple[str, ...]
@@ -393,7 +377,6 @@ class InstallPlan:
 _INSTALL_NODE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     'filesystem': (),
     'native-memory': ('filesystem',),
-    'drift-audit': ('filesystem',),
     'models': ('filesystem',),
     'setup': ('filesystem',),
     'absorb': ('filesystem',),
@@ -460,10 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     selector.add_argument(
         '--host',
         action='append',
-        choices=[
-            'agents_md', 'claude_md', 'claude', 'codex', 'cursor', 'copilot',
-            'detected',
-        ],
+        choices=[*HOST_KEYS, 'detected'],
         default=[],
         help=(
             'Select one or more exact setup hosts. Repeatable. Use `detected` '
@@ -473,11 +453,6 @@ def build_parser() -> argparse.ArgumentParser:
     selector.add_argument(
         '--plan', type=Path,
         help='Resolve install host selection and setup policy from a setup YAML plan.',
-    )
-    p.add_argument(
-        '--scope',
-        choices=['project', 'user'],
-        help='Pass-through to the setup step.',
     )
     p.add_argument(
         '--allow-editable-runtime',
@@ -532,7 +507,6 @@ def main(argv: list[str] | None = None) -> int:
         refresh_templates=bool(args.refresh_templates),
         project_root=args.project_root.resolve(),
         host=tuple(args.host),
-        scope=args.scope,
         allow_editable_runtime=bool(args.allow_editable_runtime),
         force_virtualized_fs=bool(args.force_virtualized_fs),
         confirm_detected=bool(args.confirm_detected),
@@ -685,19 +659,10 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         )
         return 1
     setup_hosts = setup_plan.selected_hosts if setup_plan is not None else ()
-    try:
-        setup_source_postimages = _approved_setup_source_postimages(setup_plan)
-    except ValueError as exc:
-        flow.stage('preflight', 'Checking host setup postimages', detail='refused')
-        term.step(
-            'fail', 'setup preflight failed', detail=str(exc), stream=sys.stderr,
-        )
-        return 1
 
     # Native source selection is intentionally separate from binary approval.
     # It is read-only until the whole plan below is approved.
     native_plan = _resolve_native_memory_plan(opts)
-    drift_plan = _resolve_drift_audit_plan(opts.project_root)
     workspace_plan = (
         WorkspaceIntakePlan('skipped', opts.project_root, '--skip flag')
         if 'absorb' in opts.skip
@@ -757,14 +722,10 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         refresh_current, refresh_detail = _refresh_install_plan_currentness(
             refresh_plan,
         )
-        if refresh_current and setup_source_postimages:
-            refresh_current = False
-            refresh_detail = 'approved project host files require index reconciliation'
         refresh_plan = replace(
             refresh_plan,
             action='skip-current' if refresh_current else 'refresh',
             detail=refresh_detail,
-            approved_source_postimages=setup_source_postimages,
         )
         if refresh_plan.action == 'refresh':
             from daecore.retrieval.indexer import _workspace_refresh_requires_global
@@ -865,7 +826,7 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                 )
     resolved_opts = replace(opts, host=setup_hosts)
     selected_steps = tuple(name for name in STEP_NAMES if name not in opts.skip)
-    nodes: tuple[str, ...] = ('filesystem', 'native-memory', 'drift-audit')
+    nodes: tuple[str, ...] = ('filesystem', 'native-memory')
     nodes += tuple(
         name
         for name in selected_steps
@@ -881,7 +842,6 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         runtime_config=runtime_config,
         accelerator=accelerator_plan,
         native_memory=native_plan,
-        drift_audit=drift_plan,
         orphan_manifest=orphan_manifest,
         setup=setup_plan,
         setup_hosts=setup_hosts,
@@ -991,20 +951,6 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         rc=0 if native_outcome is None or native_outcome.ok else 1,
         note=native_outcome.detail if native_outcome is not None else '',
     ))
-    drift_outcome = _apply_drift_audit_plan(
-        plan.options.project_root,
-        plan.drift_audit,
-    )
-    results.append(StepResult(
-        name='drift-audit',
-        status=(
-            'ok'
-            if drift_outcome is None or drift_outcome.ok
-            else 'advisory'
-        ),
-        note=drift_outcome.detail if drift_outcome is not None else '',
-    ))
-
     approved_opts = replace(plan.options, yes=True)
     from daecore.cli import exit_codes
 
@@ -1365,21 +1311,12 @@ def _print_step_blocked(name: str, blockers: tuple[str, ...]) -> None:
 
 
 _HOST_ACTIVATION_LABELS = {
-    'claude': 'Claude Code',
-    'codex': 'Codex CLI',
-    'cursor': 'Cursor',
-    'agents_md': 'AGENTS.md',
-    'claude_md': 'CLAUDE.md',
-    'copilot': 'GitHub Copilot',
+    integration.key: integration.title for integration in HOST_INTEGRATIONS
 }
 
 _HOST_NEW_SESSION_ACTIONS = {
-    'claude': 'start a new Claude Code session',
-    'codex': 'start a new Codex CLI session',
-    'cursor': 'start a new Cursor session',
-    'agents_md': 'start a new agent session in this workspace',
-    'claude_md': 'start a new Claude Code session in this workspace',
-    'copilot': 'start a new GitHub Copilot chat in this workspace',
+    integration.key: f'start a new {integration.title} session'
+    for integration in HOST_INTEGRATIONS
 }
 
 _ACTIVE_HOST_EVIDENCE_CLASSES = frozenset({

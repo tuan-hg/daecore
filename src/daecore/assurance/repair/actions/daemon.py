@@ -237,7 +237,7 @@ def _resolve_daemon_health_plan(ctx: RemediationContext) -> _DaemonHealthPlan:
                 'noop', 'host-align marker already pinned to current fingerprint',
             ),
         )
-    paths = tuple(default_host_config_paths(ctx.project_root))
+    paths = tuple(default_host_config_paths())
     try:
         command, args = _canonical_mcp_invocation()
         preimages: list[tuple[Any, bool, str | None]] = []

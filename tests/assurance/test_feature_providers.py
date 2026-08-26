@@ -263,7 +263,6 @@ def test_host_provider_keeps_customization_visible_as_attention() -> None:
     )
 
     provider = HostIntegrationsProvider(
-        (),
         inspector=lambda: HostInspection(
             managed_hosts=1,
             targets=2,

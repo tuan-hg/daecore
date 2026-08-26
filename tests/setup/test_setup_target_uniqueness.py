@@ -1,8 +1,12 @@
-"""Setup target ownership and plan-uniqueness regression coverage."""
+"""No two managed rows may claim the same file.
+
+Two plan items pointing at one target make the last write win silently, so
+the planner's inputs must be unique and the executor must refuse a plan that
+is not — before it writes anything.
+"""
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,8 +19,7 @@ from daecore.setup.cli import (
     StableRelayPlan,
     _apply_setup_plan_locked,
 )
-from daecore.setup.config import SetupConfig
-from daecore.setup.detection import detect_all
+from daecore.setup.hosts import HOST_INTEGRATIONS, HOST_KEYS
 from daecore.setup.merge import MergeAction, MergePlan
 from daecore.setup.plan import HostPlan, PlanItem, build_plan
 from daecore.setup.render import build_render_params
@@ -48,6 +51,10 @@ def _replacement(target: Path, payload: str) -> PlanItem:
     )
 
 
+def _normalised(paths) -> list[str]:
+    return [os.path.normcase(str(path.resolve(strict=False))) for path in paths]
+
+
 def test_duplicate_target_plan_is_refused_before_first_write(tmp_path: Path) -> None:
     target = tmp_path / 'config.json'
     target.write_text('original', encoding='utf-8')
@@ -73,47 +80,33 @@ def test_duplicate_target_plan_is_refused_before_first_write(tmp_path: Path) -> 
     assert target.read_text(encoding='utf-8') == 'original'
 
 
-def test_user_host_files_are_not_replanned_as_project_targets(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_every_managed_target_is_claimed_by_exactly_one_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_home = tmp_path / 'home'
-    claude_instructions = fake_home / '.claude' / 'CLAUDE.md'
-    claude_instructions.parent.mkdir(parents=True)
-    claude_instructions.write_text('user instructions\n', encoding='utf-8')
-    codex_config = fake_home / '.codex' / 'config.toml'
-    codex_config.parent.mkdir(parents=True)
-    codex_config.write_text(
-        "[mcp_servers.daecore]\ncommand = 'daecore'\n",
-        encoding='utf-8',
-    )
-    cursor_mcp = fake_home / '.cursor' / 'mcp.json'
-    cursor_mcp.parent.mkdir(parents=True)
-    cursor_mcp.write_text(
-        json.dumps({'mcpServers': {'daecore': {'command': 'daecore'}}}),
-        encoding='utf-8',
-    )
-    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
-    monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+    """Hosts share a user home, and two of them ship a markdown surface, so
+    overlap is a live possibility rather than a theoretical one."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'codex'))
+    monkeypatch.setenv('COPILOT_HOME', str(tmp_path / 'copilot'))
 
-    plans = build_plan(
-        signals=detect_all(fake_home),
-        enabled_hosts={
-            'agents_md': True,
-            'claude_md': True,
-            'claude': True,
-            'codex': True,
-            'cursor': True,
-            'copilot': True,
-        },
-        setup_config=SetupConfig(),
-        render_params=build_render_params(daecore_version='test'),
-        project_root=fake_home,
+    declared = _normalised(
+        path
+        for integration in HOST_INTEGRATIONS
+        for artifact in integration.artifacts
+        for path in integration.artifact_paths(artifact)
     )
-    targets = [
-        os.path.normcase(str(item.target_path.resolve(strict=False)))
-        for host_plan in plans if host_plan.enabled
+    planned = _normalised(
+        item.target_path
+        for host_plan in build_plan(
+            enabled_hosts=dict.fromkeys(HOST_KEYS, True),
+            render_params=build_render_params(daecore_version='test'),
+        )
+        if host_plan.enabled
         for item in host_plan.items
-    ]
+    )
 
-    assert len(targets) == len(set(targets))
+    assert len(declared) == len(set(declared))
+    assert sorted(planned) == sorted(declared)

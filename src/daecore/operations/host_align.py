@@ -202,27 +202,17 @@ def _align_hosts_locked(
     return report
 
 
-def default_host_config_paths(project_root: Path) -> list[Path]:
+def default_host_config_paths() -> list[Path]:
+    """User-scoped host configs the align tool knows how to restamp.
+
+    All supported host integration is user-scoped, and a project-tree host
+    file is by definition user-authored, so alignment never touches one. The
+    Claude, Cursor, and Copilot user registrations are refreshed by
+    `daecore setup --refresh-templates`; the Codex user config is the one
+    surface this tool re-aligns directly.
+    """
     home = Path.home()
-    candidates = [
-        project_root / ".mcp.json",
-        project_root / ".codex" / "config.toml",
-        home / ".codex" / "config.toml",
-    ]
-    # Deduplicate on resolved identity: with project_root == home (running
-    # from the home directory) the project and user Codex configs are the
-    # same file, and counting it twice inflates checked/drifted and applies
-    # twice.
-    unique: list[Path] = []
-    seen: set[str] = set()
-    for candidate in candidates:
-        try:
-            key = str(candidate.resolve())
-        except OSError:
-            key = str(candidate)
-        if key not in seen:
-            seen.add(key)
-            unique.append(candidate)
+    unique = [home / ".codex" / "config.toml"]
     return unique
 
 

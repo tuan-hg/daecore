@@ -13,13 +13,7 @@ from daecore.sentinel import (
     parse_ownership_line,
     verify_owned_text,
 )
-from daecore.setup.hook_manifest import (
-    HOSTS,
-    SCOPES,
-    ManagedHook,
-    active_hooks,
-    hook_path,
-)
+from daecore.setup.hosts import HOST_INTEGRATIONS, ArtifactSpec
 
 
 class SentinelFixAction(Enum):
@@ -41,34 +35,39 @@ class SetupSentinelIssue:
     breach_kind: BreachKind | None = None
 
 
-def iter_hook_target_paths(project_root: Path) -> list[tuple[Path, ManagedHook]]:
-    """Every managed hook target, at every scope it can occupy.
+def iter_whole_file_targets() -> list[tuple[Path, ArtifactSpec]]:
+    """Every managed whole-file script target across the host inventory.
 
-    Doctor used to watch four Claude paths, so a drifted `post`, `precompact`,
-    or `lib` file — and every Cursor and Codex hook — was invisible to
-    sentinel inspection and repair. The manifest is now the whole set.
-
-    The manifest contains only live managed files, so an obsolete local hook
-    cannot become a permanent product compatibility path.
+    The host inventory contains only live managed files, so an obsolete
+    local hook cannot become a permanent product compatibility path.
     """
     return [
-        (hook_path(entry, scope=scope, project_root=project_root), entry)
-        for scope in SCOPES
-        for host in HOSTS
-        for entry in active_hooks(host, scope=scope)
+        (path, artifact)
+        for integration in HOST_INTEGRATIONS
+        for artifact in integration.artifacts
+        for path in integration.artifact_paths(artifact)
+        if artifact.kind == 'whole-file-js'
     ]
 
 
-def collect_setup_sentinel_issues(project_root: Path) -> list[SetupSentinelIssue]:
-    """Collect sentinel drift at known Daecore hook target paths."""
+def _artifact_ownership_key(artifact: ArtifactSpec) -> str:
+    """The `_daecore_owned` key a whole-file artifact carries, sans version."""
+    substring = artifact.removal.sentinel_substring or ''
+    key = substring.rpartition(':')[2].strip()
+    return key.rsplit('@', 1)[0]
+
+
+def collect_setup_sentinel_issues() -> list[SetupSentinelIssue]:
+    """Collect sentinel drift at known Daecore-owned script target paths."""
     registry = SentinelRegistry()
     issues: list[SetupSentinelIssue] = []
-    for path, target in iter_hook_target_paths(project_root):
+    for path, artifact in iter_whole_file_targets():
         if not path.exists():
             continue
-        expected_key = SentinelKey.parse(target.ownership_key)
+        ownership_key = _artifact_ownership_key(artifact)
+        expected_key = SentinelKey.parse(ownership_key)
         if expected_key is None:
-            raise ValueError(f'invalid hook target sentinel key: {target.ownership_key!r}')
+            raise ValueError(f'invalid artifact sentinel key: {ownership_key!r}')
         try:
             text = path.read_text(encoding='utf-8')
         except OSError:

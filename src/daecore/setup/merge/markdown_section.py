@@ -1,7 +1,8 @@
 """Markdown section-marker merge engine.
 
-Target files: `AGENTS.md` (cross-host primer) and
-`.github/copilot-instructions.md` (Copilot section append).
+Target files: the user-scoped markdown instruction surfaces that carry the
+Continuity Constitution rendering (Claude rules file, Codex AGENTS.md,
+Copilot user instructions).
 
 The Daecore-owned block is delimited by paired HTML comments:
 
@@ -30,7 +31,7 @@ from .types import (
     require_setup_write_authority,
 )
 
-SECTION_NAME = 'daecore-memory-layer'
+SECTION_NAME = 'daecore-continuity'
 """Canonical section identifier — stable across versions; bump only on shape change."""
 
 TEMPLATE_MARKER_RE = re.compile(

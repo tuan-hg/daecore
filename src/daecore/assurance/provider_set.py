@@ -25,7 +25,6 @@ class AssuranceProviderSet:
 @dataclass(frozen=True, slots=True)
 class AssuranceRuntimeContext:
     config: Any | None
-    workspace_roots: tuple[Path, ...]
     workspace_count: int
 
 
@@ -41,15 +40,13 @@ def load_assurance_runtime_context(
             config = load_config()
         except (OSError, RuntimeError, TypeError, ValueError):
             config = None
-    fallback = Path(getattr(config, "repo_root", Path.cwd()))
     try:
         from daecore.workspace.registry import load_registry
 
         workspaces = load_registry().enabled_workspaces()
     except (OSError, TypeError, ValueError):
-        return AssuranceRuntimeContext(config, (fallback,), 0)
-    roots = tuple(Path(item.root_path) for item in workspaces)
-    return AssuranceRuntimeContext(config, roots or (fallback,), len(workspaces))
+        return AssuranceRuntimeContext(config, 0)
+    return AssuranceRuntimeContext(config, len(workspaces))
 
 
 def _path_estimate(
@@ -135,7 +132,6 @@ def build_assurance_provider_set(
     catalog: Any,
     repair_registry: Any,
     checkpoint_engine: Any,
-    workspace_roots: tuple[Path, ...],
     workspace_count: int,
     scratch_root: Path | str | None = None,
     key_verdict_supplier: Callable[[], Any] | None = None,
@@ -204,7 +200,7 @@ def build_assurance_provider_set(
             ),
         ),
         EventSchemaProvider(resolved_home),
-        HostIntegrationsProvider(workspace_roots or (Path.cwd(),)),
+        HostIntegrationsProvider(),
         RecoveryCheckpointProvider(ledger),
     )
     observations = ProviderRegistry(providers)

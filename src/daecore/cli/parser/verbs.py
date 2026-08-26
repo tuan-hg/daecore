@@ -141,9 +141,12 @@ def _wire_lifecycle_verbs(sub):
     )
     uninstall_p.add_argument(
         '--scope',
-        choices=('user', 'project', 'all'),
+        choices=('user', 'all'),
         default='all',
-        help='Which install scope(s) to remove from (default: all).',
+        help=(
+            'What to remove: `user` unwires host integration only; `all` '
+            '(default) additionally removes the Daecore system.'
+        ),
     )
     uninstall_p.add_argument(
         '--purge',
@@ -174,18 +177,14 @@ def _wire_lifecycle_verbs(sub):
             '--yes and the exact value PURGE.'
         ),
     )
-    uninstall_p.add_argument(
-        '--project-root',
-        help='Project root (defaults to CWD).',
-    )
     disable_p = sub.add_parser(
         'disable',
         help='Disable Daecore entirely, or disable one workspace',
         description=(
-            'Without a workspace, hold the whole installation off: hooks and '
-            'the MCP server stay silent and the daemon stops. With a '
+            'Without a workspace, hold the whole installation off: the MCP '
+            'server refuses work and the daemon stops. With a '
             'workspace (registry id or display name), disable only that '
-            'workspace: it leaves recall, indexing, watching, and hooks as '
+            'workspace: it leaves recall, indexing, and watching as '
             'though it were not registered until re-enabled.'
         ),
     )

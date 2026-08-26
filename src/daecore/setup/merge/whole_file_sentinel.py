@@ -224,7 +224,7 @@ class WholeFileSentinelEngine:
         """Body content used for hashing — strip the template-marker line.
 
         Re-stamping the marker on every install would otherwise churn the
-        installed_hash. Mirrors `MdcEngine._canonical_body`.
+        installed_hash.
         """
         return self._marker_line_re.sub('\n', text).strip('\n')
 

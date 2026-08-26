@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _runtime(build_release, *, drop: str = '') -> list:
-    paths = [*build_release.REQUIRED_RUNTIME_FILES, 'daecore/setup/templates/AGENTS.md.tmpl']
+    paths = [*build_release.REQUIRED_RUNTIME_FILES, 'daecore/setup/templates/constitution-section.md.tmpl']
     return [build_release.Member(path, 'hash') for path in paths if path != drop]
 
 

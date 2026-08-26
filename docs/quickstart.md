@@ -135,7 +135,7 @@ you want to drive them individually:
 
 ```bash
 daecore models prepare  # 1. Download, verify, and probe the release model bundles.
-daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
+daecore setup           # 2. Connect the user-scoped agent hosts.
 daecore absorb          # 3. Register this workspace in the shared index.
 daecore refresh         # 4. Index your markdown corpus.
 daecore doctor          # 5. Findings-first health check; exits 1 on an issue.
@@ -178,12 +178,15 @@ Skip a step in the orchestrator with `--skip`:
 
 ```bash
 daecore install --skip models      # if models are already prepared
-daecore install --skip refresh               # re-wire hosts and verify the workspace
+daecore install --skip refresh     # re-wire hosts and verify the workspace
 ```
 
 ## Wire to your MCP host
 
-Add to your project's `.mcp.json`:
+For Claude Code, Cursor, Codex CLI, and the GitHub Copilot CLI, `daecore setup` writes
+the user-scoped registration for you — see [`setup.md`](setup.md). For any
+other MCP host, add an entry by hand to that host's own server configuration
+(Daecore neither writes nor manages it):
 
 ```json
 {
@@ -195,7 +198,11 @@ Add to your project's `.mcp.json`:
 }
 ```
 
-Restart Claude Code, Codex, Cursor, Continue, or any MCP host. The recall
+Restart the host afterwards. For substantive tasks, the installed
+Constitution directs the agent to consider Daecore proactively after the real
+task is known and to use the appropriate continuity operation when it can
+materially improve the work; session start itself performs no retrieval.
+The recall
 surface is fixed and hand-built — workspace `[[sources]]` blocks in
 `~/.daecore/daecore.toml` control what gets indexed, not what tools exist.
 The agent sees:
@@ -263,12 +270,12 @@ matches the eval framework's hit@K target.
 
 ### Shared daemon for parallel subagent fanout (optional)
 
-The setup-generated launcher (`daecore-mcp`) runs in auto mode. It uses
-one shared daemon when possible and exits non-zero if the daemon path
-cannot be made safe. For parallel subagent fanout, this avoids every spawned
-subagent paying a fresh ONNX model load and index hydration. Setup renders the installed console
-script from the active runtime so source checkout edits do not leak into
-MCP hosts until you install or update Daecore.
+The registration setup writes runs in auto mode. It uses one shared daemon
+when possible and exits non-zero if the daemon path cannot be made safe. For
+parallel subagent fanout, this avoids every spawned subagent paying a fresh
+ONNX model load and index hydration. Setup renders the relay from the active
+runtime, so source-checkout edits do not leak into MCP hosts until you install
+or update Daecore.
 
 The stdio config that setup writes already shares one daemon: the launcher
 auto-probes it, demand-starts it when absent, and proxies stdio↔HTTP. There
@@ -284,13 +291,13 @@ reconnects.
 Clients may also be pointed directly at the daemon:
 
 ```toml
-# Codex ~/.codex/config.toml
+# Codex <CODEX_HOME>/config.toml
 [mcp_servers.daecore]
 url = "http://127.0.0.1:7424/mcp"
 ```
 
 ```jsonc
-// Claude Code .mcp.json
+// Claude Code active profile .claude.json
 { "mcpServers": { "daecore": { "type": "http", "url": "http://127.0.0.1:7424/mcp" } } }
 ```
 

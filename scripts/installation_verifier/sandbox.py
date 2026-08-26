@@ -271,6 +271,7 @@ def child_env(sandbox: Sandbox) -> dict[str, str]:
         # operator's real `~/.codex/memories`, so every host root that has a
         # documented override gets one pointing inside the sandbox.
         'CODEX_HOME': str(sandbox.profile / 'codex'),
+        'COPILOT_HOME': str(sandbox.profile / 'copilot'),
     })
     if os.name == 'nt':
         env.update({

@@ -151,7 +151,6 @@ def test_run_install_refuses_plaintext_before_step_execution(
         refresh_templates=False,
         project_root=project,
         host=("detected",),
-        scope=None,
     )
 
     assert install.run_install(options) == 1

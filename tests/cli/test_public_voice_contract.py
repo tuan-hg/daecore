@@ -107,17 +107,21 @@ def test_security_policy_ships_with_reporting_guidance() -> None:
 
 
 def test_shipped_agent_instructions_use_neutral_professional_voice() -> None:
+    """Every packaged template is model-visible once installed.
+
+    The directory is enumerated rather than listed by name so a renamed,
+    added, or retired template cannot quietly leave the voice rule behind.
+    """
     root = Path(__file__).parents[2]
+    templates = sorted(
+        path
+        for path in (root / 'src' / 'daecore' / 'setup' / 'templates').rglob('*')
+        if path.is_file()
+    )
+    assert templates, 'no packaged setup templates found to scan'
     paths = (
         root / 'src' / 'daecore' / 'server' / '__init__.py',
-        root / 'src' / 'daecore' / 'setup' / 'templates' / 'AGENTS.md.tmpl',
-        root / 'src' / 'daecore' / 'setup' / 'templates' / 'CLAUDE.md.tmpl',
-        root / 'src' / 'daecore' / 'setup' / 'templates' / 'cursor'
-        / 'rules' / '00-daecore-memory-layer.mdc',
-        root / 'src' / 'daecore' / 'setup' / 'templates' / 'copilot'
-        / 'instructions-section.md',
-        root / 'src' / 'daecore' / 'setup' / 'templates' / 'shared'
-        / 'host-context-bind.js',
+        *templates,
     )
     for path in paths:
         text = path.read_text(encoding='utf-8')

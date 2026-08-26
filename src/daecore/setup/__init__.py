@@ -1,4 +1,4 @@
-"""Daecore setup — wire Daecore into agent hosts.
+"""Daecore setup — connect or repair Daecore in supported AI agent hosts.
 
 This package implements `daecore setup` (and its CLI siblings:
 `--check`, `--refresh-templates`, `--emit-plan`).
@@ -8,9 +8,11 @@ map:
 
   - `daecore setup` is a top-level verb alongside `daecore absorb`
     (workspace registration + indexing) and `daecore serve` (HTTP daemon).
-  - Per-host adapters live under `templates/<host>/` as package data.
+  - `hosts.py` is the one inventory of supported hosts and their
+    user-scoped artifact rows; templates live under `templates/` as
+    package data.
   - Merge engines under `merge/` handle each file format (JSON, TOML,
-    Markdown sections, MDC).
+    Markdown sections, whole-file scripts).
   - The CLI lives in `daecore.cli`; this `__init__.py` is intentionally
     thin so the import cost of `daecore setup --help` stays low.
 """

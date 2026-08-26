@@ -208,7 +208,6 @@ def run_deep_doctor(
                     catalog=catalog,
                     repair_registry=repair_registry,
                     checkpoint_engine=checkpoint_engine,
-                    workspace_roots=runtime_context.workspace_roots,
                     workspace_count=runtime_context.workspace_count,
                     scratch_root=scratch_root,
                 )

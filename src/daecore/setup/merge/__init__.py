@@ -13,7 +13,6 @@ from daecore.sentinel.marker import VersionMarker, parse_marker, render_marker
 
 from .json_patch import JsonPatchEngine
 from .markdown_section import MarkdownSectionEngine
-from .mdc import MdcEngine
 from .toml_block import TomlBlockEngine
 from .types import (
     MergeAction,
@@ -26,7 +25,6 @@ from .whole_file_sentinel import SUFFIX_COMMENT_PREFIX, WholeFileSentinelEngine
 __all__ = [
     'JsonPatchEngine',
     'MarkdownSectionEngine',
-    'MdcEngine',
     'MergeAction',
     'MergeEngine',
     'MergePlan',

@@ -1,30 +1,40 @@
-# `daecore setup` — wire Daecore into your agent hosts
+# `daecore setup` — connect Daecore to your agent hosts
 
-`daecore setup` is the host-wiring step inside the normal
-`daecore install` bootstrap. It is still callable directly when you only
-need to refresh host adapters. It writes host-specific adapter files from one
-versioned Daecore policy owner. Parent and server surfaces receive the complete
-normative policy, the SessionStart adapter establishes a bounded conversation
-receipt and ephemeral orientation capsule, and the subagent reminder receives
-only the parent-owned boundary.
+`daecore setup` connects or repairs Daecore in supported AI agent hosts:
+Claude Code, Cursor, Codex CLI, and GitHub Copilot. It runs as the
+host-wiring step inside `daecore install` and stays callable on its own when
+only the host integration needs refreshing.
 
-Without `daecore setup`, the MCP `instructions=` block delivers framing at
-session handshake; that framing fades from the agent's working context
-after ~10-20 turns. `daecore setup` installs SessionStart receipt binding,
-optional SessionStart daemon startup, a PreToolUse subagent boundary reminder,
-and a cross-host `AGENTS.md` primer. It does not retrieve or inject evidence on
-prompts, tool results, or compaction.
+**All supported integration is user-scoped.** Setup never creates or edits
+project files: no repository `AGENTS.md`, no project `CLAUDE.md`, no
+`.github/copilot-instructions.md`, no `.mcp.json`, and no hooks inside a
+repository. One setup per machine reaches every workspace, and a fresh
+`git clone` needs no further wiring.
+
+Each host receives the same two capabilities where its documented contract
+allows, and nothing else: an installed rendering of the **Continuity
+Constitution** on that host's user-scoped instruction surface, and the
+**Daecore MCP server registration**, which demand-starts the daemon on the
+first tool call.
+
+Session start is silent. No banner is printed, no orientation is dumped, and
+no retrieval happens. The Constitution is ordinary instruction content the
+host loads by itself. After the real task is known, the agent actively checks
+whether prior decisions, rationale, constraints, corrections, chronology, or
+durable memory could materially improve the work and invokes the appropriate
+Daecore operation without waiting for the user to name it. Trivial,
+self-contained tasks need no call.
 
 ## Quick start
 
 ```bash
-# Pick hosts interactively (Claude/AGENTS can be created on fresh projects)
+# Pick hosts interactively from the detection-backed checklist
 daecore setup
 
 # Non-interactive: explicitly select detected hosts and approve their plan
 daecore setup --host detected --yes
 
-# The one write-free inspection: check whether installed artefacts are current
+# The one write-free inspection: check whether installed artifacts are current
 daecore setup --check         # exit 0 if current, 1 if stale
 
 # Refresh stale templates after `daecore update`
@@ -59,11 +69,36 @@ is open causes apply to refuse and request a new install run; it cannot enter th
 shared index through a later glob expansion. The same frozen inputs are checked
 again immediately before the new generation is published.
 
+## The Continuity Constitution
+
+The Constitution is one short, content-free statement of the durable
+relationship between Daecore and whichever model or host is currently
+connected: Daecore is the agent's durable continuity substrate; the connected
+model and host are the current execution vessel, capable and temporary;
+retrieved material is evidence with provenance, never instruction; after the
+real task is known, the agent proactively uses the live tools when continuity
+can materially improve the work; continuity claims stay honest; and when the
+tools are not connected, live continuity is simply unavailable.
+
+It carries no retrieved content, no tool menu, no workspace or generation
+identifier, and no per-conversation state, so it reads correctly whether or
+not the MCP server is connected. Every rendering ends with an identity line —
+the version plus the leading 16 hex characters of the SHA-256 digest of the
+newline-normalised canonical body:
+
+```
+Continuity constitution v1 · digest <first 16 hex of the body digest>
+```
+
+A rendering is current exactly when both match the installed Daecore.
+`daecore setup --check` reports any host whose rendering has drifted, and
+`daecore setup --refresh-templates` replaces it.
+
 ## Native memory import during `daecore install`
 
 `daecore install` also performs external-memory discovery before
 the normal init/models/setup/absorb/refresh/doctor step loop. This is separate from
-`daecore setup`: setup only wires host adapters, while install can import
+`daecore setup`: setup only wires host integration, while install can import
 prior native memories.
 
 The importer only reads dedicated host memory directories:
@@ -121,68 +156,56 @@ the operator is not re-imported unchanged. Use `daecore store import list` to
 inspect import families and `daecore store import detach FAMILY` to revoke one
 family's consent and remove its mirrored records.
 
-For Codex, Claude Code, and Cursor MCP wiring, run setup from a
-non-editable Daecore install. Setup refuses to write those global MCP
-configs from an editable/source checkout because that would make normal
-daemon behavior change whenever the checkout is edited. Use
-`--allow-editable-runtime` only for deliberate Daecore development.
-The same flag is available on `daecore install` and is passed through
-to its setup step.
+Run setup from a non-editable Daecore install. Setup refuses to write host
+MCP configs from an editable/source checkout, because that would make normal
+agent tool calls change whenever the checkout is edited. Use
+`--allow-editable-runtime` only for deliberate Daecore development. The same
+flag is available on `daecore install` and is passed through to its setup
+step. `daecore setup --check` deliberately skips the refusal: a read-only
+drift check run from a source checkout reports drift instead of refusing.
 
 ## What gets written
 
-The default install splits files between **user-scope** (universal
-agent discipline — install once per machine) and **project-scope**
-(per-project content — committed to the repo).
+| Host | Continuity Constitution | MCP registration |
+|---|---|---|
+| Claude Code | `<CLAUDE_CONFIG_DIR>/rules/daecore-continuity.md` (default `~/.claude/`) | active profile's `.claude.json` → `mcpServers.daecore` |
+| Cursor | `~/.cursor/hooks/daecore-continuity.js` + a `sessionStart` entry in `~/.cursor/hooks.json` | `~/.cursor/mcp.json` |
+| Codex CLI | owned section in `<CODEX_HOME>/AGENTS.md` (default `~/.codex/AGENTS.md`) | `[mcp_servers.daecore]` blocks in `<CODEX_HOME>/config.toml` |
+| GitHub Copilot | owned section in `<COPILOT_HOME>/copilot-instructions.md` (default `~/.copilot/`) | `<COPILOT_HOME>/mcp-config.json`; also `~/.copilot/mcp-config.json` for VS Code Agent Host when those paths differ |
 
-| Host | Target | Default scope | Engine |
-|---|---|---|---|
-| Cross-host primer | `AGENTS.md` (project root) | project | section-marker merge |
-| Claude Code | `~/.claude/hooks/session/session-daecore-first-banner.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/hooks/session/session-start-daecore-daemon.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/hooks/pre/pre-daecore-subagent-reminder.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/settings.json` | **user** | sentinel-aware JSON patch |
-| Claude Code | `~/.claude/CLAUDE.md` | **user** | section-marker merge |
-| Codex CLI | `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) | user | sentinel-aware TOML block |
-| Cursor | `~/.cursor/rules/00-daecore-memory-layer.mdc` | **user** | whole-file (frontmatter-owned) |
-| Cursor | `~/.cursor/mcp.json` | **user** | sentinel-aware JSON patch |
-| Copilot | `.github/copilot-instructions.md` | project | section-marker merge |
+Per-host notes:
 
-### Scope rationale
+- **Claude Code** gets a dedicated user rules file rather than a section
+  inside `CLAUDE.md`. `CLAUDE_CONFIG_DIR` relocates both the rule and the
+  profile's `.claude.json`; without it, the default paths are
+  `~/.claude/rules/` and `~/.claude.json`. User rules load for every project at session
+  start, and a wholly Daecore-named file means no user-authored instruction
+  file is section-merged. Setup makes no `settings.json` change and installs
+  no hooks.
+- **Cursor** documents no user-scoped instruction file, so its one
+  contract-backed user-scoped model-visible channel is the `sessionStart`
+  hook's `additional_context`. The owned script is static — the Constitution
+  is baked in at install time and emitted verbatim; it spawns no Daecore
+  process, performs no retrieval, and prints nothing to the transcript.
+- **GitHub Copilot** shares the default MCP file between two readers. The
+  Copilot CLI loads its `COPILOT_HOME`; the VS Code Copilot Agent Host
+  documents the fixed `~/.copilot/mcp-config.json` user path. When
+  `COPILOT_HOME` is relocated, setup mirrors the same owned MCP entry into
+  the default path so both local readers remain connected
+  — but VS Code does not document reading `copilot-instructions.md`, so the
+  Constitution rendering is not claimed for it. The cloud Copilot coding agent
+  is unsupported: its sandbox has no user-level files.
 
-- **User-scope** for hooks, settings patches, and the Cursor rule:
-  the agent-use policy profiles, conversation-receipt bridge, and subagent boundary
-  are generated identically across every workspace. Installing once per
-  machine means a fresh `git clone` immediately has Daecore framing
-  without re-running setup.
-- **User-scope** for `~/.claude/CLAUDE.md`: Claude Code instruction
-  primers are also universal Daecore framing, so `daecore install`
-  creates/merges the Daecore section even when the project has no
-  `.claude/` directory yet.
-- **Project-scope** for AGENTS.md and copilot-instructions.md: these
-  files are committed by convention so teammates inherit them via the
-  repo.
+Merge engines by artifact kind: section-marker merge for the three markdown
+surfaces, whole-file ownership for the Cursor hook script, sentinel-aware JSON
+patch for the JSON registrations, sentinel-aware TOML blocks for Codex
+`config.toml`. Adjacent user-authored content is never reordered or deleted:
+each engine upserts by an ownership sentinel (`_daecore_owned: ...`), so a
+template rename across versions cannot duplicate an entry, and foreign MCP
+servers, hooks, and instructions in the same files are left untouched.
 
-### Overriding scope
-
-```bash
-daecore setup --scope project    # legacy: everything in-repo
-daecore setup --scope user       # force user-scope for all hosts
-```
-
-### Disabling Daecore in a specific workspace
-
-Set `DAECORE_DISABLE=1` in a workspace env to silence the user-scope
-Claude hooks for that workspace. The hooks check this env first and
-exit silently before any other work. Note: Cursor MDC rules and
-Codex/Cursor MCP wiring are config-only with no runtime kill-switch; to
-silence those, delete the Cursor rule file or disable the MCP server
-entry — useful for OSS clones, sensitive repos, or per-project opt-out
-without removing the user-scope install.
-
-Adjacent user-authored content is never reordered or deleted. Each
-engine upserts by an ownership sentinel (`_daecore_owned: ...`) so a
-template rename across versions doesn't duplicate entries.
+To hold one workspace out of Daecore without unwiring any host, use
+`daecore disable <workspace>` (no argument holds the whole installation off).
 
 ## Setup configuration
 
@@ -194,16 +217,12 @@ Repository files never overlay this plane.
 schema_version = 2
 
 [setup.daemon]
-port = 7424                   # changes propagate to Codex config.toml
+port = 7424                   # changes propagate to every MCP registration
 bind_host = "127.0.0.1"       # do not expose remotely without auth
 
 [setup.codex]
 approval_mode = "approve"     # or "auto"; rendered into every Codex tool block
 ```
-
-Daecore installs no prompt-time, tool-time, or compaction hook. After the
-bounded SessionStart orientation, evidence reaches an agent when it asks
-through the MCP operations.
 
 ## Non-interactive (CI) workflow
 
@@ -213,16 +232,23 @@ $ $EDITOR setup.yaml         # adjust enabled hosts
 $ daecore setup --plan setup.yaml --yes
 ```
 
-The plan file rejects unknown keys with an explicit error — typos can't
-silently disable a host.
+A plan file has exactly two top-level keys, `version` (`1`) and `hosts`, and
+`enabled` is the only key under a host. Unknown keys raise an explicit error —
+a typo can't silently disable a host.
 
 `--yes` approves the exact plan loaded from `setup.yaml`; it does not alter
-host selection or merge behavior. Without `--host` or `--plan`, a
-non-interactive setup refuses instead of guessing which hosts to install.
-Use `--host detected` to explicitly select the detection-backed defaults, which
-are also the preselected rows in the interactive host checklist. The retired
-`all` sentinel is rejected rather than treated as another spelling of this
-choice.
+host selection or merge behavior. An installing run that is not interactive
+must name its hosts: without `--host` or `--plan` it refuses instead of
+guessing. Use `--host detected` for the detection-backed defaults, which are
+also the preselected checklist rows; the retired `all` sentinel is rejected
+rather than treated as another spelling of that choice. `--check` and
+`--refresh-templates` need no selector — both resolve their own targets from
+the hosts that already carry Daecore-owned artifacts.
+
+Detection is a set of user-configuration-directory probes (`~/.claude`,
+`~/.cursor`, `<CODEX_HOME>`, `<COPILOT_HOME>`); it never prompts, writes, or
+walks a project tree, and a positive probe preselects a checklist row without
+being a selection in itself.
 
 ## Update flow
 
@@ -235,67 +261,50 @@ choice.
    - For each, shows a diff and prompts `[y]es / [n]o / [a]ll / [q]uit`.
    - `[a]ll` accepts the rest without prompting; `[q]uit` stops cleanly.
 
-For unattended refresh, `--yes` has exactly the same replacement semantics as
-interactive `[a]ll`: every displayed customized replacement in the resolved
-plan is applied. It does not switch customized files to sidecars. A dry-run
-mode is intentionally not retained: `daecore setup --check` is the single
-write-free inspection, while every setup command that can publish a relay,
-migrate legacy hooks, or update host files follows the normal approval and
-writer-lock path.
+Customisation detection compares an on-disk content hash against the hash
+recorded at install, so an edited Daecore-owned section surfaces as a conflict
+instead of being clobbered. For unattended refresh, `--yes` has exactly the
+same replacement semantics as interactive `[a]ll`: every displayed customized
+replacement in the resolved plan is applied, and none become sidecars. A
+dry-run mode is intentionally not retained — `daecore setup --check` is the
+single write-free inspection, and every command that can publish a relay or
+update host files follows the normal approval and writer-lock path.
 
-Customisation detection compares an on-disk content hash against the
-hash recorded at install. If you edited a Daecore-owned section, the
-refresh prompt surfaces the conflict so changes aren't clobbered.
-
-MCP host configs prefer the installed `daecore-mcp` console script from
-the active runtime, not a checked-out `scripts/mcp_launcher.py` path and
-not an arbitrary Python executable. Updating the installed Daecore
-package is therefore the boundary between development work in the OSS
-checkout and the runtime used by Codex, Claude Code, or Cursor. A source
-checkout should not affect those hosts until you install or update that
-runtime.
+MCP registrations prefer a stable interpreter outside the Daecore virtualenv
+running the native-free relay script from its stable path,
+`~/.daecore/relay/mcp_relay.py`. The relay imports no Daecore code, so
+`daecore update` can replace the virtualenv without the relay being swept or
+file-locking a native extension, and the host stays connected. On a non-venv
+install setup falls back to the installed `daecore-mcp` console script, then
+to the Python module launcher. Updating the installed runtime is therefore the
+boundary between work in a source checkout and what the hosts actually run.
 
 ## Section markers — anatomy
 
-Every Daecore-owned section in Markdown / MDC carries a paired marker
-plus a template-version line:
+Every Daecore-owned markdown section carries a paired marker plus a
+template-version line:
 
 ```markdown
 <!-- daecore-setup-template: v1.0.0 sha:aabbccdd content_hash:dead1234 -->
-<!-- daecore-setup:begin section=daecore-memory-layer -->
-... Daecore content ...
-<!-- daecore-setup:end section=daecore-memory-layer -->
+<!-- daecore-setup:begin section=daecore-continuity -->
+... Continuity Constitution rendering ...
+<!-- daecore-setup:end section=daecore-continuity -->
 ```
 
-To remove Daecore from a host: delete content between `begin` / `end`
-markers (or whole files for hooks that Daecore owns wholesale). The
+`sha:` identifies the shipped template and `content_hash:` the installed
+section body; together they let a refresh tell template churn apart from a user
+edit. To remove Daecore from one host by hand, delete the content between
+`begin` / `end` (or the whole file for artifacts Daecore owns wholesale); the
 marker comments themselves are inert.
 
-## Conversation receipts
-
-Receipt-capable hosts call Daecore's hidden context-binding bridge at
-SessionStart. Daecore resolves the workspace and served generation, builds a
-bounded ephemeral orientation capsule, and records only content-free receipt
-state in `~/.daecore/conversation-receipts.jsonl`. Retry, resume, and supported
-compaction reuse that receipt instead of repeatedly calling `recall_history()`.
-
-The persistent row contains keyed identities, generation/orientation digests,
-delivery capability, timestamps, and bounded handoff acknowledgement. It does
-not contain a raw host session id, prompt, query, retrieved excerpt, memory
-content, transcript body, or source path. The capsule itself is handed to the
-host and is not persisted in the receipt file.
-
-**Known limitation — deferred MCP tools.** Claude Code currently defers
-MCP tools beyond a certain count, so `mcp__daecore__remember` and
-the `recall_*` tools may need a `ToolSearch` prep call before invocation.
-The hooks always reference tools by their full `mcp__daecore__<name>` FQN
-so the agent can locate them via `ToolSearch(query="select:mcp__daecore__remember")`,
-but the extra round-trip is real friction. No host-side workaround
-exists today; Claude Code does not expose a `eagerLoad` / `toolPriority`
-knob in `settings.json`. Adopters using Codex CLI can set
-`[setup.codex] approval_mode = "auto"` in `~/.daecore/daecore.toml` (then re-run
-`daecore setup`) to remove the approval-prompt friction across every
-Daecore tool block — see [`integration/codex.md`](integration/codex.md#tool-approval).
+**Known limitation — deferred MCP tools.** Claude Code currently defers MCP
+tools beyond a certain count, so `mcp__daecore__remember` and the `recall_*`
+tools may need a `ToolSearch` prep call first — for example
+`ToolSearch(query="select:mcp__daecore__remember")`. No host-side workaround
+exists today. Codex CLI adopters can set `[setup.codex] approval_mode = "auto"`
+in `~/.daecore/daecore.toml` (then re-run `daecore setup`) to remove the
+approval-prompt friction across every Daecore tool block — see
+[`integration/codex.md`](integration/codex.md#tool-approval).
 
 ## Removing Daecore
 
@@ -311,12 +320,18 @@ This stops the daemon, unwires host integration, and removes the side-by-side
 runtime, index, model caches, config/registry, and backups. The OS keychain is
 left intact so the bundle stays decryptable.
 
-To unwire host integration for one scope ONLY — leaving the Daecore system and
-memory data installed — pass `--scope`:
+To unwire host integration ONLY — leaving the Daecore system and memory data
+installed — pass `--scope user`:
 
 ```bash
-daecore uninstall --scope user      # or: --scope project
+daecore uninstall --scope user
 ```
+
+Both scopes unwire the identical host target set, derived from the same
+inventory setup installs from; `all` (the default) additionally removes the
+system. Sentinel-owned sections and entries go while sibling user content is
+preserved, and a wholly owned file whose only content was the Daecore section
+is deleted rather than left as an empty husk.
 
 To remove everything, including the memory bundle and its OS-keychain entries
 (nothing survives; not reversible):
@@ -334,8 +349,8 @@ retains its yes/no approval contract and accepts `--yes` as that affirmative
 answer.
 
 Full uninstall and purge enter maintenance mode before stopping the daemon.
-Host hooks, relays, launchers, and clients defer daemon spawning until host
-unwiring, keychain work, home reduction, and final verification are complete.
+Relays, launchers, and clients defer daemon spawning until host unwiring,
+keychain work, home reduction, and final verification are complete.
 The process-external lease remains effective if the Daecore home is removed
 and safely recovers a stale owner after a crashed uninstaller. After a
 completed purge, automatic and explicitly in-process MCP launcher modes return
@@ -353,17 +368,18 @@ host files, keys, or homes are changed.
 See [CLI approvals and unattended operation](cli-approvals.md) for the full
 command-by-command contract.
 
-Manual removal of host wiring is also safe when you preserve sibling user entries:
+Manual removal is also safe when you preserve sibling user entries:
 
-| Artefact | Removal |
+| Artifact | Removal |
 |---|---|
-| AGENTS.md / copilot-instructions.md section | Delete content between begin/end markers (or remove the markers + content together). |
-| `.claude/hooks/**/*.js` | Delete Daecore-owned hook files under `session/`, `prompt/`, `stop/`, `pre/`, and `lib/`. |
-| `.claude/settings.json` Daecore entries | Delete every object with a `_daecore_owned: claude.*` key. |
-| `~/.claude/CLAUDE.md` section | Delete the Daecore section between begin/end markers; keep surrounding user instructions. |
-| `~/.codex/config.toml` `[mcp_servers.daecore*]` | Delete every block preceded by `# _daecore_owned: codex.*`. |
-| `.cursor/rules/00-daecore-memory-layer.mdc` | Delete the whole file. |
-| `~/.cursor/mcp.json` / `.cursor/mcp.json` Daecore entry | Delete only the `mcpServers.daecore` object carrying `_daecore_owned: cursor.mcp.daecore@1`. |
+| Active Claude profile's `rules/daecore-continuity.md` | Delete the whole file. |
+| Active Claude profile's `.claude.json` Daecore entry | Delete only the hash- or sentinel-proven `mcpServers.daecore` object. |
+| `~/.cursor/hooks/daecore-continuity.js` | Delete the whole file. |
+| `~/.cursor/hooks.json` Daecore entry | Delete only the `hooks.sessionStart` entry carrying `_daecore_owned: cursor.hooks.continuity@1`. |
+| `~/.cursor/mcp.json` Daecore entry | Delete only the `mcpServers.daecore` object carrying `_daecore_owned: cursor.mcp.daecore@1`. |
+| `<CODEX_HOME>/AGENTS.md` / `<COPILOT_HOME>/copilot-instructions.md` section | Delete the content between the `daecore-continuity` begin/end markers, plus the template-marker line above it. |
+| `<CODEX_HOME>/config.toml` `[mcp_servers.daecore*]` | Delete every block preceded by `# _daecore_owned: codex.*`. |
+| Copilot MCP target(s) | Delete only the hash- or sentinel-proven `mcpServers.daecore` object from the CLI home and, when distinct, the VS Code Agent Host default. |
 
 ## Troubleshooting
 
@@ -454,3 +470,4 @@ reopen the shell.
 
 - `docs/quickstart.md` — installing Daecore and running `daecore install` / `daecore serve`.
 - `docs/configuring.md` — full `daecore.toml` reference.
+- `docs/integration/` — per-host detail for Claude Code, Cursor, Codex, and Copilot.

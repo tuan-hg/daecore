@@ -15,9 +15,9 @@ Two removal surfaces live here:
 
 - Host-wiring removal (`build_uninstall_plan` / `apply_uninstall`): Daecore
   owns its sentinel-marked payload only and unwires the same install targets
-  as `daecore setup`. Consumer chain dispatchers (`.claude/hooks/chains/*`)
-  are never touched. The installation authority is removed by home reduction,
-  not by host-wiring cleanup.
+  as `daecore setup`. Foreign entries in shared host files are never touched.
+  The installation authority is removed by home reduction, not by host-wiring
+  cleanup.
 - Home reduction (`reduce_home_to_bundle` / `remove_bundle` /
   `remove_home_root`): preserve-by-allowlist over the home, keyed on the shared
   store-recognition set (`daecore.paths.memory_store_dirs`) so the reducer can
@@ -39,18 +39,16 @@ from pathlib import Path
 from typing import Any
 
 from daecore.paths import home
-from daecore.setup.hook_manifest import (
-    active_hooks,
-    hook_path,
-    host_root,
-    registrations,
-)
+from daecore.setup.hosts import HOST_INTEGRATIONS
 from daecore.setup.merge import (
     JsonPatchEngine,
     MarkdownSectionEngine,
     MergeAction,
-    SetupError,
     TomlBlockEngine,
+)
+from daecore.setup.merge.json_patch import (
+    _canonical_json,
+    proven_markerless_key_values,
 )
 
 # === Orphaned memory bundle ===
@@ -112,44 +110,18 @@ class UninstallReport:
     detail: str = ''
 
 
-def build_uninstall_plan(
-    project_root: Path,
-    *,
-    scope: str = 'all',
-) -> list[UninstallItem]:
-    """Enumerate every Daecore-owned removal target across both scopes.
+def build_uninstall_plan(*, scope: str = 'all') -> list[UninstallItem]:
+    """Enumerate every Daecore-owned removal target.
 
-    `scope` selects which install scope(s) to target:
-        'user'    — only `~/.claude/`, `~/.cursor/`, `~/.codex/` artifacts
-        'project' — only `<project>/...` artifacts (AGENTS.md, copilot,
-                    .mcp.json, project-scope hooks if present)
-        'all'     — both (default for `daecore uninstall` without --scope)
+    All supported host integration is user-scoped, so host-wiring removal is
+    the same target set for every scope: `scope='user'` removes only host
+    wiring, while `'all'` (the default) additionally lets the caller proceed
+    to system home reduction. Both derive the exact rows from the host
+    inventory, so uninstall unwinds precisely what setup installs.
     """
-    if scope not in ('user', 'project', 'all'):
-        raise ValueError(f'unknown scope {scope!r}; expected user/project/all')
-    project_root = Path(project_root).resolve()
-    if scope == 'project' and project_root == Path.home().resolve():
-        # `<home>/.claude`, `<home>/.codex`, ... ARE the user-scope install.
-        # A project-scoped plan rooted there would dismantle the user-scope
-        # integration while claiming to leave it untouched.
-        raise SetupError(
-            'the user home directory is not a project root; a project-scoped '
-            'plan there would remove the user-scope install while reporting it '
-            'as project cleanup. Run from the project root, or use '
-            '--scope user to remove the home-directory integration'
-        )
-    items: list[UninstallItem] = []
-
-    if scope in ('user', 'all'):
-        items.extend(_user_scope_targets())
-    # At the user home, the would-be project targets are the same paths as the
-    # user targets. A full uninstall therefore omits that duplicate half and
-    # still performs the requested user/system removal. Only an explicitly
-    # requested project-only scope is refused above.
-    if scope in ('project', 'all') and project_root != Path.home().resolve():
-        items.extend(_project_scope_targets(project_root))
-
-    return resolve_uninstall_plan(items)
+    if scope not in ('user', 'all'):
+        raise ValueError(f'unknown scope {scope!r}; expected user/all')
+    return resolve_uninstall_plan(_user_scope_targets())
 
 
 def resolve_uninstall_plan(items: list[UninstallItem]) -> list[UninstallItem]:
@@ -203,24 +175,64 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
                 preimage_exists=True,
                 preimage_hash=preimage_hash,
             )
-        if item.kind == 'json-remove-by-sentinel':
-            payload, removed, detail = _plan_json_remove(
-                item, existing, op='upsert-by-sentinel',
+        if item.kind in ('json-remove-by-sentinel', 'json-remove-by-key'):
+            payload, removed, detail, husk = _plan_json_remove(
+                item,
+                existing,
+                op=(
+                    'upsert-by-sentinel'
+                    if item.kind == 'json-remove-by-sentinel'
+                    else 'upsert-by-key'
+                ),
             )
-        elif item.kind == 'json-remove-by-key':
-            payload, removed, detail = _plan_json_remove(
-                item, existing, op='upsert-by-key',
-            )
+            if removed and husk:
+                # Nothing but empty containers would remain — the file held
+                # only Daecore's own entries, so removal deletes it instead
+                # of leaving a contentless shell. Any scalar the user set,
+                # however small, preserves the file.
+                return replace(
+                    item,
+                    kind='delete-file',
+                    planned_status='removed',
+                    planned_detail=f'{detail}; empty file removed',
+                    preimage_exists=True,
+                    preimage_hash=preimage_hash,
+                )
         elif item.kind == 'markdown-remove-section':
             eng = MarkdownSectionEngine(
-                section=item.md_section or 'daecore-memory-layer',
+                section=item.md_section or 'daecore-continuity',
             )
             new_text, removed = eng.remove(existing)
+            if removed and not new_text.strip():
+                # Nothing but the Daecore section lived here — the file was
+                # created by setup, so removal deletes it instead of leaving
+                # an empty husk behind. Any user content, however small,
+                # preserves the file.
+                return replace(
+                    item,
+                    kind='delete-file',
+                    planned_status='removed',
+                    planned_detail='section stripped; empty file removed',
+                    preimage_exists=True,
+                    preimage_hash=preimage_hash,
+                )
             payload = new_text.encode('utf-8') if removed else None
             detail = 'section stripped' if removed else 'section absent'
         elif item.kind == 'toml-remove-blocks':
             eng = TomlBlockEngine()
             new_text, removed = eng.remove(existing, sentinels=item.sentinels)
+            if removed and not new_text.strip():
+                # Same husk rule as the markdown branch: only the Daecore
+                # blocks lived here, so removal deletes the file instead of
+                # leaving an empty shell behind.
+                return replace(
+                    item,
+                    kind='delete-file',
+                    planned_status='removed',
+                    planned_detail='blocks stripped; empty file removed',
+                    preimage_exists=True,
+                    preimage_hash=preimage_hash,
+                )
             payload = new_text.encode('utf-8') if removed else None
             detail = (
                 f'stripped {len(item.sentinels)} block sentinel(s)'
@@ -258,15 +270,33 @@ def _plan_json_remove(
     existing: str,
     *,
     op: str,
-) -> tuple[bytes | None, bool, str]:
-    """Resolve a JSON removal without retaining a live merge-engine callback."""
+) -> tuple[bytes | None, bool, str, bool]:
+    """Resolve a JSON removal without retaining a live merge-engine callback.
+
+    Returns ``(payload, removed, detail, husk)``; ``husk`` is True when the
+    post-removal document carries no content at all, so the caller deletes
+    the file instead of writing back an empty shell.
+    """
     eng = JsonPatchEngine()
     remove_op = (
         'remove-by-sentinel' if op == 'upsert-by-sentinel' else 'remove-by-key'
     )
+    try:
+        before_doc = json.loads(existing)
+    except ValueError:
+        return None, False, 'removal produced unreadable JSON', False
+
+    markerless_values = (
+        proven_markerless_key_values(
+            before_doc,
+            list(zip(item.json_paths, item.sentinels, strict=True)),
+        )
+        if remove_op == 'remove-by-key' and isinstance(before_doc, dict)
+        else {}
+    )
     patches = []
     for index, (path, sentinel) in enumerate(zip(
-        item.json_paths, item.sentinels, strict=False,
+        item.json_paths, item.sentinels, strict=True,
     )):
         patch: dict[str, Any] = {
             'op': remove_op,
@@ -275,255 +305,81 @@ def _plan_json_remove(
         }
         if index < len(item.json_values) and item.json_values[index] is not None:
             patch['value'] = item.json_values[index]
+        elif path in markerless_values:
+            patch['value'] = markerless_values[path]
         patches.append(patch)
 
     patch_doc = json.dumps({
         '_daecore_setup_version': '0',
         'patches': patches,
     })
-    try:
-        before_doc = json.loads(existing)
-    except ValueError:
-        return None, False, 'removal produced unreadable JSON'
     merge_plan = eng.plan(existing, patch_doc, '0', template_hash='uninstall')
     if merge_plan.action == MergeAction.NOOP or merge_plan.payload is None:
-        return None, False, 'already unwound'
+        return None, False, 'already unwound', False
     payload_text = merge_plan.payload
     try:
         result = json.loads(payload_text)
     except ValueError:
-        return None, False, 'removal produced unreadable JSON'
+        return None, False, 'removal produced unreadable JSON', False
     setup_stamp_keys = {
         '_daecore_setup_version',
         '_daecore_setup_template_hash',
         '_daecore_setup_content_hash',
         '_daecore_setup_hash_basis',
     }
-    before_payload = {
+    # The engine stamps every document it plans; a removal must not
+    # re-introduce Daecore ownership metadata into a file it is unwinding —
+    # leftover stamps make health probes read the file as still managed.
+    for key in setup_stamp_keys:
+        result.pop(key, None)
+    if before_doc == result:
+        return None, False, 'no daecore entries found', False
+    before_entries = {
         key: value for key, value in before_doc.items()
         if key not in setup_stamp_keys
     }
-    result_payload = {
-        key: value for key, value in result.items()
-        if key not in setup_stamp_keys
-    }
-    if before_payload == result_payload:
-        return None, False, 'no daecore entries found'
-    return (
-        payload_text.encode('utf-8'),
-        True,
-        'removed Daecore-owned entries',
+    detail = (
+        'removed Daecore-owned entries' if before_entries != result
+        else 'removed Daecore setup metadata'
     )
+    payload = (_canonical_json(result, indent=2) + '\n').encode('utf-8')
+    return payload, True, detail, _json_contentless(result)
 
 
-def _claude_settings_removal(root: str | Path) -> tuple[
-    list[str], list[str], list[dict[str, Any]],
-]:
-    """Exact current hook identities paired with their declared event arrays.
+def _json_contentless(value: Any) -> bool:
+    """True when a JSON document carries no data at all.
 
-    Identity comes from the hook manifest — the sentinel each entry registers
-    under and the pointer it lives at — while the command string is rebuilt
-    here from the caller's hooks root. Hosts that strip the in-band sentinel
-    are matched on that exact value instead.
+    Containers count as contentless only while every branch bottoms out in an
+    empty object or array; any scalar — even ``0`` or ``""`` — is content and
+    preserves the file.
     """
-    root_text = str(root).replace('\\', '/')
-    sentinels: list[str] = []
-    paths: list[str] = []
-    values: list[dict[str, Any]] = []
-    for entry, registration in registrations('claude'):
-        if registration.pointer is None:
-            continue
-        sentinels.append(registration.sentinel)
-        paths.append(registration.pointer)
-        command_rel = entry.target.split('/', 1)[1]
-        values.append({
-            'hooks': [{
-                'type': 'command',
-                'command': f'node "{root_text}/{command_rel}"',
-            }],
-        })
-    return sentinels, paths, values
+    if isinstance(value, dict):
+        return all(_json_contentless(entry) for entry in value.values())
+    if isinstance(value, list):
+        return not value
+    return False
 
 
 def _user_scope_targets() -> list[UninstallItem]:
-    user_claude = host_root('claude', scope='user')
-    user_cursor = host_root('cursor', scope='user')
-    user_codex = host_root('codex', scope='user')
+    """One removal item per host-inventory artifact row.
+
+    The install and removal facts are the same declaration
+    (`daecore.setup.hosts`), so this cannot drift from what setup writes.
+    """
     out: list[UninstallItem] = []
-    settings_sentinels, settings_paths, settings_values = (
-        _claude_settings_removal(user_claude / 'hooks')
-    )
-
-    for entry in active_hooks('claude', scope='user'):
-        out.append(UninstallItem(
-            target_path=hook_path(entry, scope='user'),
-            kind='delete-file',
-            sentinel_substring='_daecore_owned:',
-            rationale=f'Claude hook ({entry.subdir})',
-        ))
-
-    # Claude settings.json — unwind the hook entries (sentinel-based)
-    # plus the MCP server (key-based).
-    out.append(UninstallItem(
-        target_path=user_claude / 'settings.json',
-        kind='json-remove-by-sentinel',
-        sentinels=settings_sentinels,
-        json_paths=settings_paths,
-        json_values=settings_values,
-        rationale='Daecore hook entries in Claude settings.json',
-    ))
-    out.append(UninstallItem(
-        target_path=user_claude / 'CLAUDE.md',
-        kind='markdown-remove-section',
-        md_section='daecore-memory-layer',
-        rationale='Daecore framing section in user Claude instructions',
-    ))
-
-    # Cursor MDC — wholly-owned file.
-    out.append(UninstallItem(
-        target_path=user_cursor / 'rules' / '00-daecore-memory-layer.mdc',
-        kind='delete-file',
-        sentinel_substring='_daecore_owned: cursor.rules.memory-layer',
-        rationale='Daecore Cursor MDC rule',
-    ))
-    (cursor_hook,) = active_hooks('cursor', scope='user')
-    out.append(UninstallItem(
-        target_path=hook_path(cursor_hook, scope='user'),
-        kind='delete-file',
-        sentinel_substring='_daecore_owned: cursor.hooks.session-context-bind@1',
-        rationale='Daecore Cursor session context hook',
-    ))
-    out.append(UninstallItem(
-        target_path=user_cursor / 'hooks.json',
-        kind='json-remove-by-sentinel',
-        sentinels=['cursor.hooks.session-context-bind@1'],
-        json_paths=['/hooks/sessionStart'],
-        rationale='Daecore Cursor sessionStart hook entry in hooks.json',
-    ))
-    out.append(UninstallItem(
-        target_path=user_cursor / 'mcp.json',
-        kind='json-remove-by-key',
-        sentinels=['cursor.mcp.daecore@1'],
-        json_paths=['/mcpServers/daecore'],
-        rationale='Daecore Cursor MCP server entry in mcp.json',
-    ))
-
-    # Codex config.toml — TOML block by sentinel.
-    out.append(UninstallItem(
-        target_path=user_codex / 'config.toml',
-        kind='toml-remove-blocks',
-        sentinels=[
-            'codex.hooks.session-context-bind@1',
-            'codex.mcp_servers.daecore@1',
-        ],
-        rationale='Daecore Codex context hook and MCP blocks in config.toml',
-    ))
-    (codex_hook,) = active_hooks('codex', scope='user')
-    out.append(UninstallItem(
-        target_path=hook_path(codex_hook, scope='user'),
-        kind='delete-file',
-        sentinel_substring='_daecore_owned: codex.hooks.session-context-bind@1',
-        rationale='Daecore Codex SessionStart context hook',
-    ))
-    return out
-
-
-def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
-    out: list[UninstallItem] = []
-    settings_sentinels, settings_paths, settings_values = (
-        _claude_settings_removal('${CLAUDE_PROJECT_DIR}/.claude/hooks')
-    )
-    # Project hook surface (if a project-scope install was used).
-    for entry in active_hooks('claude', scope='project'):
-        out.append(UninstallItem(
-            target_path=hook_path(entry, scope='project', project_root=project_root),
-            kind='delete-file',
-            sentinel_substring='_daecore_owned:',
-            rationale=f'Claude hook ({entry.subdir}) at project scope',
-        ))
-
-    # Project settings.json (same shape as user-scope).
-    out.append(UninstallItem(
-        target_path=project_root / '.claude' / 'settings.json',
-        kind='json-remove-by-sentinel',
-        sentinels=settings_sentinels,
-        json_paths=settings_paths,
-        json_values=settings_values,
-        rationale='Daecore hook entries in project Claude settings.json',
-    ))
-
-    # `.mcp.json` — remove only the daecore key.
-    out.append(UninstallItem(
-        target_path=project_root / '.mcp.json',
-        kind='json-remove-by-key',
-        sentinels=['claude.mcp.daecore@1'],
-        json_paths=['/mcpServers/daecore'],
-        rationale='Daecore MCP server entry in .mcp.json',
-    ))
-    out.append(UninstallItem(
-        target_path=project_root / '.cursor' / 'mcp.json',
-        kind='json-remove-by-key',
-        sentinels=['cursor.mcp.daecore@1'],
-        json_paths=['/mcpServers/daecore'],
-        rationale='Daecore Cursor MCP server entry in project .cursor/mcp.json',
-    ))
-    (cursor_hook,) = active_hooks('cursor', scope='project')
-    out.append(UninstallItem(
-        target_path=hook_path(cursor_hook, scope='project', project_root=project_root),
-        kind='delete-file',
-        sentinel_substring='_daecore_owned: cursor.hooks.session-context-bind@1',
-        rationale='Daecore project Cursor session context hook',
-    ))
-    out.append(UninstallItem(
-        target_path=project_root / '.cursor' / 'hooks.json',
-        kind='json-remove-by-sentinel',
-        sentinels=['cursor.hooks.session-context-bind@1'],
-        json_paths=['/hooks/sessionStart'],
-        rationale='Daecore project Cursor sessionStart hook entry',
-    ))
-
-    # Setup repairs an existing project-local Codex Daecore shadow without
-    # creating one. Uninstall must therefore unwind that same owned surface.
-    out.append(UninstallItem(
-        target_path=project_root / '.codex' / 'config.toml',
-        kind='toml-remove-blocks',
-        sentinels=[
-            'codex.hooks.session-context-bind@1',
-            'codex.mcp_servers.daecore@1',
-        ],
-        rationale='Daecore project Codex context hook and MCP blocks',
-    ))
-
-    # AGENTS.md daecore framing section.
-    out.append(UninstallItem(
-        target_path=project_root / 'AGENTS.md',
-        kind='markdown-remove-section',
-        md_section='daecore-memory-layer',
-        rationale='Daecore framing section in AGENTS.md',
-    ))
-
-    # CLAUDE.md instruction files — root + every scoped CLAUDE.md under the
-    # project (matches the install walk so uninstall is symmetric). The
-    # engine's `remove()` is idempotent, so listing paths that never had
-    # the section installed degrades to noop without error.
-    from daecore.setup.detection import (
-        iter_claude_md_paths,  # local import: avoids cycle at module load
-    )
-    for claude_md in iter_claude_md_paths(project_root):
-        out.append(UninstallItem(
-            target_path=claude_md,
-            kind='markdown-remove-section',
-            md_section='daecore-memory-layer',
-            rationale=f'Daecore framing section in {claude_md.relative_to(project_root) if claude_md.is_relative_to(project_root) else claude_md}',
-        ))
-
-    # Copilot instructions daecore section.
-    out.append(UninstallItem(
-        target_path=project_root / '.github' / 'copilot-instructions.md',
-        kind='markdown-remove-section',
-        md_section='daecore-memory-layer',
-        rationale='Daecore framing section in copilot-instructions.md',
-    ))
+    for integration in HOST_INTEGRATIONS:
+        for artifact in integration.artifacts:
+            for target in integration.artifact_paths(artifact):
+                removal = artifact.removal
+                out.append(UninstallItem(
+                    target_path=target,
+                    kind=removal.kind,
+                    sentinels=list(removal.sentinels),
+                    json_paths=list(removal.json_paths),
+                    md_section=removal.md_section,
+                    sentinel_substring=removal.sentinel_substring,
+                    rationale=artifact.rationale,
+                ))
     return out
 
 

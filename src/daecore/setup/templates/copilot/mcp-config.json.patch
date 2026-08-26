@@ -1,0 +1,25 @@
+{
+  "$schema": "https://daecore.dev/schemas/setup/settings-patch-v1.json",
+  "_daecore_setup_version": "{{daecore_version}}",
+  "description": "MCP server registration for the Copilot CLI user configuration and the VS Code Copilot Agent Host's documented `~/.copilot/mcp-config.json` user location. With the default CLI home one owned file serves both; when `COPILOT_HOME` is relocated, setup mirrors the same owned entry into the Agent Host path. The `stdio` type is the standard MCP protocol name both readers accept. Launches the native-free Daecore MCP relay under a stable non-venv interpreter so `daecore update` can replace the venv without the relay being process-swept or file-locking a native .pyd. DAECORE_CLI points the relay at the venv `daecore` command for daemon cold-start. The sentinel allows `daecore setup --refresh-templates` to refresh the entry without touching sibling MCP servers, and `daecore uninstall` to remove the entry while preserving other MCP wiring.",
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcpServers/daecore",
+      "sentinel": "copilot.mcp.daecore@1",
+      "value": {
+        "_daecore_owned": "copilot.mcp.daecore@1",
+        "type": "stdio",
+        "command": "{{mcp_command}}",
+        "args": {{mcp_json_args}},
+        "env": {
+          "DAECORE_CLI": "{{daecore_command}}",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_SPAWN_TIMEOUT": "60",
+          "DAECORE_MCP_RATE_LIMIT_PER_MIN": "180"
+        },
+        "tools": ["*"]
+      }
+    }
+  ]
+}

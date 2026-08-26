@@ -345,7 +345,7 @@ def _host_template_finding(invocation: RepairInvocation):
     from daecore.assurance.repair.probes.setup import _check_host_templates
 
     return _worst_finding(
-        tuple(_check_host_templates([_host_target(invocation)])),
+        tuple(_check_host_templates()),
         ok_name="host-templates",
         ok_detail="host templates converged",
     )

@@ -412,33 +412,26 @@ workspace-intake inputs, not live installation configuration.
 
 ## MCP wiring
 
-### Tools don't appear after `.mcp.json` edit
+### Tools don't appear after an MCP config edit
 
 **Cause:** the MCP host caches server registrations. A fresh registration
 needs a full host restart; reloading the current window is not enough.
 
-**Fix:** quit Claude Code (or whatever host) entirely and reopen.
-Verify the `daecore-mcp` console-script is on `PATH`:
+**Fix:** quit the host entirely and reopen. Then confirm the registration
+Daecore actually owns is present — `mcpServers.daecore` in the active Claude
+profile's `.claude.json`, `~/.cursor/mcp.json`, or the Copilot CLI and Agent
+Host `mcp-config.json` target(s), or
+`[mcp_servers.daecore]` in `<CODEX_HOME>/config.toml` — each carrying a
+`_daecore_owned` sentinel.
 
 ```bash
-which daecore-mcp
+daecore setup --check
 ```
 
-If not, `pip install daecore` likely installed into a venv your host
-isn't using. Either run `daecore setup --refresh-templates` from the installed
-runtime or use a full path to the installed console script in
-`.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "daecore": {
-      "command": "/full/path/to/daecore-mcp",
-      "args": []
-    }
-  }
-}
-```
+If a row is stale or missing, run `daecore setup --refresh-templates` from the
+installed runtime rather than hand-editing the file: setup renders the relay
+command, its stable script path, and the daemon environment together, and a
+hand-written entry drifts from them on the next update.
 
 ### Tools still behave like the old install after reinstalling Daecore
 

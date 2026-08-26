@@ -198,7 +198,7 @@ def test_unsupported_explicit_override_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr('daecore.inference.profile.resolve_requested', refuse)
     options = install.InstallOptions(
         skip=frozenset(), yes=True, refresh_templates=False,
-        project_root=tmp_path, host=('detected',), scope=None, accelerator='cuda',
+        project_root=tmp_path, host=('detected',), accelerator='cuda',
     )
     plan = install._resolve_acceleration_plan(options)
     assert plan.action == 'refused'

@@ -344,7 +344,6 @@ def _start_assurance_monitor_loop(
         catalog=catalog,
         repair_registry=repair_registry,
         checkpoint_engine=checkpoint_engine,
-        workspace_roots=runtime_context.workspace_roots,
         workspace_count=runtime_context.workspace_count,
     )
     monitor = AssuranceMonitor(

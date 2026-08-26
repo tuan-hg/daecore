@@ -147,6 +147,7 @@ class SetupCliProvisionsStableRelayEndToEndTests:
         codex_home.mkdir()
         dhome = tmp_path / 'dhome'
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
         monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
@@ -159,7 +160,7 @@ class SetupCliProvisionsStableRelayEndToEndTests:
 
         self._wire_fake_home(monkeypatch, tmp_path)
 
-        rc = cli.main(['--host', 'codex', '--yes', '--project-root', str(tmp_path)])
+        rc = cli.main(['--host', 'codex', '--yes'])
 
         assert rc == 0
         stable = relay_script_path()
@@ -171,7 +172,7 @@ class SetupCliProvisionsStableRelayEndToEndTests:
 
         self._wire_fake_home(monkeypatch, tmp_path)
 
-        rc = cli.main(['--host', 'codex', '--check', '--project-root', str(tmp_path)])
+        rc = cli.main(['--host', 'codex', '--check'])
 
         assert rc == 1
         assert not relay_script_path().exists()
@@ -189,6 +190,7 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         codex_home.mkdir()
         dhome = tmp_path / 'dhome'
         monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('COPILOT_HOME', str(fake_home / '.copilot'))
         monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
         monkeypatch.setenv('HOME', str(fake_home))
         monkeypatch.setenv('USERPROFILE', str(fake_home))
@@ -220,7 +222,7 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         self._force_relay_branch(monkeypatch, tmp_path)
         monkeypatch.setattr(cli, 'provision_stable_relay', lambda **kwargs: None)
 
-        rc = cli.main(['--host', 'codex', '--yes', '--project-root', str(tmp_path)])
+        rc = cli.main(['--host', 'codex', '--yes'])
 
         assert rc != 0
         codex_config = codex_home / 'config.toml'
@@ -239,7 +241,7 @@ class SetupCliFailsWhenRelayProvisioningFailsTests:
         codex_home = self._wire_fake_home(monkeypatch, tmp_path)
         self._force_relay_branch(monkeypatch, tmp_path)
 
-        rc = cli.main(['--host', 'codex', '--yes', '--project-root', str(tmp_path)])
+        rc = cli.main(['--host', 'codex', '--yes'])
 
         assert rc == 0
         assert (codex_home / 'config.toml').exists()

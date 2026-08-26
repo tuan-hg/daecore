@@ -168,57 +168,6 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         "[new_exe, 'restart']",
     )
 
-    hook_path = (
-        ROOT
-        / 'src'
-        / 'daecore'
-        / 'setup'
-        / 'templates'
-        / 'claude-code'
-        / 'hooks'
-        / 'session'
-        / 'session-start-daecore-daemon.js'
-    )
-    hook = hook_path.read_text(encoding='utf-8')
-    assert hook.count('childProcess.spawn(') == 1
-    assert hook.count('childProcess.spawnSync(') == 1
-    blocker_function = hook[
-        hook.index('function spawnBlocker(root)'):
-        hook.index('function spawnDaemonUnchecked(root)')
-    ]
-    assert 'maintenanceIntent()' in blocker_function
-    assert 'maintenanceManifest()' in blocker_function
-    assert 'disabled(root)' in blocker_function
-    assert 'lifecycleMaintenance()' in blocker_function
-    assert 'uninstallRecovery()' in blocker_function
-    spawn_function = hook[
-        hook.index('function spawnDaemon()'):
-        hook.index('function daemonServing(')
-    ]
-    assert spawn_function.index('spawnBlocker(root)') < spawn_function.index(
-        'spawnDaemonUnchecked(root)',
-    )
-
-
-def test_session_hook_reuses_one_spawn_blocker_evaluation_per_path() -> None:
-    hook_path = (
-        ROOT
-        / 'src'
-        / 'daecore'
-        / 'setup'
-        / 'templates'
-        / 'claude-code'
-        / 'hooks'
-        / 'session'
-        / 'session-start-daecore-daemon.js'
-    )
-    hook = hook_path.read_text(encoding='utf-8')
-
-    assert 'function spawnBlocker(root)' in hook
-    assert hook.count('const recovery = uninstallRecovery();') == 1
-    assert hook.count('const intent = maintenanceIntent();') == 1
-    assert hook.count('const manifest = maintenanceManifest();') == 1
-
 
 def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:
     fixture = _function_source(

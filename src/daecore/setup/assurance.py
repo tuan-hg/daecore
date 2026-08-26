@@ -28,7 +28,6 @@ def assurance_declarations() -> FeatureDeclarations:
         allowed_disabled_reasons=frozenset({"no_supported_host", "operator_disabled"}),
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
-            "cli:_context-bind",
             "cli:install",
             "cli:runtime hosts",
             "cli:setup",
@@ -43,9 +42,9 @@ def assurance_declarations() -> FeatureDeclarations:
         public_name="Host integration",
         area=AssuranceArea.HOST_INTEGRATIONS,
         provider_id=_PROVIDER_ID,
-        # Host parity spans a fixed set of host-owned files plus behavioral
-        # receipts. The monitor materializes that proof; ordinary Doctor does
-        # not re-plan setup or launch host subprocesses.
+        # Host parity spans the fixed set of user-scoped owned files. The
+        # monitor materializes that proof; ordinary Doctor does not re-plan
+        # setup or launch host subprocesses.
         standard_evidence=StandardEvidencePolicy.PERSISTED,
         deep_requirement=DeepRequirement.REQUIRED,
         monitor_policy=MonitorPolicy(300.0, ("host.configuration.changed",)),

@@ -200,7 +200,6 @@ def _opts(tmp_path):
         refresh_templates=False,
         project_root=tmp_path,
         host=('detected',),
-        scope=None,
     )
 
 

@@ -204,13 +204,24 @@ def _configured_source_entries(
     return tuple(entry for entry in entries if entry.workspace_id in allowed)
 
 def _build_instructions() -> str:
-    """Render the MCP instruction contract from the versioned policy owner."""
-    from daecore.agent_use.policy import RenderProfile, render_agent_use_policy
+    """Render the MCP instruction contract from the versioned policy owner.
+
+    The instructions carry the cross-tool workflow policy plus the identity of
+    the current Continuity Constitution, so a connected host can verify which
+    constitutional contract its installed rendering matches. The Constitution
+    body itself lives in the host's user-scoped instruction surface — the two
+    surfaces deliberately do not restate each other.
+    """
+    from daecore.agent_use.constitution import constitution_identity
+    from daecore.agent_use.policy import render_agent_use_policy
 
     return (
-        "Daecore is the workspace's governed context plane over the configured "
-        "canonical corpus, generated memory, timeline/history, and lifecycle controls.\n\n"
-        + render_agent_use_policy(RenderProfile.SERVER)
+        "Daecore is the agent's durable, self-governed continuity substrate over "
+        "the configured canonical corpus, generated memory, timeline/history, "
+        "corrections, and lifecycle state. The connected host and model are the "
+        "current execution vessel.\n"
+        f"{constitution_identity()}.\n\n"
+        + render_agent_use_policy()
     )
 
 

@@ -144,13 +144,6 @@ class SentinelRegistryTests(unittest.TestCase):
     def test_known_keys_are_non_empty(self):
         self.assertGreater(len(known_keys()), 0)
 
-    def test_registry_excludes_retired_keys_from_current_versions(self):
-        key = SentinelKey.parse('claude.hooks.stop-write-nudge')
-        self.assertIsNotNone(key)
-        registry = SentinelRegistry()
-        self.assertIsNone(registry.version_for(key))
-        self.assertIn(key, registry.retired_keys())
-
     def test_registry_matches_setup_template_sentinels(self):
         sentinel_re = re.compile(
             r'(?P<key>[A-Za-z0-9_./-]+)@(?P<version>[A-Za-z0-9_.-]+)'
@@ -166,34 +159,12 @@ class SentinelRegistryTests(unittest.TestCase):
                 if key is not None:
                     expected.add((str(key), match.group('version')))
 
-        # Templates may reference an ACTIVE sentinel (upsert/own) OR a RETIRED
-        # one (a remove-by-sentinel cleanup patch that drops a renamed hook on
-        # update). Both must be accounted for in the registry — an unknown
-        # sentinel in any template still fails this sync contract.
         registry = SentinelRegistry()
         registered = {
-            (str(key), version) for key, version in registry.all_items().items()
+            (str(key), registry.version_for(key))
+            for key in registry.known_keys()
         }
-        self.assertEqual(expected - registered, set())
-
-        # Every ACTIVE key must actually be shipped by a template: an owned
-        # surface nothing writes is a surface Daecore claims and never installs.
-        active = {
-            (str(key), version) for key, version in registry.all_items().items()
-            if key in registry.known_keys()
-        }
-        self.assertEqual(active - expected, set())
-
-        # A retired key may be absent from every template. Some retirements
-        # need a removal op (a RENAMED hook leaves its old sentinel behind);
-        # others do not, because the TOML engine prunes owned blocks in its own
-        # namespace that the template stopped shipping. Either way the key
-        # stays registered so drift tooling reads a leftover as Daecore's own
-        # retired sentinel rather than a foreign one — but it must never be
-        # active, which the assertion above already enforces.
-        self.assertTrue(
-            registry.retired_keys().isdisjoint(registry.known_keys())
-        )
+        self.assertEqual(expected, registered)
 
 
 class OwnershipLineTests(unittest.TestCase):
@@ -235,7 +206,7 @@ class OwnershipLineTests(unittest.TestCase):
 
 class OwnedBlockVerifyTests(unittest.TestCase):
     def test_render_parse_verify_roundtrip(self):
-        key = SentinelKey.parse('claude.hooks.session-start-banner')
+        key = SentinelKey.parse('cursor.hooks.continuity')
         self.assertIsNotNone(key)
         text = render_owned_block(
             key,
@@ -317,7 +288,7 @@ class OwnedBlockVerifyTests(unittest.TestCase):
         self.assertEqual(report.breach_kind, BreachKind.VERSION_FROM_FUTURE)
 
     def test_content_hash_mismatch_breach(self):
-        key = SentinelKey.parse('claude.hooks.session-start-banner')
+        key = SentinelKey.parse('cursor.hooks.continuity')
         self.assertIsNotNone(key)
         block = OwnedBlock(key=key, version='1', content='body', content_hash='badcafe0')
         report = verify_owned_block(block, registry=SentinelRegistry())

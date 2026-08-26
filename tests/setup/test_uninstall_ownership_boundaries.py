@@ -1,19 +1,27 @@
-"""Ownership boundaries for uninstall and legacy project-scope cleanup."""
+"""What `daecore uninstall` must refuse to touch.
+
+Daecore owns its sentinel-marked payload and nothing else. Each test plants
+content that sits at, or looks like, a managed target without carrying the
+expected ownership evidence, and proves the removal leaves it alone.
+"""
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path
 
 import pytest
 
-from daecore.cli import exit_codes
-from daecore.cli.setup_commands import cmd_uninstall
-from daecore.setup.merge import SetupError
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
-from tests.setup.test_uninstall import (
-    _never_stop_daemon,
-    _seed_install,
-    _uninstall_args,
-)
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.uninstall.host', initiator=Initiator.CLI):
+        yield
 
 
 @pytest.fixture
@@ -21,6 +29,10 @@ def fake_home(monkeypatch, tmp_path):
     home = tmp_path / '_home'
     home.mkdir()
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(home / '.codex'))
+    monkeypatch.setenv('COPILOT_HOME', str(home / '.copilot'))
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     else:
@@ -29,127 +41,103 @@ def fake_home(monkeypatch, tmp_path):
     return home
 
 
-def test_uninstall_matches_stripped_hooks_by_exact_path_and_event(
-    fake_home, tmp_path,
-):
-    project = tmp_path / 'project'
-    project.mkdir()
-    settings = fake_home / '.claude' / 'settings.json'
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    owned_script = (
-        fake_home / '.claude' / 'hooks' / 'session'
-        / 'session-start-daecore-daemon.js'
-    ).as_posix()
-    foreign_script = (
-        tmp_path / 'plugin' / 'session-start-daecore-daemon.js'
-    ).as_posix()
-    settings.write_text(json.dumps({
-        'hooks': {
-            'SessionStart': [
-                {'hooks': [{'type': 'command', 'command': f'node "{owned_script}"'}]},
-                {'hooks': [{'type': 'command', 'command': f'node "{foreign_script}"'}]},
-            ],
-            'PostToolUse': [
-                {'hooks': [{'type': 'command', 'command': f'node "{owned_script}"'}]},
-            ],
-        },
-    }, indent=2), encoding='utf-8')
-
-    apply_uninstall(build_uninstall_plan(project, scope='user'), dry_run=False)
-
-    hooks = json.loads(settings.read_text(encoding='utf-8'))['hooks']
-    assert hooks['SessionStart'] == [
-        {'hooks': [{'type': 'command', 'command': f'node "{foreign_script}"'}]},
-    ]
-    assert hooks['PostToolUse'] == [
-        {'hooks': [{'type': 'command', 'command': f'node "{owned_script}"'}]},
-    ]
+def _unwire():
+    return apply_uninstall(build_uninstall_plan(scope='user'), dry_run=False)
 
 
-def test_project_scope_rooted_at_the_user_home_is_refused(fake_home, tmp_path):
-    """From the home directory, `<project_root>/.claude` IS `~/.claude` — a
-    project-scoped plan there would dismantle the user-scope install while
-    claiming to leave it alone."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-
-    with pytest.raises(SetupError, match='user-scope install'):
-        build_uninstall_plan(fake_home, scope='project')
-
-    # The user-scope artefacts stayed exactly as installed.
-    assert (fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
+def _report_for(reports, target: Path):
+    return next(report for report in reports if report.item.target_path == target)
 
 
-def test_cli_reports_project_home_refusal_without_a_crash_log(
-    fake_home, capsys,
-):
-    rc = cmd_uninstall(_uninstall_args(
-        fake_home,
-        scope='project',
-        dry_run=True,
-    ))
+def test_mcp_entry_without_the_sentinel_is_a_peer_entry(fake_home):
+    """An `mcpServers.daecore` entry Daecore did not write — a hand-rolled or
+    pre-marker registration — is a peer entry, not evidence of ownership."""
+    target = fake_home / '.claude.json'
+    payload = {
+        'mcpServers': {'daecore': {'command': 'hand-rolled', 'args': []}},
+        'projects': {'C:/work': {'allowedTools': []}},
+    }
+    target.write_text(json.dumps(payload, indent=2), encoding='utf-8')
 
-    assert rc == exit_codes.FAILED
-    rendered = capsys.readouterr()
-    assert 'uninstall refused' in rendered.err
-    assert 'unexpected error' not in rendered.err
-    assert 'cli-crash.log' not in rendered.err
+    _unwire()
 
-
-def test_full_uninstall_from_home_omits_only_the_duplicate_project_half(
-    fake_home, tmp_path,
-):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-
-    items = build_uninstall_plan(fake_home, scope='all')
-
-    paths = {item.target_path for item in items}
-    assert fake_home / '.claude' / 'settings.json' in paths
-    assert fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc' in paths
-    assert fake_home / 'AGENTS.md' not in paths
+    assert json.loads(target.read_text(encoding='utf-8')) == payload
 
 
-@pytest.mark.parametrize('purge', [False, True])
-def test_cli_dry_run_from_home_reports_the_full_plan_without_crashing(
-    fake_home, tmp_path, monkeypatch, purge,
-):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    _never_stop_daemon(monkeypatch)
-
-    rc = cmd_uninstall(_uninstall_args(
-        fake_home,
-        dry_run=True,
-        purge=purge,
-        yes=False,
-    ))
-
-    assert rc == exit_codes.OK
-    assert (fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
-
-
-def test_detect_project_scope_artefacts_never_claims_the_user_home(
-    fake_home, tmp_path,
-):
-    """Setup's legacy auto-repair sweeps "project-scope copies" — run from the
-    home directory those candidate paths ARE the user-scope install, so the
-    detector must claim nothing there."""
-    from daecore.setup.detection import detect_project_scope_artefacts
-
-    hook = fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js'
-    hook.parent.mkdir(parents=True, exist_ok=True)
-    hook.write_text('// installed user-scope hook\n', encoding='utf-8')
-
-    assert detect_project_scope_artefacts(fake_home) == []
-    # A genuine project root still detects its copies.
-    project_hook = (
-        tmp_path / 'proj' / '.claude' / 'hooks' / 'session'
-        / 'session-start-daecore-daemon.js'
+def test_toml_server_table_without_the_owned_comment_survives(fake_home):
+    codex = fake_home / '.codex'
+    codex.mkdir()
+    target = codex / 'config.toml'
+    original = (
+        '[mcp_servers.daecore]\n'
+        "command = 'hand-rolled'\n"
+        "args = ['--stdio']\n"
     )
-    project_hook.parent.mkdir(parents=True)
-    project_hook.write_text('// stray project copy\n', encoding='utf-8')
-    assert detect_project_scope_artefacts(tmp_path / 'proj') == [project_hook]
+    target.write_text(original, encoding='utf-8')
+
+    _unwire()
+
+    assert target.read_text(encoding='utf-8') == original
+
+
+def test_markdown_section_under_a_retired_name_is_not_stripped(fake_home):
+    """The remover is bound to the continuity section. A leftover section
+    from a retired surface is operator-visible content, not Daecore payload
+    this uninstall may silently rewrite."""
+    codex = fake_home / '.codex'
+    codex.mkdir()
+    target = codex / 'AGENTS.md'
+    original = (
+        '# Rules\n\n'
+        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
+        '## Daecore\nlegacy body\n'
+        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
+    )
+    target.write_text(original, encoding='utf-8')
+
+    reports = _unwire()
+
+    assert target.read_text(encoding='utf-8') == original
+    assert _report_for(reports, target).status == 'noop'
+
+
+@pytest.mark.parametrize('body,reason', [
+    ("#!/usr/bin/env node\n'use strict';\n// no sentinel at all\n", 'unowned'),
+    ('// _daecore_owned: someone.else@1\nconsole.log(1);\n', 'foreign owner'),
+])
+def test_delete_file_refuses_a_target_without_its_exact_sentinel(
+    fake_home, body, reason,
+):
+    target = fake_home / '.cursor' / 'hooks' / 'daecore-continuity.js'
+    target.parent.mkdir(parents=True)
+    target.write_text(body, encoding='utf-8')
+
+    reports = _unwire()
+
+    assert target.read_text(encoding='utf-8') == body, reason
+    report = _report_for(reports, target)
+    assert report.status == 'skip'
+    assert 'sentinel' in report.detail
+
+
+def test_removal_never_reaches_a_retired_host_surface(fake_home):
+    """The rewrite retired the session hooks, project files, and Cursor rules
+    file. The one pre-release installation was cleaned before the compatibility
+    path was removed; current uninstall must never rediscover those names."""
+    leftovers = {
+        fake_home / '.claude' / 'settings.json': '{"hooks": {}}\n',
+        fake_home / '.claude' / 'CLAUDE.md': '# my rules\n',
+        fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc': 'legacy\n',
+        fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js': '// legacy\n',
+        fake_home / 'AGENTS.md': '# project agents\n',
+    }
+    for path, body in leftovers.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding='utf-8')
+
+    planned = {item.target_path for item in build_uninstall_plan(scope='all')}
+    _unwire()
+
+    assert planned.isdisjoint(leftovers)
+    for path, body in leftovers.items():
+        assert path.read_text(encoding='utf-8') == body, path

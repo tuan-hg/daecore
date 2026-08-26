@@ -576,6 +576,7 @@ def _daecore_env_isolation(tmp_path):
         'HOME',
         'USERPROFILE',
         'CODEX_HOME',
+        'COPILOT_HOME',
         'CLAUDE_CONFIG_DIR',
         'LOCALAPPDATA',
         'XDG_RUNTIME_DIR',
@@ -602,6 +603,7 @@ def _daecore_env_isolation(tmp_path):
         'DAECORE_PROFILE_LOG_PATH',
         'DAECORE_SEED_VENV',
         'CODEX_HOME',
+        'COPILOT_HOME',
         'CLAUDE_CONFIG_DIR',
     ):
         os.environ.pop(key, None)

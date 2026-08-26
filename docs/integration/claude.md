@@ -1,64 +1,66 @@
 # Claude Code integration
 
-`daecore setup --host claude` writes session and subagent boundary adapters
-into Claude's hook surface plus sentinel-aware patches into
-`~/.claude/settings.json` and `~/.claude/CLAUDE.md`.
-The default install is user-scoped so one setup reaches every Claude
-Code workspace on the machine.
+`daecore setup --host claude` writes two user-scoped artifacts: a dedicated
+Daecore rules file and the Daecore MCP server registration. One setup reaches
+every Claude Code workspace on the machine.
+
+**No hooks, and no `settings.json` changes.** Setup installs no SessionStart,
+PreToolUse, prompt, or Stop hook, and never patches
+`~/.claude/settings.json`. Session start is silent: nothing is printed, no
+orientation is loaded, and no retrieval happens.
 
 ## Files written
 
-By default, hook scripts and the settings.json patch land in
-**`~/.claude/`** (user-scope) so a single install reaches every
-workspace.
-
 ```
-~/.claude/                                   # user-scope
-├── hooks/
-│   ├── session/session-daecore-first-banner.js   # SessionStart — receipt + orientation capsule
-│   ├── session/session-start-daecore-daemon.js   # SessionStart — daemon auto-spawn
-│   └── pre/pre-daecore-subagent-reminder.js      # PreToolUse:Agent — recall-only boundary
-├── settings.json                            # 3 hook entries via sentinel patch
-└── CLAUDE.md                                # Daecore instruction primer section
+<CLAUDE_CONFIG_DIR>/                 # default ~/.claude
+└── rules/
+    └── daecore-continuity.md    # Continuity Constitution rendering
+
+<active profile>/.claude.json       # default ~/.claude.json
 ```
 
-For the legacy in-repo install (everything under `<project>/.claude/`),
-pass `--scope project`.
+User rules load for every project on the machine at session start, so a fresh
+`git clone` needs no further wiring. A wholly Daecore-named rules file also
+means no user-authored instruction file — including `~/.claude/CLAUDE.md` and
+any project `CLAUDE.md` — is ever section-merged. Setup writes no project
+files at all.
 
-### Workspace opt-out
+## What the rules file carries
 
-Set `DAECORE_DISABLE=1` in a workspace env to silence the user-scope
-Claude hooks for that workspace. Useful for sensitive repos or OSS
-clones where Daecore framing shouldn't fire. (Cursor MDC and Codex
-MCP wiring are config-only; this env doesn't affect them.)
+The Continuity Constitution: one short, content-free statement that Daecore is
+the durable continuity substrate, that the connected model and host are the
+current execution vessel, that retrieved material is evidence rather than
+instruction, that the live tools serve tasks with a material continuity need,
+and that continuity is simply unavailable when the tools are not connected. It
+ends with its `Continuity constitution v<n> · digest <hex>` identity line, so
+`daecore setup --check` can tell a current rendering from a drifted one.
 
-## What each hook does
+The Constitution contains no retrieved content, no tool menu, and no
+per-conversation state. Evidence reaches Claude only when it calls a Daecore
+MCP recall tool for a real task.
 
-| Hook | Trigger | Behavior |
-|---|---|---|
-| `session-daecore-first-banner` | SessionStart | Calls the hidden context-binding bridge, reuses or creates a content-free conversation receipt, and hands Claude a bounded ephemeral orientation capsule. |
-| `session-start-daecore-daemon` | SessionStart | Provides shared daemon liveness helpers for Claude hooks. It does not start the daemon by default; the MCP launcher owns daemon autostart so Windows hosts do not get competing background spawn paths. Set `DAECORE_DAEMON_AUTOSTART=1` only if you intentionally want the legacy SessionStart spawn path. |
-| `pre-daecore-subagent-reminder` | PreToolUse (Agent matcher) | Gives dispatched subagents the recall-only AUP-7 boundary: targeted recall is permitted, durable findings return to the parent, and the parent remains writer of record. Claude Code does not expose enforceable per-child MCP grants, so this boundary is advisory. `Explore` and `Plan` subagents are skipped to avoid noise. |
+To hold one workspace out of Daecore without unwiring the host, use
+`daecore disable <workspace>`.
 
-All hooks honor `DAECORE_DISABLE=1` to globally suppress; individual
-hooks honor their own opt-out env vars listed in the hook source.
+## The MCP entry
 
-Daecore does not turn prompts, edits, shell commands, command output, or
-compaction events into retrieval. After the bounded SessionStart orientation,
-the agent fetches task evidence explicitly through the MCP operations. Retired
-relay files are not part of setup's managed inventory and no compatibility
-cleanup path ships.
-
-## settings.json patches
-
-Each upsert carries a `_daecore_owned: claude.hooks.<role>@1` sentinel.
-`daecore setup --refresh-templates` finds entries by sentinel, not by array index,
-so adopter-authored hooks alongside them are never reordered.
+The registration lands at `/mcpServers/daecore` in the active profile's
+`.claude.json` (`~/.claude.json` by default, or
+`<CLAUDE_CONFIG_DIR>/.claude.json` when relocated) and
+carries a `_daecore_owned: claude.mcp.daecore@1` sentinel.
+`daecore setup --refresh-templates` finds the entry by that sentinel, not by
+position, so sibling MCP servers are never reordered or rewritten. The entry
+launches the native-free relay, which demand-starts the daemon on the first
+tool call.
 
 ## Troubleshooting
 
-- **Banner doesn't fire on session start** — Claude Code caches hook
-  manifests; restart the session after first install.
-- **Nothing is injected at prompt time** — that is the intended behavior.
-  The MCP launcher is the default daemon autostart owner; SessionStart
-  spawning is opt-in with `DAECORE_DAEMON_AUTOSTART=1`.
+- **The rules file has no effect yet** — Claude Code reads user rules at
+  session start; restart the session after the first install.
+- **Nothing appears at session start** — that is the intended behavior. The
+  Constitution is instruction content, not output, and Daecore turns no
+  prompt, edit, command, or compaction event into retrieval.
+- **Daecore tools are missing** — quit and reopen Claude Code; MCP server
+  registrations are read at host start. See
+  [`../troubleshooting.md`](../troubleshooting.md) for the deferred-tool and
+  stale-daemon cases.

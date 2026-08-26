@@ -37,11 +37,8 @@ def _resolve_setup_plan(
         refresh_templates=False,
         check=False,
         emit_plan=False,
-        scope=None,
-        project_root=ctx.project_root.resolve(),
         interactive=False,
         prompt_on_tty=False,
-        migrate=False,
         # Doctor dry-run stops after validating the resolved plan, so it is
         # safe to inspect source-backed wiring. Real repairs retain setup's
         # normal isolation gate.
@@ -118,7 +115,7 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
         collect_setup_sentinel_issues,
     )
 
-    issues = collect_setup_sentinel_issues(ctx.project_root)
+    issues = collect_setup_sentinel_issues()
     if not issues:
         return RemediationOutcome(status='noop', detail='no setup sentinel issues found')
 
@@ -150,13 +147,24 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
         )
 
     try:
-        # The repair probe already classified these exact canonical Claude hook
-        # paths as safe legacy orphans. Freeze the owning host explicitly;
-        # after backup there is intentionally no sentinel left for the generic
-        # ownership-derived selector to rediscover.
+        # The repair probe already classified these exact managed script
+        # paths as safe legacy orphans. Freeze the owning hosts explicitly
+        # from the host inventory; after backup there is intentionally no
+        # sentinel left for the generic ownership-derived selector to
+        # rediscover.
+        from daecore.setup.hosts import HOST_INTEGRATIONS
+
+        issue_paths = {issue.path for issue in issues}
+        owning_hosts = tuple(sorted({
+            integration.key
+            for integration in HOST_INTEGRATIONS
+            for artifact in integration.artifacts
+            for path in integration.artifact_paths(artifact)
+            if path in issue_paths
+        }))
         setup_plan = _resolve_setup_plan(
             ctx,
-            hosts=('claude',),
+            hosts=owning_hosts,
             owned_only=False,
         )
     except Exception as exc:  # noqa: BLE001 - remediation planning fails closed
@@ -257,7 +265,7 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
             f'{len(setup_only)} partial sentinel file(s)'
         )
     parts.append(
-        'would refresh setup and remove stale project-scope Daecore hook refs'
+        'would re-render the owned setup surfaces from the current templates'
         if ctx.dry_run else 'setup re-render succeeded'
     )
     return RemediationOutcome(

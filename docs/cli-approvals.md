@@ -17,7 +17,7 @@ different hosts, files, or import sources.
 | Surface | Interactive choices | Plan resolved before approval | Unattended contract |
 |---|---|---|---|
 | `daecore install` | Native-memory sources use a multi-select; host defaults are resolved interactively; the complete install intent then uses yes/no. | Filesystem safety, exact step/skip set, explicit setup hosts, native-memory selection, workspace intake (`absorb`) intent, automatic drift-repair targets, template policy, and live readiness postconditions. | Supply exact repeated `--host` values, `--plan`, or explicit `--host detected`. `--yes` approves only the binary install intent and never selects hosts or newly detected native-memory sources. Add `--confirm-detected` only when every newly detected source should be selected. Previously consented sources remain selected. |
-| `daecore setup` | With no selector, a host checklist is shown. After host selection, the rendered plan uses yes/no. | Explicit or selected hosts, scope, exact merge actions, stable-relay publication, and any requested project-artifact migration. | Supply exact repeated `--host` values, `--plan`, or `--host detected`; `--yes` by itself refuses instead of guessing hosts. The `all` sentinel is rejected. `--yes` approves the resulting plan. |
+| `daecore setup` | With no selector, a host checklist is shown. After host selection, the rendered plan uses yes/no. | Explicit or selected hosts, exact merge actions, and stable-relay publication. | Supply exact repeated `--host` values, `--plan`, or `--host detected`; `--yes` by itself refuses instead of guessing hosts. The `all` sentinel is rejected. `--yes` approves the resulting plan. `--check` and `--refresh-templates` resolve their own targets and need no selector. |
 | `daecore setup --refresh-templates` | Each customized replacement offers yes/no/all/quit. | Exact stale/customized targets and their merge actions. Per-file declines become no-ops before apply. | `--yes` is equivalent to interactive **all**: every displayed replacement in the resolved plan is applied. It does not switch to sidecar behavior. `daecore setup --check` is the sole write-free setup path and needs no approval. |
 | `daecore absorb` | Yes/no after the workspace summary. | Workspace identity, one-time legacy config/ignore import or convention discovery, resolved source files, indexability, the exact registry entry and authority stanza, and the shared-index target. | `--yes` approves that same registration-and-index plan. It does not approve a changed or widened plan; invalid or empty workspaces still fail before mutation. |
 | `daecore uninstall` | Yes/no after the full removal or scoped-unwiring plan and safety preflight. | Scope, sentinel-owned host artifacts, system/store homes, daemon stop, keychain applicability, home-reduction blast radius, and final verification. | `--yes` approves the ordinary resolved uninstall plan. It does not weaken preflight or expand scope. |
@@ -69,7 +69,7 @@ approval boundary.
 ## Uninstall maintenance mode
 
 Full uninstall and purge acquire a process-external maintenance lease before
-stopping the daemon. Launchers, relays, host hooks, and client-triggered spawn
+stopping the daemon. Launchers, relays, and client-triggered spawn
 paths return a structured maintenance refusal while the destructive window is
 open, so they cannot recreate runtime state that uninstall is removing. The
 lease survives removal of the Daecore home, identifies its owner by process and

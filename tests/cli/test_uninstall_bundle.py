@@ -1617,7 +1617,7 @@ def test_cmd_uninstall_renders_sentinel_skip_line(tmp_path, monkeypatch, capsys)
         target_path=orphan, kind='delete-file',
         sentinel_substring='_daecore_owned:', rationale='hook',
     )
-    monkeypatch.setattr(uninstall, 'build_uninstall_plan', lambda root, scope='all': [item])
+    monkeypatch.setattr(uninstall, 'build_uninstall_plan', lambda *, scope='all': [item])
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     assert rc == 0
     assert orphan.exists()  # refused, not deleted

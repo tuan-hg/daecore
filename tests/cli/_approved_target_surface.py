@@ -103,8 +103,6 @@ APPROVED_RETIREMENTS: frozenset[str] = frozenset({
     'verify inclusion',
     'verify checkpoint',
     'verify anchor',
-    # Host continuity replaces the receipt protocol
-    '_context-bind',
 })
 """Live spellings that become unparseable in the phase that replaces them."""
 

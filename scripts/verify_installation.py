@@ -337,7 +337,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     # Bootstrap. Recorded as degraded rather than fatal because a failure here
     # must not hide everything downstream — the whole point of installing is to
     # find out which later steps still work.
-    install = drive.run('install', '--yes', '--host', 'agents_md', timeout=2400)
+    install = drive.run('install', '--yes', '--host', 'codex', timeout=2400)
     drive.step(
         'daecore_install',
         install,

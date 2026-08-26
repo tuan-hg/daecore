@@ -22,7 +22,6 @@ if str(SRC) not in sys.path:
 from daecore.setup.merge import (  # noqa: E402
     JsonPatchEngine,
     MarkdownSectionEngine,
-    MdcEngine,
     MergeAction,
     SetupError,
     TomlBlockEngine,
@@ -30,9 +29,9 @@ from daecore.setup.merge import (  # noqa: E402
 )
 
 MD_TEMPLATE = (
-    '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
+    '<!-- daecore-setup:begin section=daecore-continuity -->\n'
     '## Daecore\nintent table\n'
-    '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
+    '<!-- daecore-setup:end section=daecore-continuity -->\n'
 )
 
 
@@ -969,7 +968,7 @@ class TomlBlockTests:
             "matcher = 'startup|resume|clear|compact'\n"
             '[[hooks.SessionStart.hooks]]\n'
             "type = 'command'\n"
-            "command = 'node C:/hooks/daecore-context-bind.js'\n"
+            "command = 'node C:/hooks/example-owned.js'\n"
         )
         eng = TomlBlockEngine()
         plan = eng.plan(None, template, '1.0.0', template_hash='aa11bb22')
@@ -981,14 +980,14 @@ class TomlBlockTests:
         )
         assert second.action == MergeAction.NOOP
 
-    def test_context_hook_merge_preserves_unowned_session_start_hook(self):
+    def test_array_of_tables_merge_preserves_unowned_session_start_hook(self):
         template = (
             '# _daecore_owned: codex.hooks.session-context-bind@1\n'
             '[[hooks.SessionStart]]\n'
             "matcher = 'startup|resume|clear|compact'\n"
             '[[hooks.SessionStart.hooks]]\n'
             "type = 'command'\n"
-            "command = 'node C:/hooks/daecore-context-bind.js'\n"
+            "command = 'node C:/hooks/example-owned.js'\n"
         )
         existing = (
             '[[hooks.SessionStart]]\n'
@@ -1002,7 +1001,7 @@ class TomlBlockTests:
         )
         assert plan.action == MergeAction.MERGE_KEYS
         assert "command = 'node C:/hooks/user-owned.js'" in plan.payload
-        assert "command = 'node C:/hooks/daecore-context-bind.js'" in plan.payload
+        assert "command = 'node C:/hooks/example-owned.js'" in plan.payload
         assert plan.payload.count('[[hooks.SessionStart]]') == 2
 
     def test_merge_keys_with_unrelated_user_tables(self):
@@ -1260,73 +1259,6 @@ class TomlBlockTests:
         assert plan.action == MergeAction.STALE_REFRESH
         doc = tomllib.loads(plan.payload)
         assert doc['mcp_servers']['daecore']['command'] == 'py'  # transport restored
-
-
-MDC_TEMPLATE = (
-    '---\n'
-    'description: Daecore\n'
-    'globs: ["**/*"]\n'
-    'alwaysApply: true\n'
-    '_daecore_owned: cursor.rules.memory-layer@1\n'
-    '_daecore_setup_version: "1.0.0"\n'
-    '---\n'
-    '\n'
-    '# Daecore\n'
-    '\n'
-    'Body.\n'
-)
-
-
-class MdcTests:
-    """Whole-file Cursor rule engine — owns by `_daecore_owned` frontmatter field."""
-
-    def test_create_when_rule_absent(self):
-        plan = MdcEngine().plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        assert plan.action == MergeAction.CREATE
-        assert '_daecore_owned: cursor.rules.memory-layer@1' in plan.payload
-
-    def test_refuses_to_overwrite_unowned_file(self, tmp_path):
-        eng = MdcEngine()
-        target = tmp_path / 'rule.mdc'
-        target.write_text(
-            '---\ndescription: user-authored\n---\n\nbody\n',
-            encoding='utf-8',
-        )
-        from daecore.setup.merge import SetupError
-        with pytest.raises(SetupError):
-            eng.plan(
-                target.read_text(encoding='utf-8'),
-                MDC_TEMPLATE,
-                '1.0.0',
-                template_hash='aa11bb22',
-            )
-
-    def test_noop_round_trip(self, tmp_path):
-        eng = MdcEngine()
-        plan = eng.plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        target = tmp_path / 'rule.mdc'
-        eng.apply(target, plan)
-        plan2 = eng.plan(target.read_text(encoding='utf-8'),
-                         MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        assert plan2.action == MergeAction.NOOP
-
-    def test_customized_on_body_edit(self, tmp_path):
-        eng = MdcEngine()
-        plan = eng.plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        target = tmp_path / 'rule.mdc'
-        eng.apply(target, plan)
-        edited = target.read_text(encoding='utf-8').replace('Body.', 'USER EDIT')
-        plan2 = eng.plan(edited, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        assert plan2.action == MergeAction.CUSTOMIZED
-
-    def test_stale_on_template_hash_change(self, tmp_path):
-        eng = MdcEngine()
-        plan = eng.plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
-        target = tmp_path / 'rule.mdc'
-        eng.apply(target, plan)
-        plan2 = eng.plan(target.read_text(encoding='utf-8'),
-                         MDC_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
-        assert plan2.action == MergeAction.STALE_REFRESH
 
 
 JS_TEMPLATE = (

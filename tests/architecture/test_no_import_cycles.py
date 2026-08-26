@@ -36,7 +36,6 @@ BASELINE_COMPONENTS = (
         'daecore.cli.align_commands',
         'daecore.cli.approval',
         'daecore.cli.backup_commands',
-        'daecore.cli.context_binding_commands',
         'daecore.cli.daemon_commands',
         # The daemon_commands package (R5.2 split): the facade plus the
         # submodules with module-level edges back into daecore.cli

@@ -91,9 +91,8 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Hidden (DEV_ONLY): verify is governance machinery an operator rarely
     # drives directly.
     'verify': VisibilityClass.DEV_ONLY,
-    # Host adapters invoke this exact-runtime bridge. It is machinery, not an
+    # Update probes this exact-runtime bridge. It is machinery, not an
     # operator or developer command, and never appears in help.
-    '_context-bind': VisibilityClass.INTERNAL,
     '_drift-plan': VisibilityClass.INTERNAL,
 }
 
@@ -225,12 +224,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         'The daemon spawn guard and MCP launcher start this child route.',
         owner='daemon/spawn_guard.py',
         evidence="'daecore.cli', 'serve'",
-    ),
-    '_context-bind': RecoveryDisclosure(
-        DiscoveryKind.CALLER,
-        'Host session adapters bind context through this exact-runtime bridge.',
-        owner='setup/templates/shared/host-context-bind.js',
-        evidence="['_context-bind']",
     ),
     '_drift-plan': RecoveryDisclosure(
         DiscoveryKind.CALLER,

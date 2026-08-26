@@ -165,7 +165,7 @@ class DaemonHealthActionTests:
         )
         monkeypatch.setattr(
             'daecore.operations.host_align.default_host_config_paths',
-            lambda project_root: [project_root / 'host.json'],
+            lambda: [tmp_path / 'host.json'],
         )
 
         def _align(paths, *, apply, **_kwargs):  # noqa: A002

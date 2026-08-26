@@ -62,11 +62,6 @@ def build_parser() -> argparse.ArgumentParser:
     # parser_class propagates the suggestion-aware error() to first-level
     # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
     sub = parser.add_subparsers(dest='cmd', required=True, parser_class=_SuggestiveParser)
-    context_bind_p = sub.add_parser(
-        '_context-bind',
-        help='Establish bounded conversation context',
-    )
-    context_bind_p.set_defaults(_skip_autonomous_housekeeping=True)
     drift_plan_p = sub.add_parser(
         '_drift-plan',
         help='Inspect package-owned data migrations',

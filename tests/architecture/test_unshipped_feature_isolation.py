@@ -186,7 +186,7 @@ def test_retired_sink_modules_are_absent_from_the_package():
         ),
         (
             'setup-plan',
-            'import daecore.setup, daecore.setup.hook_manifest',
+            'import daecore.setup, daecore.setup.hosts',
             None,
         ),
         (
@@ -242,11 +242,14 @@ def test_no_registered_operation_or_public_tool_names_them():
 
 
 def test_setup_contains_no_unshipped_hook_identity():
-    from daecore.setup import hook_manifest
+    from daecore.setup.hosts import HOST_INTEGRATIONS
 
     assert not [
-        entry for entry in hook_manifest.ACTIVE_HOOKS
-        if 'salience' in entry.ownership_key
+        artifact
+        for integration in HOST_INTEGRATIONS
+        for artifact in integration.artifacts
+        if 'salience' in artifact.template
+        or any('salience' in sentinel for sentinel in artifact.removal.sentinels)
     ]
 
 

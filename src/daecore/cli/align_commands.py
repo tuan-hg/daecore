@@ -13,7 +13,7 @@ def cmd_hosts(args) -> int:
     # Host-config targets are a repeatable path list; they are consumer wiring,
     # not Daecore authority inputs.
     host_configs = getattr(args, 'host_configs', None)
-    paths = [Path(p) for p in host_configs] if host_configs else default_host_config_paths(Path.cwd())
+    paths = [Path(p) for p in host_configs] if host_configs else default_host_config_paths()
     if args.format == "json":
         report = align_hosts(paths, apply=args.apply)
         data.emit_json(report.to_dict())

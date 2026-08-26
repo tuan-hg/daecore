@@ -1,7 +1,7 @@
 {
   "$schema": "https://daecore.dev/schemas/setup/settings-patch-v1.json",
   "_daecore_setup_version": "{{daecore_version}}",
-  "description": "Cursor session-start receipt bridge. The hook writes Cursor's additional_context response shape and records only a handed-off acknowledgement; the always-applied rule and MCP server remain the fallback when Cursor does not bind the output into model context.",
+  "description": "Cursor sessionStart continuity hook. The owned script emits the static Continuity Constitution as additional_context — Cursor's documented user-scoped model-visible channel — and nothing else; it spawns no Daecore process and performs no retrieval. The sentinel lets `daecore setup --refresh-templates` refresh this entry and `daecore uninstall` remove it while preserving the user's other hooks.",
   "patches": [
     {
       "op": "ensure-value",
@@ -12,10 +12,11 @@
     {
       "op": "upsert-by-sentinel",
       "path": "/hooks/sessionStart",
-      "sentinel": "cursor.hooks.session-context-bind@1",
+      "sentinel": "cursor.hooks.continuity@1",
       "value": {
-        "_daecore_owned": "cursor.hooks.session-context-bind@1",
-        "command": "node \"{{cursor_hooks_root}}/daecore-context-bind.js\"",
+        "_daecore_owned": "cursor.hooks.continuity@1",
+        "type": "command",
+        "command": "node \"{{host_root}}/hooks/daecore-continuity.js\"",
         "timeout": 5
       }
     }

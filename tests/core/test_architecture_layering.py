@@ -56,7 +56,6 @@ ALLOWED: dict[str, set[str]] = {
     # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
     # probes are call-time imports now — no module-level edge remains.
     "cli": {
-        "agent_use",
         "assurance",
         "backup",
         "config",
@@ -139,7 +138,6 @@ ALLOWED: dict[str, set[str]] = {
     "setup": {
         "agent_use",
         "assurance",
-        "config",
         "observability",
         "operations",
         "sentinel",

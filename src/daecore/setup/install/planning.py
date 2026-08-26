@@ -19,7 +19,6 @@ from daecore import term
 if TYPE_CHECKING:
     from daecore.setup.install import (
         AcceleratorInstallPlan,
-        DriftAuditPlan,
         InstallOptions,
         InstallPlan,
         RefreshInstallPlan,
@@ -95,63 +94,8 @@ def _install_setup_unmet_postconditions(
     return tuple(preserved), tuple(refused)
 
 
-def _approved_setup_source_postimages(
-    setup_plan: Any | None,
-) -> tuple[tuple[Path, str | None], ...]:
-    """Exact project-file results an approved setup plan may create or remove."""
-    if setup_plan is None:
-        return ()
-    from daecore.setup.merge import MergeAction
-
-    postimages: dict[str, tuple[Path, str | None]] = {}
-
-    def add(path: Path, payload: bytes | None) -> None:
-        resolved = Path(path).resolve(strict=False)
-        digest = hashlib.sha256(payload).hexdigest() if payload is not None else None
-        key = str(resolved).casefold() if sys.platform == 'win32' else str(resolved)
-        previous = postimages.get(key)
-        if previous is not None and previous[1] != digest:
-            raise ValueError(f'setup plan has conflicting postimages for {resolved}')
-        postimages[key] = (resolved, digest)
-
-    replace_customized = bool(
-        setup_plan.options.refresh_templates or setup_plan.options.force
-    )
-    for host_plan in setup_plan.host_plans:
-        if not host_plan.enabled:
-            continue
-        for item in host_plan.items:
-            action = item.merge_plan.action
-            if getattr(item, 'scope', None) != 'project':
-                continue
-            if action in {MergeAction.NOOP, MergeAction.ORPHAN_FILE_NO_MARKER}:
-                continue
-            if action is MergeAction.CUSTOMIZED and not replace_customized:
-                continue
-            payload = item.merge_plan.payload
-            if payload is None:
-                raise ValueError(
-                    f'setup write has no approved payload: {item.target_path}'
-                )
-            add(item.target_path, payload.encode('utf-8'))
-
-    migration = setup_plan.migration
-    if migration is not None:
-        for snapshot in migration.artifacts:
-            add(snapshot.path, None)
-        for scrub in (migration.settings, *migration.dispatchers):
-            if scrub.removed_count:
-                if scrub.output is None:
-                    raise ValueError(
-                        f'setup migration has no approved output: '
-                        f'{scrub.snapshot.path}'
-                    )
-                add(scrub.snapshot.path, scrub.output)
-    return tuple(postimages[key] for key in sorted(postimages))
-
-
 def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
-    """Freeze install-time setup targets, payloads, relay, and migration actions."""
+    """Freeze install-time setup targets, payloads, and relay actions."""
     if 'setup' in opts.skip:
         return None, None
     try:
@@ -177,8 +121,6 @@ def _resolve_setup_plan(opts: InstallOptions) -> tuple[Any | None, str | None]:
                 refresh_templates=opts.refresh_templates,
                 check=False,
                 emit_plan=False,
-                scope=opts.scope,
-                project_root=opts.project_root,
                 interactive=opts.interactive_host_selection,
                 prompt_on_tty=False,
                 allow_editable_runtime=opts.allow_editable_runtime,
@@ -238,7 +180,7 @@ def _print_install_plan(plan: InstallPlan) -> None:
             if plan.setup is not None
             else '(none)',
         ),
-        ('scope', plan.options.scope or 'documented host defaults'),
+        ('scope', 'user'),
         (
             'execution profile',
             # The preflight stage already showed the full notice; a table
@@ -273,10 +215,6 @@ def _print_install_plan(plan: InstallPlan) -> None:
     ]
     if plan.fs.finding is not None:
         rows.append(('filesystem advisory', f'acknowledge {plan.fs.finding.kind}'))
-    if plan.drift_audit.orphan_names:
-        rows.append(
-            ('automatic repair', f'{len(plan.drift_audit.orphan_names)} orphan target(s)'),
-        )
     if plan.orphan_manifest is not None:
         rows.append(('recovery bundle', 'retain marker until readiness is verified'))
     term.panel('resolved plan', rows, stream=sys.stdout)
@@ -306,74 +244,6 @@ def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
         stream=sys.stderr,
     )
     return False, 2 if decision.status == ApprovalStatus.REFUSED else 1
-
-
-def _resolve_drift_audit_plan(project_root: Path) -> DriftAuditPlan:
-    """Find exact orphan hook targets without mutating settings or audit logs."""
-    import daecore.setup.install as _install
-    try:
-        return _install.DriftAuditPlan(tuple(_orphan_target_filenames(project_root)))
-    except Exception as exc:  # noqa: BLE001 - fail-open automatic repair
-        return _install.DriftAuditPlan(error=f'{type(exc).__name__}: {exc}')
-
-
-def _orphan_target_filenames(project_root: Path) -> list[str]:
-    """Return exact managed basenames whose project target is referenced but absent."""
-    from daecore.setup.hook_manifest import active_hooks, hook_path
-
-    hook_entries = active_hooks('claude', scope='project')
-    by_target = {entry.target: entry for entry in hook_entries}
-    by_sentinel = {
-        entry.registration.sentinel: entry
-        for entry in hook_entries
-        if entry.registration is not None
-    }
-    referenced_targets: set[str] = set()
-    settings_path = project_root / '.claude' / 'settings.json'
-    if settings_path.is_file():
-        try:
-            data = json.loads(settings_path.read_text(encoding='utf-8'))
-            hooks_section = data.get('hooks')
-            if isinstance(hooks_section, dict):
-                for event_entries in hooks_section.values():
-                    if not isinstance(event_entries, list):
-                        continue
-                    for block in event_entries:
-                        if not isinstance(block, dict):
-                            continue
-                        owned = by_sentinel.get(str(block.get('_daecore_owned', '')))
-                        if owned is not None:
-                            referenced_targets.add(owned.target)
-        except (OSError, json.JSONDecodeError):
-            pass
-    chains_dir = project_root / '.claude' / 'hooks' / 'chains'
-    if chains_dir.is_dir():
-        try:
-            for dispatcher in chains_dir.glob('*.js'):
-                text = dispatcher.read_text(encoding='utf-8', errors='replace')
-                for token in text.split("'"):
-                    normalized = token.replace('\\', '/')
-                    if not normalized.startswith('../'):
-                        continue
-                    relative = normalized[3:]
-                    parts = relative.split('/')
-                    if not relative or any(part in ('', '.', '..') for part in parts):
-                        continue
-                    if not relative.endswith('.js'):
-                        relative += '.js'
-                    target = f'hooks/{relative}'
-                    if target in by_target:
-                        referenced_targets.add(target)
-        except OSError:
-            pass
-
-    return [
-        by_target[target].filename
-        for target in sorted(referenced_targets)
-        if not hook_path(
-            by_target[target], scope='project', project_root=project_root,
-        ).is_file()
-    ]
 
 
 def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:

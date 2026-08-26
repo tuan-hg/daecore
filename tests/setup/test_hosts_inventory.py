@@ -1,0 +1,316 @@
+"""The host inventory is the one declaration every setup surface reads.
+
+`daecore.setup.hosts` names what `daecore setup` writes, what
+`daecore uninstall` unwinds, and what drift tooling inspects. These tests
+pin the declaration's own integrity — path shape, engine/removal agreement,
+sentinel registration, template packaging, and user-scoped root resolution —
+so a malformed row is caught in the inventory rather than as a mystery
+failure three layers downstream.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from daecore.paths import (
+    claude_config_home,
+    claude_user_mcp_config_path,
+    codex_config_home,
+    copilot_config_home,
+)
+from daecore.sentinel.registry import SentinelRegistry
+from daecore.sentinel.types import SentinelKey
+from daecore.setup import template_root
+from daecore.setup.hosts import (
+    CONSTITUTION_SECTION,
+    HOST_INTEGRATIONS,
+    HOST_KEYS,
+    host_integration,
+)
+
+_ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'toml-block', 'whole-file-js'}
+
+# Two spellings reach a sentinel into a template: the JSON patch `sentinel`
+# field and the in-band `_daecore_owned` marker (JSON value, TOML comment, or
+# JS comment). Both carry an `@<version>` suffix that the registry key omits.
+_SENTINEL_FIELD_RE = re.compile(r'"sentinel"\s*:\s*"([^"@]+)@\d+"')
+_OWNED_MARKER_RE = re.compile(r'_daecore_owned"?\s*:\s*"?([^"@\s]+)@\d+')
+
+
+def _template_files() -> set[str]:
+    root = template_root()
+    return {
+        path.relative_to(root).as_posix()
+        for path in root.rglob('*')
+        if path.is_file()
+    }
+
+
+def _sentinels_in(text: str) -> set[str]:
+    return set(_SENTINEL_FIELD_RE.findall(text)) | set(_OWNED_MARKER_RE.findall(text))
+
+
+def _parsed(raw: str) -> SentinelKey:
+    key = SentinelKey.parse(raw)
+    assert key is not None, f'unparseable sentinel key: {raw!r}'
+    return key
+
+
+def test_host_keys_are_the_supported_integrations_in_order():
+    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot')
+    assert tuple(entry.key for entry in HOST_INTEGRATIONS) == HOST_KEYS
+    for key in HOST_KEYS:
+        assert host_integration(key).key == key
+
+
+def test_unknown_host_key_is_refused_by_name():
+    with pytest.raises(ValueError, match='unknown host'):
+        host_integration('agents_md')
+
+
+def test_every_artifact_row_is_fully_declared_with_a_relative_posix_path():
+    """A row with an absolute, escaping, or backslashed relpath would resolve
+    outside its host root — the one thing the user-scope invariant forbids."""
+    for integration in HOST_INTEGRATIONS:
+        assert integration.title.strip()
+        assert integration.summary.strip()
+        assert integration.artifacts, integration.key
+        for artifact in integration.artifacts:
+            label = f'{integration.key}:{artifact.relpath}'
+            assert artifact.relpath, label
+            assert '\\' not in artifact.relpath, label
+            assert not Path(artifact.relpath).is_absolute(), label
+            assert not artifact.relpath.startswith('/'), label
+            assert '..' not in artifact.relpath.split('/'), label
+            assert artifact.kind in _ARTIFACT_KINDS, label
+            assert artifact.rationale.strip(), label
+
+
+def test_every_removal_spec_matches_the_engine_that_installed_it():
+    """Uninstall unwinds the same row setup writes; a removal kind that does
+    not match its artifact kind silently leaves the artifact installed."""
+    for integration in HOST_INTEGRATIONS:
+        for artifact in integration.artifacts:
+            label = f'{integration.key}:{artifact.relpath}'
+            removal = artifact.removal
+            if artifact.kind == 'markdown-section':
+                assert removal.kind == 'markdown-remove-section', label
+                assert removal.md_section == CONSTITUTION_SECTION, label
+            elif artifact.kind == 'json-patch':
+                assert removal.kind.startswith('json-remove-by-'), label
+                assert removal.sentinels, label
+                assert removal.json_paths, label
+                assert len(removal.sentinels) == len(removal.json_paths), label
+            elif artifact.kind == 'toml-block':
+                assert removal.kind == 'toml-remove-blocks', label
+                assert removal.sentinels, label
+            else:
+                assert artifact.kind == 'whole-file-js', label
+                assert removal.kind == 'delete-file', label
+                assert removal.sentinel_substring, label
+
+
+def test_every_template_referenced_by_a_row_ships_in_the_package():
+    on_disk = _template_files()
+    for integration in HOST_INTEGRATIONS:
+        for artifact in integration.artifacts:
+            assert artifact.template in on_disk, (
+                f'{integration.key}:{artifact.relpath} names a missing template '
+                f'{artifact.template!r}'
+            )
+
+
+def test_packaged_templates_carry_no_asset_no_row_installs():
+    """An orphan template is a retired surface that still ships — the exact
+    residue the host-integration rewrite had to sweep."""
+    referenced = {
+        artifact.template
+        for integration in HOST_INTEGRATIONS
+        for artifact in integration.artifacts
+    }
+
+    assert _template_files() == referenced
+
+
+def test_template_and_removal_sentinels_match_the_active_registry_exactly():
+    """The registry, the install templates, and the removal specs are three
+    views of one ownership set: a key active in one and absent from another
+    is either an unremovable install or a removal aimed at nothing."""
+    registry = SentinelRegistry()
+    referenced: set[SentinelKey] = set()
+    for integration in HOST_INTEGRATIONS:
+        for artifact in integration.artifacts:
+            template = template_root().joinpath(
+                *artifact.template.split('/')
+            ).read_text(encoding='utf-8')
+            referenced |= {_parsed(raw) for raw in _sentinels_in(template)}
+            referenced |= {
+                _parsed(raw.split('@', 1)[0]) for raw in artifact.removal.sentinels
+            }
+            if artifact.removal.sentinel_substring:
+                referenced.add(_parsed(
+                    artifact.removal.sentinel_substring.split(':')[-1]
+                    .strip()
+                    .split('@', 1)[0]
+                ))
+
+    assert referenced == registry.known_keys()
+
+
+def test_every_installed_sentinel_is_removable_or_an_explicit_keep():
+    """A template-installed sentinel outside its artifact's removal aim is
+    content uninstall can never unwind. Coverage counts direct sentinel aims,
+    the TOML engine's namespace expansion (one `mcp_servers.daecore` aim
+    clears every child block), and the named keeps below — so a new owned
+    surface without a removal path fails here, not as leftover wiring on a
+    user's machine."""
+    # `ensure-value` schema assertions stay on uninstall: removal cannot
+    # prove the scalar is not now load-bearing for the user's own entries.
+    keeps = {'cursor.hooks.schema'}
+    for integration in HOST_INTEGRATIONS:
+        for artifact in integration.artifacts:
+            label = f'{integration.key}:{artifact.relpath}'
+            template = template_root().joinpath(
+                *artifact.template.split('/')
+            ).read_text(encoding='utf-8')
+            removal = artifact.removal
+            aimed = {raw.split('@', 1)[0] for raw in removal.sentinels}
+            if removal.sentinel_substring:
+                aimed.add(
+                    removal.sentinel_substring
+                    .split(':')[-1].strip().split('@', 1)[0]
+                )
+            prefixes = (
+                tuple(f'{aim}.' for aim in aimed)
+                if removal.kind == 'toml-remove-blocks' else ()
+            )
+            for key in _sentinels_in(template):
+                covered = (
+                    key in aimed
+                    or key in keeps
+                    or any(key.startswith(prefix) for prefix in prefixes)
+                )
+                assert covered, f'{label} installs unremovable sentinel {key}'
+
+
+def test_host_roots_relocate_wholly_with_the_user_environment(
+    tmp_path, monkeypatch,
+):
+    """Every managed target is user-scoped and follows its host authority."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'codex-elsewhere'))
+    monkeypatch.setenv('COPILOT_HOME', str(tmp_path / 'copilot-elsewhere'))
+
+    targets = [
+        target
+        for integration in HOST_INTEGRATIONS
+        for artifact in integration.artifacts
+        for target in integration.artifact_paths(artifact)
+    ]
+
+    assert len(targets) == 10
+    for target in targets:
+        assert target.is_relative_to(tmp_path), target
+
+
+def test_host_roots_follow_their_documented_env_overrides(
+    tmp_path, monkeypatch,
+):
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.delenv('CODEX_HOME', raising=False)
+    monkeypatch.delenv('COPILOT_HOME', raising=False)
+    monkeypatch.delenv('CLAUDE_CONFIG_DIR', raising=False)
+
+    assert host_integration('claude').root() == home / '.claude'
+    assert claude_user_mcp_config_path() == home / '.claude.json'
+    assert host_integration('codex').root() == home / '.codex'
+    assert host_integration('copilot').root() == home / '.copilot'
+
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'custom-codex'))
+    monkeypatch.setenv('COPILOT_HOME', str(tmp_path / 'custom-copilot'))
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'custom-claude'))
+
+    assert host_integration('claude').root() == claude_config_home()
+    assert host_integration('claude').root() == tmp_path / 'custom-claude'
+    assert claude_user_mcp_config_path() == (
+        tmp_path / 'custom-claude' / '.claude.json'
+    )
+    assert host_integration('codex').root() == codex_config_home()
+    assert host_integration('codex').root() == tmp_path / 'custom-codex'
+    assert host_integration('copilot').root() == copilot_config_home()
+    assert host_integration('copilot').root() == tmp_path / 'custom-copilot'
+
+
+def test_copilot_mcp_mirrors_to_the_agent_host_default_when_cli_home_moves(
+    tmp_path, monkeypatch,
+):
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('COPILOT_HOME', str(tmp_path / 'custom-copilot'))
+    integration = host_integration('copilot')
+    artifact = next(
+        item for item in integration.artifacts
+        if item.relpath == 'mcp-config.json'
+    )
+
+    assert integration.artifact_paths(artifact) == (
+        tmp_path / 'custom-copilot' / 'mcp-config.json',
+        home / '.copilot' / 'mcp-config.json',
+    )
+
+
+@pytest.mark.parametrize(('host', 'environment'), [
+    ('claude', 'CLAUDE_CONFIG_DIR'),
+    ('codex', 'CODEX_HOME'),
+    ('copilot', 'COPILOT_HOME'),
+])
+def test_relative_host_home_cannot_turn_setup_into_a_project_tree_write(
+    host, environment, tmp_path, monkeypatch,
+):
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'home'))
+    monkeypatch.setenv(environment, 'relative-host-home')
+    integration = host_integration(host)
+
+    with pytest.raises(ValueError, match='must be absolute'):
+        integration.artifact_paths(integration.artifacts[0])
+
+
+def test_detection_probes_read_each_host_root_and_never_write(
+    tmp_path, monkeypatch,
+):
+    """Detection only default-enables the picker, so it must be a pure read:
+    a probe that created its own root would make every host self-detecting."""
+    from daecore.setup.detection import detect_all
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(home / '.codex'))
+    monkeypatch.setenv('COPILOT_HOME', str(home / '.copilot'))
+
+    empty = detect_all()
+
+    assert set(empty) == set(HOST_KEYS)
+    assert not any(signal.detected for signal in empty.values())
+    assert all(signal.note.strip() for signal in empty.values())
+    assert list(home.iterdir()) == []
+
+    (home / '.claude.json').write_text('{}', encoding='utf-8')
+    (home / '.cursor').mkdir()
+    (home / '.codex').mkdir()
+    (home / '.copilot').mkdir()
+
+    populated = detect_all()
+
+    assert {key for key, signal in populated.items() if signal.detected} == set(HOST_KEYS)
+    assert all(signal.host == key for key, signal in populated.items())

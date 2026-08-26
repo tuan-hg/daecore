@@ -52,7 +52,7 @@ _CLI_PATHS = (
     "sync", "refresh", "absorb",
     "use", "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
-    "maintenance status", "maintenance recover", "_context-bind",
+    "maintenance status", "maintenance recover",
     "search", "remember", "memory search",
     "memory tier", "memory revive", "memory erase-query",
     "memory map", "memory sync-native",
@@ -397,16 +397,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             "safe": True,
             "idempotency": Idempotency.READ_ONLY,
         },
-    },
-    "_context-bind": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.OBSERVE),
-            (Authority.CANONICAL_STORE, Effect.OBSERVE),
-            (Authority.INDEX_GENERATION, Effect.OBSERVE),
-            (Authority.CONTROL_PLANE, Effect.MUTATE),
-        ),
-        "safe": True,
-        "idempotency": Idempotency.KEYED,
     },
     "maintenance recover": {
         "preview": _SAFE_CONTROL_MUTATE,

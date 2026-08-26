@@ -44,7 +44,7 @@ def _wired_tool_names(rendered: str) -> tuple[str, ...]:
 _TOOL_BLOCKS = len(_wired_tool_names(_load_codex_template()))
 
 
-def test_codex_template_wires_only_current_public_tools():
+def test_codex_template_wires_exactly_the_current_public_tools():
     """Every approval block must name a tool the server actually exposes.
 
     A block for a retired tool is not inert: it persists into the operator's
@@ -54,67 +54,59 @@ def test_codex_template_wires_only_current_public_tools():
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 
     wired = _wired_tool_names(_load_codex_template())
-    assert wired, 'template declares no Daecore tool blocks'
+
     assert len(set(wired)) == len(wired), f'duplicate tool blocks: {wired}'
-    assert set(wired) <= set(PUBLIC_MCP_TOOL_NAMES), (
-        f'unknown tools wired: {sorted(set(wired) - set(PUBLIC_MCP_TOOL_NAMES))}'
+    assert set(wired) == {
+        'recall', 'recall_timeline', 'recall_history', 'inspect_memory', 'remember',
+    }
+    assert set(wired) <= set(PUBLIC_MCP_TOOL_NAMES)
+
+
+def test_codex_template_no_longer_declares_a_session_hook():
+    """Codex's `_context-bind` session hook was retired with the rest of the
+    receipt model; a leftover block would spawn a command that no longer
+    exists at the start of every Codex run."""
+    from daecore.setup.render import build_render_params, render
+
+    rendered = render(
+        _load_codex_template(), build_render_params(daecore_version='0.0.0-test'),
     )
 
+    assert 'hooks.SessionStart' not in rendered
+    assert 'codex.hooks' not in rendered
+    assert 'context-bind' not in rendered
 
-def test_codex_render_params_prefers_non_venv_relay(monkeypatch, tmp_path):
-    """Codex config, like the MCP host configs, must render the non-venv relay
-    command (base interpreter + the STABLE relay script path) when both
-    resolve -- never the versioned runtime's own relay copy
-    `_resolve_relay_path` located, which the side-by-side updater's keep-2 GC
-    can later sweep, dangling a wired host."""
-    import json as _json
+
+def test_codex_template_renders_a_parseable_mcp_registration(monkeypatch, tmp_path):
+    """The rendered block is real TOML Codex must accept: one transport, the
+    env the relay needs to cold-start the daemon, and nothing else."""
+    import tomllib
 
     from daecore.setup import render as render_mod
+    from daecore.setup.render import build_render_params, render
 
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "dhome"))
-    base_python = (tmp_path / "base-python.exe").as_posix()
-    relay_script = (tmp_path / "mcp_relay.py").as_posix()
-    monkeypatch.setattr(render_mod, "_base_python_executable", lambda: base_python)
-    monkeypatch.setattr(render_mod, "_resolve_relay_path", lambda: relay_script)
+    mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
+    daecore_cli = (tmp_path / 'daecore.exe').as_posix()
+    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
+    monkeypatch.setattr(render_mod.shutil, 'which', lambda _name: None)
+    monkeypatch.setattr(render_mod, '_console_script', lambda name: {
+        'daecore-mcp': mcp_script, 'daecore': daecore_cli,
+    }.get(name))
 
-    params = render_mod.build_render_params(daecore_version="0.0.0-test")
-
-    assert params.codex_command == base_python
-    assert params.codex_args == _json.dumps([str(render_mod.relay_script_path())])
-    assert params.codex_args != f'["{relay_script}"]'
-
-
-def test_codex_render_params_prefers_console_script_when_on_path(monkeypatch, tmp_path):
-    """Console-script fallback (non-venv install): relay resolvers stubbed absent."""
-    from daecore.setup import render as render_mod
-
-    mcp_script = (tmp_path / "daecore-mcp.exe").as_posix()
-    monkeypatch.setattr(render_mod, "_base_python_executable", lambda: None)
-    monkeypatch.setattr(render_mod, "_resolve_relay_path", lambda: None)
-    monkeypatch.setattr(
-        render_mod,
-        "_console_script",
-        lambda name: mcp_script if name == "daecore-mcp" else None,
+    rendered = render(
+        _load_codex_template(), build_render_params(daecore_version='0.0.0-test'),
     )
+    parsed = tomllib.loads(rendered)['mcp_servers']['daecore']
 
-    params = render_mod.build_render_params(daecore_version="0.0.0-test")
-
-    assert params.codex_command == mcp_script
-    assert params.codex_args == "[]"
-
-
-def test_codex_render_params_falls_back_to_python_module(monkeypatch, tmp_path):
-    from daecore.setup import render as render_mod
-
-    monkeypatch.setattr(render_mod, "_base_python_executable", lambda: None)
-    monkeypatch.setattr(render_mod, "_resolve_relay_path", lambda: None)
-    monkeypatch.setattr(render_mod, "_console_script", lambda _name: None)
-    monkeypatch.setattr(render_mod.sys, "executable", str(tmp_path / "python.exe"))
-
-    params = render_mod.build_render_params(daecore_version="0.0.0-test")
-
-    assert Path(params.codex_command.replace("/", "\\") if render_mod.sys.platform == "win32" else params.codex_command)
-    assert params.codex_args == '["-m", "daecore.scripts.mcp_launcher"]'
+    assert parsed['command'] == mcp_script
+    assert parsed['args'] == []
+    assert parsed['env']['DAECORE_CLI'] == daecore_cli
+    assert parsed['env']['DAECORE_DAEMON_PORT'] == '7424'
+    assert parsed['env']['DAECORE_MCP_RATE_LIMIT_PER_MIN'] == '180'
+    assert set(parsed['tools']) == {
+        'recall', 'recall_timeline', 'recall_history', 'inspect_memory', 'remember',
+    }
 
 
 # === Tool `approval_mode` — Daecore-config-rendered, not hand-edited ===

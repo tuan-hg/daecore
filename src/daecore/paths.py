@@ -59,6 +59,45 @@ def codex_config_home() -> Path:
     return Path.home() / ".codex"
 
 
+def claude_config_home() -> Path:
+    """Claude Code's user configuration directory.
+
+    ``CLAUDE_CONFIG_DIR`` relocates the whole ``~/.claude`` tree.  Keeping
+    that resolution here prevents setup, repair, and cleanup from writing a
+    default-profile file that the active Claude profile never reads.
+    """
+    override = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".claude"
+
+
+def claude_user_mcp_config_path() -> Path:
+    """Claude Code's user-scope MCP registry for the active profile.
+
+    The default registry is the historical ``~/.claude.json`` sibling of
+    ``~/.claude``.  A custom ``CLAUDE_CONFIG_DIR`` instead owns a
+    ``.claude.json`` inside that directory, matching Claude Code's live CLI
+    behavior.
+    """
+    if os.environ.get("CLAUDE_CONFIG_DIR", "").strip():
+        return claude_config_home() / ".claude.json"
+    return Path.home() / ".claude.json"
+
+
+def copilot_config_home() -> Path:
+    """The user-scope GitHub Copilot CLI directory.
+
+    ``COPILOT_HOME`` when set, else ``~/.copilot``.  The VS Code Agent Host
+    documents only the default ``~/.copilot/mcp-config.json`` location;
+    setup mirrors the MCP registration there when the CLI home is relocated.
+    """
+    override = os.environ.get("COPILOT_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".copilot"
+
+
 def relay_script_path(daecore_home: Path | None = None) -> Path:
     """Stable, version-independent path of the native-free MCP relay script.
 

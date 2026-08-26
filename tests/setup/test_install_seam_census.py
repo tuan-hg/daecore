@@ -25,15 +25,11 @@ _PACKAGE_DIR = Path(install_facade.__file__).resolve().parent
 # Regenerate deliberately when a slice adds or retires a routed seam.
 EXPECTED_ROUTED_SEAMS: dict[str, tuple[str, ...]] = {
     'apply': (
-        'PlanApplyOutcome',
         'RefreshInstallPlan',
         '_CMD_DOCTOR_REQUIRED_ATTRS',
         '_CMD_MODELS_REQUIRED_ATTRS',
         '_CMD_REFRESH_REQUIRED_ATTRS',
-        '_apply_drift_audit_plan',
-        '_autofix_orphans',
         '_refresh_install_plan_currentness',
-        '_resolve_drift_audit_plan',
         '_run_refresh',
         '_validate_runtime_config_plan',
     ),
@@ -52,7 +48,6 @@ EXPECTED_ROUTED_SEAMS: dict[str, tuple[str, ...]] = {
     ),
     'planning': (
         'AcceleratorInstallPlan',
-        'DriftAuditPlan',
         'RuntimeConfigPlan',
         'WorkspaceIntakePlan',
         '_INSTALL_NODE_DEPENDENCIES',

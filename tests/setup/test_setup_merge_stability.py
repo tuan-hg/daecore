@@ -27,9 +27,9 @@ pytestmark = pytest.mark.usefixtures('host_configuration_authority')
 
 def _markdown_template(body: str) -> str:
     return (
-        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
+        '<!-- daecore-setup:begin section=daecore-continuity -->\n'
         f'{body}\n'
-        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
+        '<!-- daecore-setup:end section=daecore-continuity -->\n'
     )
 
 

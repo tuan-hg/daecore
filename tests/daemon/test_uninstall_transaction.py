@@ -29,9 +29,9 @@ from tests._helpers.processes import kill_process_tree
 def _resolved_markdown_item(path: Path) -> UninstallItem:
     path.write_text(
         '# User content\n\n'
-        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
+        '<!-- daecore-setup:begin section=daecore-continuity -->\n'
         'managed content\n'
-        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
+        '<!-- daecore-setup:end section=daecore-continuity -->\n'
         'secret = "must-not-enter-journal"\n',
         encoding='utf-8',
     )
@@ -39,7 +39,7 @@ def _resolved_markdown_item(path: Path) -> UninstallItem:
         UninstallItem(
             target_path=path,
             kind='markdown-remove-section',
-            md_section='daecore-memory-layer',
+            md_section='daecore-continuity',
             rationale='test managed section',
         ),
     ])[0]

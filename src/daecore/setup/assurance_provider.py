@@ -1,9 +1,8 @@
 """Feature-owned assurance provider for managed host integrations."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.deep import DeepEstimate, digest_identity
@@ -25,12 +24,16 @@ class HostInspection:
     identity_digest: str
 
 
-def inspect_host_integrations(roots: Iterable[Path]) -> HostInspection:
-    """Plan every managed host target without applying any merge."""
+def inspect_host_integrations() -> HostInspection:
+    """Plan every managed host target without applying any merge.
+
+    All supported integration is user-scoped, so one plan over the host
+    inventory covers the complete managed surface — inspection takes no
+    project roots.
+    """
     from daecore import _version
-    from daecore.setup.cli import HOST_NAMES
     from daecore.setup.config import load_setup_config
-    from daecore.setup.detection import detect_all
+    from daecore.setup.hosts import HOST_KEYS
     from daecore.setup.merge import MergeAction
     from daecore.setup.plan import build_plan
     from daecore.setup.render import build_render_params
@@ -39,7 +42,6 @@ def inspect_host_integrations(roots: Iterable[Path]) -> HostInspection:
     params = build_render_params(
         daecore_version=_version.__version__,
         daemon_port=setup_config.daemon_port,
-        daemon_bind_host=setup_config.daemon_bind_host,
         codex_approval_mode=setup_config.codex_approval_mode,
     )
     ownership_actions = {
@@ -57,43 +59,36 @@ def inspect_host_integrations(roots: Iterable[Path]) -> HostInspection:
     managed: set[str] = set()
     target_facts: dict[str, dict[str, object]] = {}
     failures = 0
-    for root in sorted({Path(value).resolve(strict=False) for value in roots}, key=str):
-        plans = build_plan(
-            signals=detect_all(root),
-            enabled_hosts=dict.fromkeys(HOST_NAMES, True),
-            setup_config=setup_config,
-            render_params=params,
-            project_root=root,
-            agents_md_strategy="prefer-plural",
-        )
-        owned = {
-            plan.host
-            for plan in plans
-            if any(item.merge_plan.action in ownership_actions for item in plan.items)
-        }
-        managed.update(owned)
-        for plan in plans:
-            if plan.planning_error is not None:
-                failures += 1
-            if plan.host not in owned:
-                continue
-            for item in plan.items:
-                key = digest_identity(
-                    {
-                        "host": plan.host,
-                        "scope": item.scope,
-                        "target": str(item.target_path.resolve(strict=False)).casefold(),
-                    }
-                )
-                target_facts[key] = {
+    plans = build_plan(
+        enabled_hosts=dict.fromkeys(HOST_KEYS, True),
+        render_params=params,
+    )
+    owned = {
+        plan.host
+        for plan in plans
+        if any(item.merge_plan.action in ownership_actions for item in plan.items)
+    }
+    managed.update(owned)
+    for plan in plans:
+        if plan.planning_error is not None:
+            failures += 1
+        if plan.host not in owned:
+            continue
+        for item in plan.items:
+            key = digest_identity(
+                {
                     "host": plan.host,
-                    "scope": item.scope,
-                    "action": item.merge_plan.action.value,
-                    "exists": item.expected_exists,
-                    "content_hash": item.expected_content_hash,
-                    "template_hash": item.template_hash,
-                    "preimage_error": bool(item.preimage_error),
+                    "target": str(item.target_path.resolve(strict=False)).casefold(),
                 }
+            )
+            target_facts[key] = {
+                "host": plan.host,
+                "action": item.merge_plan.action.value,
+                "exists": item.expected_exists,
+                "content_hash": item.expected_content_hash,
+                "template_hash": item.template_hash,
+                "preimage_error": bool(item.preimage_error),
+            }
     facts = tuple(target_facts[key] for key in sorted(target_facts))
     return HostInspection(
         managed_hosts=len(managed),
@@ -119,19 +114,15 @@ def inspect_host_integrations(roots: Iterable[Path]) -> HostInspection:
 
 class HostIntegrationsProvider:
     provider_id = "host.integrations.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(
         self,
-        roots: Iterable[Path],
         *,
         inspector: Callable[[], HostInspection] | None = None,
         clock=utc_now,
     ) -> None:
-        self._roots = tuple(Path(root) for root in roots)
-        self._inspector = inspector or (
-            lambda: inspect_host_integrations(self._roots)
-        )
+        self._inspector = inspector or inspect_host_integrations
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:

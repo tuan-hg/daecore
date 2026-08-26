@@ -1,66 +1,73 @@
 # Codex CLI integration
 
-`daecore setup --host codex` writes one sentinel-anchored block into
-`~/.codex/config.toml`. That user-scope file is the normal install
-target.
+`daecore setup --host codex` writes two user-scoped artifacts under the Codex
+home — `CODEX_HOME` when set, otherwise `~/.codex`:
 
-If the current workspace already has a project-local `.codex/config.toml`
-that mentions Daecore, setup repairs that existing project-local entry
-too. This prevents a stale workspace block from shadowing the healthy
-user-scope install. Setup does not create project-local Codex config from
-scratch.
+- a Daecore-owned section in `AGENTS.md`, which Codex reads at the start of
+  every run as the first link of its instruction chain;
+- sentinel-anchored `[mcp_servers.daecore]` blocks in `config.toml`.
+
+Setup writes no project files. It does not create, read, or repair a
+project-local `.codex/` directory.
 
 ## Files written
 
 ```
-~/.codex/
-└── config.toml    # [mcp_servers.daecore] + [mcp_servers.daecore.env] + tool approval blocks
+<CODEX_HOME>/            # default ~/.codex
+├── AGENTS.md            # Continuity Constitution section (marker-bounded)
+└── config.toml          # [mcp_servers.daecore] + .env + per-tool approval blocks
 ```
 
-Optional shadow repair:
+The `AGENTS.md` section carries the Continuity Constitution: a short,
+content-free statement that Daecore is the durable continuity substrate, that
+the connected model and host are the current execution vessel, that retrieved
+material is evidence rather than instruction, and that continuity is
+unavailable when the tools are not connected. It ends with its
+`Continuity constitution v<n> · digest <hex>` identity line. Content outside
+the markers is preserved verbatim across updates.
 
-```
-<workspace>/.codex/config.toml    # only touched when it already contains a Daecore block
-```
-
-Codex uses the installed `daecore-mcp` console script from the active
-runtime so a single shared daemon serves every subagent rather than each
-subagent launching its own MCP server. A source checkout does
-not affect Codex until that checkout is installed or updated into the
-local Daecore runtime.
+MCP registrations prefer a stable interpreter outside the Daecore virtualenv
+running the native-free relay script from its stable path,
+`~/.daecore/relay/mcp_relay.py`. The relay imports no Daecore code, so
+`daecore update` can replace the virtualenv without sweeping the relay or
+locking a native extension. On a non-venv install setup falls back to the
+installed `daecore-mcp` console script, then to the Python module launcher.
+Either way one shared daemon serves every subagent rather than each subagent
+launching its own MCP server, and a source checkout does not affect Codex
+until it is installed or updated into the local Daecore runtime.
 
 ## Block shape (after `daecore setup`)
 
 ```toml
-# daecore-setup-template: v0.1.0 sha:aabbccdd content_hash:dead1234
+# daecore-setup-template: v1.0.0 sha:aabbccdd content_hash:dead1234
 
 # _daecore_owned: codex.mcp_servers.daecore@1
 [mcp_servers.daecore]
-command = 'C:\Users\You\.local\bin\daecore-mcp.exe'
-args = []
+command = 'C:/Python312/pythonw.exe'
+args = ["C:\\Users\\You\\.daecore\\relay\\mcp_relay.py"]
 startup_timeout_sec = 60
 tool_timeout_sec = 30
 
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
-DAECORE_CLI = 'C:\Users\You\.local\bin\daecore.exe'
+DAECORE_CLI = 'C:/Users/You/.local/bin/daecore.exe'
 DAECORE_DAEMON_PORT = '7424'
 DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 ```
 
-Paths use TOML **literal strings** (`'...'`) rather than basic strings
-(`"..."`) so Windows backslashes pass through verbatim. Do not switch
-to basic strings — `\U`, `\b`, `\t` would be interpreted as escapes.
+Scalar paths render as TOML **literal strings** (`'...'`) with forward
+slashes, so Windows paths pass through without escape ambiguity. Do not
+switch them to basic strings — `\U`, `\b`, `\t` would be interpreted as
+escapes. The `args` value is a JSON array, which is also valid TOML, and its
+backslashes are escaped accordingly.
 
 ## Tool approval
 
 Every Daecore tool block renders the same `approval_mode`, sourced from
 Daecore config rather than hand-edited in this file. A direct edit inside
-an owned block is overwritten the next time `daecore setup` or
-`daecore update` re-renders it (`daecore update` runs setup's
-force-converge on every invocation). Set the value in the recommended
-user-global `~/.daecore/daecore.toml` so updates launched from any directory
-preserve it:
+an owned block is discarded the next time `daecore setup` or `daecore update`
+re-renders it. Set the value in the installation authority at
+`~/.daecore/daecore.toml` so updates launched from any directory preserve it:
 
 ```toml
 [setup.codex]
@@ -74,25 +81,30 @@ Then re-run `daecore setup --host codex --refresh-templates` (or let the
 next `daecore update` pick it up) to render it into every tool block:
 
 ```toml
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall@1
 [mcp_servers.daecore.tools.recall]
 approval_mode = "auto"
 ```
 
 The setting applies uniformly to every rendered tool block — there is no
-per-tool override. The recall tools are read-only over the local corpus;
-`remember` is local-only and audited — both are safe candidates for `auto`.
+per-tool override. The `recall`, `recall_timeline`, `recall_history`, and
+`inspect_memory` tools are read-only over the local corpus; `remember` is
+local-only with lifecycle gating — all of them are safe candidates for
+`auto`.
 
 ## Handling an existing non-sentinel block
 
-If `~/.codex/config.toml` already has a hand-written `[mcp_servers.daecore]`
+If `config.toml` already has a hand-written `[mcp_servers.daecore]`
 table without the `# _daecore_owned: codex.mcp_servers.daecore@1` comment,
-`daecore setup` migrates the matching Daecore tables in place. Unrelated
-MCP server entries are preserved, and the migrated Daecore tables receive
-the sentinel comments required for future idempotent refreshes.
+`daecore setup` replaces the matching Daecore tables in place. Unrelated
+MCP server entries are preserved, and the replacement tables receive the
+sentinel comments required for future idempotent refreshes.
 
-This repair covers older setup output and hand-written Daecore examples
-that used the right table name but did not yet carry ownership markers.
-It does not rename or remove unrelated MCP servers.
+Setup also refuses to publish a payload that would leave a Daecore MCP server
+without a transport, and heals a config already in that state — a
+`[mcp_servers.daecore.env]` or tool table surviving without its base table —
+by restoring the missing block. Healthy sibling blocks you edited by hand are
+left as they are and surfaced as customized on the next refresh.
 
 ## Troubleshooting
 
@@ -116,24 +128,25 @@ It does not rename or remove unrelated MCP servers.
   Windows, current launchers tolerate `OpenProcess` access denial from
   sandboxed clients as long as the daemon pidfile's interpreter and
   config still match. After reinstalling Daecore, reconnect Codex so a
-  a fresh launcher can compare the daemon runtime fingerprint and replace
+  fresh launcher can compare the daemon runtime fingerprint and replace
   an older running daemon when needed.
-- **`daecore setup` refuses an editable runtime** — this is intentional
-  for Codex, Claude Code, and Cursor MCP wiring. A global MCP config
-  pointed at an editable/source checkout would change behavior whenever
-  that checkout is edited. Install or update Daecore as a non-editable
-  wheel/pipx runtime for normal use. Use `--allow-editable-runtime` only
-  when deliberately developing Daecore itself.
+- **`daecore setup` refuses an editable runtime** — this is intentional for
+  every host's MCP wiring. A user-scoped MCP config pointed at an
+  editable/source checkout would change behavior whenever that checkout is
+  edited. Install or update Daecore as a non-editable wheel/pipx runtime for
+  normal use. Use `--allow-editable-runtime` only when deliberately
+  developing Daecore itself. `daecore setup --check` is exempt so a drift
+  check from a checkout reports drift instead of refusing.
 - **`KeyAlreadyPresent` planning error** — run `daecore setup --host codex
-  --yes` with the current Daecore release. Current setup migrates legacy
+  --yes` with the current Daecore release. Current setup replaces legacy
   Daecore tables in place; a remaining duplicate-key error means the file
   has a malformed or non-standard TOML shape that needs manual cleanup.
-- **Daemon never starts** — Codex calls the launcher on first MCP
+- **Daemon never starts** — Codex calls the relay on first MCP
   invocation. Run `daecore serve` once manually to confirm the daemon is
-  healthy — `serve` is hidden from default help because the launcher
+  healthy — `serve` is hidden from default help because the relay
   normally spawns it, but it stays callable by name — then a Codex restart
   picks it up via TCP probe. It binds 127.0.0.1:7424 by default; `--host`
   and `--port` override that.
-- **`InvalidUnicodeValueError` during validation** — your config has
+- **`InvalidUnicodeValueError` during validation** — the config has
   a Daecore block with basic-string paths instead of literal-string;
   re-run `daecore setup --host codex --refresh-templates` to refresh.

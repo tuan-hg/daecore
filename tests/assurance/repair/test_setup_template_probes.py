@@ -8,8 +8,6 @@ from daecore.assurance.repair.probes.setup import _template_drift_scan
 
 
 def _patch_plan(monkeypatch, plans) -> None:
-    from daecore.setup.cli import HOST_NAMES
-
     monkeypatch.setattr(
         "daecore.setup.config.load_setup_config",
         lambda *args, **kwargs: SimpleNamespace(
@@ -17,12 +15,6 @@ def _patch_plan(monkeypatch, plans) -> None:
             daemon_bind_host="127.0.0.1",
             codex_approval_mode="approve",
         ),
-    )
-    monkeypatch.setattr(
-        "daecore.setup.detection.detect_all",
-        lambda *args, **kwargs: {
-            host: SimpleNamespace(detected=True) for host in HOST_NAMES
-        },
     )
     monkeypatch.setattr(
         "daecore.setup.render.build_render_params", lambda **kwargs: object()
@@ -34,6 +26,7 @@ def _plan(host, name, action):
     return SimpleNamespace(
         host=host,
         enabled=True,
+        planning_error=None,
         items=[
             SimpleNamespace(
                 target_path=Path.home() / name,
@@ -43,7 +36,7 @@ def _plan(host, name, action):
     )
 
 
-def test_claude_owned_hash_churn_is_exempt(monkeypatch, tmp_path) -> None:
+def test_claude_owned_hash_churn_is_exempt(monkeypatch) -> None:
     from daecore.setup.merge import MergeAction
 
     _patch_plan(
@@ -53,18 +46,17 @@ def test_claude_owned_hash_churn_is_exempt(monkeypatch, tmp_path) -> None:
             _plan("codex", ".codex/config.toml", MergeAction.CUSTOMIZED),
         ],
     )
-    scan = _template_drift_scan(tmp_path)
+    scan = _template_drift_scan()
 
     assert scan.error is None
-    assert scan.user_stale == ()
-    assert any("config.toml" in label for label in scan.user_customized)
+    assert scan.stale == ()
+    assert any("config.toml" in label for label in scan.customized)
     assert not any(
-        ".claude.json" in label
-        for label in scan.user_customized + scan.user_stale
+        ".claude.json" in label for label in scan.customized + scan.stale
     )
 
 
-def test_missing_claude_entry_is_real_drift(monkeypatch, tmp_path) -> None:
+def test_missing_claude_entry_is_real_drift(monkeypatch) -> None:
     from daecore.setup.merge import MergeAction
 
     _patch_plan(
@@ -73,13 +65,14 @@ def test_missing_claude_entry_is_real_drift(monkeypatch, tmp_path) -> None:
             SimpleNamespace(
                 host="claude",
                 enabled=True,
+                planning_error=None,
                 items=[
                     SimpleNamespace(
                         target_path=Path.home() / ".claude.json",
                         merge_plan=SimpleNamespace(action=MergeAction.MERGE_KEYS),
                     ),
                     SimpleNamespace(
-                        target_path=Path.home() / ".claude/CLAUDE.md",
+                        target_path=Path.home() / ".claude/rules/daecore-continuity.md",
                         merge_plan=SimpleNamespace(action=MergeAction.NOOP),
                     ),
                 ],
@@ -88,19 +81,20 @@ def test_missing_claude_entry_is_real_drift(monkeypatch, tmp_path) -> None:
     )
 
     assert any(
-        ".claude.json" in label for label in _template_drift_scan(tmp_path).user_stale
+        ".claude.json" in label for label in _template_drift_scan().stale
     )
 
 
-def test_detected_but_unowned_host_is_out_of_scope(monkeypatch, tmp_path) -> None:
+def test_detected_but_unowned_host_is_out_of_scope(monkeypatch) -> None:
+    """CREATE proves only that an adapter COULD install — not ownership."""
     from daecore.setup.merge import MergeAction
 
     _patch_plan(
         monkeypatch,
-        [_plan("cursor", ".cursor/rules/daecore.mdc", MergeAction.CREATE)],
+        [_plan("cursor", ".cursor/hooks/daecore-continuity.js", MergeAction.CREATE)],
     )
-    scan = _template_drift_scan(tmp_path)
+    scan = _template_drift_scan()
 
     assert scan.error is None
-    assert scan.user_stale == ()
-    assert scan.project_stale == ()
+    assert scan.stale == ()
+    assert scan.owned_hosts == ()

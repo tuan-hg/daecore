@@ -743,7 +743,7 @@ def test_runtime_hosts_json_remains_plain_pipe_safe_data(monkeypatch, capsys):
         changed=0,
         drifted=0,
     )
-    monkeypatch.setattr(align_commands, "default_host_config_paths", lambda _cwd: [])
+    monkeypatch.setattr(align_commands, "default_host_config_paths", lambda: [])
     monkeypatch.setattr(
         align_commands, "align_hosts", lambda _paths, apply: report
     )

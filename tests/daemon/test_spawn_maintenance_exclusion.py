@@ -18,23 +18,11 @@ from daecore.daemon.maintenance.intent import (
 )
 from daecore.daemon.maintenance.manifest import (
     begin_maintenance_manifest,
-    maintenance_manifest_path,
 )
 from daecore.daemon.uninstall_transaction import uninstall_journal_path
 from daecore.operations.registry import policy_binding_for
 
 ROOT = Path(__file__).resolve().parents[2]
-SESSION_AUTOSTART_HOOK = (
-    ROOT
-    / 'src'
-    / 'daecore'
-    / 'setup'
-    / 'templates'
-    / 'claude-code'
-    / 'hooks'
-    / 'session'
-    / 'session-start-daecore-daemon.js'
-)
 
 
 @pytest.fixture
@@ -575,229 +563,12 @@ def test_host_align_restart_refuses_before_process_spawn(
     _assert_refusal(capsys.readouterr().err)
 
 
-@pytest.mark.skipif(
-    __import__('shutil').which('node') is None,
-    reason='node not on PATH',
-)
-def test_session_hook_process_defers_spawn_with_structured_maintenance(
-    active_maintenance,
-    tmp_path: Path,
-) -> None:
-    from shutil import which
-
-    env = os.environ.copy()
-    env['CLAUDE_PROJECT_DIR'] = str(tmp_path)
-    env['DAECORE_CLI'] = 'must-not-be-resolved-during-maintenance'
-    script = (
-        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
-        "const result = hook.spawnDaemon();"
-        "process.stdout.write(JSON.stringify(result));"
-    )
-
-    proc = subprocess.run(
-        [which('node'), '-e', script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    result = json.loads(proc.stdout)
-    assert result['spawned'] is False
-    assert result['maintenance']['kind'] == 'daecore.lifecycle.maintenance'
-    assert result['maintenance']['mode'] == 'maintenance'
-    assert result['maintenance']['operation'] == 'purge'
-    assert result['maintenance']['retryable'] is True
-
-
-@pytest.mark.skipif(
-    __import__('shutil').which('node') is None,
-    reason='node not on PATH',
-)
-def test_session_hook_refuses_dormant_durable_intent(
-    active_maintenance,
-    tmp_path: Path,
-) -> None:
-    from shutil import which
-
-    active_maintenance.release()
-    record = _publish_dormant_intent()
-    env = os.environ.copy()
-    env['CLAUDE_PROJECT_DIR'] = str(tmp_path)
-    env['DAECORE_CLI'] = 'must-not-be-resolved-during-maintenance'
-    script = (
-        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
-        "const result = hook.spawnDaemon();"
-        "process.stdout.write(JSON.stringify(result));"
-    )
-
-    proc = subprocess.run(
-        [which('node'), '-e', script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    result = json.loads(proc.stdout)
-    assert result['spawned'] is False
-    assert result['maintenance']['kind'] == 'daecore.lifecycle.maintenance'
-    assert result['maintenance']['operation'] == 'daecore.cli.memory.reclassify.apply'
-    assert result['maintenance']['correlation_id'] == record.correlation_id
-
-
-@pytest.mark.skipif(
-    __import__('shutil').which('node') is None,
-    reason='node not on PATH',
-)
-def test_session_hook_fails_closed_on_corrupt_durable_intent(
-    active_maintenance,
-    tmp_path: Path,
-) -> None:
-    from shutil import which
-
-    active_maintenance.release()
-    path = maintenance_intent_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = b'{"schema_version":999}'
-    path.write_bytes(raw)
-    env = os.environ.copy()
-    env['CLAUDE_PROJECT_DIR'] = str(tmp_path)
-    env['DAECORE_CLI'] = 'must-not-be-resolved-during-maintenance'
-    script = (
-        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
-        "const result = hook.spawnDaemon();"
-        "process.stdout.write(JSON.stringify(result));"
-    )
-
-    proc = subprocess.run(
-        [which('node'), '-e', script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    result = json.loads(proc.stdout)
-    assert result['spawned'] is False
-    assert result['maintenance']['kind'] == 'daecore.lifecycle.maintenance'
-    assert result['maintenance']['retryable'] is True
-    assert 'maintenance intent' in result['maintenance']['reason']
-    assert path.read_bytes() == raw
-
-
-@pytest.mark.skipif(
-    __import__('shutil').which('node') is None,
-    reason='node not on PATH',
-)
-def test_session_hook_fails_closed_on_orphan_manifest(
-    active_maintenance,
-    tmp_path: Path,
-) -> None:
-    from shutil import which
-
-    active_maintenance.release()
-    _publish_orphan_manifest()
-    env = os.environ.copy()
-    env['CLAUDE_PROJECT_DIR'] = str(tmp_path)
-    env['DAECORE_CLI'] = 'must-not-be-resolved-during-maintenance'
-    script = (
-        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
-        "const result = hook.spawnDaemon();"
-        "process.stdout.write(JSON.stringify(result));"
-    )
-
-    proc = subprocess.run(
-        [which('node'), '-e', script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    result = json.loads(proc.stdout)
-    assert result['spawned'] is False
-    assert result['maintenance']['kind'] == 'daecore.lifecycle.maintenance'
-    assert result['maintenance']['operation'] == 'daecore.cli.store.restore'
-    assert 'manifest' in result['maintenance']['reason']
-    assert maintenance_manifest_path().exists()
-
-
-@pytest.mark.skipif(
-    __import__('shutil').which('node') is None,
-    reason='node not on PATH',
-)
-def test_session_hook_fails_closed_on_tampered_uninstall_journal(
-    tmp_path: Path,
-) -> None:
-    from shutil import which
-
-    _write_invalid_uninstall_journal()
-    env = os.environ.copy()
-    env['CLAUDE_PROJECT_DIR'] = str(tmp_path)
-    env['DAECORE_CLI'] = 'must-not-be-resolved-with-invalid-recovery-state'
-    script = (
-        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
-        "const result = hook.spawnDaemon();"
-        "process.stdout.write(JSON.stringify(result));"
-    )
-
-    proc = subprocess.run(
-        [which('node'), '-e', script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    result = json.loads(proc.stdout)
-    assert result['spawned'] is False
-    assert result['maintenance']['kind'] == 'daecore.lifecycle.uninstall-recovery'
-    assert result['maintenance']['status'] == 'failed'
-    assert result['maintenance']['spawn_allowed'] is False
-
-
-@pytest.mark.skipif(
-    __import__('shutil').which('node') is None,
-    reason='node not on PATH',
-)
-def test_session_hook_fails_closed_on_hash_valid_semantic_tamper() -> None:
-    from shutil import which
-
-    _write_semantically_inconsistent_scoped_journal()
-    script = (
-        f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
-        "process.stdout.write(JSON.stringify(hook.uninstallRecovery()));"
-    )
-
-    proc = subprocess.run(
-        [which('node'), '-e', script],
-        env=os.environ.copy(),
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    result = json.loads(proc.stdout)
-    assert result['kind'] == 'daecore.lifecycle.uninstall-recovery'
-    assert result['status'] == 'failed'
-    assert result['spawn_allowed'] is False
-
-
 @pytest.mark.parametrize('operation', ['uninstall', 'purge'])
-def test_real_client_relay_and_hook_spawns_defer_during_destructive_window(
+def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
     operation: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from shutil import which
-
     system_home = tmp_path / 'system-home'
     memory_home = tmp_path / 'memory-home'
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
@@ -851,23 +622,5 @@ def test_real_client_relay_and_hook_spawns_defer_during_destructive_window(
         assert relay.stdout.strip() == 'deferred'
         _assert_refusal(relay.stderr, operation=operation)
 
-        node = which('node')
-        if node is not None:
-            hook_script = (
-                f"const hook = require({json.dumps(str(SESSION_AUTOSTART_HOOK))});"
-                "process.stdout.write(JSON.stringify(hook.spawnDaemon()));"
-            )
-            hook = subprocess.run(
-                [node, '-e', hook_script],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            assert hook.returncode == 0, hook.stderr
-            hook_result = json.loads(hook.stdout)
-            assert hook_result['spawned'] is False
-            assert hook_result['maintenance']['operation'] == operation
-            assert hook_result['maintenance']['retryable'] is True
     finally:
         owner.lease.release()

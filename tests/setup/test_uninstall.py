@@ -1,43 +1,47 @@
 """Coverage for `daecore uninstall`.
 
-Verifies the uninstall contract:
-
-- Sentinel-marked install surface is removed.
-- Memory store (`~/.daecore/`) is preserved by default.
-- `--purge` opt-in wipes `~/.daecore/` end-to-end.
-- `daecore.toml` and consumer chain dispatchers are NEVER touched.
-- Re-running uninstall on a partially-uninstalled state is a no-op.
-- `--dry-run` produces a report without touching disk.
+Two surfaces live here. The first half drives the host-wiring plan
+(`build_uninstall_plan` / `apply_uninstall`) over a hand-seeded install that
+also carries third-party siblings setup itself never writes, so removal
+precision is proven against foreign content. The second half drives
+`cmd_uninstall` so the destructive sequencing — stop daemon, unwire hosts,
+remove the runtime root, optional purge, receipt — is proven end to end.
 """
 from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / 'src'
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-from daecore.cli import exit_codes  # noqa: E402
-from daecore.cli.setup_commands import cmd_uninstall  # noqa: E402
-from daecore.setup.uninstall import (  # noqa: E402
+from daecore.cli import exit_codes
+from daecore.cli.setup_commands import cmd_uninstall
+from daecore.setup.uninstall import (
     apply_uninstall,
     build_uninstall_plan,
+    resolve_uninstall_plan,
+)
+
+_OWNED_SECTION = (
+    '<!-- daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890 -->\n'
+    '<!-- daecore-setup:begin section=daecore-continuity -->\n'
+    '## Daecore continuity\n\nContinuity constitution v1 · digest 0123456789abcdef\n'
+    '<!-- daecore-setup:end section=daecore-continuity -->\n'
 )
 
 
 @pytest.fixture
 def fake_home(monkeypatch, tmp_path):
-    """Redirect `Path.home()` so each test starts with an empty fake home."""
+    """Redirect every host root so each test starts from an empty user home."""
     home = tmp_path / '_home'
     home.mkdir()
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('CODEX_HOME', str(home / '.codex'))
+    monkeypatch.setenv('COPILOT_HOME', str(home / '.copilot'))
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     else:
@@ -46,400 +50,238 @@ def fake_home(monkeypatch, tmp_path):
     return home
 
 
-def _seed_install(fake_home: Path, project_root: Path) -> None:
-    """Drop a minimal Daecore install surface across both scopes.
+def _targets(home: Path) -> dict[str, Path]:
+    return {
+        'claude_rule': home / '.claude' / 'rules' / 'daecore-continuity.md',
+        'claude_mcp': home / '.claude.json',
+        'cursor_hook': home / '.cursor' / 'hooks' / 'daecore-continuity.js',
+        'cursor_hooks': home / '.cursor' / 'hooks.json',
+        'cursor_mcp': home / '.cursor' / 'mcp.json',
+        'codex_agents': home / '.codex' / 'AGENTS.md',
+        'codex_config': home / '.codex' / 'config.toml',
+        'copilot_md': home / '.copilot' / 'copilot-instructions.md',
+        'copilot_mcp': home / '.copilot' / 'mcp-config.json',
+    }
 
-    Mirrors what `daecore setup --host detected` would produce so the
-    uninstall round-trip can be tested without invoking setup.
-    """
-    # User-scope session hook with sentinel.
-    session_hook = fake_home / '.claude/hooks/session/session-daecore-first-banner.js'
-    session_hook.parent.mkdir(parents=True)
-    session_hook.write_text(
-        '// daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890\n'
-        '// _daecore_owned: claude.hooks.session-start-banner@1\n'
-        "'use strict';\nfunction appendLedger() {}\n",
-        encoding='utf-8',
-    )
-    claude_md = fake_home / '.claude' / 'CLAUDE.md'
-    claude_md.write_text(
-        '# User Claude Rules\n\nUser-authored content above.\n\n'
-        '<!-- daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890 -->\n'
-        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
-        '## Daecore First\nintent table\n'
-        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
-        '\n## Local Claude Conventions\nUser-authored content below.\n',
-        encoding='utf-8',
-    )
 
-    # User-scope Cursor MDC.
-    mdc = fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc'
-    mdc.parent.mkdir(parents=True)
-    mdc.write_text(
-        '---\n_daecore_owned: cursor.rules.memory-layer@1\n---\n\nbody\n',
-        encoding='utf-8',
-    )
-    cursor_mcp = fake_home / '.cursor' / 'mcp.json'
-    cursor_mcp.write_text(json.dumps({
+def _mcp_document(sentinel: str) -> str:
+    """One Daecore-owned MCP entry beside a third-party peer entry."""
+    return json.dumps({
         'mcpServers': {
             'daecore': {
-                '_daecore_owned': 'cursor.mcp.daecore@1',
-                'command': 'daecore-mcp',
+                '_daecore_owned': sentinel,
+                'command': 'C:/bin/daecore-mcp.exe',
                 'args': [],
             },
-            'puppeteer': {'command': 'node', 'args': ['puppeteer.js']},
+            'brave-search': {'command': 'cmd', 'args': ['/c', 'npx', 'brave']},
         },
-    }, indent=2), encoding='utf-8')
-    cursor_hook = fake_home / '.cursor' / 'hooks' / 'daecore-context-bind.js'
-    cursor_hook.parent.mkdir(parents=True)
-    cursor_hook.write_text(
-        '// _daecore_owned: cursor.hooks.session-context-bind@1\n',
+    }, indent=2)
+
+
+def _seed_install(home: Path) -> dict[str, Path]:
+    """Drop a complete Daecore host install plus foreign sibling content."""
+    paths = _targets(home)
+    paths['claude_rule'].parent.mkdir(parents=True)
+    paths['claude_rule'].write_text(_OWNED_SECTION, encoding='utf-8')
+    paths['claude_mcp'].write_text(
+        _mcp_document('claude.mcp.daecore@1'), encoding='utf-8',
+    )
+
+    paths['cursor_hook'].parent.mkdir(parents=True)
+    paths['cursor_hook'].write_text(
+        '// daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890\n'
+        '// _daecore_owned: cursor.hooks.continuity@1\n'
+        "'use strict';\n",
         encoding='utf-8',
     )
-    cursor_hooks = fake_home / '.cursor' / 'hooks.json'
-    cursor_hooks.write_text(json.dumps({
+    paths['cursor_hooks'].write_text(json.dumps({
         'version': 1,
         'hooks': {
             'sessionStart': [
                 {
-                    '_daecore_owned': 'cursor.hooks.session-context-bind@1',
-                    'command': 'node C:/hooks/daecore-context-bind.js',
+                    '_daecore_owned': 'cursor.hooks.continuity@1',
+                    'type': 'command',
+                    'command': 'node "C:/hooks/daecore-continuity.js"',
                     'timeout': 5,
                 },
-                {'command': 'node C:/hooks/user.js'},
+                {'type': 'command', 'command': 'node "C:/hooks/user.js"'},
             ],
         },
     }, indent=2), encoding='utf-8')
+    paths['cursor_mcp'].write_text(
+        _mcp_document('cursor.mcp.daecore@1'), encoding='utf-8',
+    )
 
-    # User-scope Codex config.toml with daecore block + sibling user table.
-    codex = fake_home / '.codex' / 'config.toml'
-    codex.parent.mkdir(parents=True)
-    codex.write_text(
+    paths['codex_agents'].parent.mkdir(parents=True)
+    paths['codex_agents'].write_text(
+        '# Project Rules\n\nUser-authored content above.\n\n'
+        + _OWNED_SECTION
+        + '\n## Local Conventions\nUser-authored content below.\n',
+        encoding='utf-8',
+    )
+    paths['codex_config'].write_text(
         '[mcp_servers.other]\n'
         "command = 'other'\n"
         '\n'
         '# daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890\n'
         '\n'
-        '# _daecore_owned: codex.hooks.session-context-bind@1\n'
-        '[[hooks.SessionStart]]\n'
-        "matcher = 'startup|resume|clear|compact'\n"
-        '[[hooks.SessionStart.hooks]]\n'
-        "type = 'command'\n"
-        "command = 'node C:/hooks/daecore-context-bind.js'\n"
-        '\n'
         '# _daecore_owned: codex.mcp_servers.daecore@1\n'
         '[mcp_servers.daecore]\n'
-        "command = 'daecore-mcp'\n",
-        encoding='utf-8',
-    )
-    codex_hook = fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js'
-    codex_hook.parent.mkdir(parents=True)
-    codex_hook.write_text(
-        '// _daecore_owned: codex.hooks.session-context-bind@1\n'
-        "'use strict';\n",
-        encoding='utf-8',
-    )
-
-    # Project-scope `.mcp.json` with daecore + sibling.
-    mcp = project_root / '.mcp.json'
-    mcp.write_text(json.dumps({
-        'mcpServers': {
-            'daecore': {
-                '_daecore_owned': 'claude.mcp.daecore@1',
-                'command': 'daecore-mcp',
-                'args': [],
-            },
-            'brave-search': {
-                'command': 'cmd', 'args': ['/c', 'npx', 'brave'],
-            },
-        },
-    }, indent=2), encoding='utf-8')
-
-    # Project-scope Cursor MCP with daecore + sibling.
-    project_cursor_mcp = project_root / '.cursor' / 'mcp.json'
-    project_cursor_mcp.parent.mkdir(parents=True)
-    project_cursor_mcp.write_text(json.dumps({
-        'mcpServers': {
-            'daecore': {
-                '_daecore_owned': 'cursor.mcp.daecore@1',
-                'command': 'daecore-mcp',
-                'args': [],
-            },
-            'brave-search': {'command': 'cmd', 'args': ['/c', 'npx', 'brave']},
-        },
-    }, indent=2), encoding='utf-8')
-
-    # Project-scope AGENTS.md with daecore section.
-    agents = project_root / 'AGENTS.md'
-    agents.write_text(
-        '# Project Rules\n\nUser-authored content above.\n\n'
-        '<!-- daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890 -->\n'
-        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
-        '## Daecore\nintent table\n'
-        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
-        '\n## Local Conventions\nUser-authored content below.\n',
+        "command = 'C:/bin/daecore-mcp.exe'\n"
+        '\n'
+        '# _daecore_owned: codex.mcp_servers.daecore.env@1\n'
+        '[mcp_servers.daecore.env]\n'
+        "DAECORE_DAEMON_PORT = '7424'\n"
+        '\n'
+        '# _daecore_owned: codex.mcp_servers.daecore.tools.recall@1\n'
+        '[mcp_servers.daecore.tools.recall]\n'
+        'approval_mode = "approve"\n',
         encoding='utf-8',
     )
 
-    # Canonical encrypted memory store.
-    store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
+    paths['copilot_md'].parent.mkdir(parents=True)
+    paths['copilot_md'].write_text(
+        '# Copilot instructions\n\nAlways cite sources.\n\n' + _OWNED_SECTION,
+        encoding='utf-8',
+    )
+    paths['copilot_mcp'].write_text(
+        _mcp_document('copilot.mcp.daecore@1'), encoding='utf-8',
+    )
+
+    # Canonical encrypted memory store — never a host-wiring target.
+    store = home / '.daecore' / 'projects' / 'default' / 'store.enc'
     store.parent.mkdir(parents=True)
     store.write_bytes(b'encrypted-store-fixture')
+    return paths
 
-    # `daecore.toml` at project root — uninstall must not touch this.
-    (project_root / 'daecore.toml').write_text(
-        'schema_version = 1\n[[sources]]\nname = "test"\npath = "."\n',
+
+# === Host-wiring plan ===
+
+
+def test_both_scopes_unwire_the_same_registry_derived_targets(fake_home):
+    """All supported integration is user-scoped, so `user` and `all` remove
+    the same host wiring; `all` differs only by continuing to system removal."""
+    expected = set(_targets(fake_home).values())
+
+    user = {item.target_path for item in build_uninstall_plan(scope='user')}
+    every = {item.target_path for item in build_uninstall_plan(scope='all')}
+
+    assert len(build_uninstall_plan(scope='all')) == 9
+    assert user == every == expected
+
+
+def test_retired_project_scope_is_refused(fake_home):
+    with pytest.raises(ValueError, match='expected user/all'):
+        build_uninstall_plan(scope='project')
+
+
+def test_json_removal_drops_only_the_owned_mcp_entry(fake_home):
+    paths = _seed_install(fake_home)
+
+    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+
+    for key in ('claude_mcp', 'cursor_mcp', 'copilot_mcp'):
+        doc = json.loads(paths[key].read_text(encoding='utf-8'))
+        assert 'daecore' not in doc['mcpServers'], key
+        assert doc['mcpServers']['brave-search']['command'] == 'cmd', key
+
+
+def test_hook_array_removal_keeps_the_users_other_session_hook(fake_home):
+    paths = _seed_install(fake_home)
+
+    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+
+    hooks = json.loads(paths['cursor_hooks'].read_text(encoding='utf-8'))
+    assert hooks['version'] == 1
+    assert hooks['hooks']['sessionStart'] == [
+        {'type': 'command', 'command': 'node "C:/hooks/user.js"'},
+    ]
+
+
+def test_toml_removal_takes_the_whole_owned_subtree_and_spares_peers(fake_home):
+    """Stripping the base block alone would leave `.env` / `.tools.*` behind
+    transport-less, which Codex rejects as an invalid config."""
+    paths = _seed_install(fake_home)
+
+    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+
+    config = paths['codex_config'].read_text(encoding='utf-8')
+    assert '[mcp_servers.daecore]' not in config
+    assert '[mcp_servers.daecore.env]' not in config
+    assert '[mcp_servers.daecore.tools.recall]' not in config
+    assert '_daecore_owned' not in config
+    assert 'daecore-setup-template:' not in config
+    assert "[mcp_servers.other]" in config
+    assert "command = 'other'" in config
+
+
+def test_markdown_removal_closes_the_seam_between_prose_on_both_sides(fake_home):
+    """The managed section sits BETWEEN user prose here, so removal has to
+    rejoin two halves — a seam that can eat a neighbouring line or strand the
+    template-marker comment. Line content is pinned; blank-line count is not."""
+    paths = _seed_install(fake_home)
+
+    apply_uninstall(build_uninstall_plan(scope='all'), dry_run=False)
+
+    text = paths['codex_agents'].read_text(encoding='utf-8')
+    assert [line for line in text.splitlines() if line.strip()] == [
+        '# Project Rules',
+        'User-authored content above.',
+        '## Local Conventions',
+        'User-authored content below.',
+    ]
+    assert 'daecore-setup:' not in text
+    assert 'daecore-setup-template:' not in text
+
+
+def test_dry_run_reports_the_removals_without_touching_disk(fake_home):
+    paths = _seed_install(fake_home)
+    before = {name: path.read_bytes() for name, path in paths.items()}
+
+    reports = apply_uninstall(build_uninstall_plan(scope='all'), dry_run=True)
+
+    assert {name: path.read_bytes() for name, path in paths.items()} == before
+    removed = [report for report in reports if report.status == 'removed']
+    assert len(removed) == len(paths)
+    assert all('dry-run' in report.detail for report in removed)
+
+
+def test_stale_later_target_aborts_before_the_first_unlink(fake_home):
+    """Plan-wide compare-and-swap: a target edited after approval must stop
+    the run before an earlier target is already gone."""
+    paths = _seed_install(fake_home)
+    items = resolve_uninstall_plan(build_uninstall_plan(scope='all'))
+    paths['codex_config'].write_text(
+        paths['codex_config'].read_text(encoding='utf-8') + '\n# edited\n',
         encoding='utf-8',
     )
-
-    # Consumer-owned chain dispatcher — uninstall MUST NOT touch this.
-    chains = project_root / '.claude' / 'hooks' / 'chains' / 'stop-chain.js'
-    chains.parent.mkdir(parents=True)
-    chains.write_text('// consumer-owned dispatcher\n', encoding='utf-8')
-
-
-def test_uninstall_preserves_memory_store_by_default(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-
-    items = build_uninstall_plan(project, scope='all')
-    apply_uninstall(items, dry_run=False)
-
-    # Session hook gone.
-    assert not (fake_home / '.claude/hooks/session/session-daecore-first-banner.js').exists()
-    # Memory store intact.
-    store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
-    assert store.read_bytes() == b'encrypted-store-fixture'
-
-
-def test_uninstall_removes_codex_context_hook_and_owned_config_blocks(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-
-    items = build_uninstall_plan(project, scope='all')
-    apply_uninstall(items, dry_run=False)
-
-    assert not (fake_home / '.codex' / 'hooks' / 'daecore-context-bind.js').exists()
-    config = (fake_home / '.codex' / 'config.toml').read_text(encoding='utf-8')
-    assert 'codex.hooks.session-context-bind@1' not in config
-    assert 'codex.mcp_servers.daecore@1' not in config
-    assert 'hooks.SessionStart' not in config
-    assert '[mcp_servers.daecore]' not in config
-    assert '[mcp_servers.other]' in config
-
-
-def test_uninstall_removes_cursor_context_hook_and_preserves_peer(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-
-    apply_uninstall(build_uninstall_plan(project, scope='all'), dry_run=False)
-
-    assert not (fake_home / '.cursor' / 'hooks' / 'daecore-context-bind.js').exists()
-    hooks = json.loads(
-        (fake_home / '.cursor' / 'hooks.json').read_text(encoding='utf-8')
-    )
-    assert hooks['version'] == 1
-    assert hooks['hooks']['sessionStart'] == [{'command': 'node C:/hooks/user.js'}]
-
-
-def test_uninstall_preserves_daecore_toml(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    build_uninstall_plan(project, scope='all')  # smoke-check plan-build doesn't touch toml
-    items = build_uninstall_plan(project, scope='all')
-    apply_uninstall(items, dry_run=False)
-    toml = project / 'daecore.toml'
-    assert toml.exists()
-    assert 'schema_version = 1' in toml.read_text(encoding='utf-8')
-
-
-def test_uninstall_never_touches_consumer_chain_dispatcher(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    items = build_uninstall_plan(project, scope='all')
-    apply_uninstall(items, dry_run=False)
-    chains = project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js'
-    assert chains.exists()
-    assert 'consumer-owned dispatcher' in chains.read_text(encoding='utf-8')
-
-
-def test_uninstall_dry_run_does_not_modify_disk(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    session_hook = fake_home / '.claude/hooks/session/session-daecore-first-banner.js'
-    pre = session_hook.read_text(encoding='utf-8')
-
-    items = build_uninstall_plan(project, scope='all')
-    reports = apply_uninstall(items, dry_run=True)
-
-    # File still on disk + bytewise identical.
-    assert session_hook.exists()
-    assert session_hook.read_text(encoding='utf-8') == pre
-    # The plan reported intent to remove.
-    removed_reports = [r for r in reports if r.status == 'removed']
-    assert any('dry-run' in r.detail for r in removed_reports)
-
-
-def test_uninstall_stale_later_target_aborts_entire_host_plan(fake_home, tmp_path):
-    """No early target is removed when a later approved preimage changed."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    session_hook = fake_home / '.claude/hooks/session/session-daecore-first-banner.js'
-    mcp = project / '.mcp.json'
-    items = build_uninstall_plan(project, scope='all')
-
-    doc = json.loads(mcp.read_text(encoding='utf-8'))
-    doc['operator_note'] = 'concurrent edit after approval'
-    mcp.write_text(json.dumps(doc), encoding='utf-8')
 
     reports = apply_uninstall(items, dry_run=False)
 
-    assert session_hook.exists(), 'plan-wide CAS must precede the first unlink'
-    assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
+    assert paths['cursor_hook'].exists()
+    assert 'daecore' in json.loads(
+        paths['claude_mcp'].read_text(encoding='utf-8')
+    )['mcpServers']
     assert any(
         report.status == 'error' and 'content changed' in report.detail
         for report in reports
     )
 
 
-def test_uninstall_is_idempotent_on_partial_state(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    items = build_uninstall_plan(project, scope='all')
-    # First pass actually removes.
-    first = apply_uninstall(items, dry_run=False)
-    removed_first = sum(1 for r in first if r.status == 'removed')
-    assert removed_first > 0
-    # Second pass — every target is gone now, expect all noop.
-    items2 = build_uninstall_plan(project, scope='all')
-    second = apply_uninstall(items2, dry_run=False)
-    removed_second = sum(1 for r in second if r.status == 'removed')
-    assert removed_second == 0
+def test_memory_store_is_never_a_host_wiring_target(fake_home):
+    _seed_install(fake_home)
+
+    apply_uninstall(build_uninstall_plan(scope='user'), dry_run=False)
+
+    store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
+    assert store.read_bytes() == b'encrypted-store-fixture'
 
 
-def test_uninstall_refuses_to_delete_sentinel_missing_file(fake_home, tmp_path):
-    """The 2026-05-14 silent-fail file class — uninstall stays conservative.
-
-    A pre-marker session hook (no `_daecore_owned` line) at the install
-    target should NOT be unlinked blindly. That's `daecore doctor --fix`
-    remediation is handled by ``daecore doctor --fix``.
-    """
-    project = tmp_path / 'project'
-    project.mkdir()
-    # Plant a sentinel-missing hook at the user-scope target.
-    stale = fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
-    stale.parent.mkdir(parents=True)
-    stale.write_text(
-        "#!/usr/bin/env node\n'use strict';\n// pre-marker, no sentinel\n",
-        encoding='utf-8',
-    )
-    items = build_uninstall_plan(project, scope='user')
-    reports = apply_uninstall(items, dry_run=False)
-    # File should survive.
-    assert stale.exists()
-    # And the report should reflect a skip with the right reason.
-    matching = [
-        r for r in reports
-        if r.item.target_path == stale and r.status == 'skip'
-    ]
-    assert matching, 'expected at least one skip report for sentinel-missing file'
-    assert 'sentinel' in matching[0].detail
+# === `cmd_uninstall` — sequencing, runtime removal, and purge ===
 
 
-def test_uninstall_unwinds_mcp_server_entry_preserves_siblings(fake_home, tmp_path):
-    """`.mcp.json` unwind must keep peer mcpServers entries intact."""
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    items = build_uninstall_plan(project, scope='project')
-    apply_uninstall(items, dry_run=False)
-    mcp = project / '.mcp.json'
-    assert mcp.exists()
-    doc = json.loads(mcp.read_text(encoding='utf-8'))
-    assert 'daecore' not in doc['mcpServers']
-    assert doc['mcpServers']['brave-search']['command'] == 'cmd'
-
-    cursor_mcp = project / '.cursor' / 'mcp.json'
-    cursor_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
-    assert 'daecore' not in cursor_doc['mcpServers']
-    assert cursor_doc['mcpServers']['brave-search']['command'] == 'cmd'
-
-
-def test_uninstall_strips_agents_md_section_preserves_user_prose(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    items = build_uninstall_plan(project, scope='project')
-    apply_uninstall(items, dry_run=False)
-    agents = project / 'AGENTS.md'
-    text = agents.read_text(encoding='utf-8')
-    # Daecore block + marker gone.
-    assert '<!-- daecore-setup:begin' not in text
-    assert '<!-- daecore-setup-template:' not in text
-    # User prose intact.
-    assert '# Project Rules' in text
-    assert 'User-authored content above.' in text
-    assert '## Local Conventions' in text
-
-
-def test_uninstall_strips_user_claude_md_section_preserves_user_prose(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    items = build_uninstall_plan(project, scope='user')
-    apply_uninstall(items, dry_run=False)
-    claude_md = fake_home / '.claude' / 'CLAUDE.md'
-    text = claude_md.read_text(encoding='utf-8')
-    assert '<!-- daecore-setup:begin' not in text
-    assert '<!-- daecore-setup-template:' not in text
-    assert '# User Claude Rules' in text
-    assert 'User-authored content above.' in text
-    assert '## Local Claude Conventions' in text
-
-
-def test_scope_user_only_skips_project_targets(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    items = build_uninstall_plan(project, scope='user')
-    apply_uninstall(items, dry_run=False)
-    # User-scope file gone.
-    assert not (fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
-    cursor_mcp = fake_home / '.cursor' / 'mcp.json'
-    cursor_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
-    assert 'daecore' not in cursor_doc['mcpServers']
-    assert cursor_doc['mcpServers']['puppeteer']['command'] == 'node'
-    # Project-scope `.mcp.json` UNTOUCHED.
-    mcp = project / '.mcp.json'
-    doc = json.loads(mcp.read_text(encoding='utf-8'))
-    assert 'daecore' in doc['mcpServers'], 'project scope --scope=user must skip .mcp.json'
-    project_cursor_mcp = project / '.cursor' / 'mcp.json'
-    project_cursor_doc = json.loads(project_cursor_mcp.read_text(encoding='utf-8'))
-    assert 'daecore' in project_cursor_doc['mcpServers'], (
-        'project scope --scope=user must skip .cursor/mcp.json'
-    )
-
-
-# --- `cmd_uninstall` -- side-by-side runtime removal + --purge -------------
-#
-# The tests above drive `apply_uninstall`/`build_uninstall_plan`/
-# `purge_memory_dir` directly; the tests below drive `cmd_uninstall` itself
-# so the NEW sequencing (stop daemon -> host wiring -> runtime-root removal
-# -> optional purge -> receipt) is proven end-to-end, not just its parts in
-# isolation.
-
-
-def _uninstall_args(project_root: Path, **overrides) -> SimpleNamespace:
+def _uninstall_args(**overrides) -> SimpleNamespace:
     defaults = dict(
-        project_root=str(project_root),
         scope='all',
         dry_run=False,
         purge=False,
@@ -462,9 +304,7 @@ def _never_stop_daemon(monkeypatch, *, stopped: bool = False) -> None:
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: stopped)
 
 
-def test_cmd_uninstall_removes_runtime_root(fake_home, tmp_path, monkeypatch):
-    project = tmp_path / 'project'
-    project.mkdir()
+def test_cmd_uninstall_removes_runtime_root(fake_home, monkeypatch):
     _never_stop_daemon(monkeypatch)
     runtime_dir = fake_home / '.daecore' / 'runtime' / 'daecore-0.1.0'
     runtime_dir.mkdir(parents=True)
@@ -473,34 +313,30 @@ def test_cmd_uninstall_removes_runtime_root(fake_home, tmp_path, monkeypatch):
         str(runtime_dir), encoding='utf-8',
     )
 
-    rc = cmd_uninstall(_uninstall_args(project))
+    rc = cmd_uninstall(_uninstall_args())
 
     assert rc == exit_codes.OK
     assert not (fake_home / '.daecore' / 'runtime').exists()
 
 
-def test_cmd_uninstall_dry_run_does_not_remove_runtime_root(fake_home, tmp_path, monkeypatch):
-    project = tmp_path / 'project'
-    project.mkdir()
+def test_cmd_uninstall_dry_run_does_not_remove_runtime_root(fake_home, monkeypatch):
     _never_stop_daemon(monkeypatch)
     runtime_dir = fake_home / '.daecore' / 'runtime' / 'daecore-0.1.0'
     runtime_dir.mkdir(parents=True)
 
-    rc = cmd_uninstall(_uninstall_args(project, dry_run=True))
+    rc = cmd_uninstall(_uninstall_args(dry_run=True))
 
     assert rc == exit_codes.OK
     assert runtime_dir.exists(), 'dry-run must not touch disk'
 
 
 def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
-    fake_home, tmp_path, monkeypatch, capsys,
+    fake_home, monkeypatch, capsys,
 ):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+    _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
 
-    rc = cmd_uninstall(_uninstall_args(project))
+    rc = cmd_uninstall(_uninstall_args())
 
     assert rc == exit_codes.OK
     store = fake_home / '.daecore' / 'projects' / 'default' / 'store.enc'
@@ -512,28 +348,24 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
     assert out.count('  Success! —') == 1
 
 
-def test_cmd_uninstall_stops_running_daemon_first(fake_home, tmp_path, monkeypatch):
-    project = tmp_path / 'project'
-    project.mkdir()
+def test_cmd_uninstall_stops_running_daemon_first(fake_home, monkeypatch):
     calls: list[bool] = []
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: (calls.append(True), True)[1])
 
-    rc = cmd_uninstall(_uninstall_args(project))
+    rc = cmd_uninstall(_uninstall_args())
 
     assert rc == exit_codes.OK
     assert calls == [True]
 
 
 def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
-    fake_home, tmp_path, monkeypatch,
+    fake_home, monkeypatch,
 ):
     from daecore.cli.approval import ApprovalDecision, ApprovalStatus
 
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    mcp = project / '.mcp.json'
+    paths = _seed_install(fake_home)
+    mcp = paths['claude_mcp']
 
     def approve(**_kwargs):
         doc = json.loads(mcp.read_text(encoding='utf-8'))
@@ -549,7 +381,7 @@ def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', _boom)
 
-    rc = cmd_uninstall(_uninstall_args(project, yes=False))
+    rc = cmd_uninstall(_uninstall_args(yes=False))
 
     assert rc == exit_codes.FAILED
     assert (fake_home / '.daecore').exists()
@@ -557,16 +389,13 @@ def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
 
 
 def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
-    fake_home, tmp_path, monkeypatch,
+    fake_home, monkeypatch,
 ):
     from daecore.cli.approval import ApprovalDecision, ApprovalStatus
 
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+    paths = _seed_install(fake_home)
     system_home = fake_home / '.daecore'
     original_home = fake_home / '.daecore-before-approval'
-    mcp = project / '.mcp.json'
 
     def approve(**_kwargs):
         system_home.rename(original_home)
@@ -579,24 +408,21 @@ def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', lambda: (stopped.append(True), True)[1])
 
-    rc = cmd_uninstall(_uninstall_args(project, yes=False))
+    rc = cmd_uninstall(_uninstall_args(yes=False))
 
     assert rc == exit_codes.FAILED
     assert stopped == []
     assert (system_home / 'operator-owned.txt').read_text(encoding='utf-8') == 'keep'
-    assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
+    assert 'daecore' in json.loads(
+        paths['claude_mcp'].read_text(encoding='utf-8')
+    )['mcpServers']
 
 
 def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
-    fake_home, tmp_path, monkeypatch,
+    fake_home, monkeypatch,
 ):
-    from daecore.daemon.lifecycle_gate import (
-        LifecycleMode,
-        read_lifecycle_decision,
-    )
+    from daecore.daemon.lifecycle_gate import LifecycleMode, read_lifecycle_decision
 
-    project = tmp_path / 'project'
-    project.mkdir()
     observed: list[str] = []
 
     def _stop() -> bool:
@@ -621,7 +447,7 @@ def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
 
     monkeypatch.setattr('daecore.term.step', _step)
 
-    rc = cmd_uninstall(_uninstall_args(project))
+    rc = cmd_uninstall(_uninstall_args())
 
     assert rc == exit_codes.OK
     assert observed == ['stop', 'receipt']
@@ -629,16 +455,11 @@ def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
 
 
 def test_cmd_uninstall_maintenance_contention_refuses_before_mutation(
-    fake_home, tmp_path, monkeypatch, capsys,
+    fake_home, monkeypatch, capsys,
 ):
-    from daecore.daemon.lifecycle_gate import (
-        LifecycleMode,
-        acquire_lifecycle_lease,
-    )
+    from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+    _seed_install(fake_home)
 
     def _boom() -> bool:
         raise AssertionError('maintenance contention must precede daemon stop')
@@ -646,12 +467,11 @@ def test_cmd_uninstall_maintenance_contention_refuses_before_mutation(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', _boom)
     owner = acquire_lifecycle_lease(
-        LifecycleMode.MAINTENANCE,
-        operation='other-maintenance',
+        LifecycleMode.MAINTENANCE, operation='other-maintenance',
     )
     assert owner.lease is not None
     try:
-        rc = cmd_uninstall(_uninstall_args(project))
+        rc = cmd_uninstall(_uninstall_args())
     finally:
         owner.lease.release()
 
@@ -660,88 +480,75 @@ def test_cmd_uninstall_maintenance_contention_refuses_before_mutation(
     assert 'other-maintenance' in capsys.readouterr().err
 
 
-def test_cmd_uninstall_dry_run_never_stops_daemon(fake_home, tmp_path, monkeypatch):
-    project = tmp_path / 'project'
-    project.mkdir()
-
+def test_cmd_uninstall_dry_run_never_stops_daemon(fake_home, monkeypatch):
     def _boom():
         raise AssertionError('dry-run must not stop the daemon')
 
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', _boom)
 
-    rc = cmd_uninstall(_uninstall_args(project, dry_run=True))
+    rc = cmd_uninstall(_uninstall_args(dry_run=True))
 
     assert rc == exit_codes.OK
 
 
-def test_cmd_uninstall_purge_declined_keeps_home(fake_home, tmp_path, monkeypatch):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+def test_cmd_uninstall_purge_declined_keeps_home(fake_home, monkeypatch):
+    _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
     monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin',
-        SimpleNamespace(isatty=lambda: True),
+        'daecore.cli.approval.sys.stdin', SimpleNamespace(isatty=lambda: True),
     )
     monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: False)
 
-    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
+    rc = cmd_uninstall(_uninstall_args(purge=True, yes=False))
 
     assert rc == exit_codes.FAILED
     assert (fake_home / '.daecore').exists()
 
 
 @pytest.mark.full_system_uninstall
-def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, tmp_path, monkeypatch):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, monkeypatch):
+    _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
     monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin',
-        SimpleNamespace(isatty=lambda: True),
+        'daecore.cli.approval.sys.stdin', SimpleNamespace(isatty=lambda: True),
     )
     monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: True)
 
-    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
+    rc = cmd_uninstall(_uninstall_args(purge=True, yes=False))
 
     assert rc == exit_codes.OK
     assert not (fake_home / '.daecore').exists()
 
 
 def test_cmd_uninstall_purge_yes_alone_refuses_before_mutation(
-    fake_home, tmp_path, monkeypatch,
+    fake_home, monkeypatch,
 ):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    def _boom():
+    _seed_install(fake_home)
+
+    def _boom_stop():
         raise AssertionError('refusal must happen before daemon stop')
 
     import daecore.cli.update_commands as _uc
-    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom_stop)
 
-    def _boom(*a, **kw):
+    def _boom_confirm(*_a, **_kw):
         raise AssertionError('typed_confirm must not be called when --yes is passed')
 
-    monkeypatch.setattr('daecore.term.typed_confirm', _boom)
+    monkeypatch.setattr('daecore.term.typed_confirm', _boom_confirm)
 
-    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=True))
+    rc = cmd_uninstall(_uninstall_args(purge=True, yes=True))
 
     assert rc == exit_codes.FAILED
     assert (fake_home / '.daecore').exists()
 
 
 def test_cmd_uninstall_confirm_purge_alone_refuses_noninteractive(
-    fake_home, tmp_path, monkeypatch,
+    fake_home, monkeypatch,
 ):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+    _seed_install(fake_home)
     monkeypatch.setattr(
-        'daecore.cli.approval.sys.stdin',
-        SimpleNamespace(isatty=lambda: False),
+        'daecore.cli.approval.sys.stdin', SimpleNamespace(isatty=lambda: False),
     )
 
     def _boom():
@@ -751,10 +558,7 @@ def test_cmd_uninstall_confirm_purge_alone_refuses_noninteractive(
     monkeypatch.setattr(_uc, '_stop_daemon', _boom)
 
     rc = cmd_uninstall(_uninstall_args(
-        project,
-        purge=True,
-        yes=False,
-        confirm_purge='PURGE',
+        purge=True, yes=False, confirm_purge='PURGE',
     ))
 
     assert rc == exit_codes.FAILED
@@ -762,11 +566,9 @@ def test_cmd_uninstall_confirm_purge_alone_refuses_noninteractive(
 
 
 def test_cmd_uninstall_purge_wrong_composite_token_refuses_before_mutation(
-    fake_home, tmp_path, monkeypatch,
+    fake_home, monkeypatch,
 ):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+    _seed_install(fake_home)
 
     def _boom():
         raise AssertionError('refusal must happen before daemon stop')
@@ -774,12 +576,7 @@ def test_cmd_uninstall_purge_wrong_composite_token_refuses_before_mutation(
     import daecore.cli.update_commands as _uc
     monkeypatch.setattr(_uc, '_stop_daemon', _boom)
 
-    rc = cmd_uninstall(_uninstall_args(
-        project,
-        purge=True,
-        yes=True,
-        confirm_purge='purge',
-    ))
+    rc = cmd_uninstall(_uninstall_args(purge=True, yes=True, confirm_purge='purge'))
 
     assert rc == exit_codes.FAILED
     assert (fake_home / '.daecore').exists()
@@ -787,11 +584,9 @@ def test_cmd_uninstall_purge_wrong_composite_token_refuses_before_mutation(
 
 @pytest.mark.full_system_uninstall
 def test_cmd_uninstall_purge_composite_confirmation_wipes_home(
-    fake_home, tmp_path, monkeypatch,
+    fake_home, monkeypatch,
 ):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+    _seed_install(fake_home)
     _never_stop_daemon(monkeypatch)
 
     def _boom(*_args, **_kwargs):
@@ -799,23 +594,16 @@ def test_cmd_uninstall_purge_composite_confirmation_wipes_home(
 
     monkeypatch.setattr('daecore.term.typed_confirm', _boom)
 
-    rc = cmd_uninstall(_uninstall_args(
-        project,
-        purge=True,
-        yes=True,
-        confirm_purge='PURGE',
-    ))
+    rc = cmd_uninstall(_uninstall_args(purge=True, yes=True, confirm_purge='PURGE'))
 
     assert rc == exit_codes.OK
     assert not (fake_home / '.daecore').exists()
 
 
 def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
-    fake_home, tmp_path, monkeypatch, capsys,
+    fake_home, monkeypatch, capsys,
 ):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
+    _seed_install(fake_home)
 
     def _boom(*_args, **_kwargs):
         raise AssertionError('purge dry-run must neither prompt nor stop the daemon')
@@ -825,11 +613,7 @@ def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
     monkeypatch.setattr(_uc, '_stop_daemon', _boom)
 
     rc = cmd_uninstall(_uninstall_args(
-        project,
-        purge=True,
-        dry_run=True,
-        yes=False,
-        confirm_purge=None,
+        purge=True, dry_run=True, yes=False, confirm_purge=None,
     ))
 
     assert rc == exit_codes.OK
@@ -843,14 +627,12 @@ def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
 
 
 def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
-    fake_home, tmp_path, monkeypatch, capsys,
+    fake_home, monkeypatch, capsys,
 ):
     """The Windows self-delete case: the running process is executing out of
     the runtime tree being removed, so the busy interpreter survives a
     best-effort rmtree. This must degrade to a warning, never crash, and
     never fail the command."""
-    project = tmp_path / 'project'
-    project.mkdir()
     _never_stop_daemon(monkeypatch)
     runtime_dir = fake_home / '.daecore' / 'runtime' / 'daecore-0.1.0'
     runtime_dir.mkdir(parents=True)
@@ -859,15 +641,11 @@ def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
     # locked file -- nothing actually goes away.
     monkeypatch.setattr('daecore.daemon.update._safe_remove_tree', lambda path: None)
 
-    rc = cmd_uninstall(_uninstall_args(project))
+    rc = cmd_uninstall(_uninstall_args())
 
     assert rc == exit_codes.OK, 'a partial self-delete must not crash or fail the command'
     assert runtime_dir.exists()
-    out = capsys.readouterr().out
-    assert 'pipx uninstall daecore' in out
-
-
-import pytest  # noqa: E402
+    assert 'pipx uninstall daecore' in capsys.readouterr().out
 
 
 def test_parser_maps_uninstall_variants_to_distinct_operations():

@@ -442,15 +442,16 @@ def test_host_alignment_restamps_aligned_codex_content_hash(tmp_path, monkeypatc
     assert setup_plan.action is MergeAction.NOOP
 
 
-def test_default_host_config_paths_include_project_codex_shadow(tmp_path, monkeypatch):
+def test_default_host_config_paths_are_user_scoped_only(tmp_path, monkeypatch):
+    """Alignment never targets a project tree: a host file there is
+    user-authored by definition, and rewriting one was the last
+    project-scoped mutation left after setup went user-scoped."""
     from daecore.operations.host_align import default_host_config_paths
 
     fake_home = tmp_path / "home"
     monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
-    assert default_host_config_paths(tmp_path) == [
-        tmp_path / ".mcp.json",
-        tmp_path / ".codex" / "config.toml",
+    assert default_host_config_paths() == [
         fake_home / ".codex" / "config.toml",
     ]
 

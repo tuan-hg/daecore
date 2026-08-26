@@ -178,7 +178,6 @@ def _provider_registry(
     repair_registry,
     checkpoint_engine,
     config: Any | None,
-    workspace_roots: tuple[Path, ...],
     workspace_count: int,
 ) -> ProviderRegistry:
     return build_assurance_provider_set(
@@ -189,7 +188,6 @@ def _provider_registry(
         catalog=catalog,
         repair_registry=repair_registry,
         checkpoint_engine=checkpoint_engine,
-        workspace_roots=workspace_roots,
         workspace_count=workspace_count,
     ).observations
 
@@ -208,11 +206,7 @@ def run_standard_doctor(
     catalog = build_builtin_catalog()
     runtime_context = load_assurance_runtime_context(config_override)
     if workspace_root is not None:
-        runtime_context = replace(
-            runtime_context,
-            workspace_roots=(Path(workspace_root).resolve(strict=False),),
-            workspace_count=1,
-        )
+        runtime_context = replace(runtime_context, workspace_count=1)
     try:
         with open_assurance_authority(
             home_dir=home,
@@ -233,7 +227,6 @@ def run_standard_doctor(
                 repair_registry=repair_registry,
                 checkpoint_engine=checkpoint_engine,
                 config=runtime_context.config,
-                workspace_roots=runtime_context.workspace_roots,
                 workspace_count=runtime_context.workspace_count,
             )
             monitor = AssuranceMonitor(

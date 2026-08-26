@@ -1,43 +1,34 @@
-"""Versioned AgentUse policy and conversation-control primitives."""
+"""Versioned agent-facing policy and the Continuity Constitution.
 
-from daecore.agent_use.binding import (
-    BindSnapshot,
-    ConversationBindRequest,
-    ConversationContextReceipt,
-    PreparedReceiptIdentity,
-    bind_conversation,
-    prepare_receipt_identity,
-)
-from daecore.agent_use.orientation import (
-    CapturedOrientation,
-    ConversationOrientationCapsule,
-    OrientationItem,
-    build_orientation_capsule,
-    capture_structured_orientation,
-    orientation_items_from_history,
+Two semantic owners live here: the Continuity Constitution
+(`constitution.py`) that host instruction surfaces install, and the agent-use
+policy (`policy.py`) that the MCP server instructions render. They are
+deliberately distinct — the constitution explains the durable relationship;
+the policy explains cross-tool workflow.
+"""
+
+from daecore.agent_use.constitution import (
+    CONSTITUTION,
+    CONSTITUTION_VERSION,
+    ContinuityConstitution,
+    constitution_digest,
+    constitution_identity,
+    render_constitution,
 )
 from daecore.agent_use.policy import (
     AGENT_USE_POLICY,
     POLICY_VERSION,
-    RenderProfile,
     render_agent_use_policy,
 )
 
 __all__ = [
     "AGENT_USE_POLICY",
-    "BindSnapshot",
-    "ConversationBindRequest",
-    "ConversationContextReceipt",
-    "ConversationOrientationCapsule",
-    "CapturedOrientation",
-    "OrientationItem",
-    "PreparedReceiptIdentity",
+    "CONSTITUTION",
+    "CONSTITUTION_VERSION",
+    "ContinuityConstitution",
     "POLICY_VERSION",
-    "RenderProfile",
-    "bind_conversation",
-    "build_orientation_capsule",
-    "capture_structured_orientation",
-    "orientation_items_from_history",
-    "prepare_receipt_identity",
+    "constitution_digest",
+    "constitution_identity",
     "render_agent_use_policy",
+    "render_constitution",
 ]

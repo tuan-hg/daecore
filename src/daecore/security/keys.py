@@ -283,16 +283,6 @@ def derive_index_key(master_key: bytes) -> bytes:
     )
 
 
-def derive_context_receipt_key(master_key: bytes) -> bytes:
-    """Derive the installation-local AgentUse V3 receipt identity key."""
-
-    return _derive_key32(
-        master_key,
-        salt=b'daecore-installation-conversation-receipts-v1',
-        info=b'daecore-agent-use-context-receipt-key-v1',
-    )
-
-
 def derive_delivery_receipt_key(master_key: bytes) -> bytes:
     """Derive the installation-local delivery-receipt sealing key.
 

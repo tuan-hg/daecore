@@ -466,26 +466,6 @@ class UpdateNoticeTests:
         assert second is None
         assert next_day is not None
 
-    def test_agent_notice_requires_explicit_operator_request(self, tmp_path, monkeypatch):
-        path = tmp_path / "update-state.json"
-        monkeypatch.setattr(update, "update_state_path", lambda: path)
-        monkeypatch.setattr(update, "passive_update_checks_enabled", lambda: True)
-        update.write_update_state(
-            UpdateState(
-                source_kind="published",
-                installed_version="1.0.0",
-                runtime_target=str(tmp_path / "runtime"),
-                latest_version="1.1.0",
-            ),
-            path,
-        )
-
-        message = update.agent_release_notice()
-
-        assert message is not None
-        assert "do not install it without an explicit request" in message
-        assert "daecore update" in message
-
     def test_async_refresh_returns_before_probe_finishes(self, monkeypatch):
         started = threading.Event()
         release = threading.Event()

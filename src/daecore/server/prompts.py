@@ -4,33 +4,6 @@ from __future__ import annotations
 
 def register_agentic_prompts(mcp) -> None:
     @mcp.prompt(
-        name='daecore_maintain_memory',
-        description='Agent workflow for keeping Daecore healthy without mutating source docs.',
-    )
-    def prompt_maintain_memory() -> str:
-        return """Run Daecore memory maintenance as the primary coding agent.
-
-Goal: keep the memory system useful without silently editing canonical source docs.
-
-Steps:
-1. Call `health()` to inspect index path, chunk count, source coverage, and model state.
-2. In the terminal, run `daecore memory maintain --format json` for the structured maintenance report.
-3. For task context, call `recall(query)` instead of manually flattening corpus and generated memory; one call returns one flat, rank-ordered evidence packet across both. Compare origin, standing, timestamps, and direct evidence when records conflict.
-4. Whenever maintenance surfaces something a future session would benefit from knowing -- a trap, pattern, decision, constraint, observation, or anything durable -- call `remember(content)` right then. Content is free-form; the classifier stamps the facets. Do not write secrets, raw PII, or transient scratch notes.
-5. There is no forgetting sweep to preview: an owned memory's tier and attention are derived from its retained lifecycle events and exact deadlines. Nothing is deleted by the passage of time.
-6. Run `daecore memory map --json` to inspect composition, derived tier/attention state, and any retained historical topology in one dashboard.
-7. Use `merge_memories` for an explicit, reversible consolidation of duplicate or fragment memories, and `inspect_memory(memory_id)` to expand one exact recall reference into owned-memory lineage and lifecycle evidence or current source context before acting on it.
-8. Use `annotate_memory(..., annotation_class="conflicts_with")` for unresolved canon conflicts; use supersede, merge, annotate, or revert for the corresponding lifecycle action.
-9. Before any model-tuning claim, run a governed source-tree evaluation campaign and require its recall and suppression gates to pass.
-10. Treat labeled retriever/reranker datasets as tuning inputs, never as proof that training improved the system.
-11. If the report has `index_missing`, `index_stale`, or `zero_chunks`, ask before refreshing unless the user already requested maintenance.
-12. If safe artifacts are desired, run `daecore memory maintain --apply-safe --format json`; this may write generated reports and golden-set candidates only.
-13. Review generated candidates before promoting them into the real golden set.
-
-Guardrail: do not edit source memory docs directly from this workflow unless the user explicitly approves the concrete diff.
-"""
-
-    @mcp.prompt(
         name='daecore_review_branch',
         description='Agent workflow for branch or PR review using Daecore evidence.',
     )
@@ -73,12 +46,12 @@ Steps:
         return """Use Daecore before planning a feature.
 
 Steps:
-1. Call `recall(query)` with the feature goal and key subsystem names.
-2. Ask again with `focus="rationale"` for architecture rationale and `focus="requirements"` for non-negotiables.
-3. Ask with `focus="failures"` for traps and resolved errors that should shape the implementation.
-4. Use retrieved evidence to identify risks, not to pad the plan.
-5. If the memory corpus lacks coverage for the feature area, include that as a planning risk.
-6. If planning produces a durable decision or constraint, call `remember(...)` and keep canonical ADR/doc updates separate.
+1. Inspect the task and current code enough to state the real information need.
+2. When prior decisions, constraints, or failures could materially improve the plan, call `recall(query)` once with that need. Choose one focus that names the relation you need; changing focus does not retrieve different evidence.
+3. If one material need remains unresolved, make at most one clarified same-intent repair. Use `recall_timeline(query)` only when chronology is the actual question.
+4. Use retrieved evidence to identify risks, not to pad the plan, and verify current code before treating an older claim as current behavior.
+5. If no eligible evidence surfaces, report that gap without implying Daecore has no relevant material globally.
+6. If planning produces a durable reusable decision or constraint, call `remember(...)` and keep canonical ADR/doc updates separate.
 
 Guardrail: memory context informs the plan; current repo inspection still decides what is true now.
 """
@@ -91,11 +64,11 @@ Guardrail: memory context informs the plan; current repo inspection still decide
         return """Use Daecore to check release readiness.
 
 Steps:
-1. Run `daecore memory maintain --format json` and treat error-severity issues as release blockers.
-2. Run the project-specific parity gate when this repo has a mirror.
-3. Call `recall` with `focus="rationale"` and `focus="failures"` for release-process constraints.
-4. Call `recall("release readiness docs packaging parity eval")`.
-5. Verify benchmark claims with current eval output and index metadata before repeating them.
+1. Call `health()` and run the project-specific parity gate when this repo has a mirror.
+2. If prior release constraints or failures could change the decision, call `recall(query)` once with the concrete release and packaging need, normally using `focus="failures"`.
+3. Inspect exact evidence references when a compact result needs deeper provenance.
+4. Verify benchmark claims with current evaluation output and index metadata before repeating them.
+5. Record only genuinely new, durable release lessons with `remember(...)`.
 
 Guardrail: do not claim a launch asset exists unless you verified the file or command output in the current checkout.
 """

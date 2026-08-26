@@ -108,11 +108,11 @@ class AutoToolRegistrationTests(unittest.TestCase):
     def test_agentic_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         prompt_names = set(server.mcp._prompts)
-        self.assertIn('daecore_maintain_memory', prompt_names)
         self.assertIn('daecore_review_branch', prompt_names)
         self.assertIn('daecore_debug_error', prompt_names)
         self.assertIn('daecore_plan_feature', prompt_names)
         self.assertIn('daecore_release_check', prompt_names)
+        self.assertNotIn('daecore_maintain_memory', prompt_names)
 
     def test_inventory_resources_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

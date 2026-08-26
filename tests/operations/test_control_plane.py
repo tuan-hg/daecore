@@ -778,15 +778,6 @@ def test_runtime_relay_refresh_requires_host_authority(
         _refresh_stable_relay(tmp_path / "missing-runtime")
 
 
-def test_setup_artifact_migration_requires_host_authority(
-    isolated_control: Path,
-) -> None:
-    from daecore.setup.auto_repair import apply_project_artifact_migration
-
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        apply_project_artifact_migration(SimpleNamespace())
-
-
 def test_virtualized_filesystem_ack_requires_configuration_authority(
     isolated_control: Path,
     tmp_path: Path,

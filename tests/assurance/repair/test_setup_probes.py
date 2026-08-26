@@ -1,10 +1,12 @@
 """Static setup-layer repair probes.
 
-The static host-wiring probes (`_split_scope_finding`, the template-drift
-scan, sentinel classification) report drift-or-nothing; `_check_host_templates`
-composes them into scope-partitioned rows. The tests construct realistic
-on-disk scenarios in `tmp_path` and verify the right findings are emitted.
-Companion to `test_setup_merge.py`; same fixture style.
+The static host-wiring probes (the plan-engine template-drift scan, the static
+Codex transport check, sentinel classification) report drift-or-nothing;
+`_check_host_templates` composes them into a single user-scope row. All
+supported host integration is user-scoped, so the managed surface is one
+bucket no matter how many workspaces are registered. The tests construct
+realistic on-disk scenarios in `tmp_path` and verify the right findings are
+emitted. Companion to `test_setup_merge.py`; same fixture style.
 """
 from __future__ import annotations
 
@@ -18,95 +20,29 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.assurance.repair.probes.contracts import WorkspaceTarget  # noqa: E402,I001
 from daecore.assurance.repair.probes.setup import (  # noqa: E402,I001
     _check_host_templates,
     _TemplateDriftScan,
-    _split_scope_finding,
 )
 
 
 @pytest.fixture
 def fake_home(monkeypatch, tmp_path):
-    """Redirect `Path.home()` so each test starts with an empty fake home."""
+    """Redirect every user-scoped host root to an empty fake home.
+
+    Patching `Path.home()` alone is not enough: the Codex and Copilot roots
+    honour `CODEX_HOME` / `COPILOT_HOME`, so on a machine that sets either the
+    composed probe would read the operator's real configuration instead.
+    """
     home = tmp_path / '_home'
     home.mkdir()
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.delenv('CODEX_HOME', raising=False)
+    monkeypatch.delenv('COPILOT_HOME', raising=False)
     return home
 
 
-class SplitScopeTests:
-    def test_nothing_when_no_chain_dispatcher(self, fake_home, tmp_path):
-        project = tmp_path / 'project'
-        project.mkdir()
-        # User-scope hooks but no chain dispatcher → not a split-scope risk.
-        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
-            '// _daecore_owned: claude.hooks.session-start-banner@1\n',
-            encoding='utf-8',
-        )
-        assert _split_scope_finding(project) is None
-
-    def test_warn_when_dispatcher_references_daecore_hook(self, fake_home, tmp_path):
-        project = tmp_path / 'project'
-        (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        # Dispatcher entry names a daecore hook by stem — same pattern the
-        # operator's session chain uses for user-managed dispatch.
-        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
-            "const HOOKS = [\n"
-            "  ['session-daecore-first-banner', '../session/session-daecore-first-banner'],\n"
-            "];\n",
-            encoding='utf-8',
-        )
-        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
-            '// _daecore_owned: claude.hooks.session-start-banner@1\n',
-            encoding='utf-8',
-        )
-        finding = _split_scope_finding(project)
-        assert finding.name == 'host-templates'
-        assert finding.status == 'WARN'
-        assert 'session-chain.js' in finding.message
-        assert 'session-daecore-first-banner' in finding.message
-        assert 'daecore setup --scope project' in finding.message
-        assert '--migrate' not in finding.message
-
-    def test_nothing_when_dispatcher_has_no_daecore_refs(self, fake_home, tmp_path):
-        """Post-migrate state: dispatcher exists but no daecore stems remain.
-
-        Closes the predicate gap surfaced 2026-05-18 when an operator scrubs
-        every daecore-targeted entry from the chain dispatcher — the WARN
-        previously fired anyway because the check was structural.
-        """
-        project = tmp_path / 'project'
-        (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
-            "const HOOKS = [\n"
-            "  ['session-user-first', '../session/session-user-first'],\n"
-            "  ['session-user-last', '../session/session-user-last'],\n"
-            "];\n",
-            encoding='utf-8',
-        )
-        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
-            '// _daecore_owned: claude.hooks.session-start-banner@1\n',
-            encoding='utf-8',
-        )
-        assert _split_scope_finding(project) is None
-
-    def test_nothing_when_user_hooks_absent(self, fake_home, tmp_path):
-        """Project-scope-only install: no user-scope hooks exist → not split."""
-        project = tmp_path / 'project'
-        (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (project / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
-            "['session-daecore-first-banner', '../session/session-daecore-first-banner']\n",
-            encoding='utf-8',
-        )
-        # No user-scope hook files created.
-        assert _split_scope_finding(project) is None
-
-
-def _empty_scan(*_a, **_k):
+def _empty_scan() -> _TemplateDriftScan:
     return _TemplateDriftScan(owned_hosts=('claude',))
 
 
@@ -118,35 +54,51 @@ def no_template_drift(monkeypatch):
     monkeypatch.setattr(checks_mod, '_template_drift_scan', _empty_scan)
 
 
-class HostTemplatesComposeTests:
-    """`_check_host_templates` — scope partitioning + arm payloads."""
+def _pin_scan(monkeypatch, scan: _TemplateDriftScan) -> None:
+    """Replace the plan-engine scan with a fixed verdict (it takes no args)."""
+    from daecore.assurance.repair.probes import setup as checks_mod
 
-    @staticmethod
-    def _targets(tmp_path, *names):
-        targets = []
-        for name in names:
-            root = tmp_path / name
-            root.mkdir(exist_ok=True)
-            targets.append(WorkspaceTarget(root=root, label=name, workspace_id=f'ws-{name}'))
-        return targets
+    monkeypatch.setattr(checks_mod, '_template_drift_scan', lambda: scan)
+
+
+def _managed_script(fake_home: Path) -> Path:
+    """The one managed whole-file script path under the fake home."""
+    from daecore.setup.sentinel_drift import iter_whole_file_targets
+
+    targets = iter_whole_file_targets()
+    assert len(targets) == 1, f'unexpected whole-file inventory: {targets}'
+    path = targets[0][0]
+    assert path.is_relative_to(fake_home), path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _break_codex_transport(fake_home: Path) -> None:
+    """Leave a Codex config the Codex CLI cannot launch the server from."""
+    config = fake_home / '.codex' / 'config.toml'
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        '[mcp_servers.daecore.env]\n'
+        "DAECORE_DAEMON_PORT = '7424'\n",
+        encoding='utf-8',
+    )
+
+
+class HostTemplatesComposeTests:
+    """`_check_host_templates` — one composed row + arm payloads."""
 
     def test_healthy_install_renders_one_ok_row(
         self, fake_home, tmp_path, no_template_drift,
     ):
-        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        rows = _check_host_templates()
         assert len(rows) == 1
         assert rows[0].status == 'OK'
-        assert rows[0].workspace is None
         assert 'claude' in rows[0].message
         assert 'current' in rows[0].message
 
     def test_no_owned_hosts_is_skip(self, fake_home, tmp_path, monkeypatch):
-        from daecore.assurance.repair.probes import setup as checks_mod
-
-        monkeypatch.setattr(
-            checks_mod, '_template_drift_scan', lambda root: _TemplateDriftScan(),
-        )
-        rows = _check_host_templates(self._targets(tmp_path, 'a'))
+        _pin_scan(monkeypatch, _TemplateDriftScan())
+        rows = _check_host_templates()
         assert len(rows) == 1
         assert rows[0].status == 'SKIP'
         assert 'no Daecore-owned host files installed' in rows[0].message
@@ -154,144 +106,142 @@ class HostTemplatesComposeTests:
     def test_setup_layer_unimportable_is_one_skip_row(
         self, fake_home, tmp_path, monkeypatch,
     ):
-        from daecore.assurance.repair.probes import setup as checks_mod
-
-        monkeypatch.setattr(
-            checks_mod, '_template_drift_scan',
-            lambda root: _TemplateDriftScan(unavailable='ImportError: setup gone'),
+        _pin_scan(
+            monkeypatch, _TemplateDriftScan(unavailable='ImportError: setup gone'),
         )
-        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        rows = _check_host_templates()
         assert len(rows) == 1
         assert rows[0].status == 'SKIP'
         assert 'not importable' in rows[0].message
 
-    def test_user_scope_drift_reports_once_across_workspaces(
+    def test_a_plan_build_failure_is_a_warn_not_a_crash(
         self, fake_home, tmp_path, monkeypatch,
     ):
-        from daecore.assurance.repair.probes import setup as checks_mod
+        """A broken plan is unknown drift, not proven health: it must be loud."""
+        _pin_scan(monkeypatch, _TemplateDriftScan(error='ValueError: bad config'))
+        rows = _check_host_templates()
+        assert len(rows) == 1
+        assert rows[0].status == 'WARN'
+        assert 'could not compute setup plan' in rows[0].message
+        assert 'ValueError: bad config' in rows[0].message
+        assert rows[0].payload == {'arms': ['template-drift']}
 
-        monkeypatch.setattr(
-            checks_mod, '_template_drift_scan',
-            lambda root: _TemplateDriftScan(
-                user_stale=('[claude] ~/.claude/settings.json',),
-                owned_hosts=('claude',),
-            ),
-        )
-        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+    def test_stale_drift_reports_once_across_workspaces(
+        self, fake_home, tmp_path, monkeypatch,
+    ):
+        """The managed surface is user-scoped: the row does not scale with
+        registered workspaces, and `targets` only gates applicability."""
+        _pin_scan(monkeypatch, _TemplateDriftScan(
+            stale=('[claude] ~/.claude/rules/daecore-continuity.md',),
+            owned_hosts=('claude',),
+        ))
+        rows = _check_host_templates()
         assert len(rows) == 1
         row = rows[0]
         assert row.status == 'WARN'
         assert row.workspace is None and row.workspace_id is None
-        assert row.message.count('settings.json') == 1
+        assert row.message.count('daecore-continuity.md') == 1
         assert row.payload == {'arms': ['template-drift']}
         assert '--refresh-templates' in row.message
 
-    def test_project_scope_drift_reports_per_workspace(
+    def test_customized_only_drift_is_info_with_an_acknowledgement_path(
         self, fake_home, tmp_path, monkeypatch,
     ):
-        from daecore.assurance.repair.probes import setup as checks_mod
+        """A hand-edited daecore region is a legitimate operator state.
 
-        def scan(root):
-            if root.name == 'b':
-                return _TemplateDriftScan(
-                    project_stale=('[codex] .codex/config.toml',),
-                    owned_hosts=('codex',),
-                )
-            return _TemplateDriftScan(owned_hosts=('claude',))
+        Rendering it WARN would demand a convergence only discarding the
+        operator's edits could deliver, so it renders INFO and points at
+        `setup --check` rather than at a refresh.
+        """
+        _pin_scan(monkeypatch, _TemplateDriftScan(
+            customized=('[codex] ~/.codex/AGENTS.md',),
+            owned_hosts=('codex',),
+        ))
+        rows = _check_host_templates()
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.status == 'INFO'
+        assert 'operator-customized' in row.message
+        assert 'daecore setup --check' in row.message
+        assert '--refresh-templates' not in row.message
+        assert row.payload == {'arms': ['template-customized']}
 
-        monkeypatch.setattr(checks_mod, '_template_drift_scan', scan)
-        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+    def test_customized_beside_stale_folds_into_the_refresh_warn(
+        self, fake_home, tmp_path, monkeypatch,
+    ):
+        """The INFO shortcut applies only when nothing else is wrong."""
+        _pin_scan(monkeypatch, _TemplateDriftScan(
+            stale=('[claude] ~/.claude.json',),
+            customized=('[codex] ~/.codex/AGENTS.md',),
+            owned_hosts=('claude', 'codex'),
+        ))
+        rows = _check_host_templates()
         assert len(rows) == 1
         row = rows[0]
         assert row.status == 'WARN'
-        assert row.workspace == 'b'
-        assert row.workspace_id == 'ws-b'
-        assert '.codex/config.toml' in row.message
-        assert row.payload == {'arms': ['template-drift']}
+        assert 'AGENTS.md (customized)' in row.message
+        assert '--refresh-templates' in row.message
+        assert row.payload == {'arms': ['template-customized', 'template-drift']}
 
-    def test_user_scope_orphan_reports_once_with_auto_arm(
+    def test_orphaned_script_reports_once_with_the_auto_arm(
         self, fake_home, tmp_path, no_template_drift,
     ):
         """The 2026-05-14 silent-fail class — pre-marker install lingering."""
-        session_hook = fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
-        session_hook.parent.mkdir(parents=True)
-        session_hook.write_text(
+        script = _managed_script(fake_home)
+        script.write_text(
             "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
             encoding='utf-8',
         )
-        rows = _check_host_templates(self._targets(tmp_path, 'a', 'b'))
+        rows = _check_host_templates()
         assert len(rows) == 1
         row = rows[0]
         assert row.status == 'WARN'
-        assert row.workspace is None
-        assert row.message.count('session-daecore-first-banner.js') == 1
+        assert row.message.count(script.name) == 1
         assert 'daecore setup' in row.message
         assert row.payload == {'arms': ['sentinel-orphans']}
 
     def test_wrong_sentinel_key_surfaces_detail(
         self, fake_home, tmp_path, no_template_drift,
     ):
-        session_hook = fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
-        session_hook.parent.mkdir(parents=True)
-        session_hook.write_text(
-            '// _daecore_owned: claude.hooks.session-daemon-autostart@1\n'
+        script = _managed_script(fake_home)
+        script.write_text(
+            '// _daecore_owned: cursor.hooks.session-daemon-autostart@1\n'
             "'use strict';\nconsole.log('wrong owner');\n",
             encoding='utf-8',
         )
-        rows = _check_host_templates(self._targets(tmp_path, 'a'))
+        rows = _check_host_templates()
         assert len(rows) == 1
-        assert 'expected claude.hooks.session-start-banner' in rows[0].message
+        assert 'expected cursor.hooks.continuity' in rows[0].message
 
-    def test_project_mcp_json_fail_is_a_labeled_fail_row(
+    def test_a_transportless_codex_config_is_a_fail_row(
         self, fake_home, tmp_path, no_template_drift,
     ):
-        targets = self._targets(tmp_path, 'a', 'b')
-        (targets[1].root / '.mcp.json').write_text('{bad json', encoding='utf-8')
-        rows = _check_host_templates(targets)
+        """Codex refuses to launch a server whose base table has no transport,
+        so this is operationally broken, not merely drifted."""
+        _break_codex_transport(fake_home)
+        rows = _check_host_templates()
         assert len(rows) == 1
         row = rows[0]
         assert row.status == 'FAIL'
-        assert row.workspace == 'b'
-        assert 'unparseable' in row.message
-        assert row.payload == {'arms': ['mcp-json']}
+        assert 'no transport' in row.message
+        assert row.payload == {'arms': ['codex-config']}
 
-    def test_mixed_arms_partition_user_and_workspace_rows(
+    def test_mixed_arms_fold_into_one_row_at_the_worst_status(
         self, fake_home, tmp_path, no_template_drift,
     ):
-        """One fixture, two scopes: the marker-less user hook is a user-scope
-        sentinel issue (one unlabeled row), while the broken .mcp.json and the
-        unresolvable dispatcher ref are workspace facts (one labeled row whose
-        status is the worst arm and whose payload names every arm)."""
-        targets = self._targets(tmp_path, 'a')
-        root = targets[0].root
-        (root / '.mcp.json').write_text('{bad json', encoding='utf-8')
-        (root / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
-        (root / '.claude' / 'hooks' / 'chains' / 'session-chain.js').write_text(
-            "['session-daecore-first-banner', '../session/session-daecore-first-banner']\n",
-            encoding='utf-8',
-        )
-        (fake_home / '.claude' / 'hooks' / 'session').mkdir(parents=True)
-        (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').write_text(
-            '// marker intentionally absent\n',
-            encoding='utf-8',
-        )
-        rows = _check_host_templates(targets)
-        assert len(rows) == 2
-        user_row, ws_row = rows
-        assert user_row.workspace is None
-        assert user_row.status == 'WARN'
-        assert user_row.payload == {'arms': ['sentinel-orphans']}
-        assert ws_row.workspace == 'a'
-        assert ws_row.status == 'FAIL'
-        assert ws_row.payload == {'arms': ['mcp-json', 'split-scope']}
+        """One fixture, two arms: the marker-less owned script is a sentinel
+        issue and the transportless Codex config is a hard failure. Both are
+        user-scope facts, so they compose into a single row whose status is
+        the worst arm and whose payload names every arm."""
+        _break_codex_transport(fake_home)
+        script = _managed_script(fake_home)
+        script.write_text('// marker intentionally absent\n', encoding='utf-8')
 
-    def test_unlabeled_single_target_rows_carry_no_workspace(
-        self, fake_home, tmp_path, no_template_drift,
-    ):
-        root = tmp_path / 'solo'
-        root.mkdir()
-        (root / '.mcp.json').write_text('{bad json', encoding='utf-8')
-        rows = _check_host_templates([WorkspaceTarget(root=root)])
+        rows = _check_host_templates()
+
         assert len(rows) == 1
-        assert rows[0].workspace is None
-        assert rows[0].workspace_id is None
+        row = rows[0]
+        assert row.status == 'FAIL'
+        assert row.payload == {'arms': ['codex-config', 'sentinel-orphans']}
+        assert 'no transport' in (row.detail or row.message)
+        assert script.name in (row.detail or row.message)

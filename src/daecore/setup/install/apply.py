@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,125 +20,11 @@ from daecore.paths import home
 
 if TYPE_CHECKING:
     from daecore.setup.install import (
-        DriftAuditPlan,
         InstallOptions,
-        PlanApplyOutcome,
         RefreshInstallPlan,
         RuntimeConfigPlan,
         WorkspaceIntakePlan,
     )
-
-
-def _apply_drift_audit_plan(
-    project_root: Path,
-    plan: DriftAuditPlan,
-) -> PlanApplyOutcome:
-    """Apply the frozen best-effort repair and return its honest outcome."""
-    import daecore.setup.install as _install
-    audit_entry: dict = {
-        'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-        'project_root': str(project_root),
-        'scrubbed_settings_blocks': [],
-        'scrubbed_dispatcher_lines': [],
-        'errors': [],
-    }
-    if plan.error:
-        audit_entry['errors'].append(plan.error)
-        term.step(
-            'warn',
-            'drift-audit aborted',
-            detail=plan.error,
-            stream=sys.stderr,
-        )
-    else:
-        try:
-            if plan.orphan_names:
-                blocks, lines = _install._autofix_orphans(
-                    project_root,
-                    list(plan.orphan_names),
-                )
-            else:
-                blocks, lines = [], []
-            audit_entry['scrubbed_settings_blocks'] = blocks
-            audit_entry['scrubbed_dispatcher_lines'] = lines
-            if blocks or lines:
-                term.step(
-                    'ok',
-                    'drift-audit auto-fixed',
-                    detail=(
-                        f'{len(blocks)} settings.json block(s) + '
-                        f'{sum(c for _, c in lines)} dispatcher line(s)'
-                    ),
-                    stream=sys.stdout,
-                )
-        except Exception as exc:  # noqa: BLE001 — drift-audit is best-effort
-            audit_entry['errors'].append(f'{type(exc).__name__}: {exc}')
-            term.step(
-                'warn',
-                'drift-audit aborted',
-                detail=str(exc),
-                stream=sys.stderr,
-            )
-
-    if (audit_entry['scrubbed_settings_blocks']
-            or audit_entry['scrubbed_dispatcher_lines']
-            or audit_entry['errors']):
-        _append_audit_log(audit_entry)
-    if audit_entry['errors']:
-        return _install.PlanApplyOutcome(
-            False,
-            'best-effort audit did not complete: '
-            + '; '.join(audit_entry['errors']),
-        )
-    blocks = audit_entry['scrubbed_settings_blocks']
-    lines = audit_entry['scrubbed_dispatcher_lines']
-    if blocks or lines:
-        return _install.PlanApplyOutcome(
-            True,
-            f'auto-fixed {len(blocks)} settings block(s) and '
-            f'{sum(count for _, count in lines)} dispatcher line(s)',
-        )
-    return _install.PlanApplyOutcome(True, 'no orphan host wiring found')
-
-
-def _drift_audit(project_root: Path) -> PlanApplyOutcome:
-    """Compatibility wrapper for the resolve-then-apply automatic repair."""
-    import daecore.setup.install as _install
-    return _install._apply_drift_audit_plan(
-        project_root,
-        _install._resolve_drift_audit_plan(project_root),
-    )
-
-
-def _autofix_orphans(
-    project_root: Path, orphan_names: list[str],
-) -> tuple[list[str], list[tuple[str, int]]]:
-    """Delegate scrubbing to the migrate auto-repair helpers.
-
-    Builds the exact manifest path for each missing target. The paths do not
-    need to exist (that is the point of the audit), but the scrubbers must not
-    receive same-basename candidates in unrelated hook directories.
-    """
-    from daecore.setup.auto_repair import (
-        scrub_dispatcher_orphan_entries,
-        scrub_settings_json_orphan_blocks,
-    )
-    from daecore.setup.hook_manifest import active_hooks, hook_path
-
-    entries = {
-        entry.filename: entry
-        for entry in active_hooks('claude', scope='project')
-    }
-    synth_paths = [
-        hook_path(entries[name], scope='project', project_root=project_root)
-        for name in orphan_names
-        if name in entries
-    ]
-    block_count = scrub_settings_json_orphan_blocks(project_root, synth_paths)
-    line_count = scrub_dispatcher_orphan_entries(project_root, synth_paths)
-    blocks = orphan_names if block_count else []
-    lines = [('<aggregate>', line_count)] if line_count else []
-    return blocks, lines
 
 
 def _append_audit_log(entry: dict) -> None:
@@ -536,38 +421,10 @@ def _apply_refresh_install_plan(
     opts: InstallOptions,
 ) -> int:
     """Apply the approved single-workspace refresh ceiling."""
-    effective = plan
     try:
-        if (
-            plan is not None
-            and plan.frozen_inputs is not None
-            and plan.approved_source_postimages
-        ):
-            from daecore.setup.refresh_snapshot import rebase_frozen_refresh_inputs
-
-            refreshed = rebase_frozen_refresh_inputs(
-                plan.frozen_inputs,
-                approved_postimages=plan.approved_source_postimages,
-            )
-            effective = replace(
-                plan,
-                frozen_inputs=refreshed,
-                workspace_configs=tuple(refreshed.workspace_configs.items()),
-                approved_source_postimages=(),
-            )
-        return _apply_refresh_install_plan_inner(effective, opts)
-    except ValueError as exc:
-        term.step(
-            'fail',
-            'approved install source changes could not be reconciled',
-            detail=str(exc),
-            stream=sys.stderr,
-        )
-        return 1
+        return _apply_refresh_install_plan_inner(plan, opts)
     finally:
-        _cleanup_install_refresh_inputs(effective)
-        if effective is not plan:
-            _cleanup_install_refresh_inputs(plan)
+        _cleanup_install_refresh_inputs(plan)
 
 
 def _cleanup_install_refresh_inputs(plan) -> None:

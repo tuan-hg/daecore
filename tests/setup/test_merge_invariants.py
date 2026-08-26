@@ -123,7 +123,7 @@ def _json_patch_template(sentinel_suffix: str, cmd: str) -> str:
 
 def _md_template(inner: str) -> str:
     """Build a minimal valid Markdown template with one owned section."""
-    section = 'daecore-memory-layer'
+    section = 'daecore-continuity'
     return (
         f'<!-- daecore-setup:begin section={section} -->\n'
         f'{inner}\n'

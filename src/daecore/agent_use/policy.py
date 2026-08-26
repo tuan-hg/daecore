@@ -1,20 +1,18 @@
-"""Single semantic owner for Daecore agent-use instructions."""
+"""Single semantic owner for Daecore agent-use instructions.
+
+The policy explains cross-tool workflow — how a connected agent should ask,
+route, repair, and choose lifecycle actions over the public MCP surface. It
+is rendered into the MCP server instructions only. Host instruction files
+carry the separate Continuity Constitution (`constitution.py`), and each
+tool's own description explains when to call that one operation; the three
+surfaces deliberately do not restate each other.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
 
-POLICY_VERSION = "agent-use.v5"
-
-
-class RenderProfile(str, Enum):
-    """Supported policy renderings for owned instruction surfaces."""
-
-    PARENT = "parent"
-    SERVER = "server"
-    SUBAGENT = "subagent"
-    FALLBACK = "fallback"
+POLICY_VERSION = "agent-use.v6"
 
 
 @dataclass(frozen=True)
@@ -53,13 +51,19 @@ AGENT_USE_POLICY = AgentUsePolicy(
     clauses=(
         PolicyClause(
             "AUP-1",
-            "Use receipt-established orientation",
-            "On a receipt-capable host, Daecore establishes bounded workspace orientation "
-            "once per supported conversation and identifies it with a conversation receipt. "
-            "Do not assume orientation was established when no receipt is present. Reuse "
-            "a present receipt across retry, resume, and supported compaction re-entry. Use "
-            "explicit `recall_history()` only for recovery or a materially new recency "
-            "need; it is not a routine opening step and is not task-specific proof.",
+            "Proactively apply continuity after the task is known",
+            "Session start establishes no orientation and performs no retrieval: "
+            "the installed Continuity Constitution states the durable relationship, "
+            "and evidence arrives only through explicit recall operations after the "
+            "real task is known. Then actively assess whether prior decisions, "
+            "rationale, constraints, corrections, chronology, or durable memory "
+            "could materially improve the work. If so, use the appropriate Daecore "
+            "operation without waiting for the user to name it; if that operation is "
+            "unavailable or requires a user choice, state the useful next action "
+            "briefly. Do not assume prior context was loaded, call tools for a "
+            "self-contained trivial task, or retrieve repeatedly just in case. Use "
+            "`recall_history()` only for recovery or a materially new recency need; "
+            "it is not a routine opening step and is not task-specific proof.",
         ),
         PolicyClause(
             "AUP-2",
@@ -152,55 +156,15 @@ AGENT_USE_POLICY = AgentUsePolicy(
 )
 
 
-_FULL_PROFILE_CLAUSE_IDS = tuple(
-    clause.clause_id for clause in AGENT_USE_POLICY.clauses
-)
-
-_PROFILE_CLAUSE_IDS: dict[RenderProfile, tuple[str, ...]] = {
-    RenderProfile.PARENT: _FULL_PROFILE_CLAUSE_IDS,
-    RenderProfile.SERVER: _FULL_PROFILE_CLAUSE_IDS,
-    RenderProfile.SUBAGENT: ("AUP-7",),
-    RenderProfile.FALLBACK: _FULL_PROFILE_CLAUSE_IDS,
-}
-
-
 def _render_clause(clause: PolicyClause) -> str:
     return f"### {clause.clause_id} — {clause.title}\n\n{clause.body}"
 
 
-def render_agent_use_policy(profile: RenderProfile | str) -> str:
-    """Render the versioned policy for one owned host surface."""
+def render_agent_use_policy() -> str:
+    """Render the versioned policy for the MCP server instructions."""
 
-    selected = RenderProfile(profile)
-    clauses_by_id = {
-        clause.clause_id: clause for clause in AGENT_USE_POLICY.clauses
-    }
-    clauses = tuple(
-        clauses_by_id[clause_id] for clause_id in _PROFILE_CLAUSE_IDS[selected]
-    )
-    if selected is RenderProfile.FALLBACK:
-        clauses = (
-            PolicyClause(
-                "AUP-1",
-                "Use the host's truthful context tier",
-                "This host exposes Daecore through managed instructions and MCP fallback; "
-                "session receipt delivery is not proven. Do not assume broad orientation "
-                "was established. Use explicit `recall_history()` only for recovery or a "
-                "materially new recency need, and use typed task recall when the current "
-                "task has a specific evidence need.",
-            ),
-            *clauses[1:],
-        )
-    if selected is RenderProfile.SUBAGENT:
-        return f"Daecore policy {POLICY_VERSION}\n\n{_render_clause(clauses[0])}\n"
-
-    heading = {
-        RenderProfile.PARENT: "## Daecore agent-use policy",
-        RenderProfile.SERVER: "DAECORE AGENT-USE POLICY",
-        RenderProfile.FALLBACK: "## Daecore agent-use fallback capability profile",
-    }[selected]
-    body = "\n\n".join(_render_clause(clause) for clause in clauses)
-    return f"{heading} ({POLICY_VERSION})\n\n{body}\n"
+    body = "\n\n".join(_render_clause(clause) for clause in AGENT_USE_POLICY.clauses)
+    return f"DAECORE AGENT-USE POLICY ({POLICY_VERSION})\n\n{body}\n"
 
 
 __all__ = [
@@ -208,6 +172,5 @@ __all__ = [
     "POLICY_VERSION",
     "AgentUsePolicy",
     "PolicyClause",
-    "RenderProfile",
     "render_agent_use_policy",
 ]

@@ -32,7 +32,7 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     '_daecore_entry.py': b'def main():\n    return 0\n',
     'daecore/__init__.py': b'__version__ = "9.9.9"\n',
     'daecore/setup/canonical_source_paths.json': b'{"paths": []}\n',
-    'daecore/setup/templates/AGENTS.md.tmpl': b'# template\n',
+    'daecore/setup/templates/constitution-section.md.tmpl': b'# template\n',
     'daecore/scripts/mcp_launcher.py': b'def main():\n    return 0\n',
     'daecore/data/admission_prototypes.jsonl': b'{"id": 1}\n',
     'daecore/data/admission_student.json': b'{"weights": []}\n',

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 
@@ -22,7 +21,6 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
         catalog=catalog,
         repair_registry=Registry(),
         checkpoint_engine=SimpleNamespace(),
-        workspace_roots=(Path(tmp_path),),
         workspace_count=0,
     )
 
@@ -55,7 +53,6 @@ def test_runtime_context_uses_registered_workspaces_independent_of_cwd(
         SimpleNamespace(repo_root=tmp_path / "config-fallback"),
     )
 
-    assert context.workspace_roots == (registered,)
     assert context.workspace_count == 1
 
 
@@ -73,5 +70,4 @@ def test_runtime_context_uses_configured_root_when_registry_is_unreadable(
 
     context = load_assurance_runtime_context(SimpleNamespace(repo_root=configured))
 
-    assert context.workspace_roots == (configured,)
     assert context.workspace_count == 0
