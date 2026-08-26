@@ -90,8 +90,10 @@ def _request_daemon_quiescence(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
+    from daecore._http_endpoint import http_url
+
     request = Request(
-        f"http://{host}:{port}/admin/maintenance/quiesce",
+        http_url(host, port, '/admin/maintenance/quiesce'),
         data=payload,
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -138,8 +140,10 @@ def _request_daemon_reopen(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
+    from daecore._http_endpoint import http_url
+
     request = Request(
-        f"http://{host}:{port}/admin/maintenance/reopen",
+        http_url(host, port, '/admin/maintenance/reopen'),
         data=payload,
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -185,11 +189,7 @@ def _quiesce_and_stop_daemon(
         raise _SafeMaintenanceEntryError(
             f"{host}:{port} is bound but Daecore health is not proven"
         )
-    if not mcp_launcher.pidfile_identifies_daemon(host, port):
-        raise _SafeMaintenanceEntryError(
-            "daemon pidfile does not prove the process selected for maintenance"
-        )
-    pid = mcp_launcher.daemon_process_id(host, port)
+    pid = mcp_launcher.daemon_process_id(host, port, health=health)
     if pid is None:
         raise _SafeMaintenanceEntryError(
             "daemon health is proven but no trusted process id is available"
@@ -204,8 +204,11 @@ def _quiesce_and_stop_daemon(
         timeout_sec=timeout_sec,
     )
     if (
-        not mcp_launcher.pidfile_identifies_daemon(host, port)
-        or mcp_launcher.daemon_process_id(host, port) != pid
+        mcp_launcher.daemon_process_id(
+            host,
+            port,
+            health=mcp_launcher.read_daemon_health(host, port),
+        ) != pid
     ):
         _raise_quiescence_abort(
             "daemon identity changed while quiescing; refusing termination",
@@ -242,9 +245,24 @@ def _quiesce_and_stop_daemon(
             intent=intent,
         )
     try:
-        mcp_launcher.daemon_pidfile_path().unlink(missing_ok=True)
-    except OSError:
-        pass
+        from daecore.daemon.pidfile import remove_pidfile
+
+        if not remove_pidfile(
+            mcp_launcher.daemon_pidfile_path(), expected_pid=pid,
+        ):
+            _raise_quiescence_abort(
+                'daemon pidfile changed ownership during shutdown cleanup',
+                host=host,
+                port=port,
+                intent=intent,
+            )
+    except OSError as exc:
+        _raise_quiescence_abort(
+            f'daemon pidfile cleanup failed: {exc}',
+            host=host,
+            port=port,
+            intent=intent,
+        )
     return DaemonStopResult(True, f"{host}:{port} stopped after quiescence")
 
 

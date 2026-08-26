@@ -33,10 +33,8 @@ from daecore.cli.parser.verbs import (
 )
 from daecore.cli.parser.visibility import (
     _TOP_LEVEL_VISIBILITY,
-    _WHILE_DISABLED_FLAG,
     _show_dev_commands,
 )
-from daecore.sentinel.lifecycle import _disabled_allowed_commands_text
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -59,16 +57,6 @@ def build_parser() -> argparse.ArgumentParser:
         '--traceback', '--debug', dest='traceback', action='store_true',
         help='Print the full traceback on an unexpected error (crash '
              'diagnostics only, not verbose logging; or set DAECORE_DEBUG=1).',
-    )
-    # Consumed by _dispatch() BEFORE parsing (it must also reach the delegated
-    # setup/install path, whose resolver stops at the first unknown flag); it is
-    # registered here so `--help` documents it.
-    parser.add_argument(
-        _WHILE_DISABLED_FLAG, dest='while_disabled', action='store_true',
-        help='Run the command even while Daecore is disabled by a lifecycle '
-             'sentinel. Without it, commands other than '
-             f'{_disabled_allowed_commands_text()} refuse while disabled; '
-             'mutating leaves under those groups still refuse.',
     )
     show_dev = _show_dev_commands()
     # parser_class propagates the suggestion-aware error() to first-level

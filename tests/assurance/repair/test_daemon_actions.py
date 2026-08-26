@@ -3,12 +3,11 @@
 Covers:
   - daemon-pidfile arm: skipped when no daemon, skipped when pidfile
     reappears, prompt-required when PID discovery fails, dry-run returns
-    fixed without writing, writes pidfile with observed PID and
-    _recovered=True flag.
+    fixed without mutation, and replaces only a listener whose owning PID
+    agrees with Daecore health.
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tempfile
@@ -26,9 +25,6 @@ from daecore.assurance.repair.actions.daemon import (  # noqa: E402
     _remediate_daemon_pidfile,
 )
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _ctx(tmp_home: Path, dry_run: bool = False, yes: bool = False) -> RemediationContext:
     return RemediationContext(project_root=tmp_home, dry_run=dry_run, yes=yes)
@@ -89,10 +85,23 @@ class RemediateDaemonPidfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             pidfile = td_path / 'daemon.pid'
-
-            with mock.patch('socket.create_connection'), \
+            health = {
+                'pid': 12345,
+                'version': 'test',
+                'drain': {},
+                'started_at': 1.0,
+                'runtime_fingerprint': 'fp',
+            }
+            with mock.patch(
+                     'daecore.assurance.repair.actions.daemon._daemon_port_bound',
+                     return_value=True,
+                 ), \
                  mock.patch(
                      'daecore.assurance.repair.actions.daemon._find_pid_owning_port', return_value=12345
+                 ), \
+                 mock.patch(
+                     'daecore.assurance.repair.actions.daemon._daemon_health_payload',
+                     return_value=health,
                  ), \
                  mock.patch('daecore.paths.home', return_value=td_path), \
                  mock.patch.dict(os.environ, {'DAECORE_DAEMON_PORT': '7424'}):
@@ -103,51 +112,6 @@ class RemediateDaemonPidfileTests(unittest.TestCase):
             self.assertIn('dry-run', outcome.detail)
             self.assertIn('12345', outcome.detail)
             self.assertFalse(pidfile.exists(), 'dry-run must not write pidfile')
-
-    def test_writes_pidfile_with_observed_pid_and_recovered_flag(self):
-        """Normal path: writes pidfile with correct pid and _recovered=True."""
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-            pidfile = td_path / 'daemon.pid'
-
-            with mock.patch('socket.create_connection'), \
-                 mock.patch(
-                     'daecore.assurance.repair.actions.daemon._find_pid_owning_port', return_value=99999
-                 ), \
-                 mock.patch('daecore.paths.home', return_value=td_path), \
-                 mock.patch.dict(os.environ, {'DAECORE_DAEMON_PORT': '7424'}):
-                outcome = _remediate_daemon_pidfile(_ctx(td_path))
-
-            # Assertions inside the tempdir context — file still exists here
-            self.assertEqual(outcome.status, 'fixed')
-            self.assertTrue(pidfile.exists(), 'pidfile should have been written')
-
-            data = json.loads(pidfile.read_text())
-            self.assertEqual(data['pid'], 99999)
-            self.assertEqual(data['port'], 7424)
-            self.assertTrue(data['_recovered'])
-            self.assertIsNone(data['python_executable'])
-
-    def test_write_failure_returns_error(self):
-        """OSError during pidfile write surfaces as error status."""
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-
-            # Make the directory itself a file so mkdir/write fails
-            with mock.patch('socket.create_connection'), \
-                 mock.patch(
-                     'daecore.assurance.repair.actions.daemon._find_pid_owning_port', return_value=42
-                 ), \
-                 mock.patch('daecore.paths.home', return_value=td_path), \
-                 mock.patch.dict(os.environ, {'DAECORE_DAEMON_PORT': '7424'}), \
-                 mock.patch(
-                     'daecore._atomic_file.atomic_write_bytes', return_value=False,
-                 ):
-                outcome = _remediate_daemon_pidfile(_ctx(td_path))
-
-        self.assertEqual(outcome.status, 'error')
-        self.assertIn('failed to write', outcome.detail)
-
 
 if __name__ == '__main__':
     unittest.main()

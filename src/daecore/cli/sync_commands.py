@@ -337,7 +337,9 @@ def cmd_sync(args) -> int:
             term.step('fail', 'could not enable automatic sync', detail=str(exc),
                       stream=sys.stderr)
             return exit_codes.FAILED
-        if _restart(args) != exit_codes.OK:
+        # Policy is applied by the next demand start; starting a daemon to
+        # apply a setting would contradict demand lifetime.
+        if _daemon_running() and _restart(args) != exit_codes.OK:
             rollback_error = None
             try:
                 write_sync_policy(

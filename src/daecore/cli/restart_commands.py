@@ -57,7 +57,6 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     )
     from daecore.scripts.mcp_launcher import (
         _health_claims_daecore,
-        _pidfile_claims_daemon,
         _pidfile_daemon_pid,
         _pidfile_path,
         _read_daemon_health,
@@ -95,19 +94,24 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     lingering_pid: int | None = None
 
     if _tcp_alive(host, port):
-        # Termination needs PROOF the port belongs to this process: either the health
-        # endpoint answers as Daecore, or the pidfile passes the launcher's
-        # full identity check (interpreter, config, runtime fingerprint).
-        # A bare host/port pidfile match is not proof — a stale file plus a
-        # recycled PID would have restart killing an unrelated process.
+        # Destructive control requires two observations of the same process:
+        # the endpoint must answer as Daecore and the trusted local pidfile
+        # must name that health response's PID. Either observation alone can
+        # be stale or can refer to another machine.
         claims_daecore = _health_claims_daecore(old_health)
-        if not claims_daecore and not _pidfile_claims_daemon(host, port):
+        pid = (
+            _pidfile_daemon_pid(host, port, health=old_health)
+            if claims_daecore
+            else None
+        )
+        if pid is None:
             term.step(
                 'fail', 'daemon ownership not proven',
                 detail=(
-                    f'{host}:{port} is bound, but neither /health nor a trusted '
-                    'pidfile identifies Daecore; no process was terminated. Stop '
-                    'the process manually or choose a free DAECORE_DAEMON_PORT'
+                    f'{host}:{port} is bound, but /health and this '
+                    'installation pidfile do not identify the same Daecore '
+                    'process; no process was terminated. Inspect `daecore '
+                    'status` or choose a free DAECORE_DAEMON_PORT'
                 ),
                 stream=sys.stderr,
             )
@@ -115,20 +119,13 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         flow.stage('apply', 'Draining and stopping daemon', detail=f'{host}:{port}')
         with term.task('Draining and stopping daemon', stream=sys.stdout) as step:
             stop_detail = None
-            if claims_daecore:
-                _request_daemon_replace(host, port)
-            pid = _pidfile_daemon_pid(host, port)
-            if pid is None:
-                stop_detail = (
-                    'no live pidfile claims this port; ownership depends on the '
-                    'port reaching the stopped state'
-                )
+            _request_daemon_replace(host, port)
             # A termination the poll budget could not confirm is not yet a
             # reason to abandon the restart: rebinding needs the port free,
             # and a loaded host can release the listener well before the
             # process finishes tearing down. Ask the port with a wider budget
             # and let it settle the verdict.
-            terminated = pid is None or _terminate_pid(pid)
+            terminated = _terminate_pid(pid)
             if not terminated:
                 lingering_pid = pid
                 stop_detail = (
@@ -169,9 +166,26 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 )
                 return exit_codes.FAILED
             try:
-                _pidfile_path().unlink(missing_ok=True)
-            except OSError:
-                pass
+                from daecore.daemon.pidfile import remove_pidfile
+
+                if not remove_pidfile(_pidfile_path(), expected_pid=pid):
+                    step.stop('fail', detail='pidfile ownership changed')
+                    term.step(
+                        'fail',
+                        'daemon stopped, but its pidfile changed ownership',
+                        detail='no replacement was spawned; retry after inspection',
+                        stream=sys.stderr,
+                    )
+                    return exit_codes.FAILED
+            except OSError as exc:
+                step.stop('fail', detail='pidfile cleanup failed')
+                term.step(
+                    'fail',
+                    'daemon stopped, but its pidfile could not be removed',
+                    detail=str(exc),
+                    stream=sys.stderr,
+                )
+                return exit_codes.FAILED
             step.stop('ok', detail=stop_detail)
     else:
         # Not wrapped in `with`: render the skip line directly rather than

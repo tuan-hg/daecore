@@ -1,11 +1,11 @@
-"""Per-client MCP rate limiter tests.
+"""Per-client MCP rate limiter, and the guard that applies it.
 
-Covers the five spec cases:
-  - cap enforced
-  - below-cap pass-through
-  - over-cap returns error
-  - per-client counters reset on minute boundary
-  - over-cap rate accessor surfaces the doctor signal
+The limiter is a sliding window keyed by (client, tool): cap enforced,
+below-cap pass-through, minute-boundary reset, stale-bucket eviction, and the
+over-cap rate the doctor signal reads. `ServerWrapperTests` covers the other
+half — the common tool guard is the one place that consults the limiter, so
+every registered public tool is capped by construction and no tool body
+carries an enforcement call of its own.
 """
 from __future__ import annotations
 
@@ -100,30 +100,28 @@ class OverCapRateTests:
 
 
 class ServerWrapperTests:
+    """The common tool guard owns the cap; no tool body carries enforcement."""
+
     def test_mcp_v2_client_info_gets_its_own_bucket(self):
-        session = SimpleNamespace(
-            client_params=SimpleNamespace(
-                client_info=SimpleNamespace(name='Codex CLI'),
-            ),
-            _daecore_session_id='session-1',
-        )
+        info = SimpleNamespace(client_info=SimpleNamespace(name='Codex CLI'))
+        session = SimpleNamespace(client_params=info, _daecore_session_id='session-1')
+        ctx = SimpleNamespace(session=session)
 
-        client_id = server_rate_limit._client_id(SimpleNamespace(session=session))
+        assert server_rate_limit._client_id(ctx) == 'codex-cli:session-1'
 
-        assert client_id == 'codex-cli:session-1'
-
-    def test_wrapper_raises_structured_mcp_error_and_logs_event(self, monkeypatch, tmp_path):
+    def test_the_guard_admits_the_first_call_then_refuses_and_logs(self, monkeypatch, tmp_path):
+        from daecore.server.tool_runtime import run_mcp_tool
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
         server_rate_limit._LIMITERS.clear()
+        assert run_mcp_tool('health', None, lambda: 'ok') == 'ok'
 
-        server_rate_limit.check_mcp_rate_limit('recall_risks', None)
         with pytest.raises(server_rate_limit.McpError) as exc_info:
-            server_rate_limit.check_mcp_rate_limit('recall_risks', None)
+            run_mcp_tool('health', None, lambda: 'ok')
 
         err = exc_info.value.error
         assert err.code == server_rate_limit.RATE_LIMIT_ERROR_CODE
-        assert err.data['tool'] == 'recall_risks'
+        assert err.data['tool'] == 'health'
         assert err.data['retry_after_ms'] > 0
         events = (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8')
         assert 'rate_limited' in events
@@ -133,10 +131,10 @@ class ServerWrapperTests:
         server_rate_limit._LIMITERS.clear()
         cfg = SimpleNamespace(mcp=SimpleNamespace(rate_limit_per_min=2))
 
-        server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)
-        server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)
+        server_rate_limit.check_mcp_rate_limit('recall', None, config=cfg)
+        server_rate_limit.check_mcp_rate_limit('recall', None, config=cfg)
         with pytest.raises(server_rate_limit.McpError):
-            server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)
+            server_rate_limit.check_mcp_rate_limit('recall', None, config=cfg)
 
 
 class BucketLifecycleTests:

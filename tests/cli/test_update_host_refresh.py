@@ -17,13 +17,13 @@ def test_installed_runtime_environment_cannot_be_shadowed_by_source(
 ) -> None:
     monkeypatch.setenv('PYTHONPATH', 'C:/source/src')
     monkeypatch.setenv('PYTHONHOME', 'C:/source/.venv')
-    monkeypatch.setenv('DAECORE_INTERNAL_DISABLED_OVERRIDE', '1')
+    monkeypatch.setenv('DAECORE_HOME', 'C:/operator/.daecore')
 
     env = up._isolated_runtime_env()
 
     assert 'PYTHONPATH' not in env
     assert 'PYTHONHOME' not in env
-    assert env['DAECORE_INTERNAL_DISABLED_OVERRIDE'] == '1'
+    assert env['DAECORE_HOME'] == 'C:/operator/.daecore'  # rest survives
 
 
 def test_template_probe_uses_the_same_empty_project_context_as_refresh(

@@ -357,6 +357,41 @@ def _reset_execution_profile_process_state():
     circuit.reset_all_for_tests()
     invalidate_cache()
 
+
+@pytest.fixture(autouse=True)
+def _reset_loaded_daemon_process_state():
+    """Keep daemon boot singletons from leaking between pytest examples.
+
+    The reset is deliberately lazy: importing these modules from the root
+    conftest would defeat parser and packaging tests that prove heavy daemon
+    owners remain unloaded.  Once a test imports and arms one, both sides of
+    the test boundary use its documented reset seam.
+    """
+
+    def _reset() -> None:
+        for module_name, reset_name in (
+            ('daecore.inference.model.assets', 'reset_read_only_model_home_for_tests'),
+            ('daecore.daemon.attachments', 'reset_registry_for_tests'),
+            ('daecore.daemon.drain', 'reset_controller_for_tests'),
+            (
+                'daecore.daemon.maintenance.quiescence',
+                'reset_quiescence_controller_for_tests',
+            ),
+            ('daecore.server.transport', 'reset_transport_for_tests'),
+            ('daecore.server.readiness', 'reset_coordinator_for_tests'),
+            ('daecore.server.rate_limit', 'reset_rate_limiters_for_tests'),
+            ('daecore.server.tool_runtime', '_reset_tool_runtime_for_tests'),
+        ):
+            module = sys.modules.get(module_name)
+            reset = None if module is None else getattr(module, reset_name, None)
+            if reset is not None:
+                reset()
+
+    _reset()
+    yield
+    _reset()
+
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SRC = str(_ROOT / 'src')
 if _SRC in sys.path:

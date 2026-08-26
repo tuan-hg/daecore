@@ -211,7 +211,6 @@ async def main():
         "DAECORE_HOME": str(home),
         "DAECORE_DAEMON_MODE": "auto",
         "DAECORE_DAEMON_PORT": {str(port)!r},
-        "DAECORE_EAGER_LOAD": "0",
         "DAECORE_SPAWN_TIMEOUT": "20",
         "PYTHONPATH": {str(SRC)!r},
     }})
@@ -303,7 +302,6 @@ os.environ.update({{
     "DAECORE_HOME": str(home),
     "DAECORE_DAEMON_MODE": "auto",
     "DAECORE_DAEMON_PORT": {str(port)!r},
-    "DAECORE_EAGER_LOAD": "0",
     "DAECORE_SPAWN_TIMEOUT": "20",
 }})
 os.environ.pop("DAECORE_DAEMON_URL", None)

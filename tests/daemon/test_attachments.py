@@ -1,0 +1,473 @@
+"""Attachment registry — demand lifetime, grace, expiry, and keep_running."""
+from __future__ import annotations
+
+import os
+import threading
+import time
+
+import pytest
+
+from daecore.cli.daemon_commands import serve
+from daecore.daemon.attachments import (
+    ATTACHMENT_KINDS,
+    FINAL_DETACH_GRACE_SEC,
+    AttachmentRegistry,
+    get_registry,
+    install_registry,
+    reset_registry_for_tests,
+)
+from daecore.daemon.drain import DrainState
+from daecore.daemon.pidfile import PIDFILE_SCHEMA, STATE_RUNNING, write_pidfile
+
+
+class _Clock:
+    """Injected monotonic clock so grace and expiry are deterministic."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def _isolated_registry():
+    reset_registry_for_tests()
+    yield
+    reset_registry_for_tests()
+
+
+def _registry(**kwargs) -> tuple[AttachmentRegistry, _Clock]:
+    clock = _Clock()
+    kwargs.setdefault('grace_sec', 30.0)
+    kwargs.setdefault('lease_ttl_sec', 90.0)
+    registry = AttachmentRegistry(monotonic=clock, **kwargs)
+    return registry, clock
+
+
+def test_grace_constant_is_the_product_owned_thirty_seconds():
+    # The final-detach grace is a product decision, not configuration; no
+    # environment variable or config key may change it.
+    assert FINAL_DETACH_GRACE_SEC == 30.0
+
+
+class LeaseLifecycleTests:
+    def test_acquire_renew_release_round_trip(self):
+        registry, clock = _registry()
+        lease = registry.acquire('conversation')
+        assert lease is not None and lease['expires_in_sec'] == 90.0
+        clock.now += 60
+        renewed = registry.renew(lease['attachment_id'])
+        assert renewed is not None
+        clock.now += 60
+        # Renewal extended past the original deadline.
+        snap = registry.snapshot()
+        assert snap['attachments']['conversation'] == 1
+        assert registry.release(lease['attachment_id']) is True
+        assert registry.release(lease['attachment_id']) is False
+
+    def test_every_kind_is_grantable_and_unknown_kind_raises(self):
+        registry, _clock = _registry()
+        assert ATTACHMENT_KINDS == frozenset({'conversation'})
+        for kind in sorted(ATTACHMENT_KINDS):
+            assert registry.acquire(kind) is not None
+        with pytest.raises(ValueError):
+            registry.acquire('job')
+
+    def test_expired_lease_releases_without_any_call(self):
+        # A crashed client stops renewing; its lease expires on its own.
+        registry, clock = _registry()
+        lease = registry.acquire('conversation')
+        clock.now += 90.1
+        assert registry.snapshot()['attachments']['conversation'] == 0
+        assert registry.renew(lease['attachment_id']) is None
+
+
+class FinalDetachTests:
+    def _started(self, **kwargs):
+        registry, clock = _registry(**kwargs)
+        fired: list[str] = []
+        registry.install_shutdown(fired.append)
+        registry.mark_service_started()
+        return registry, clock, fired
+
+    def _evaluate(self, registry) -> float | None:
+        # Drive the evaluator deterministically instead of racing its thread.
+        with registry._cond:
+            return registry._evaluate_locked()
+
+    def test_grace_arms_only_when_empty_and_new_attachment_cancels(self):
+        registry, clock, fired = self._started()
+        assert self._evaluate(registry) == pytest.approx(30.0)
+        clock.now += 20
+        lease = registry.acquire('conversation')
+        assert self._evaluate(registry) is None or self._evaluate(registry) > 0
+        assert registry.snapshot()['grace_remaining_sec'] is None
+        registry.release(lease['attachment_id'])
+        # Fresh grace after the release — the earlier partial grace does not
+        # carry over.
+        assert self._evaluate(registry) == pytest.approx(30.0)
+        assert not fired
+
+    def test_in_flight_request_holds_the_daemon(self):
+        registry, clock, fired = self._started()
+        registry.begin_request()
+        assert self._evaluate(registry) is None
+        clock.now += 500
+        assert self._evaluate(registry) is None
+        registry.end_request()
+        assert self._evaluate(registry) == pytest.approx(30.0)
+        assert not fired
+
+    def test_grace_expiry_fires_shutdown_exactly_once(self):
+        registry, clock, fired = self._started()
+        # Real evaluator thread: shrink grace so the test stays fast while the
+        # arming/firing path is the production one.
+        registry2 = AttachmentRegistry(grace_sec=0.05)
+        done = threading.Event()
+        registry2.install_shutdown(lambda reason: (fired.append(reason), done.set()))
+        registry2.mark_service_started()
+        assert done.wait(timeout=5.0), 'final-detach shutdown never fired'
+        assert fired == ['final-detach']
+        assert registry2.snapshot()['shutdown_pending'] is True
+        # After shutdown begins, no new attachment is granted.
+        assert registry2.acquire('conversation') is None
+        assert registry2.renew('missing') is None
+
+    def test_an_aborted_shutdown_reopens_and_retries_after_a_fresh_grace(self):
+        registry = AttachmentRegistry(grace_sec=0.05)
+        attempts: list[str] = []
+        completed = threading.Event()
+
+        def _shutdown(reason: str) -> bool:
+            attempts.append(reason)
+            if len(attempts) == 1:
+                return False
+            completed.set()
+            return True
+
+        registry.install_shutdown(_shutdown)
+        registry.mark_service_started()
+
+        assert completed.wait(timeout=5.0), 'deferred shutdown was never retried'
+        assert attempts == ['final-detach', 'final-detach']
+        assert registry.snapshot()['shutdown_pending'] is True
+
+    def test_a_shutdown_exception_reopens_and_retries(self, capsys):
+        registry = AttachmentRegistry(grace_sec=0.05)
+        attempts: list[str] = []
+        completed = threading.Event()
+
+        def _shutdown(reason: str) -> bool:
+            attempts.append(reason)
+            if len(attempts) == 1:
+                raise RuntimeError('synthetic shutdown failure')
+            completed.set()
+            return True
+
+        registry.install_shutdown(_shutdown)
+        registry.mark_service_started()
+
+        assert completed.wait(timeout=5.0)
+        assert attempts == ['final-detach', 'final-detach']
+        assert 'retrying after grace' in capsys.readouterr().err
+
+    def test_keep_running_suppresses_final_detach(self):
+        registry, clock = _registry(keep_running=True, grace_sec=0.05)
+        fired: list[str] = []
+        registry.install_shutdown(fired.append)
+        registry.mark_service_started()
+        time.sleep(0.3)
+        assert not fired
+        assert registry.snapshot()['shutdown_pending'] is False
+        snap = registry.snapshot()
+        assert snap['keep_running'] is True
+
+    def test_unpublished_pidfile_overrides_resident_mode(self):
+        registry = AttachmentRegistry(keep_running=True, grace_sec=0.05)
+        fired: list[str] = []
+        done = threading.Event()
+        registry.install_shutdown(lambda reason: (fired.append(reason), done.set()))
+
+        registry.mark_service_started(force_nonresident=True)
+
+        assert done.wait(timeout=5.0), 'unattachable resident daemon stayed alive'
+        assert fired == ['final-detach']
+
+    def test_service_not_started_never_arms_grace(self):
+        registry, clock = _registry()
+        fired: list[str] = []
+        registry.install_shutdown(fired.append)
+        clock.now += 500
+        assert self._evaluate(registry) is None
+        assert not fired
+
+    def test_lease_expiry_starts_the_grace(self):
+        registry, clock, fired = self._started()
+        registry.acquire('conversation')
+        clock.now += 50
+        assert self._evaluate(registry) == pytest.approx(40.0)  # lease still live
+        clock.now += 40.1  # lease expired
+        assert self._evaluate(registry) == pytest.approx(30.0)
+        clock.now += 30.1
+        assert self._evaluate(registry) <= 0
+
+
+class TokenTests:
+    def test_attach_token_constant_time_compare(self):
+        registry, _clock = _registry()
+        registry.install_attach_token('secret-token')
+        assert registry.attach_token_valid('secret-token') is True
+        assert registry.attach_token_valid('wrong') is False
+        assert registry.attach_token_valid('') is False
+        assert registry.attach_token_valid(None) is False
+
+    def test_no_token_installed_rejects_everything(self):
+        registry, _clock = _registry()
+        assert registry.attach_token_valid('anything') is False
+
+
+class SnapshotTests:
+    def test_snapshot_is_content_free(self):
+        registry, clock = _registry()
+        lease = registry.acquire('conversation')
+        snap = registry.snapshot()
+        # Counts and posture only: no lease ids or tokens.
+        flat = repr(snap)
+        assert lease['attachment_id'] not in flat
+        assert 'who' not in flat
+        assert snap['attachments'] == {'conversation': 1}
+        assert snap['final_detach_grace_sec'] == 30.0
+        assert snap['shutdown_pending'] is False
+
+    def test_snapshot_reports_grace_remaining_while_armed(self):
+        registry, clock = _registry()
+        fired: list[str] = []
+        registry.install_shutdown(fired.append)
+        registry.mark_service_started()
+        with registry._cond:
+            registry._evaluate_locked()
+        clock.now += 10
+        remaining = registry.snapshot()['grace_remaining_sec']
+        assert remaining == pytest.approx(20.0)
+
+
+def test_module_singleton_install_and_reset():
+    assert get_registry() is None
+    registry = install_registry(AttachmentRegistry())
+    assert get_registry() is registry
+    reset_registry_for_tests()
+    assert get_registry() is None
+
+
+def test_failed_evaluator_start_does_not_poison_later_retry(monkeypatch):
+    registry, _clock = _registry()
+    real_start = threading.Thread.start
+    monkeypatch.setattr(
+        threading.Thread,
+        'start',
+        lambda _thread: (_ for _ in ()).throw(RuntimeError('thread unavailable')),
+    )
+
+    with pytest.raises(RuntimeError, match='thread unavailable'):
+        registry.install_shutdown(lambda _reason: True)
+
+    assert registry._evaluator is None
+    monkeypatch.setattr(threading.Thread, 'start', real_start)
+    registry._ensure_evaluator()
+    assert registry._evaluator is not None
+    registry._stop_for_tests()
+
+
+def test_failed_evaluator_start_can_fall_back_to_the_calling_thread(monkeypatch):
+    registry = AttachmentRegistry(grace_sec=0.0)
+    fired: list[str] = []
+    monkeypatch.setattr(
+        threading.Thread,
+        'start',
+        lambda _thread: (_ for _ in ()).throw(RuntimeError('thread unavailable')),
+    )
+
+    with pytest.raises(RuntimeError, match='thread unavailable'):
+        registry.install_shutdown(lambda reason: fired.append(reason))
+
+    registry.supervise_in_current_thread(force_nonresident=True)
+
+    assert fired == ['final-detach']
+    assert registry.snapshot()['shutdown_pending'] is True
+
+
+def _write_owned_pidfile(path) -> None:
+    write_pidfile(path, {
+        'schema': PIDFILE_SCHEMA,
+        'state': STATE_RUNNING,
+        'pid': os.getpid(),
+    })
+
+
+def test_final_detach_publishes_draining_before_wait_and_exit(monkeypatch, tmp_path):
+    events: list[str] = []
+    pidfile = tmp_path / 'daemon.pid'
+    _write_owned_pidfile(pidfile)
+
+    class _Controller:
+        def request_drain(self):
+            events.append('request-drain')
+            return True
+
+        def wait_for_drain(self):
+            events.append('wait-for-drain')
+            return DrainState.DRAINED
+
+    class _Quiescence:
+        def request_quiescence(self, reason):
+            events.append(f'quiesce-{reason}')
+
+        def wait_for_quiescence(self, *, timeout_sec):
+            assert timeout_sec == 30.0
+            events.append('wait-for-quiescence')
+            return True
+
+    monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.quiescence.get_quiescence_controller',
+        lambda: _Quiescence(),
+    )
+    monkeypatch.setattr(
+        'daecore.server.transport._publish_pidfile_state_draining',
+        lambda: events.append('publish-draining'),
+    )
+    monkeypatch.setattr(
+        'daecore.server.watcher._stop_file_watchers',
+        lambda: events.append('stop-watchers'),
+    )
+    monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: None)
+
+    serve._drain_and_exit(
+        pidfile,
+        reason='final-detach',
+        exit_process=lambda code: events.append(f'exit-{code}'),
+    )
+
+    assert events == [
+        'request-drain',
+        'publish-draining',
+        'wait-for-drain',
+        'quiesce-daemon shutdown: final-detach',
+        'wait-for-quiescence',
+        'stop-watchers',
+        'exit-0',
+    ]
+    assert not pidfile.exists()
+
+
+def test_final_detach_reopens_and_retries_when_durable_work_is_active(
+    monkeypatch, tmp_path,
+):
+    events: list[str] = []
+    pidfile = tmp_path / 'daemon.pid'
+    _write_owned_pidfile(pidfile)
+
+    class _Controller:
+        def request_drain(self):
+            events.append('request-drain')
+            return True
+
+        def wait_for_drain(self):
+            events.append('wait-for-drain')
+            return DrainState.DRAINED
+
+        def reopen_after_failed_maintenance(self):
+            events.append('reopen-drain')
+            return True
+
+    class _Snapshot:
+        active_units = (('automatic-index-build', 1),)
+
+    class _Quiescence:
+        def request_quiescence(self, _reason):
+            events.append('admission-closed')
+
+        def wait_for_quiescence(self, *, timeout_sec):
+            assert timeout_sec == 30.0
+            events.append('wait')
+            return False
+
+        def snapshot(self):
+            return _Snapshot()
+
+        def reopen_after_failed_maintenance(self):
+            events.append('reopen-quiescence')
+            return True
+
+    monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.quiescence.get_quiescence_controller',
+        lambda: _Quiescence(),
+    )
+    monkeypatch.setattr(
+        'daecore.server.transport._publish_pidfile_state_draining', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.server.transport._publish_pidfile_state_running',
+        lambda: events.append('publish-running'),
+    )
+    monkeypatch.setattr(
+        'daecore.server.watcher._stop_file_watchers',
+        lambda: events.append('watchers-stopped'),
+    )
+    monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: events.append('waiting'))
+
+    completed = serve._drain_and_exit(
+        pidfile, reason='final-detach',
+        exit_process=lambda _code: events.append('exited'),
+    )
+
+    assert completed is False
+    assert events == [
+        'waiting', 'request-drain', 'wait-for-drain', 'admission-closed', 'wait',
+        'reopen-quiescence', 'reopen-drain', 'publish-running', 'waiting',
+    ]
+    assert pidfile.exists()
+
+
+def test_final_detach_reopens_instead_of_killing_a_forced_request(
+    monkeypatch, tmp_path,
+):
+    events: list[str] = []
+    pidfile = tmp_path / 'daemon.pid'
+    _write_owned_pidfile(pidfile)
+
+    class _Controller:
+        def request_drain(self):
+            return True
+
+        def wait_for_drain(self):
+            return DrainState.FORCED
+
+        def reopen_after_failed_maintenance(self):
+            events.append('reopen-drain')
+            return True
+
+    monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
+    monkeypatch.setattr(
+        'daecore.server.transport._publish_pidfile_state_draining', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.server.transport._publish_pidfile_state_running',
+        lambda: events.append('publish-running'),
+    )
+    monkeypatch.setattr(
+        'daecore.server.watcher._stop_file_watchers',
+        lambda: events.append('watchers-stopped'),
+    )
+    monkeypatch.setattr(serve.term, 'step', lambda *_a, **_k: None)
+
+    completed = serve._drain_and_exit(
+        pidfile, reason='final-detach',
+        exit_process=lambda _code: events.append('exited'),
+    )
+
+    assert completed is False
+    assert events == ['reopen-drain', 'publish-running']
+    assert pidfile.exists()

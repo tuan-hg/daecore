@@ -726,16 +726,19 @@ def _build_config(
     memory_root = home() / 'memory'
 
     daemon_section = data.get("daemon") or {}
-    raw_daemon_timeout = daemon_section.get("idle_timeout_sec")
-    idle_timeout_sec = (
-        int(raw_daemon_timeout) if raw_daemon_timeout is not None else None
-    )
-    if idle_timeout_sec is not None and idle_timeout_sec < 0:
+    if "idle_timeout_sec" in daemon_section:
         raise ConfigError(
-            f"daemon.idle_timeout_sec must be >= 0 (got {idle_timeout_sec})"
+            "daemon.idle_timeout_sec is retired: the daemon is demand-lived and "
+            "stops a fixed 30s after its final attachment; set "
+            "`[daemon] keep_running = true` for a resident daemon"
+        )
+    raw_keep_running = daemon_section.get("keep_running")
+    if raw_keep_running is not None and not isinstance(raw_keep_running, bool):
+        raise ConfigError(
+            f"daemon.keep_running must be a boolean (got {raw_keep_running!r})"
         )
     daemon_cfg = DaemonConfig(
-        idle_timeout_sec=idle_timeout_sec,
+        keep_running=bool(raw_keep_running) if raw_keep_running is not None else False,
     )
 
     update_section = data.get("update") or {}

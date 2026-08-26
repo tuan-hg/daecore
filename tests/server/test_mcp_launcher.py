@@ -8,9 +8,22 @@ from pathlib import Path
 
 import pytest
 
+from daecore.daemon.pidfile import PidfileRead
 from tests.server.mcp_launcher_test_support import LAUNCHER, ROOT, load_launcher
 
 SOURCE_ENTRYPOINT = ROOT / "scripts" / "mcp_launcher.py"
+
+
+def _pidfile_record(fields: dict, *, kind: str = 'current') -> PidfileRead:
+    payload = dict(fields)
+    pid = payload.get('pid')
+    return PidfileRead(
+        kind=kind,
+        schema=2 if kind == 'current' else None,
+        state=str(payload.get('state') or 'running'),
+        pid=pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
+        fields=payload,
+    )
 
 
 def assert_action_hint(stderr: str):
@@ -57,24 +70,6 @@ def test_project_disabled_launcher_exits_without_stopping_shared_daemon(
 
     assert exc.value.code == 0
     assert "disabled" in capsys.readouterr().err.lower()
-
-
-def test_disabled_launcher_reconnect_does_not_respawn_daemon(
-    monkeypatch, tmp_path,
-):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    home = tmp_path / "home"
-    home.mkdir(parents=True, exist_ok=True)
-    (home / "disabled").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(
-        launcher,
-        "_tcp_alive",
-        lambda *_args, **_kwargs: pytest.fail("disabled reconnect must not probe"),
-    )
-
-    assert launcher._ensure_daemon_for_reconnect(
-        "127.0.0.1", 7424, False, 1.0
-    ) is False
 
 
 def test_source_checkout_launcher_exports_src_root_to_child_env(monkeypatch, tmp_path):
@@ -164,18 +159,48 @@ def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
-        lambda: {
+        lambda: _pidfile_record({
             "pid": 123,
             "host": "127.0.0.1",
             "port": 7424,
             "python_executable": str(python_executable),
             "config": str(config),
             "runtime_fingerprint": "current",
-        },
+        }),
+    )
+    monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
+    assert launcher._pidfile_claims_daemon("127.0.0.1", 7424)
+
+
+def test_pidfile_claim_binds_a_live_health_observation_to_the_same_pid(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    config = tmp_path / "home" / "daecore.toml"
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
+    monkeypatch.setattr(
+        launcher,
+        "_read_pidfile",
+        lambda: _pidfile_record({
+            "pid": 123,
+            "host": "127.0.0.1",
+            "port": 7424,
+            "python_executable": sys.executable,
+            "config": str(config),
+            "runtime_fingerprint": "current",
+        }),
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
-    assert launcher._pidfile_claims_daemon("127.0.0.1", 7424)
+    assert launcher._pidfile_claims_daemon(
+        "127.0.0.1", 7424, health={"pid": 123},
+    )
+    assert not launcher._pidfile_claims_daemon(
+        "127.0.0.1", 7424, health={"pid": 456},
+    )
+    assert not launcher._pidfile_claims_daemon(
+        "127.0.0.1", 7424, health={},
+    )
 
 
 def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
@@ -186,13 +211,13 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
-        lambda: {
+        lambda: _pidfile_record({
             "pid": 123,
             "host": "127.0.0.1",
             "port": 7424,
             "python_executable": str(wrong_python),
             "config": str(config),
-        },
+        }),
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
@@ -217,14 +242,14 @@ def test_pidfile_claim_adopts_across_workspaces_in_global_mode(monkeypatch, tmp_
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
-        lambda: {
+        lambda: _pidfile_record({
             "pid": 123,
             "host": "127.0.0.1",
             "port": 7424,
             "python_executable": str(python_executable),
             "config": str(authority),
             "runtime_fingerprint": "current",
-        },
+        }),
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
@@ -251,13 +276,13 @@ def test_pidfile_claim_rejects_old_daemon_after_runtime_current_flip(monkeypatch
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
-        lambda: {
+        lambda: _pidfile_record({
             "pid": 123,
             "host": "127.0.0.1",
             "port": 7424,
             "python_executable": sys.executable,
             "config": str(config),
-        },
+        }),
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
@@ -435,7 +460,9 @@ def test_daemon_alive_and_trusted_requires_responsive_health(monkeypatch, tmp_pa
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(
+        launcher, "_pidfile_claims_daemon", lambda host, port, **kwargs: True,
+    )
     monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: None)
 
     assert not launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
@@ -445,12 +472,15 @@ def test_daemon_alive_and_trusted_accepts_healthy_pidfile_daemon(monkeypatch, tm
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(
+        launcher, "_pidfile_claims_daemon", lambda host, port, **kwargs: True,
+    )
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
         lambda host, port: {
+            "pid": 4321,
             "version": "0.1.0",
             "runtime_fingerprint": "current",
             "drain": {"state": "active"},
@@ -464,12 +494,15 @@ def test_daemon_alive_and_trusted_rejects_stale_runtime_fingerprint(monkeypatch,
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(
+        launcher, "_pidfile_claims_daemon", lambda host, port, **kwargs: True,
+    )
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
         lambda host, port: {
+            "pid": 4321,
             "version": "0.1.0",
             "runtime_fingerprint": "stale",
             "drain": {"state": "active"},
@@ -483,12 +516,18 @@ def test_daemon_alive_and_trusted_rejects_missing_runtime_fingerprint(monkeypatc
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(
+        launcher, "_pidfile_claims_daemon", lambda host, port, **kwargs: True,
+    )
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
-        lambda host, port: {"version": "0.1.0", "drain": {"state": "active"}},
+        lambda host, port: {
+            "pid": 4321,
+            "version": "0.1.0",
+            "drain": {"state": "active"},
+        },
     )
 
     assert not launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
@@ -502,13 +541,16 @@ def test_adopt_accepts_compatible_protocol_across_fingerprint(monkeypatch, tmp_p
     # evicting a stale cross-version daemon.
     launcher = load_launcher(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(
+        launcher, "_pidfile_claims_daemon", lambda host, port, **kwargs: True,
+    )
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "relay-old")
     monkeypatch.setattr(launcher, "_current_protocol_version", lambda: 7)
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
         lambda host, port: {
+            "pid": 4321,
             "version": "0.1.0",
             "runtime_fingerprint": "daemon-new",   # different install
             "protocol_version": 7,                  # same wire protocol
@@ -528,13 +570,16 @@ def test_adopt_rejects_mismatched_protocol(monkeypatch, tmp_path):
     # reconnect path — that is the one case that legitimately needs /mcp.
     launcher = load_launcher(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(
+        launcher, "_pidfile_claims_daemon", lambda host, port, **kwargs: True,
+    )
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "relay-old")
     monkeypatch.setattr(launcher, "_current_protocol_version", lambda: 7)
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
         lambda host, port: {
+            "pid": 4321,
             "version": "0.1.0",
             "runtime_fingerprint": "daemon-new",
             "protocol_version": 8,                  # incompatible
@@ -551,12 +596,14 @@ def test_adopt_falls_back_to_fingerprint_when_protocol_absent(monkeypatch, tmp_p
     # EXACT fingerprint (never widen trust on an older daemon).
     launcher = load_launcher(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(
+        launcher, "_pidfile_claims_daemon", lambda host, port, **kwargs: True,
+    )
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(launcher, "_current_protocol_version", lambda: 7)
 
     matching = {
-        "version": "0.1.0", "runtime_fingerprint": "current",
+        "pid": 4321, "version": "0.1.0", "runtime_fingerprint": "current",
         "drain": {"state": "active"},  # no protocol_version
     }
     monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: matching)
@@ -587,17 +634,18 @@ def test_end_to_end_adoption_through_real_pidfile_gate(monkeypatch, tmp_path):
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
-        lambda: {
+        lambda: _pidfile_record({
             "pid": 4321, "port": 7424, "host": "127.0.0.1",
             "python_executable": "/venv/bin/python",
             "config": str(tmp_path / "home" / "daecore.toml"),
             "runtime_fingerprint": "daemon-NEW",   # post-update install
-        },
+        }),
     )
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
         lambda host, port: {
+            "pid": 4321,
             "version": "0.1.0",
             "runtime_fingerprint": "daemon-NEW",
             "protocol_version": 7,                  # same wire protocol
@@ -631,14 +679,14 @@ def test_pidfile_claim_rejects_stale_runtime_fingerprint(monkeypatch, tmp_path):
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
-        lambda: {
+        lambda: _pidfile_record({
             "pid": 123,
             "host": "127.0.0.1",
             "port": 7424,
             "python_executable": sys.executable,
             "config": str(config),
             "runtime_fingerprint": "stale",
-        },
+        }),
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
@@ -701,7 +749,7 @@ def test_auto_mode_exits_when_untrusted_tcp_listener_cannot_be_replaced(monkeypa
     monkeypatch.setattr(
         launcher,
         "_run_proxy_hard",
-        lambda url, explicit_url=False: pytest.fail("untrusted daemon should not be proxied"),
+        lambda url, host, port: pytest.fail("untrusted daemon should not be proxied"),
     )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
@@ -744,7 +792,10 @@ def test_route_replaces_untrusted_daecore_daemon_then_spawns(monkeypatch, tmp_pa
         "_spawn_and_wait_with_backoff",
         lambda host, port, explicit_url: calls.append(("spawn", host, port, explicit_url)) or True,
     )
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(("proxy", url)))
+    monkeypatch.setattr(
+        launcher, "_run_proxy_hard",
+        lambda url, host, port, **_kwargs: calls.append(("proxy", url)),
+    )
 
     launcher._route_and_run()
 
@@ -786,7 +837,10 @@ def test_route_replaces_trusted_but_unhealthy_daemon_then_spawns(monkeypatch, tm
         "_spawn_and_wait_with_backoff",
         lambda host, port, explicit_url: calls.append(("spawn", host, port, explicit_url)) or True,
     )
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(("proxy", url)))
+    monkeypatch.setattr(
+        launcher, "_run_proxy_hard",
+        lambda url, host, port, **_kwargs: calls.append(("proxy", url)),
+    )
 
     launcher._route_and_run()
 
@@ -819,7 +873,7 @@ def test_auto_mode_exits_when_recovery_cannot_clear_daemon(monkeypatch, tmp_path
     monkeypatch.setattr(
         launcher,
         "_run_proxy_hard",
-        lambda url, explicit_url=False: pytest.fail("unhealthy daemon should not be proxied"),
+        lambda url, host, port: pytest.fail("unhealthy daemon should not be proxied"),
     )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
@@ -859,7 +913,11 @@ def test_recover_untrusted_daemon_terminates_pidfile_daemon(monkeypatch, tmp_pat
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
-        lambda host, port: {"version": "0.1.0", "drain": {"state": "active"}},
+        lambda host, port: {
+            "pid": 4321,
+            "version": "0.1.0",
+            "drain": {"state": "active"},
+        },
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
     monkeypatch.setattr(
@@ -885,6 +943,38 @@ def test_recover_untrusted_daemon_terminates_pidfile_daemon(monkeypatch, tmp_pat
         ("down", "127.0.0.1", 7424),
     ]
     assert not pidfile.exists()
+
+
+def test_recover_untrusted_daemon_never_signals_a_pid_health_does_not_own(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / 'home'
+    home.mkdir(parents=True)
+    pidfile = home / 'daemon.pid'
+    pidfile.write_text(
+        '{"pid": 4321, "host": "127.0.0.1", "port": 7424}',
+        encoding='utf-8',
+    )
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setattr(
+        launcher,
+        '_read_daemon_health',
+        lambda _host, _port: {
+            'pid': 9876,
+            'version': '0.1.0',
+            'drain': {'state': 'active'},
+        },
+    )
+    monkeypatch.setattr(launcher, '_process_alive', lambda _pid: True)
+    monkeypatch.setattr(
+        launcher,
+        '_terminate_pid',
+        lambda _pid: pytest.fail('stale pidfile process was signalled'),
+    )
+
+    assert launcher._recover_untrusted_daemon('127.0.0.1', 7424) is False
+    assert pidfile.exists()
 
 
 def test_terminate_pid_uses_windows_fallback_when_sigterm_does_not_stop(monkeypatch, tmp_path):
@@ -993,34 +1083,26 @@ def test_spawn_lock_acquisition_does_not_recreate_a_removed_home(
     assert not removed_home.exists()
 
 
-def test_recover_untrusted_daemon_terminates_trusted_unhealthy_daemon(monkeypatch, tmp_path):
+def test_recover_untrusted_daemon_never_signals_from_a_pidfile_alone(
+    monkeypatch, tmp_path,
+):
     launcher = load_launcher(monkeypatch, tmp_path)
-    calls = []
 
     monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: None)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
-    monkeypatch.setattr(launcher, "_pidfile_daemon_pid", lambda host, port: 4321)
     monkeypatch.setattr(
         launcher,
-        "_request_daemon_replace",
-        lambda host, port: pytest.fail("unhealthy daemon cannot answer replace"),
+        "_pidfile_daemon_pid",
+        lambda host, port, **_kwargs: pytest.fail(
+            'pidfile identity must not be consulted without live Daecore health'
+        ),
     )
     monkeypatch.setattr(
         launcher,
         "_terminate_pid",
-        lambda pid: calls.append(("terminate", pid)) or True,
-    )
-    monkeypatch.setattr(
-        launcher,
-        "_wait_for_tcp_down",
-        lambda host, port: calls.append(("down", host, port)) or True,
+        lambda pid: pytest.fail('an unobserved process was signalled'),
     )
 
-    assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is True
-    assert calls == [
-        ("terminate", 4321),
-        ("down", "127.0.0.1", 7424),
-    ]
+    assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is False
 
 
 def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
@@ -1036,11 +1118,44 @@ def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: True)
     monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: False)
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: pytest.fail("explicit URL should proxy"))
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(url))
+    monkeypatch.setattr(
+        launcher,
+        "_run_proxy_hard",
+        lambda url, host, port, **_kwargs: calls.append(url),
+    )
 
     launcher._route_and_run()
 
     assert calls == ["http://127.0.0.1:7424/mcp"]
+
+
+def test_route_never_spawns_for_an_unavailable_explicit_endpoint(
+    monkeypatch, tmp_path, capsys,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
+    monkeypatch.setattr(
+        launcher,
+        "_resolve_daemon_url",
+        lambda: ("http://remote.example:7424/mcp", "remote.example", 7424, True),
+    )
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda *_args: False)
+    monkeypatch.setattr(
+        launcher,
+        "_acquire_spawn_lock",
+        lambda **_kwargs: pytest.fail("explicit endpoint must not enter local spawn"),
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_spawn_and_wait_with_backoff",
+        lambda *_args: pytest.fail("explicit endpoint must not spawn locally"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        launcher._route_and_run()
+
+    assert exc.value.code == 2
+    assert "explicit daemon endpoint" in capsys.readouterr().err
 
 
 def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch, tmp_path):
@@ -1068,7 +1183,10 @@ def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch,
         "_spawn_daemon_detached",
         lambda host, port: pytest.fail("spawn should not run without a lock"),
     )
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(("proxy", url)))
+    monkeypatch.setattr(
+        launcher, "_run_proxy_hard",
+        lambda url, host, port, **_kwargs: calls.append(("proxy", url)),
+    )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
     launcher._route_and_run()
@@ -1182,220 +1300,6 @@ def test_auto_mode_exits_with_action_hint_when_spawn_retries_fail(monkeypatch, t
     assert exc.value.code == 2
     assert calls == [("release", 10)]
     assert_action_hint(capsys.readouterr().err)
-
-
-def test_proxy_records_connection_failure(monkeypatch, tmp_path):
-    launcher = load_launcher(monkeypatch, tmp_path)
-
-    import sys
-    import types
-
-    import anyio
-
-    opened = []
-    closed = []
-
-    def fake_streamable_http_client(url):
-        class _Manager:
-            async def __aenter__(self):
-                raise RuntimeError("boom")
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-        return _Manager()
-
-    mcp_mod = sys.modules.get("mcp") or types.ModuleType("mcp")
-    monkeypatch.setattr(mcp_mod, "__path__", [], raising=False)
-    client_mod = types.ModuleType("mcp.client")
-    client_mod.__path__ = []
-    streamable_http_mod = types.ModuleType("mcp.client.streamable_http")
-    streamable_http_mod.streamable_http_client = fake_streamable_http_client
-    server_mod = sys.modules.get("mcp.server") or types.ModuleType("mcp.server")
-    monkeypatch.setattr(server_mod, "__path__", [], raising=False)
-    stdio_mod = types.ModuleType("mcp.server.stdio")
-    stdio_mod.stdio_server = lambda: pytest.fail("stdio should not open")
-    monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
-    monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
-    monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", streamable_http_mod)
-    monkeypatch.setitem(sys.modules, "mcp.server", server_mod)
-    monkeypatch.setitem(sys.modules, "mcp.server.stdio", stdio_mod)
-    monkeypatch.setattr(
-        launcher,
-        "_record_proxy_connection_opened",
-        lambda connection_id, url: opened.append((connection_id, url)),
-    )
-    monkeypatch.setattr(
-        launcher,
-        "_record_proxy_connection_closed",
-        lambda connection_id, **kwargs: closed.append((connection_id, kwargs)),
-    )
-
-    # The session swallows the connection failure and RETURNS the reason —
-    # the resilient loop (not an escaping exception) decides what happens
-    # next. This is the immediate-RST-at-open path that used to kill relays.
-    async def _drive():
-        return await launcher._run_proxy_session(
-            "http://127.0.0.1:7424/mcp", None, None, launcher._RelayState(),
-        )
-
-    reason, pump_duration = anyio.run(_drive)
-
-    assert reason == "proxy_failed"
-    assert pump_duration == 0.0  # the pump never started
-    assert opened
-    assert closed
-    assert closed[0][0] == opened[0][0]
-    assert closed[0][1]["reason"] == "proxy_failed"
-    assert closed[0][1]["level"] == "error"
-    assert "RuntimeError: boom" in closed[0][1]["error"]
-
-
-class _StopProbe(Exception):
-    """Sentinel to end an otherwise-infinite watchdog loop in tests."""
-
-
-def test_proxy_liveness_watchdog_fires_after_consecutive_failures(monkeypatch, tmp_path):
-    # A dead daemon refuses the TCP probe; max_failures consecutive misses must
-    # trip on_unreachable so the proxy tears down instead of hanging.
-    launcher = load_launcher(monkeypatch, tmp_path)
-    import anyio
-
-    seq = iter([False, False])
-    monkeypatch.setattr(launcher, "_tcp_alive", lambda h, p, timeout=2.0: next(seq))
-    calls = []
-    anyio.run(
-        launcher._proxy_daemon_liveness_watchdog,
-        "127.0.0.1", 7424, lambda: calls.append(1), 0.0, 2,
-    )
-    assert calls == [1]
-
-
-def test_proxy_liveness_watchdog_resets_on_intervening_alive(monkeypatch, tmp_path):
-    # One miss, then alive (counter resets), then two misses → trips ONCE at the
-    # end. A single transient blip must not trip the teardown.
-    launcher = load_launcher(monkeypatch, tmp_path)
-    import anyio
-
-    seq = iter([False, True, False, False])
-    monkeypatch.setattr(launcher, "_tcp_alive", lambda h, p, timeout=2.0: next(seq))
-    calls = []
-    anyio.run(
-        launcher._proxy_daemon_liveness_watchdog,
-        "127.0.0.1", 7424, lambda: calls.append(1), 0.0, 2,
-    )
-    assert calls == [1]
-
-
-def test_proxy_liveness_watchdog_never_fires_while_daemon_alive(monkeypatch, tmp_path):
-    # A slow-but-alive daemon keeps accepting the probe — the watchdog must never
-    # trip (only _StopProbe, raised artificially, ends the loop).
-    launcher = load_launcher(monkeypatch, tmp_path)
-    import anyio
-
-    state = {"n": 0}
-
-    def fake(h, p, timeout=2.0):
-        state["n"] += 1
-        if state["n"] > 4:
-            raise _StopProbe
-        return True
-
-    monkeypatch.setattr(launcher, "_tcp_alive", fake)
-    calls = []
-    with pytest.raises(_StopProbe):
-        anyio.run(
-            launcher._proxy_daemon_liveness_watchdog,
-            "127.0.0.1", 7424, lambda: calls.append(1), 0.0, 2,
-        )
-    assert calls == []
-
-
-def test_proxy_liveness_config_defaults(monkeypatch, tmp_path):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    monkeypatch.delenv("DAECORE_PROXY_LIVENESS_INTERVAL_SEC", raising=False)
-    monkeypatch.delenv("DAECORE_PROXY_LIVENESS_MAX_FAILURES", raising=False)
-    assert launcher._proxy_liveness_config() == (5.0, 2)
-
-
-def test_proxy_liveness_config_env_override_and_disable(monkeypatch, tmp_path):
-    launcher = load_launcher(monkeypatch, tmp_path)
-    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_INTERVAL_SEC", "0")
-    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_MAX_FAILURES", "3")
-    interval, failures = launcher._proxy_liveness_config()
-    assert interval == 0.0  # interval <= 0 disables the watchdog in _run_proxy
-    assert failures == 3
-
-
-def test_run_proxy_tears_down_cleanly_when_daemon_dies_mid_connection(monkeypatch, tmp_path):
-    # End-to-end: the daemon goes unreachable while both pumps block on a
-    # half-open connection (the 2026-05-31 hang). The watchdog must fire, the
-    # session must return CLEANLY with reason `daemon_unreachable` (NOT
-    # relabeled `proxy_failed`) so the resilient loop reconnects.
-    launcher = load_launcher(monkeypatch, tmp_path)
-
-    import sys
-    import types
-
-    import anyio
-
-    monkeypatch.setattr(launcher, "_tcp_alive", lambda h, p, timeout=2.0: False)
-    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_INTERVAL_SEC", "0.01")
-    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_MAX_FAILURES", "1")
-
-    closed = []
-    monkeypatch.setattr(launcher, "_record_proxy_connection_opened", lambda cid, url: None)
-    monkeypatch.setattr(
-        launcher, "_record_proxy_connection_closed",
-        lambda cid, **kw: closed.append(kw),
-    )
-
-    def fake_streamable_http_client(url):
-        # up_read: daemon→proxy; never sent → `async for` blocks (half-open).
-        up_send, up_read = anyio.create_memory_object_stream(0)
-        up_write, _up_recv = anyio.create_memory_object_stream(8)  # send end (unused)
-
-        class _CM:
-            async def __aenter__(self):
-                return (up_read, up_write)
-
-            async def __aexit__(self, *exc):
-                up_send.close()
-                up_read.close()
-                return False
-
-        return _CM()
-
-    mcp_mod = sys.modules.get("mcp") or types.ModuleType("mcp")
-    monkeypatch.setattr(mcp_mod, "__path__", [], raising=False)
-    client_mod = types.ModuleType("mcp.client")
-    client_mod.__path__ = []
-    streamable_http_mod = types.ModuleType("mcp.client.streamable_http")
-    streamable_http_mod.streamable_http_client = fake_streamable_http_client
-    monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
-    monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
-    monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", streamable_http_mod)
-
-    # Must return cleanly (no exception escaping) under a watchdog teardown;
-    # move_on_after bounds the test so a broken watchdog fails fast, not hangs.
-    async def _drive():
-        # down_read: stdin; never sent → `async for` blocks.
-        _in_send, down_read = anyio.create_memory_object_stream(0)
-        down_write, _out_recv = anyio.create_memory_object_stream(8)
-        with anyio.move_on_after(10) as scope:
-            reason, _pump_duration = await launcher._run_proxy_session(
-                "http://127.0.0.1:7424/mcp", down_read, down_write,
-                launcher._RelayState(),
-            )
-            return scope.cancelled_caught, reason
-        return scope.cancelled_caught, None
-
-    hung, reason = anyio.run(_drive)
-    assert not hung, "_run_proxy_session hung — watchdog did not tear it down"
-    assert reason == "daemon_unreachable"
-    assert closed, "no close telemetry recorded"
-    assert closed[0]["reason"] == "daemon_unreachable"
-    assert closed[0]["level"] == "warn"
 
 
 # --------------------------------------------------------------------------- #

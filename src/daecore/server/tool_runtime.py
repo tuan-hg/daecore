@@ -97,13 +97,16 @@ def mcp_tool_guard(
     tool_name: str,
     *,
     breach_check: bool = False,
+    content_readiness: bool = False,
 ) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
     """Wrap a synchronous MCP tool with a Daecore-owned execution timeout.
 
-    Recall-class tools pass ``breach_check=True`` so an active
+    Evidence-reading tools pass ``breach_check=True`` so an active
     ``~/.daecore/.breach_active`` sentinel refuses the call BEFORE any
     cache or search work runs. Without this gate the assurance monitor could
-    detect a breach while the recall hot path still served suspect rows.
+    detect a breach while the read path still served suspect rows. Tools that
+    need query embedding additionally pass ``content_readiness=True``; exact
+    inspection and recency browsing remain available without model sessions.
     """
 
     def _decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
@@ -115,8 +118,13 @@ def mcp_tool_guard(
                 ctx,
                 lambda: fn(*args, **kwargs),
                 breach_check=breach_check,
+                content_readiness=content_readiness,
             )
 
+        # Census marker: the public-tool guard test proves every registered
+        # tool passes through this one guard (and so through its rate limiter)
+        # by construction rather than by per-tool call sites.
+        _wrapped._daecore_tool_guard = tool_name
         return _wrapped
 
     return _decorate
@@ -192,41 +200,120 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
         )) from exc
 
 
-def _assert_content_path_warm(tool_name: str) -> None:
-    """Refuse fast (retryable) instead of admitting a recall into a cold load.
+# Execution reserve subtracted from the tool deadline to size the readiness
+# wait: enough of the budget must remain for the recall body itself. Cached
+# session opens measure in the low seconds on CPU/DirectML/CUDA, so a default
+# 30 s deadline leaves a 20 s wait that covers an ordinary cached warm-up
+# without ever hiding a download (daemon model opens are read-only).
+_WARM_WAIT_RESERVE_SEC = 10.0
+# Even when the operator disables the tool-body deadline, the stable relay's
+# HTTP transport retains a finite 90-second read bound so one hung POST cannot
+# freeze the host forever. Settle readiness before that bound; otherwise the
+# relay can report an unconfirmed timeout while the daemon remains parked and
+# later executes the same call invisibly.
+_UNLIMITED_DEADLINE_WARM_WAIT_SEC = 60.0
 
-    A cold ONNX load inside the tool deadline can exceed it under CPU
-    contention; the post-timeout watchdog then hard-exits the daemon mid-load,
-    discarding the partial warm-up — the next call finds a cold daemon again
-    and the cycle repeats without a single recall ever succeeding. Refusing
-    fast keeps the daemon alive, moves the load off the request path
-    (the refusal itself kicks the background warm), and hands the caller an
-    honest retry signal instead of a 30-second failure.
 
-    A first run is a different wait from a warm one: the bundle is being
-    downloaded, not loaded. The refusal names that case separately so a client
-    retrying on the warm cadence does not read a normal multi-minute download
-    as a hang.
+def _wait_content_path_ready(tool_timeout_sec: float) -> None:
+    """Pre-slot bounded wait on the one readiness completion event.
 
-    Fail-OPEN on every introspection error: this is an availability gate, not
-    a security gate (contrast ``_assert_recall_breach_gate``) — an
-    undecidable warm state must degrade to today's behavior, never block
-    recall.
+    Runs in ``run_mcp_tool`` BEFORE the timed-worker slot is acquired and
+    before any operation admission: a cold-start convoy of recalls must
+    park here without occupying the four worker slots, or four waiting
+    recalls would starve every other tool (`health`, `remember`) into the
+    busy refusal for the length of the warm-up. The wait consumes no
+    budget once readiness is terminal, and waits only on a coordinator the
+    boot path actually began — one nobody began will never complete.
     """
     if not _WARM_GATE_ENABLED:
         return
-    cold_component = None
+    try:
+        from daecore.server.readiness import get_coordinator
+
+        coordinator = get_coordinator()
+        snap = coordinator.snapshot()
+        if not snap.terminal and coordinator.begun:
+            budget = (
+                _UNLIMITED_DEADLINE_WARM_WAIT_SEC
+                if tool_timeout_sec <= 0
+                else max(0.0, tool_timeout_sec - _WARM_WAIT_RESERVE_SEC)
+            )
+            coordinator.wait(budget)
+    except Exception:  # noqa: BLE001 — fail-open availability gate
+        return
+
+
+def _assert_content_path_warm(tool_name: str) -> None:
+    """Refuse or admit a recall from the settled readiness state — no waiting.
+
+    The bounded wait itself happened pre-slot (``_wait_content_path_ready``),
+    so an ordinary cached warm-up can serve the first recall without a client
+    retry and this check decides from the snapshot alone. When warm-up remains
+    incomplete past that budget, the caller receives the structured retryable
+    ``models_warming`` refusal. A failed readiness
+    (missing required model bytes) is a terminal integrity refusal naming
+    the exact repair — never a cold-start mode.
+
+    Fail-OPEN on every introspection error: this is an availability gate, not
+    a security gate (contrast ``_assert_recall_breach_gate``) — an
+    undecidable warm state must degrade to admission, never block recall.
+    """
+    if not _WARM_GATE_ENABLED:
+        return
+    try:
+        from daecore.server.readiness import (
+            FAILURE_MODELS_MISSING,
+            PHASE_FAILED,
+            PHASE_READY,
+            POSTURE_MODEL_FREE,
+            get_coordinator,
+        )
+
+        coordinator = get_coordinator()
+        snap = coordinator.snapshot()
+    except Exception:  # noqa: BLE001 — fail-open availability gate
+        return
+    if snap.phase == PHASE_FAILED:
+        if snap.failure_class == FAILURE_MODELS_MISSING:
+            raise _models_missing_error(tool_name, detail=snap.detail, repair=snap.repair)
+        if snap.failure_class == 'locked':
+            # Locked-store failures are refused by the store gate before this
+            # one, whose error vocabulary is more specific.
+            return
+        raise _readiness_failed_error(
+            tool_name,
+            failure_class=snap.failure_class,
+            detail=snap.detail,
+            repair=snap.repair,
+        )
+    if snap.phase == PHASE_READY and snap.posture == POSTURE_MODEL_FREE:
+        # Never-prepared installation: memory and lexical evidence serve
+        # without model sessions; a dense-path execution surfaces its own
+        # structured models-missing refusal.
+        return
     try:
         from daecore.server.lifecycle import (
             _content_serving_cold,
             _start_recall_path_warm,
         )
         cold_component = _content_serving_cold()
-        if cold_component is None:
-            return
-        _start_recall_path_warm()
-    except Exception:  # noqa: BLE001 — fail-open availability gate
+    except Exception:  # noqa: BLE001 — fail-open availability observation
         return
+    if cold_component is None:
+        # Warm, or a FAILED reranker in its qualified fusion-only fallback
+        # (the predicate reports neither as cold): admit. An UNPRIMED reranker
+        # stays a refusal because `_rerank` would prime it inline.
+        return
+    if snap.phase == PHASE_READY or not coordinator.begun:
+        # Post-readiness cold state (an index swap window, a torn-down
+        # session) — or an armed gate with no readiness owner at all: attempt
+        # a background warm. Failure to allocate that helper must not turn a
+        # known-cold path into an admitted request; the refusal below remains
+        # the truthful result.
+        try:
+            _start_recall_path_warm()
+        except Exception:  # noqa: BLE001 — refusal still owns availability
+            pass
     if _models_staging():
         raise _staging_refusal_error(tool_name, cold_component=cold_component)
     raise McpError(ErrorData(
@@ -240,6 +327,57 @@ def _assert_content_path_warm(tool_name: str) -> None:
             'cold_component': cold_component,
             'retryable': True,
             'retry_after_sec': 5,
+        },
+    ))
+
+
+def _models_missing_error(
+    tool_name: str,
+    *,
+    detail: str | None,
+    repair: str | None,
+) -> McpError:
+    """Terminal integrity refusal: required model bytes are absent or broken."""
+    repair_command = repair or 'daecore models prepare'
+    return McpError(ErrorData(
+        code=MCP_TOOL_WARMING_ERROR_CODE,
+        message=(
+            f'{tool_name}: required model assets are missing or failed '
+            f'verification; run `{repair_command}`'
+            + (f' ({detail})' if detail else '')
+        ),
+        data={
+            'models_missing': True,
+            'retryable': False,
+            'repair': repair_command,
+            **({'detail': detail} if detail else {}),
+        },
+    ))
+
+
+def _readiness_failed_error(
+    tool_name: str,
+    *,
+    failure_class: str | None,
+    detail: str | None,
+    repair: str | None,
+) -> McpError:
+    """Terminal non-model readiness refusal with its owning repair."""
+    failure = failure_class or 'readiness-failed'
+    repair_command = repair or 'daecore doctor'
+    return McpError(ErrorData(
+        code=MCP_TOOL_WARMING_ERROR_CODE,
+        message=(
+            f'{tool_name}: daemon readiness failed ({failure}); '
+            f'run `{repair_command}`'
+            + (f' ({detail})' if detail else '')
+        ),
+        data={
+            'readiness_failed': True,
+            'failure_class': failure,
+            'retryable': False,
+            'repair': repair_command,
+            **({'detail': detail} if detail else {}),
         },
     ))
 
@@ -343,15 +481,57 @@ def _dispatch_autonomous_forget_sweep() -> None:
         pass
 
 
+def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:
+    """Protective back-pressure for every public tool, before any other gate.
+
+    Env > config > default precedence; the config is best-effort here because
+    the limiter must keep protecting the daemon even when the authority
+    cannot load.
+    """
+    from daecore.server.rate_limit import check_mcp_rate_limit
+
+    config = None
+    try:
+        from daecore.server.lifecycle import _get_config
+
+        config = _get_config()
+    except Exception:  # noqa: BLE001 — the cap still applies with the default
+        config = None
+    check_mcp_rate_limit(tool_name, ctx, config=config)
+
+
 def run_mcp_tool(
     tool_name: str,
     ctx: Any | None,
     fn: Callable[[], _T],
     *,
     breach_check: bool = False,
+    content_readiness: bool = False,
 ) -> _T:
-    """Run ``fn`` under the configured native MCP tool deadline."""
+    """Run ``fn`` under the configured native MCP tool deadline.
+
+    Every registered public tool passes through this guard, so the rate
+    limiter below applies to the whole public surface by construction —
+    no tool body carries its own enforcement call.
+    """
+    _enforce_public_tool_rate_limit(tool_name, ctx)
+    timeout_sec = _resolve_timeout_seconds()
+    deadline_started = time.perf_counter()
+    if content_readiness:
+        # Recall-class only: park on the readiness completion event BEFORE
+        # taking a timed-worker slot, so warm-up waits never occupy the
+        # slots the rest of the tool surface needs. The wait still consumes
+        # this call's one deadline: the relay sizes its HTTP timeout from the
+        # same published cap, so a second full execution budget would let the
+        # relay give up while the daemon later completed the call.
+        _wait_content_path_ready(timeout_sec)
+
+    execution_started_at: list[float] = []
+
     def _run_guarded() -> _T:
+        # Set from the worker itself. ThreadPoolExecutor construction and OS
+        # scheduling are queue time, not tool execution time.
+        execution_started_at.append(time.perf_counter())
         from daecore.operations.contract import Initiator
         from daecore.operations.errors import OperationRefusedError
         from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
@@ -376,6 +556,7 @@ def run_mcp_tool(
                     _assert_tool_store_unlocked(tool_name)
                     if breach_check:
                         _assert_recall_breach_gate(tool_name)
+                    if content_readiness:
                         _assert_content_path_warm(tool_name)
                     import daecore.server as _server
                     from daecore.storage.fs_safety import (
@@ -389,7 +570,6 @@ def run_mcp_tool(
         except OperationRefusedError as exc:
             raise _operation_refusal_error(exc) from exc
 
-    timeout_sec = _resolve_timeout_seconds()
     client_id = _client_id(ctx)
     if timeout_sec <= 0:
         try:
@@ -402,21 +582,55 @@ def run_mcp_tool(
                 raise known_error from exc
             raise
 
+    elapsed_before_execution = time.perf_counter() - deadline_started
+    if elapsed_before_execution >= timeout_sec:
+        elapsed_ms = elapsed_before_execution * 1000
+        _emit_tool_timeout_event(
+            tool_name,
+            client_id,
+            timeout_sec,
+            elapsed_ms,
+            hard_exit_after_sec=None,
+        )
+        raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms)
+
     if not _acquire_worker_slot():
         _emit_tool_busy_event(tool_name, client_id)
         raise _busy_error(tool_name, client_id)
 
-    started = time.perf_counter()
-    executor = ThreadPoolExecutor(
-        max_workers=1,
-        thread_name_prefix=f'daecore-mcp-{_safe_thread_name(tool_name)}',
+    remaining_sec = max(
+        0.001,
+        timeout_sec - (time.perf_counter() - deadline_started),
     )
-    future = executor.submit(_run_guarded)
+    executor = None
     try:
-        result = future.result(timeout=timeout_sec)
+        executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix=f'daecore-mcp-{_safe_thread_name(tool_name)}',
+        )
+        future = executor.submit(_run_guarded)
+    except BaseException:
+        # Thread creation can fail under process resource exhaustion. The
+        # slot was already reserved, so unwind it here or every later tool
+        # call can be refused as permanently saturated even though no worker
+        # exists.
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+        _release_worker_slot()
+        raise
+    try:
+        result = future.result(timeout=remaining_sec)
     except FutureTimeout as exc:
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        hard_exit_after_sec = _resolve_timeout_hard_exit_seconds()
+        elapsed_ms = (time.perf_counter() - deadline_started) * 1000
+        # A future that never reached the worker can be cancelled cleanly and
+        # owns no late native work. Only a genuinely running callable needs
+        # the hard-exit watchdog and deferred slot release.
+        cancelled_before_start = future.cancel()
+        hard_exit_after_sec = (
+            None
+            if cancelled_before_start
+            else _resolve_timeout_hard_exit_seconds()
+        )
         _emit_tool_timeout_event(
             tool_name,
             client_id,
@@ -424,18 +638,27 @@ def run_mcp_tool(
             elapsed_ms,
             hard_exit_after_sec=hard_exit_after_sec,
         )
-        future.cancel()
         executor.shutdown(wait=False, cancel_futures=True)
+        if cancelled_before_start:
+            _release_worker_slot()
+            raise _timeout_error(
+                tool_name, client_id, timeout_sec, elapsed_ms,
+            ) from exc
         hard_exit_cancel = _schedule_timeout_hard_exit(
             tool_name,
             client_id,
             hard_exit_after_sec,
         )
+        execution_started = (
+            execution_started_at[0]
+            if execution_started_at
+            else time.perf_counter()
+        )
         _release_slot_when_done(
             future,
             tool_name,
             client_id,
-            started,
+            execution_started,
             hard_exit_cancel=hard_exit_cancel,
         )
         raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms) from exc
@@ -586,9 +809,9 @@ def _release_slot_when_done(
     *,
     hard_exit_cancel: threading.Event | None = None,
 ) -> None:
-    def _wait() -> None:
+    def _settle(_future: Future) -> None:
         try:
-            future.result()
+            _future.result()
         except BaseException:
             pass
         finally:
@@ -598,12 +821,9 @@ def _release_slot_when_done(
             _release_worker_slot()
             _emit_late_finish_event(tool_name, client_id, elapsed_ms)
 
-    thread = threading.Thread(
-        target=_wait,
-        name=f'daecore-timeout-release-{_safe_thread_name(tool_name)}',
-        daemon=True,
-    )
-    thread.start()
+    # Future owns its completion notification already; a second waiter thread
+    # wastes the very thread resource this cleanup path is meant to protect.
+    future.add_done_callback(_settle)
 
 
 def _schedule_timeout_hard_exit(
@@ -619,11 +839,23 @@ def _schedule_timeout_hard_exit(
         _emit_tool_timeout_hard_exit_event(tool_name, client_id, hard_exit_after_sec)
         _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
 
-    threading.Thread(
+    watchdog = threading.Thread(
         target=_watchdog,
         name=f'daecore-timeout-hard-exit-{_safe_thread_name(tool_name)}',
         daemon=True,
-    ).start()
+    )
+    try:
+        watchdog.start()
+    except RuntimeError:
+        # A timed-out native worker is already outside cancellation. If the
+        # containment watchdog cannot be created, failing open would leave the
+        # daemon running unbounded and the reserved worker slot occupied. Exit
+        # immediately; tests replace `_hard_exit` so the caller can still
+        # observe and release the future normally.
+        _emit_tool_timeout_hard_exit_event(
+            tool_name, client_id, hard_exit_after_sec,
+        )
+        _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
     return cancel
 
 
@@ -687,10 +919,17 @@ def _busy_error(tool_name: str, client_id: str) -> McpError:
 def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpError | None:
     try:
         from daecore import storage
+        from daecore.inference.model.assets import ModelAssetsReadOnly
         from daecore.inference.model.registry import ModelStagingInProgress
         from daecore.storage.fs_safety import StoreFsUnsafeError
     except Exception:  # noqa: BLE001
         return None
+
+    if isinstance(exc, ModelAssetsReadOnly):
+        # An execution path needed a model this installation has not
+        # prepared. Daemon opens are read-only by construction, so the
+        # answer is the terminal repair-naming refusal, never a download.
+        return _models_missing_error(tool_name, detail=str(exc), repair=None)
 
     if isinstance(exc, ModelStagingInProgress):
         # Reached staging anyway — an ungated tool, or a stage that started
@@ -744,24 +983,33 @@ def _emit_tool_timeout_event(
     timeout_sec: float,
     elapsed_ms: float,
     *,
-    hard_exit_after_sec: float,
+    hard_exit_after_sec: float | None,
 ) -> None:
     try:
         from daecore.observability.event_log import append_mcp_event
 
+        fields = {
+            'tool': tool_name,
+            'client_id': client_id,
+            'timeout_sec': timeout_sec,
+            'duration_ms': round(elapsed_ms, 1),
+            'active_timed_workers': _active_worker_count(),
+        }
+        if hard_exit_after_sec is None:
+            fields['action_hint'] = (
+                'native MCP deadline expired before any worker remained '
+                'running; no hard-exit watchdog was needed'
+            )
+        else:
+            fields['hard_exit_after_sec'] = hard_exit_after_sec
+            fields['action_hint'] = (
+                'native MCP tool deadline fired; daemon will hard-exit if the '
+                'worker does not finish within the hard-exit grace'
+            )
         append_mcp_event(
             'mcp_tool_timed_out',
             'error',
-            tool=tool_name,
-            client_id=client_id,
-            timeout_sec=timeout_sec,
-            duration_ms=round(elapsed_ms, 1),
-            active_timed_workers=_active_worker_count(),
-            hard_exit_after_sec=hard_exit_after_sec,
-            action_hint=(
-                'native MCP tool deadline fired; daemon will hard-exit if the '
-                'worker does not finish within the hard-exit grace'
-            ),
+            **fields,
         )
     except Exception:  # noqa: BLE001
         pass
@@ -843,9 +1091,10 @@ def _active_worker_count() -> int:
 
 
 def _reset_tool_runtime_for_tests() -> None:
-    global _ACTIVE_TIMED_WORKERS
+    global _ACTIVE_TIMED_WORKERS, _WARM_GATE_ENABLED
     with _ACTIVE_LOCK:
         _ACTIVE_TIMED_WORKERS = 0
+    _WARM_GATE_ENABLED = False
 
 
 __all__ = [

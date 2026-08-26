@@ -22,10 +22,10 @@ Daemon-or-stdio routing
                       address. If alive, run as a stdio↔HTTP proxy
                       forwarding MCP JSON-RPC. If absent, detach-spawn
                       `daecore serve`, wait for it to bind, then proxy.
-                      The daemon stays alive across client spawns and
-                      self-shuts after idle, so per-spawn cold-start
-                      (ONNX load + BM25 hydration) collapses from
-                      minutes to a TCP handshake.
+                      The daemon stays alive while connected host sessions
+                      hold renewable attachments, then stops after the final
+                      detach grace unless configured to remain resident. This
+                      collapses per-call cold starts to a TCP handshake.
   off               — Skip daemon entirely; run `run_stdio()` in this
                       process. Identical to the pre-daemon behaviour
                       and the right choice when a debugger needs the
@@ -245,17 +245,21 @@ def _update_in_progress() -> bool:
     return _update_lock_pid_is_alive(pid)
 
 
-def _read_pidfile() -> dict | None:
-    """Return parsed pidfile or None if absent / corrupt.
+def _read_pidfile():
+    """Return the classified pidfile record, or None if absent / corrupt.
 
-    Tolerates a partial / mid-write file because the daemon uses
-    write-then-rename for atomicity; a launcher started mid-write on
-    a slow filesystem could still race the rename window.
+    Preserve ``kind`` instead of flattening to fields: current records may be
+    adopted, while legacy/newer records are replacement-only evidence. Losing
+    that label would let a future schema silently inherit this runtime's trust.
+    Tolerates a partial file because publication is write-then-rename.
     """
     try:
-        return json.loads(_pidfile_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        from daecore.daemon.pidfile import read_pidfile
+
+        parsed = read_pidfile(_pidfile_path())
+    except (OSError, ValueError, ImportError):
         return None
+    return parsed
 
 
 def _ensure_mcp_path(url: str) -> str:
@@ -284,8 +288,8 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
 
     Explicit URLs are normalised: a bare root URL such as
     ``http://127.0.0.1:7424`` or ``http://127.0.0.1:7424/`` has '/mcp'
-    appended so that the MCP streamable_http_client POSTs to the correct
-    endpoint instead of receiving a 404 from the root handler.
+    appended so the native-free relay POSTs to the correct endpoint instead
+    of receiving a 404 from the root handler.
     """
     explicit_url = _env_get('DAECORE_DAEMON_URL')
     if explicit_url:
@@ -293,24 +297,49 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
         normalized = _ensure_mcp_path(explicit_url)
         return normalized, host, port, True
 
-    pidfile = _read_pidfile()
+    pidfile_record = _read_pidfile()
+    pidfile = None if pidfile_record is None else pidfile_record.fields
     if pidfile and "host" in pidfile and "port" in pidfile:
-        host = str(pidfile["host"])
-        port = int(pidfile["port"])
-        return f"http://{host}:{port}/mcp", host, port, False
+        try:
+            host = str(pidfile["host"])
+            raw_port = pidfile["port"]
+            if isinstance(raw_port, bool):
+                raise ValueError('boolean port')
+            port = int(raw_port)
+            if not host or not 1 <= port <= 65535:
+                raise ValueError('invalid endpoint')
+        except (TypeError, ValueError):
+            pass
+        else:
+            from daecore._http_endpoint import http_url
+
+            return http_url(host, port, '/mcp'), host, port, False
 
     host = "127.0.0.1"
-    port = int(_env_get('DAECORE_DAEMON_PORT'))
-    return f"http://{host}:{port}/mcp", host, port, False
+    raw_port = _env_get('DAECORE_DAEMON_PORT')
+    if isinstance(raw_port, bool):
+        raise ValueError('DAECORE_DAEMON_PORT must be an integer port')
+    port = int(raw_port)
+    if not 1 <= port <= 65535:
+        raise ValueError('DAECORE_DAEMON_PORT must be between 1 and 65535')
+    from daecore._http_endpoint import http_url
+
+    return http_url(host, port, '/mcp'), host, port, False
 
 
 def _parse_host_port(url: str) -> tuple[str, int]:
     """Extract `(host, port)` from a `http://host:port/...` URL."""
     from urllib.parse import urlparse
     parsed = urlparse(url)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or 7424
-    return host, port
+    if parsed.scheme not in {'http', 'https'} or parsed.hostname is None:
+        raise ValueError('daemon URL must be an absolute http(s) URL')
+    try:
+        port = parsed.port if parsed.port is not None else 7424
+    except ValueError as exc:
+        raise ValueError('daemon URL carries an invalid port') from exc
+    if not 1 <= port <= 65535:
+        raise ValueError('daemon URL port must be between 1 and 65535')
+    return parsed.hostname, port
 
 
 def _tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
@@ -491,7 +520,13 @@ def _process_executable(pid: int) -> str | None:
         return None
 
 
-def _pidfile_claims_daemon(host: str, port: int, *, adopt_compatible: bool = False) -> bool:
+def _pidfile_claims_daemon(
+    host: str,
+    port: int,
+    *,
+    adopt_compatible: bool = False,
+    health: dict | None = None,
+) -> bool:
     """Verify that the pidfile describes the daemon bound on `host:port`.
 
     ``adopt_compatible`` (reconnect/adoption path) skips ONLY the exact
@@ -503,19 +538,39 @@ def _pidfile_claims_daemon(host: str, port: int, *, adopt_compatible: bool = Fal
     match; wire-protocol compatibility is enforced separately by
     `_health_claims_compatible_runtime`. On the default path the fingerprint
     check stays exact (and is also independently enforced by
-    `_health_claims_current_runtime`)."""
-    pidfile = _read_pidfile()
-    if not pidfile:
+    `_health_claims_current_runtime`). When a live health observation is
+    available, its PID must name the same process as this pidfile; otherwise a
+    stale, recycled PID could be paired with an unrelated listener at the same
+    endpoint."""
+    pidfile_record = _read_pidfile()
+    if pidfile_record is None or pidfile_record.kind != 'current':
         return False
+    pidfile = pidfile_record.fields
     try:
-        pid = int(pidfile["pid"])
-        claimed_port = int(pidfile["port"])
+        raw_pid = pidfile["pid"]
+        raw_port = pidfile["port"]
+        if isinstance(raw_pid, bool) or isinstance(raw_port, bool):
+            return False
+        pid = int(raw_pid)
+        claimed_port = int(raw_port)
     except (KeyError, TypeError, ValueError):
         return False
-    if str(pidfile.get("host")) != host or claimed_port != port:
+    if (
+        pid <= 0
+        or not 1 <= claimed_port <= 65535
+        or str(pidfile.get("host")) != host
+        or claimed_port != port
+    ):
         return False
     if not _process_alive(pid):
         return False
+    if health is not None:
+        try:
+            health_pid = int(health["pid"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if health_pid != pid:
+            return False
 
     executable = pidfile.get("python_executable") or _process_executable(pid)
     if executable and not _same_python_environment(str(executable)):
@@ -763,16 +818,20 @@ def _daemon_alive_and_trusted(
         _health_claims_compatible_runtime if adopt_compatible
         else _health_claims_current_runtime
     )
+    health = _read_daemon_health(host, port)
     return _pidfile_claims_daemon(
-        host, port, adopt_compatible=adopt_compatible,
-    ) and health_ok(
-        _read_daemon_health(host, port)
-    )
+        host,
+        port,
+        adopt_compatible=adopt_compatible,
+        health=health,
+    ) and health_ok(health)
 
 
 def _admin_endpoint(host: str, port: int, path: str) -> str:
     """Return a localhost daemon admin URL for ``path``."""
-    return f"http://{host}:{port}{path}"
+    from daecore._http_endpoint import http_url
+
+    return http_url(host, port, path)
 
 
 def _read_daemon_health(host: str, port: int, timeout: float = 2.0) -> dict | None:
@@ -796,7 +855,15 @@ def _health_claims_daecore(payload: dict | None) -> bool:
     if not isinstance(payload, dict):
         return False
     drain = payload.get("drain")
-    return isinstance(payload.get("version"), str) and isinstance(drain, dict)
+    raw_pid = payload.get('pid')
+    return (
+        isinstance(payload.get("version"), str)
+        and bool(payload.get("version"))
+        and isinstance(drain, dict)
+        and not isinstance(raw_pid, bool)
+        and isinstance(raw_pid, int)
+        and raw_pid > 0
+    )
 
 
 def _health_claims_current_runtime(payload: dict | None) -> bool:
@@ -818,7 +885,12 @@ def _current_protocol_version() -> int | None:
 def _protocol_version_matches(value) -> bool:
     """True when ``value`` is this relay's wire-protocol version."""
     expected = _current_protocol_version()
-    return expected is not None and isinstance(value, int) and value == expected
+    return (
+        expected is not None
+        and not isinstance(value, bool)
+        and isinstance(value, int)
+        and value == expected
+    )
 
 
 def _health_claims_compatible_runtime(payload: dict | None) -> bool:
@@ -865,18 +937,50 @@ def _request_daemon_replace(host: str, port: int, timeout: float = 5.0) -> bool:
         return False
 
 
-def _pidfile_daemon_pid(host: str, port: int) -> int | None:
-    """Return the pidfile PID if it points at the daemon bound on host:port."""
-    pidfile = _read_pidfile()
-    if not pidfile:
+def _pidfile_daemon_pid(
+    host: str,
+    port: int,
+    *,
+    health: dict | None = None,
+) -> int | None:
+    """Return a live pidfile PID bound to ``host:port``.
+
+    When the endpoint supplied a Daecore health snapshot, its process id must
+    match too. This closes the stale-pidfile/recycled-PID window before any
+    destructive caller signals the process.
+    """
+    pidfile_record = _read_pidfile()
+    if pidfile_record is None or pidfile_record.kind not in {
+        'current', 'legacy', 'unsupported',
+    }:
         return None
+    pidfile = pidfile_record.fields
     try:
-        pid = int(pidfile["pid"])
-        claimed_port = int(pidfile["port"])
+        raw_pid = pidfile["pid"]
+        raw_port = pidfile["port"]
+        if isinstance(raw_pid, bool) or isinstance(raw_port, bool):
+            return None
+        pid = int(raw_pid)
+        claimed_port = int(raw_port)
     except (KeyError, TypeError, ValueError):
         return None
-    if str(pidfile.get("host")) != host or claimed_port != port:
+    if (
+        pid <= 0
+        or not 1 <= claimed_port <= 65535
+        or str(pidfile.get("host")) != host
+        or claimed_port != port
+    ):
         return None
+    if health is not None:
+        try:
+            raw_health_pid = health['pid']
+            if isinstance(raw_health_pid, bool):
+                return None
+            health_pid = int(raw_health_pid)
+        except (KeyError, TypeError, ValueError):
+            return None
+        if health_pid != pid:
+            return None
     if not _process_alive(pid):
         return None
     return pid
@@ -961,38 +1065,41 @@ def _recover_untrusted_daemon(host: str, port: int) -> bool:
     Auto mode is shared by Codex, Claude Code, Cursor, and other MCP clients.
     A daemon from a different interpreter/config must not brick every client
     on the shared port; but the launcher also must not touch arbitrary
-    localhost services. Recovery is therefore gated by either Daecore's health
-    endpoint or a trusted pidfile pointing at the same host/port.
+    localhost services. Recovery therefore requires two independent
+    observations: the live endpoint identifies itself as Daecore, and the
+    local pidfile names that same live PID. A stale pidfile alone never
+    authorizes a signal.
     """
     health = _read_daemon_health(host, port)
     health_claims_daecore = _health_claims_daecore(health)
-    pidfile_claims_daecore = _pidfile_claims_daemon(host, port)
-    if not health_claims_daecore and not pidfile_claims_daecore:
+    if not health_claims_daecore:
         return False
 
-    pid = _pidfile_daemon_pid(host, port)
+    pid = _pidfile_daemon_pid(
+        host,
+        port,
+        health=health,
+    )
     if pid is None:
         return False
 
-    reason = (
-        "it is not responding to Daecore health checks"
-        if not health_claims_daecore
-        else "it does not match the current launcher environment"
-    )
     print(
-        f"daecore launcher: replacing daemon at {host}:{port} because {reason}.",
+        f"daecore launcher: replacing daemon at {host}:{port} because it "
+        "does not match the current launcher environment.",
         file=sys.stderr,
     )
-    if health_claims_daecore:
-        _request_daemon_replace(host, port)
+    _request_daemon_replace(host, port)
     if not _terminate_pid(pid):
         return False
     if not _wait_for_tcp_down(host, port):
         return False
     try:
-        _pidfile_path().unlink(missing_ok=True)
+        from daecore.daemon.pidfile import remove_pidfile
+
+        if not remove_pidfile(_pidfile_path(), expected_pid=pid):
+            return False
     except OSError:
-        pass
+        return False
     return True
 
 
@@ -1324,642 +1431,6 @@ def _run_in_process_stdio() -> None:
     run_stdio()
 
 
-_PROXY_LIVENESS_INTERVAL_SEC_DEFAULT = 5.0
-_PROXY_LIVENESS_MAX_FAILURES_DEFAULT = 2
-
-
-def _proxy_liveness_config() -> tuple[float, int]:
-    """`(interval_sec, max_failures)` for the proxy daemon-liveness watchdog.
-
-    Launcher-local tunables read straight from the environment (the thin
-    pre-daemon launcher needs no envconf wiring). `interval_sec <= 0` disables
-    the watchdog. Defaults: probe every 5s, give up after 2 consecutive misses
-    (~10s) — fast enough to feel like a timeout, slow enough to ride out a
-    transient GC pause.
-    """
-    try:
-        interval = float(
-            os.environ.get('DAECORE_PROXY_LIVENESS_INTERVAL_SEC', '')
-            or _PROXY_LIVENESS_INTERVAL_SEC_DEFAULT
-        )
-    except ValueError:
-        interval = _PROXY_LIVENESS_INTERVAL_SEC_DEFAULT
-    try:
-        failures = int(
-            os.environ.get('DAECORE_PROXY_LIVENESS_MAX_FAILURES', '')
-            or _PROXY_LIVENESS_MAX_FAILURES_DEFAULT
-        )
-    except ValueError:
-        failures = _PROXY_LIVENESS_MAX_FAILURES_DEFAULT
-    return interval, max(1, failures)
-
-
-async def _proxy_daemon_liveness_watchdog(
-    host, port, on_unreachable, interval_sec, max_failures
-):
-    """Trip `on_unreachable` when the daemon PROCESS dies under an open proxy.
-
-    `_run_proxy` is a pass-through pump with no per-request deadline; if the
-    daemon exits mid-connection the pump blocks on a half-open socket until the
-    OS TCP timeout (minutes/never on Windows). This TCP-probes the bind on an
-    interval: a dead process REFUSES the connection,
-    so `max_failures` consecutive misses trip a clean teardown. A slow-but-alive
-    daemon still ACCEPTS the probe, so a merely-busy daemon (e.g. a 40s tool
-    call) is never killed — only one that has actually exited.
-    """
-    import anyio
-
-    failures = 0
-    while True:
-        await anyio.sleep(interval_sec)
-        alive = await anyio.to_thread.run_sync(_tcp_alive, host, port)
-        if alive:
-            failures = 0
-            continue
-        failures += 1
-        if failures >= max_failures:
-            on_unreachable()
-            return
-
-
-_PROXY_RECONNECT_WINDOW_SEC_DEFAULT = 30.0
-_PROXY_HEALTHY_SESSION_SEC = 10.0
-# While `daecore update` is in flight the daemon is intentionally down until the
-# install finishes (pip/uv + Windows Defender easily exceeds the 30s default
-# window). The relay extends its reconnect window to this while update.lock is
-# held, so it waits out the update and adopts the new-version daemon instead of
-# giving up and forcing the host to /mcp. Bounded so a stale lock can't hang the
-# relay forever (_update_in_progress reads a crashed updater's leftover
-# `state: active` lock as not-held once its pid is dead, never by mtime age).
-_UPDATE_RECONNECT_WINDOW_SEC = 300.0
-
-# Replay policy is FAIL-CLOSED: after a daemon swap, only protocol-level
-# requests (tools/list, prompts/list, ping, ...) are replayed. Every
-# tools/call fails back to the host with a retry-me error — daecore recalls
-# are not pure reads (retrieval ACTIVATES returned memory records, writing
-# RECALLED lifecycle events the promotion machinery trusts as evidence), so
-# replaying one that may have already applied would double-count. The host
-# retries cheaply; the memory lifecycle stays honest.
-
-
-def _reconnect_window_sec() -> float:
-    """Total seconds the relay keeps retrying a lost daemon connection.
-    `<= 0` disables reconnection (single-shot teardown)."""
-    try:
-        return float(
-            os.environ.get("DAECORE_PROXY_RECONNECT_WINDOW_SEC", "")
-            or _PROXY_RECONNECT_WINDOW_SEC_DEFAULT
-        )
-    except ValueError:
-        return _PROXY_RECONNECT_WINDOW_SEC_DEFAULT
-
-
-def _session_message_root(message):
-    """Return the JSON-RPC payload across MCP SDK message shapes.
-
-    MCP 1 wrapped the payload in a Pydantic RootModel; MCP 2 stores the
-    concrete request/response/notification/error directly.
-    """
-    payload = getattr(message, "message", None)
-    return getattr(payload, "root", payload)
-
-
-class _RelayState:
-    """Protocol state the relay carries ACROSS daemon connections.
-
-    The host runs the MCP `initialize` handshake once, against whichever
-    daemon was alive first; a replacement daemon knows nothing about that
-    session. The relay therefore captures the handshake and replays it on
-    every reconnect, under a synthetic request id the host never sees.
-    Pending requests are tracked so a mid-swap call can be replayed (reads)
-    or failed honestly (writes).
-    """
-
-    def __init__(self) -> None:
-        self.initialize_request = None
-        self.initialized_notification = None
-        self.pending: dict = {}
-        self.synthetic_ids: set = set()
-        # One transport outage may span several failed reconnect attempts.
-        # Keep its opaque identity until a real pump recovers or the host
-        # detaches, so health accounting never mistakes close volume for
-        # independent faults.
-        self.continuity_id: str | None = None
-        self.maintenance_correlation_id: str | None = None
-
-    def observe_downstream(self, message) -> None:
-        root = _session_message_root(message)
-        method = getattr(root, "method", None)
-        request_id = getattr(root, "id", None)
-        if method is not None and request_id is not None:
-            self.pending[request_id] = message
-            if method == "initialize":
-                self.initialize_request = message
-        elif method == "notifications/initialized":
-            self.initialized_notification = message
-
-    def should_forward_upstream(self, message) -> bool:
-        """False for responses to the relay's own synthetic replay requests —
-        the host never issued those ids and must never see them."""
-        root = _session_message_root(message)
-        method = getattr(root, "method", None)
-        request_id = getattr(root, "id", None)
-        if (
-            request_id is not None
-            and method is None
-            and request_id in self.synthetic_ids
-        ):
-            self.synthetic_ids.discard(request_id)
-            return False
-        return True
-
-    def mark_delivered(self, message) -> None:
-        """Settle pending AFTER the frame reached the host. Settling before
-        delivery would lose the call entirely if teardown lands between the
-        pop and the send — the request would be neither replayed nor failed
-        on the next reconnect."""
-        root = _session_message_root(message)
-        if getattr(root, "method", None) is None:
-            request_id = getattr(root, "id", None)
-            if request_id is not None:
-                self.pending.pop(request_id, None)
-
-    @staticmethod
-    def is_replay_safe(message) -> bool:
-        """True only for protocol-level requests; every tools/call fails
-        back to the host instead (see the replay-policy note above)."""
-        root = _session_message_root(message)
-        return getattr(root, "method", None) != "tools/call"
-
-    def split_pending(self):
-        """(replayable, fail-back). The captured initialize request is
-        excluded — the handshake replay answers it separately."""
-        init_root = _session_message_root(self.initialize_request)
-        init_id = getattr(init_root, "id", None)
-        replayable, fail_back = [], []
-        for request_id, message in list(self.pending.items()):
-            if request_id == init_id:
-                continue
-            (replayable if self.is_replay_safe(message) else fail_back).append(message)
-        return replayable, fail_back
-
-
-def _is_session_terminated_error(message) -> bool:
-    """True for the in-band JSONRPCError (code 32600, "Session terminated")
-    the streamable-HTTP client synthesizes when the daemon answers a POST
-    with 404 — the session id predates a daemon swap. The SDK never raises
-    for this case, and a replacement daemon on the same port revives TCP
-    before the liveness watchdog can trip, so this response is the ONLY
-    signal the relay gets. Forwarding it verbatim would wedge the session
-    permanently: every later call re-POSTs the same dead session id.
-
-    The text match is deliberately SUBSTRING, not equality: SDK paths vary
-    the sentinel ("Session terminated", "Session terminated by server"),
-    and a missed variant recreates the permanent wedge, while a false
-    positive merely costs one bounded reconnect answered with an honest
-    retry-me. The positive-32600 code requirement keeps ordinary JSON-RPC
-    errors (negative codes) out regardless of their text."""
-    root = _session_message_root(message)
-    error = getattr(root, "error", None)
-    if error is None:
-        return False
-    return (
-        getattr(error, "code", None) == 32600
-        and "session terminated" in str(getattr(error, "message", "")).lower()
-    )
-
-
-def _ensure_daemon_for_reconnect(
-    host: str, port: int, explicit_url: bool, timeout_sec: float,
-) -> bool:
-    """Bring a trusted daemon back for a mid-session reconnect (sync; runs in
-    a worker thread). Mirrors `_route_and_run`'s spawn discipline, scaled to
-    the reconnect window.
-
-    Adoption path: ``adopt_compatible=True`` so the relay accepts a post-update
-    daemon of the SAME wire protocol (different install) instead of rejecting it
-    on a fingerprint mismatch — that, plus the existing handshake replay +
-    tools/list_changed nudge, is what makes a `daecore update` reconnect
-    transparently without the host re-running `/mcp`."""
-    if _lifecycle_disabled():
-        return False
-    if _render_uninstall_spawn_refusal() is not None:
-        return False
-    if _tcp_alive(host, port):
-        return _daemon_alive_and_trusted(
-            host, port, explicit_url=explicit_url, adopt_compatible=True,
-        )
-    lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
-    if lock_fd is None:
-        return _wait_for_daemon(
-            host,
-            port,
-            timeout_sec=min(timeout_sec, _peer_spawn_wait_timeout()),
-            explicit_url=explicit_url,
-            adopt_compatible=True,
-        )
-    try:
-        if not _tcp_alive(host, port):
-            spawn_result = _spawn_daemon_detached(host, port)
-            if not isinstance(spawn_result, subprocess.Popen):
-                return False
-            return _wait_for_daemon(
-                host, port, timeout_sec=timeout_sec, explicit_url=explicit_url,
-                adopt_compatible=True, spawned_process=spawn_result,
-            )
-        return _wait_for_daemon(
-            host, port, timeout_sec=timeout_sec, explicit_url=explicit_url,
-            adopt_compatible=True,
-        )
-    finally:
-        _release_spawn_lock(lock_fd)
-
-
-async def _replay_session_start(state, up_read, up_write, timeout_sec: float = 15.0):
-    """Re-run the captured MCP handshake against a fresh daemon session.
-
-    Returns the daemon's initialize RESPONSE message (needed when the host's
-    own handshake died unanswered). Raises TimeoutError when the daemon never
-    answers — retryable upstream.
-    """
-    import anyio
-    from mcp.shared.message import SessionMessage
-    from mcp.types import JSONRPCRequest
-
-    captured_root = _session_message_root(state.initialize_request)
-    synthetic_id = f"daecore-relay-reinit-{uuid.uuid4().hex[:8]}"
-    state.synthetic_ids.add(synthetic_id)
-    request = JSONRPCRequest(
-        jsonrpc="2.0",
-        id=synthetic_id,
-        method="initialize",
-        params=captured_root.params,
-    )
-    await up_write.send(SessionMessage(message=request))
-    response = None
-    early_frames: list = []
-    with anyio.fail_after(timeout_sec):
-        async for message in up_read:
-            if isinstance(message, Exception):
-                raise message
-            root = _session_message_root(message)
-            is_reply = getattr(root, "method", None) is None
-            if is_reply and getattr(root, "id", None) == synthetic_id:
-                state.synthetic_ids.discard(synthetic_id)
-                response = message
-                break
-            # Anything else the daemon emits before answering the handshake
-            # (log notifications, server-initiated requests) belongs to the
-            # host — buffered, never dropped.
-            early_frames.append(message)
-    if state.initialized_notification is not None:
-        await up_write.send(state.initialized_notification)
-    return response, early_frames
-
-
-async def _resume_after_reconnect(state, up_write, down_write, init_response) -> None:
-    """Reconcile a daemon swap with the host: answer a died-mid-handshake
-    initialize, fail pending writes honestly, replay pending reads, and nudge
-    the host to re-query the tool list (the new daemon may expose a different
-    surface)."""
-    from mcp.shared.message import SessionMessage
-    from mcp.types import (
-        ErrorData,
-        JSONRPCError,
-        JSONRPCNotification,
-    )
-
-    init_root = _session_message_root(state.initialize_request)
-    init_id = getattr(init_root, "id", None)
-    if init_id is not None and init_id in state.pending and init_response is not None:
-        state.pending.pop(init_id, None)
-        rewritten = _session_message_root(init_response).model_copy(
-            update={"id": init_id},
-        )
-        await down_write.send(SessionMessage(message=rewritten))
-
-    replayable, fail_back = state.split_pending()
-    # A positively-present disable sentinel changes the honest advice: no
-    # retry can succeed against the fence, so the error names it instead of
-    # looping the agent. Indeterminate keeps the retry wording — a transient
-    # sentinel-read blip should be retried.
-    if _lifecycle_state() == 'disabled':
-        fail_back_message = (
-            "Daecore is disabled; tool calls are fenced until the operator "
-            "runs `daecore enable`."
-        )
-    else:
-        fail_back_message = (
-            "daecore daemon was slow or unreachable; the call is "
-            "unconfirmed -- retry it"
-        )
-    for message in fail_back:
-        request_id = _session_message_root(message).id
-        state.pending.pop(request_id, None)
-        error = JSONRPCError(
-            jsonrpc="2.0",
-            id=request_id,
-            error=ErrorData(
-                code=-32000,
-                message=fail_back_message,
-            ),
-        )
-        await down_write.send(SessionMessage(message=error))
-    for message in replayable:
-        await up_write.send(message)
-    notify = JSONRPCNotification(
-        jsonrpc="2.0", method="notifications/tools/list_changed",
-    )
-    await down_write.send(SessionMessage(message=notify))
-
-
-async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
-    """Bridge stdio MCP ↔ HTTP MCP for the lifetime of ONE daemon connection.
-
-    Every JSON-RPC frame on stdin is forwarded to the daemon over HTTP and
-    vice versa; MCP session affinity comes from `streamable_http_client`.
-    Returns the close reason: 'stdio_closed' is terminal (the host went
-    away); everything else is a candidate for reconnection.
-    """
-    import anyio
-    from mcp.client.streamable_http import streamable_http_client
-
-    connection_id = str(uuid.uuid4())
-    started = time.perf_counter()
-    close_reason = "stdio_closed"
-    close_level = "info"
-    close_error: str | None = None
-    # Healthy-session accounting starts when the PUMP starts, never at the
-    # handshake: a daemon that burns the replay timeout before dying must
-    # not look like a recovered outage.
-    pump_started: float | None = None
-    _record_proxy_connection_opened(connection_id, url)
-    try:
-        async with streamable_http_client(url) as (up_read, up_write):
-            if state.initialize_request is not None:
-                init_response, early_frames = await _replay_session_start(
-                    state, up_read, up_write,
-                )
-                for frame in early_frames:
-                    if state.should_forward_upstream(frame):
-                        await down_write.send(frame)
-                        state.mark_delivered(frame)
-                await _resume_after_reconnect(state, up_write, down_write, init_response)
-            pump_started = time.perf_counter()
-            _mark_proxy_continuity_recovered(state)
-            async with anyio.create_task_group() as tg:
-                def _on_daemon_unreachable():
-                    # The liveness watchdog saw the daemon process exit while
-                    # this connection was open. Tear the session down cleanly
-                    # so the resilient loop reconnects (and respawns the
-                    # daemon) instead of blocking on the dead transport.
-                    nonlocal close_error, close_level, close_reason
-                    close_reason = "daemon_unreachable"
-                    close_level = "warn"
-                    close_error = (
-                        "daemon became unreachable mid-connection; tore down "
-                        "the session so the relay reconnects and respawns it"
-                    )
-                    tg.cancel_scope.cancel()
-
-                async def _server_to_downstream():
-                    nonlocal close_error, close_level, close_reason
-                    try:
-                        async for msg in up_read:
-                            if isinstance(msg, Exception):
-                                close_reason = "upstream_exception"
-                                close_level = "warn"
-                                close_error = f"{msg.__class__.__name__}: {msg}"
-                                break
-                            if _is_session_terminated_error(msg):
-                                # Dropped, not forwarded: the pending request
-                                # stays unsettled, so the reconnect path fails
-                                # it back honestly (or replays a protocol
-                                # request) under a fresh session.
-                                close_reason = "session_terminated"
-                                close_level = "warn"
-                                close_error = (
-                                    "daemon rejected the relay's session id "
-                                    "(daemon likely replaced); reconnecting"
-                                )
-                                break
-                            if not state.should_forward_upstream(msg):
-                                continue
-                            await down_write.send(msg)
-                            state.mark_delivered(msg)
-                        if close_reason == "stdio_closed":
-                            close_reason = "daemon_closed"
-                    finally:
-                        tg.cancel_scope.cancel()
-
-                async def _downstream_to_server():
-                    try:
-                        async for msg in down_read:
-                            state.observe_downstream(msg)
-                            await up_write.send(msg)
-                    finally:
-                        tg.cancel_scope.cancel()
-
-                tg.start_soon(_server_to_downstream)
-                tg.start_soon(_downstream_to_server)
-                _interval_sec, _max_failures = _proxy_liveness_config()
-                if _interval_sec > 0:
-                    _host, _port = _parse_host_port(url)
-                    tg.start_soon(
-                        _proxy_daemon_liveness_watchdog,
-                        _host, _port, _on_daemon_unreachable,
-                        _interval_sec, _max_failures,
-                    )
-    except BaseException as exc:
-        # ExceptionGroup from streamable_http_client's internal task group
-        # surfaces HERE (entry or exit), not inside this task group — this is
-        # the immediate-RST-at-SSE-open path that used to kill the relay.
-        close_reason = "proxy_failed"
-        close_level = "error"
-        close_error = f"{exc.__class__.__name__}: {exc}"
-        if not isinstance(exc, Exception):
-            raise
-    finally:
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        _record_proxy_continuity_close(state, close_reason)
-        _record_proxy_connection_closed(
-            connection_id,
-            reason=close_reason,
-            level=close_level,
-            error=close_error,
-            duration_ms=elapsed_ms,
-        )
-    pump_duration = (
-        time.perf_counter() - pump_started if pump_started is not None else 0.0
-    )
-    return close_reason, pump_duration
-
-
-async def _run_proxy_resilient(url: str, explicit_url: bool = False) -> None:
-    """Keep the host's stdio side alive across daemon swaps.
-
-    The stdio connection IS the host's MCP session; only the HTTP side ever
-    needs to die. Any non-terminal session close enters a bounded reconnect:
-    backoff, bring the daemon back through the launcher's own trust path,
-    re-handshake, resume. The window is per OUTAGE — a session that stays up
-    past the healthy threshold resets it, so a flapping daemon still
-    exhausts the budget instead of retrying forever.
-    """
-    import anyio
-    from mcp.server.stdio import stdio_server
-
-    state = _RelayState()
-    host, port = _parse_host_port(url)
-    window_sec = _reconnect_window_sec()
-    async with stdio_server() as (down_read, down_write):
-        outage_started: float | None = None
-        backoff = 0.25
-        while True:
-            reason, pump_duration = await _run_proxy_session(
-                url, down_read, down_write, state,
-            )
-            now = time.monotonic()
-            if reason == "stdio_closed":
-                return
-            if pump_duration >= _PROXY_HEALTHY_SESSION_SEC:
-                outage_started = None
-                backoff = 0.25
-            if window_sec <= 0:
-                raise RuntimeError(
-                    f"daemon connection closed ({reason}); reconnect disabled"
-                )
-            if outage_started is None:
-                outage_started = now
-            # An in-flight `daecore update` deliberately keeps the daemon down
-            # until the install finishes; extend the window so the relay waits
-            # it out and adopts the new daemon rather than giving up (-> /mcp).
-            effective_window = (
-                max(window_sec, _UPDATE_RECONNECT_WINDOW_SEC)
-                if _update_in_progress() else window_sec
-            )
-            if now - outage_started > effective_window:
-                raise RuntimeError(
-                    f"daemon unreachable for {effective_window:.0f}s ({reason}); giving up"
-                )
-            print(
-                f"daecore launcher: daemon connection lost ({reason}); reconnecting...",
-                file=sys.stderr,
-            )
-            await anyio.sleep(backoff)
-            backoff = min(backoff * 2, 5.0)
-            remaining = max(2.0, effective_window - (time.monotonic() - outage_started))
-            daemon_ready = await anyio.to_thread.run_sync(
-                _ensure_daemon_for_reconnect, host, port, explicit_url, remaining,
-            )
-            if not daemon_ready:
-                print(
-                    "daecore launcher: daemon not back yet; retrying within the window...",
-                    file=sys.stderr,
-                )
-
-
-def _record_proxy_connection_opened(connection_id: str, url: str) -> None:
-    """Best-effort connection-open telemetry for the launcher proxy."""
-    try:
-        from daecore.observability.mcp_connections import record_connection_opened
-
-        record_connection_opened(connection_id, url=url, launcher_pid=os.getpid())
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _active_maintenance_correlation_id() -> str | None:
-    """Return a validated active maintenance identity without mutating it."""
-    try:
-        from daecore.daemon.maintenance.intent import read_maintenance_intent
-
-        intent = read_maintenance_intent()
-    except Exception:  # noqa: BLE001 - corrupt state is not planned downtime
-        return None
-    return None if intent is None else intent.correlation_id
-
-
-def _mark_proxy_continuity_recovered(state: _RelayState) -> None:
-    if state.continuity_id is None:
-        return
-    _record_proxy_continuity_event(
-        "recovered",
-        correlation_id=state.continuity_id,
-    )
-    state.continuity_id = None
-    state.maintenance_correlation_id = None
-
-
-def _record_proxy_continuity_close(state: _RelayState, reason: str) -> None:
-    if reason == "stdio_closed":
-        _record_proxy_continuity_event(
-            "detached",
-            correlation_id=state.continuity_id,
-        )
-        state.continuity_id = None
-        state.maintenance_correlation_id = None
-        return
-    if state.continuity_id is None:
-        state.continuity_id = str(uuid.uuid4())
-        state.maintenance_correlation_id = _active_maintenance_correlation_id()
-    continuity_kind = (
-        "planned" if state.maintenance_correlation_id is not None else "outage"
-    )
-    _record_proxy_continuity_event(
-        continuity_kind,
-        correlation_id=state.continuity_id,
-        maintenance_correlation_id=state.maintenance_correlation_id,
-        reason=reason,
-    )
-
-
-def _record_proxy_continuity_event(
-    kind: str,
-    *,
-    correlation_id: str | None = None,
-    maintenance_correlation_id: str | None = None,
-    reason: str | None = None,
-) -> None:
-    """Best-effort content-free continuity telemetry for the relay."""
-    try:
-        from daecore.observability.mcp_connections import (
-            ContinuityKind,
-            record_continuity_event,
-        )
-
-        record_continuity_event(
-            ContinuityKind(kind),
-            correlation_id=correlation_id,
-            maintenance_correlation_id=maintenance_correlation_id,
-            reason=reason,
-        )
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _record_proxy_connection_closed(
-    connection_id: str,
-    *,
-    reason: str,
-    level: str,
-    error: str | None,
-    duration_ms: float,
-) -> None:
-    """Best-effort connection-close telemetry for the launcher proxy."""
-    try:
-        from daecore.observability.mcp_connections import record_connection_closed
-
-        record_connection_closed(
-            connection_id,
-            reason=reason,
-            level=level,
-            error=error,
-            duration_ms=duration_ms,
-        )
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def _spawn_and_wait_with_backoff(
     host: str,
     port: int,
@@ -2070,12 +1541,13 @@ def health_identifies_daecore(payload: dict | None) -> bool:
     return _health_claims_daecore(payload)
 
 
-def pidfile_identifies_daemon(host: str, port: int) -> bool:
-    return _pidfile_claims_daemon(host, port)
-
-
-def daemon_process_id(host: str, port: int) -> int | None:
-    return _pidfile_daemon_pid(host, port)
+def daemon_process_id(
+    host: str,
+    port: int,
+    *,
+    health: dict | None = None,
+) -> int | None:
+    return _pidfile_daemon_pid(host, port, health=health)
 
 
 def terminate_daemon_process(pid: int) -> bool:
@@ -2138,11 +1610,15 @@ def _route_and_run() -> None:
         _run_in_process_stdio()
         return
 
-    url, host, port, explicit_url = _resolve_daemon_url()
+    try:
+        url, host, port, explicit_url = _resolve_daemon_url()
+    except (TypeError, ValueError) as exc:
+        print(f'daecore launcher: invalid daemon endpoint ({exc}).', file=sys.stderr)
+        sys.exit(2)
 
     if _tcp_alive(host, port):
         if _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
-            _run_proxy_hard(url, explicit_url)
+            _run_proxy_hard(url, host, port, explicit_url=explicit_url)
             return
         if mode == "force":
             _print_launcher_failure(
@@ -2170,6 +1646,15 @@ def _route_and_run() -> None:
         )
         sys.exit(2)
 
+    if explicit_url:
+        _print_launcher_failure(
+            f"daecore launcher: explicit daemon endpoint {host}:{port} is "
+            "unavailable; start that endpoint and retry.",
+            host,
+            port,
+        )
+        sys.exit(2)
+
     lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
     if lock_fd is None:
         if _wait_for_daemon(
@@ -2178,7 +1663,7 @@ def _route_and_run() -> None:
             timeout_sec=_peer_spawn_wait_timeout(),
             explicit_url=explicit_url,
         ):
-            _run_proxy_hard(url, explicit_url)
+            _run_proxy_hard(url, host, port, explicit_url=explicit_url)
             return
         _print_launcher_failure(
             "daecore launcher: spawn lock unavailable and no peer daemon became "
@@ -2210,32 +1695,176 @@ def _route_and_run() -> None:
         if lock_fd is not None:
             _release_spawn_lock(lock_fd)
 
-    _run_proxy_hard(url, explicit_url)
+    _run_proxy_hard(url, host, port, explicit_url=explicit_url)
 
 
-def _run_proxy_hard(url: str, explicit_url: bool = False) -> None:
-    """Run the stdio↔HTTP proxy; exit with code 2 on import or runtime fault.
+def _active_maintenance_correlation_id() -> str | None:
+    """Return a validated active maintenance identity without mutating it."""
+    try:
+        from daecore.daemon.maintenance.intent import read_maintenance_intent
 
-    Hard errors replace silent in-process fallback so orphaned in-process
-    daecore instances cannot accumulate when the proxy path is unavailable.
+        intent = read_maintenance_intent()
+    except Exception:  # noqa: BLE001 - corrupt state is not planned downtime
+        return None
+    return None if intent is None else intent.correlation_id
+
+
+class _RelayTelemetry:
+    """Persisted continuity records for one relay pump lifetime.
+
+    The relay itself never imports daecore, so it only signals ``outage`` /
+    ``recovered`` pump facts; this recorder — living on the launcher side,
+    where daecore imports are ordinary — turns them into the durable
+    ``mcp_connection_*`` and ``mcp_continuity.*`` records that ``daecore
+    status`` and the tool-transport health contract read. One connection row
+    spans the whole pump (the transport is a POST per frame, so the host
+    session is the only meaningful connection unit). Every write is
+    best-effort: telemetry must never take down the transport.
     """
-    try:
-        import anyio
-    except ImportError:
-        print(
-            "daecore launcher: `anyio` unavailable; cannot run proxy.",
-            file=sys.stderr,
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._connection_id = str(uuid.uuid4())
+        self._started = time.perf_counter()
+        self._continuity_id: str | None = None
+        self._maintenance_id: str | None = None
+        self._closed = False
+
+    def opened(self) -> None:
+        try:
+            from daecore.observability.mcp_connections import record_connection_opened
+
+            record_connection_opened(
+                self._connection_id, url=self._url, launcher_pid=os.getpid(),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __call__(self, event: str, **fields) -> None:
+        """Relay observer entry point (see ``mcp_relay.run_relay``)."""
+        if event == 'outage':
+            self._record_outage(fields.get('reason') or 'daemon unreachable')
+        elif event == 'recovered':
+            self._record_recovered()
+
+    def closed(self, *, reason: str, level: str, error: str | None = None) -> None:
+        """Record the pump's end: continuity fact first, then the close row.
+
+        A clean stdio close is the host detaching; anything else is an
+        unhealed interruption and keeps (or opens) the outage/planned episode
+        so a restart of the relay can correlate its recovery.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        if reason == 'stdio_closed':
+            self._record_continuity('detached', correlation_id=self._continuity_id)
+            self._continuity_id = None
+            self._maintenance_id = None
+        else:
+            self._record_outage(reason)
+        try:
+            from daecore.observability.mcp_connections import record_connection_closed
+
+            record_connection_closed(
+                self._connection_id,
+                reason=reason,
+                level=level,
+                error=error,
+                duration_ms=(time.perf_counter() - self._started) * 1000,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _record_outage(self, reason: str) -> None:
+        if self._continuity_id is None:
+            self._continuity_id = str(uuid.uuid4())
+            self._maintenance_id = _active_maintenance_correlation_id()
+        kind = 'planned' if self._maintenance_id is not None else 'outage'
+        self._record_continuity(
+            kind,
+            correlation_id=self._continuity_id,
+            maintenance_correlation_id=self._maintenance_id,
+            reason=reason,
         )
-        sys.exit(2)
+
+    def _record_recovered(self) -> None:
+        if self._continuity_id is None:
+            return
+        self._record_continuity('recovered', correlation_id=self._continuity_id)
+        self._continuity_id = None
+        self._maintenance_id = None
+
+    @staticmethod
+    def _record_continuity(
+        kind: str,
+        *,
+        correlation_id: str | None = None,
+        maintenance_correlation_id: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        try:
+            from daecore.observability.mcp_connections import (
+                ContinuityKind,
+                record_continuity_event,
+            )
+
+            record_continuity_event(
+                ContinuityKind(kind),
+                correlation_id=correlation_id,
+                maintenance_correlation_id=maintenance_correlation_id,
+                reason=reason,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _run_proxy_hard(
+    url: str,
+    host: str,
+    port: int,
+    *,
+    explicit_url: bool = False,
+) -> None:
+    """Run the native-free relay protocol over this process's stdio.
+
+    One transport implementation serves both the stable relay copy and this
+    console entry point: the launcher keeps its richer pre-attach discipline
+    (trust checks, replacement, spawn lock) and the persisted continuity
+    telemetry, then hands the pump to the relay protocol, which owns
+    reconnection, daemon recovery, and the at-most-once ``tools/call``
+    contract. Hard errors replace silent in-process fallback so orphaned
+    in-process daecore instances cannot accumulate.
+    """
+    from daecore.scripts import mcp_relay
+
+    spawn_timeout = _peer_spawn_wait_timeout()
+    telemetry = _RelayTelemetry(url)
 
     try:
-        anyio.run(_run_proxy_resilient, url, explicit_url)
+        mcp_relay._force_utf8_stdio()
+        mcp_relay._start_parent_watchdog()
+        mcp_relay.start_readiness_reporter(
+            host, port, spawn_timeout, label='daecore launcher',
+        )
+        telemetry.opened()
+        mcp_relay.run_relay(
+            url=url, host=host, port=port, spawn_timeout=spawn_timeout,
+            observer=telemetry, hold_conversation=True,
+            allow_spawn=not explicit_url,
+        )
     except Exception as exc:  # noqa: BLE001
+        telemetry.closed(
+            reason='proxy_failed',
+            level='error',
+            error=f"{exc.__class__.__name__}: {exc}",
+        )
         print(
-            f"daecore launcher: proxy to {url} failed ({exc.__class__.__name__}: {exc}).",
+            f"daecore launcher: relay to {url} failed ({exc.__class__.__name__}: {exc}).",
             file=sys.stderr,
         )
         sys.exit(2)
+    telemetry.closed(reason='stdio_closed', level='info')
 
 
 def main() -> None:

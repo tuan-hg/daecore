@@ -219,7 +219,7 @@ def test_unknown_top_level_key_is_rejected() -> None:
         ('[fusion]\nalpha = "0.6"\n', 'fusion.alpha'),
         ('[fusion]\nrrf_k = true\n', 'fusion.rrf_k'),
         ('[live_reindex]\nquiet_window_ms = "500"\n', 'live_reindex.quiet_window_ms'),
-        ('[daemon]\nidle_timeout_sec = false\n', 'daemon.idle_timeout_sec'),
+        ('[daemon]\nkeep_running = "yes"\n', 'daemon.keep_running'),
         ('[mcp]\ntool_timeout_sec = "30"\n', 'mcp.tool_timeout_sec'),
         ('[setup.daemon]\nbind_host = ""\n', 'setup.daemon.bind_host'),
     ],
@@ -296,7 +296,7 @@ def test_semantically_invalid_supported_table_is_rejected() -> None:
         ('[fusion]\nrrf_k = 0\n', 'fusion.rrf_k'),
         ('[live_reindex]\nquiet_window_ms = -1\n', 'live_reindex.quiet_window_ms'),
         ('[live_reindex]\nmax_wait_ms = -1\n', 'live_reindex.max_wait_ms'),
-        ('[daemon]\nidle_timeout_sec = -1\n', 'daemon.idle_timeout_sec'),
+        ('[daemon]\nidle_timeout_sec = 60\n', 'daemon.idle_timeout_sec'),
     ],
 )
 def test_global_numeric_ranges_are_validated(body: str, field: str) -> None:

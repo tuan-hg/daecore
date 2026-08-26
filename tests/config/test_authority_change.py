@@ -111,7 +111,7 @@ def test_index_geometry_edit_stages_refresh_not_rebuild() -> None:
 
 
 @pytest.mark.parametrize(('table', 'key'), [
-    ('daemon', 'idle_timeout_sec = 60'),
+    ('daemon', 'keep_running = true'),
     ('update', 'auto_reconcile = false'),
     ('mcp', 'rate_limit_per_min = 10'),
     ('live_reindex', 'quiet_window_ms = 500'),

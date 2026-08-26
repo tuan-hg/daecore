@@ -22,7 +22,7 @@ def cmd_version(args):
     return exit_codes.OK
 
 
-_STATUS_JSON_SCHEMA = 3
+_STATUS_JSON_SCHEMA = 4
 
 
 def _read_served_generation() -> tuple[int | None, float | None]:
@@ -127,7 +127,8 @@ def cmd_status(args):
             if _d_models_warm
             else ('cold' if _d_models_warm is not None else '-')
         )
-        _d_countdown = _snap.get('idle_countdown_sec')
+        _d_attachments = _snap.get('attachments')
+        _d_readiness = _snap.get('readiness')
         _d_locked = _snap.get('locked') or {}
         _d_live_updates = _snap.get('live_updates')
         from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
@@ -172,7 +173,8 @@ def cmd_status(args):
             _d_accel_label,
             _d_models_warm,
             _d_models_str,
-            _d_countdown,
+            _d_attachments,
+            _d_readiness,
             _d_locked,
             _d_live_updates,
             _sync_policy,
@@ -200,7 +202,8 @@ def cmd_status(args):
         _d_accel_label,
         _d_models_warm,
         _d_models_str,
-        _d_countdown,
+        _d_attachments,
+        _d_readiness,
         _d_locked,
         _d_live_updates,
         _sync_policy,
@@ -230,7 +233,10 @@ def cmd_status(args):
                 'port': _d_port if _daemon_alive else None,
                 'accelerator': _d_accel_label if _daemon_alive else None,
                 'models_warm': _d_models_warm if _daemon_alive else None,
-                'idle_countdown_sec': _d_countdown if _daemon_alive else None,
+                # Demand-lifetime facts: content-free lease counts, in-flight
+                # requests, keep_running, and grace state — never lease tokens
+                # or client identities.
+                'attachments': _d_attachments if _daemon_alive else None,
                 'locked': _d_locked if _daemon_alive else None,
             },
             # Residency observability. Top-level (not under `daemon`) so the
@@ -250,6 +256,11 @@ def cmd_status(args):
                 'number': _generation,
                 'last_flip': _last_flip,
             },
+            # Readiness boundary. Top-level like `residency`: the `daemon`
+            # object is pinned by exact-dict equality, so an additive field
+            # must not land inside it. A terminal 'failed' phase here names
+            # the failure_class and the exact repair command.
+            'readiness': _d_readiness if _daemon_alive else None,
             'live_updates': _d_live_updates if _daemon_alive else None,
             'sync': _sync_policy,
             'maintenance': _maintenance,
@@ -276,8 +287,12 @@ def cmd_status(args):
     term.header('System status', str(report.daecore_home), stream=sys.stdout)
 
     if _daemon_alive:
-        from daecore.daemon.status import _fmt_duration as _dfmt
-        from daecore.daemon.status import _fmt_model_residency
+        from daecore.daemon.status import (
+            _fmt_attachments,
+            _fmt_lifetime,
+            _fmt_model_residency,
+            _fmt_readiness,
+        )
         term.panel('daemon', [
             ('state', 'running', ('green',)),
             ('bind', f'{_d_host}:{_d_port}'),
@@ -286,8 +301,10 @@ def cmd_status(args):
             # embedder+searcher readiness predicate. Model-by-model residency
             # is rendered separately and includes the lazily loaded reranker.
             ('recall path', _d_models_str),
+            ('readiness', _fmt_readiness(_d_readiness)),
             ('model residency', _fmt_model_residency(_d_model_residency)),
-            ('idle shutdown in', _dfmt(_d_countdown)),
+            ('attachments', _fmt_attachments(_d_attachments)),
+            ('lifetime', _fmt_lifetime(_d_attachments)),
             (
                 'store',
                 'locked — run `daecore doctor`'

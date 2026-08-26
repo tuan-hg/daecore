@@ -13,9 +13,6 @@ const os = require('node:os');
 const RENDERED_DAECORE = '{{daecore_command}}';
 const RENDERED_HOST = '{{daemon_bind_host}}';
 const RENDERED_PORT = '{{daemon_port}}';
-// 28800s = 8h, matching the CLI argparse + env defaults so the idle window is
-// the same no matter how the daemon is spawned.
-const IDLE_TIMEOUT_SEC = '28800';
 const MCP_RATE_LIMIT_PER_MIN = '180';
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 const LIFECYCLE_HEARTBEAT_MAX_AGE_MS = 15000;
@@ -251,12 +248,10 @@ function pidAlive(pid) {
 }
 
 function daemonAlive() {
-  // The daemon writes daemon.pid as a bare integer string (serving) or
-  // {"state":"draining","pid":N} while draining — see daemon/runtime.py. It
-  // never writes a port, so the old {pid,port} JSON check matched neither form
-  // and always returned false (silently breaking autostart-skip). Parse
-  // both real forms; a draining
-  // daemon is not serving.
+  // Current runtimes publish a JSON pidfile with state, pid, host, port, and
+  // attachment token. During a runtime handoff this copied hook may still see
+  // the predecessor's bare pid or smaller JSON shape, so accept those too. A
+  // draining daemon is alive but is not available to serve a new session.
   let raw;
   try {
     raw = fs.readFileSync(pidFile(), 'utf8').trim();
@@ -491,7 +486,6 @@ function spawnDaemonUnchecked(root) {
     'serve',
     '--host', daemonHost(),
     '--port', String(daemonPort()),
-    '--idle-timeout-sec', IDLE_TIMEOUT_SEC,
   ];
 
   try {
@@ -569,7 +563,7 @@ async function run() {
   const res = spawnDaemonUnchecked(root);
   if (res.spawned) {
     return {
-      stderr: `[daecore-daemon] startup requested pid=${res.pid} on ${daemonHost()}:${daemonPort()} (central readiness pending; idle-timeout ${IDLE_TIMEOUT_SEC}s)\n`,
+      stderr: `[daecore-daemon] startup requested pid=${res.pid} on ${daemonHost()}:${daemonPort()} (central readiness pending; demand-lived)\n`,
     };
   }
   return { stderr: `[daecore-daemon] auto-spawn skipped: ${res.error}\n` };

@@ -43,7 +43,6 @@ os.environ.update({{
     'LOCALAPPDATA': str(home.parent / 'local-app-data'),
     'DAECORE_DAEMON_MODE': 'auto',
     'DAECORE_DAEMON_PORT': {str(port)!r},
-    'DAECORE_EAGER_LOAD': '0',
     'DAECORE_SPAWN_TIMEOUT': '20',
 }})
 os.environ.pop('DAECORE_DAEMON_URL', None)

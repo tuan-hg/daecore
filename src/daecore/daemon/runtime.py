@@ -15,7 +15,6 @@ independently by callers that need them.
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
@@ -304,21 +303,6 @@ def restore_current_target(target: Path | None) -> None:
     rollback_path.unlink(missing_ok=True)
 
 
-def mark_draining(pid: int) -> None:
-    """Write ``{"state":"draining","pid":N}`` to ``daemon.pid``.
-
-    Idempotent. Caller MUST hold the singleton daemon lock when
-    invoking — race-free with respect to other daemons because at most
-    one daemon ever holds the lock.
-    """
-    (home() / "daemon.pid").write_text(json.dumps({"state": "draining", "pid": pid}))
-
-
-def clear_draining(pid: int) -> None:
-    """Restore integer-PID form on clean shutdown / drain abort."""
-    (home() / "daemon.pid").write_text(str(pid))
-
-
 # === Internal helpers =========================================================
 
 
@@ -365,34 +349,22 @@ def _read_rollback() -> Path | None:
 
 
 def _read_pid_state() -> tuple[str, int] | None:
-    """Parse ``daemon.pid``. Supports legacy integer-PID and new JSON form.
+    """Classified ``daemon.pid`` read via the one schema-aware parser.
 
-    Returns ``(state, pid)`` where state is ``"alive"`` (legacy form) or
-    whatever the JSON's ``"state"`` field carries (``"draining"`` or
-    ``"alive"``). None on missing / unparseable / empty.
+    Returns ``(state, pid)``: schema-2 records carry ``"running"`` /
+    ``"draining"`` (the legacy bare-integer and pre-schema forms default to
+    ``"running"``); ``pid`` is 0 when the record carries none. None on
+    missing / unparseable / empty.
     """
-    pid_path = home() / "daemon.pid"
-    if not pid_path.exists():
-        return None
+    from daecore.daemon.pidfile import read_pidfile
+
     try:
-        raw = pid_path.read_text().strip()
+        parsed = read_pidfile(home() / "daemon.pid")
     except OSError:
         return None
-    if not raw:
+    if parsed is None:
         return None
-    # Legacy form: bare integer.
-    try:
-        return ("alive", int(raw))
-    except ValueError:
-        pass
-    # JSON form: {"state": "...", "pid": N}.
-    try:
-        data = json.loads(raw)
-        state = str(data.get("state", "alive"))
-        pid = int(data.get("pid", 0))
-        return (state, pid)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return None
+    return (parsed.state, parsed.pid if parsed.pid is not None else 0)
 
 
 def _read_heartbeat_ms_ago() -> int | None:
@@ -449,6 +421,4 @@ __all__ = [
     "flip_to",
     "rollback",
     "restore_current_target",
-    "mark_draining",
-    "clear_draining",
 ]

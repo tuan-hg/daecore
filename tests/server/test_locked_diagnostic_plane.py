@@ -18,15 +18,12 @@ def _clear_process_lock_state():
 def test_locked_common_boot_runs_no_content_or_maintenance_hook(monkeypatch):
     from daecore.observability import query_log
 
-    monkeypatch.setenv('DAECORE_EAGER_LOAD', '1')
     monkeypatch.setattr(
-        transport.threading,
-        'Thread',
+        transport.threading, 'Thread',
         lambda **_kwargs: pytest.fail('locked mode must not start warmup'),
     )
     monkeypatch.setattr(
-        query_log,
-        'read_entries',
+        query_log, 'read_entries',
         lambda **_kwargs: pytest.fail('locked mode must not inspect query telemetry'),
     )
     lock_state.set_locked('test key unavailable')
@@ -51,10 +48,8 @@ def test_locked_mcp_resources_refuse_before_reading_content(monkeypatch):
     lock_state.set_locked('test key unavailable')
 
     for resource in (
-        server.resource_sources,
-        server.resource_index_stats,
-        server.resource_memory_stats,
-        server.resource_eval_candidates,
+        server.resource_sources, server.resource_index_stats,
+        server.resource_memory_stats, server.resource_eval_candidates,
     ):
         with pytest.raises(StoreLockedError):
             resource()
@@ -65,9 +60,8 @@ def test_locked_health_snapshot_does_not_try_to_open_index(monkeypatch):
 
     monkeypatch.setattr(
         'daecore.storage.open_db_readonly',
-        lambda *_args, **_kwargs: calls.append('open') or pytest.fail(
-            'locked health must not try to decrypt the index'
-        ),
+        lambda *_a, **_k: calls.append('open')
+        or pytest.fail('locked health must not try to decrypt the index'),
     )
     lock_state.set_locked('test key unavailable')
 

@@ -1,7 +1,6 @@
 """Non-provisioning CLI session for guided durable repair."""
 from __future__ import annotations
 
-import json
 import sys
 import time
 from collections.abc import Callable
@@ -28,14 +27,16 @@ _TERMINAL_WORK = frozenset({"verified", "blocked", "failed"})
 def _worker_available(home: Path, *, now: float | None = None) -> bool:
     current = time.time() if now is None else now
     try:
-        payload = json.loads((home / "daemon.pid").read_text(encoding="utf-8"))
+        from daecore.daemon.pidfile import read_pidfile
+
+        record = read_pidfile(home / "daemon.pid")
         last_seen = float((home / "daemon.last_seen").read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, TypeError, ValueError, json.JSONDecodeError):
+    except (FileNotFoundError, OSError, TypeError, ValueError):
         return False
     return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("pid"), int)
-        and payload["pid"] > 0
+        record is not None
+        and record.complete_current_identity
+        and record.state != 'shutdown-incomplete'
         and 0 <= current - last_seen < 15.0
     )
 

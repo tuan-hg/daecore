@@ -69,6 +69,7 @@ class DaemonHealthAutoClearTests:
             tcp_alive=True,
             pidfile=tmp_path / 'home' / 'daemon.pid',
             health_payload={
+                'pid': 4242,
                 'version': '0.1.0',
                 'runtime_fingerprint': 'fp-old',
                 'drain': {'state': 'active'},

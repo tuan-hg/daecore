@@ -27,7 +27,7 @@ def test_stop_helper_leaves_a_persistent_anonymous_listener_running(
 
     assert result.status == 'unowned'
     assert '127.0.0.1:7424' in result.detail
-    assert 'does not identify as Daecore' in result.detail
+    assert 'not proven to be the same Daecore process' in result.detail
     assert 'left running' in result.detail
     assert calls['tcp_down'] == [(
         '127.0.0.1', 7424,

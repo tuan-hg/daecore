@@ -6,6 +6,13 @@ import argparse
 from daecore.cli.parser.visibility import _unstable_json_help
 
 
+def _tcp_port(value: str) -> int:
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError('port must be between 1 and 65535')
+    return port
+
+
 def _wire_workspace_verbs(sub):
     """Indexing & workspace intake: sync, refresh, absorb, use."""
     sync_p = sub.add_parser(
@@ -192,11 +199,6 @@ def _wire_lifecycle_verbs(sub):
         '--reason',
         help='Optional reason recorded in the sentinel file (for status output).',
     )
-    disable_p.add_argument(
-        '--dry-run',
-        action='store_true',
-        help='Report what would happen without touching disk.',
-    )
 
 
 def _wire_versioning_verbs(sub):
@@ -258,7 +260,7 @@ def _wire_versioning_verbs(sub):
         help='Re-enable Daecore entirely, or enable one workspace',
         description=(
             'Without a workspace, restore the whole installation (removes the '
-            'disable sentinel and starts the daemon). With a workspace '
+            'disable sentinel; the next real demand starts the daemon). With a workspace '
             '(registry id or display name), re-enable that workspace: a '
             'running daemon rescans it to catch up file changes; without one, '
             'the next daemon start sweeps it, or run `daecore refresh` there.'
@@ -269,11 +271,6 @@ def _wire_versioning_verbs(sub):
         nargs='?',
         help='Registered workspace (id or unique display name) to enable; '
              'omit to enable the whole installation.',
-    )
-    enable_p.add_argument(
-        '--dry-run',
-        action='store_true',
-        help='Report what would happen without touching disk.',
     )
 
     status_p = sub.add_parser(
@@ -383,28 +380,15 @@ def _wire_daemon_verbs(sub):
         ),
     )
     serve_p.add_argument(
-        '--port', type=int, default=7424,
+        '--port', type=_tcp_port, default=7424,
         help='Bind port (default: 7424; 1024 + 0x1A30 = "daecore" mnemonic).',
-    )
-    serve_p.add_argument(
-        '--idle-timeout-sec', type=int, default=28800,
-        help=(
-            'Self-exit after this many seconds with no client requests. '
-            'Set to 0 to disable. Default: 28800s = 8h. The auto-spawn '
-            'launcher re-starts the daemon on the next client call, so '
-            'idle shutdown is invisible to clients. '
-            'Override precedence (highest to lowest): '
-            'DAECORE_IDLE_TIMEOUT_SEC env > [daemon].idle_timeout_sec '
-            'in ~/.daecore/daecore.toml > this flag.'
-        ),
     )
     serve_p.add_argument(
         '--pidfile',
         help=(
             'Override pidfile location (default: $DAECORE_HOME/daemon.pid '
-            'or ~/.daecore/daemon.pid). The pidfile records {pid, host, port, '
-            'started_at, python_executable, config} so launchers can probe + '
-            'verify before spawning.'
+            'or ~/.daecore/daemon.pid). The pidfile is the versioned daemon '
+            'identity record launchers probe + verify before spawning.'
         ),
     )
     serve_p.add_argument(

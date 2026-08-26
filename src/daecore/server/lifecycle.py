@@ -78,10 +78,11 @@ def _resolve_rerank_eager() -> tuple[str, bool]:
 
     Returns ``(mode, eager)`` where ``mode`` is the lowercased env value
     (empty string when unset) and ``eager`` is True only when the recall path
-    consumes the cross-encoder (``'replace'``). ``DAECORE_EAGER_LOAD`` decides
-    whether startup invokes warmup at all. An explicit eager-load opt-out or a
-    best-effort warmup failure leaves the first reranked recall to initialize
-    the model through ``searcher._init_reranker`` at point of use.
+    consumes the cross-encoder (``'replace'``). The readiness coordinator
+    (``server.readiness``) drives warm-up at daemon startup. Reranker failure
+    enters its qualified fusion-only fallback; failure of the critical
+    embedder execution is surfaced to readiness and never deferred to the
+    first recall.
     """
     mode = envconf.get('DAECORE_RERANK_MODE').lower()
     return mode, mode == 'replace'
@@ -362,18 +363,19 @@ def _get_model():
     # rather than park here — a caller under the MCP tool deadline would
     # otherwise sit out a multi-minute first-run download and time out.
     # No-op for native/cached models.
+    from daecore.inference.model.assets import ModelAssetsReadOnly
     from daecore.inference.model.registry import (
         ModelStagingInProgress,
         register_embed_model,
     )
     try:
         register_embed_model(cfg.embedder_model, wait=False)
-    except ModelStagingInProgress:
-        raise
-    except TimeoutError:
+    except (ModelAssetsReadOnly, ModelStagingInProgress, TimeoutError):
         # The bundle may be ready, but serving it without a published owner
-        # lets the collector remove it. Refuse this attempt quickly instead of
-        # re-entering the waiting construction path under the tool deadline.
+        # lets the collector remove it. A daemon also reaches this branch when
+        # startup finds missing model bytes under its process-wide read-only
+        # guard. Refuse immediately instead of re-entering the same staging
+        # path through ``make_embedder``.
         raise
     except Exception:  # noqa: BLE001 — staging errors resurface in construction
         pass
@@ -746,7 +748,18 @@ def _start_recall_path_warm() -> None:
                 _state._recall_warm_start_started = False
             print(f"daecore: recall warm-up skipped ({exc})", file=sys.stderr)
 
-    threading.Thread(target=_warm, name='daecore-recall-warm', daemon=True).start()
+    thread = threading.Thread(
+        target=_warm, name='daecore-recall-warm', daemon=True,
+    )
+    try:
+        thread.start()
+    except RuntimeError:
+        # The single-start flag is retry authority. If the OS cannot create
+        # this worker, leave the path truthfully cold but let the next recall
+        # try again instead of making the failure permanent for this process.
+        with _state._singleton_lock:
+            _state._recall_warm_start_started = False
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -885,8 +898,14 @@ def _warmup() -> None:
     _profile('reranker_warmup', rerank_dt[0] + rerank_prime_dt)
 
     if embed_err:
-        # Embedder is on the critical path; lazy retry on first tool call.
+        # Creating the singleton is not readiness proof: provider graph or
+        # first-inference work can fail only when embed() actually runs. Never
+        # publish a full posture from an object that failed this execution or
+        # push the same failure onto the first recall.
         print(f"daecore: embedder warmup failed ({embed_err[0]})", file=sys.stderr)
+        raise RuntimeError(
+            f'critical embedder warm-up failed: {embed_err[0]}'
+        ) from embed_err[0]
     if rerank_err:
         # Reranker is best-effort; the early-exit path skips it anyway.
         print(f"daecore: reranker warmup failed ({rerank_err[0]})", file=sys.stderr)
@@ -990,11 +1009,11 @@ def _kick_off_first_build_locked(config) -> None:
 
 
 def _start_background_first_build(config) -> None:
-    """Warmup (eager) entry: acquire ``_rebuild_lock`` then kick off the build.
+    """Warmup entry: acquire ``_rebuild_lock`` then kick off the build.
 
-    The lazy/opt-out path runs the same kick-off from inside ``_get_searcher``
+    The lazy path runs the same kick-off from inside ``_get_searcher``
     (already holding ``_rebuild_lock``), so the async first build engages
-    regardless of ``DAECORE_EAGER_LOAD``.
+    whether warm-up (readiness-driven) or the first request gets here first.
     """
     with _state._rebuild_lock:
         _kick_off_first_build_locked(config)

@@ -102,7 +102,6 @@ def supersede_memory(
     )
     from daecore.time_utils import utc_now
 
-    _s._check_mcp_rate_limit('supersede_memory', ctx)
     if not target_memory_id or not isinstance(target_memory_id, str):
         return "ERROR: target_memory_id must be a non-empty string."
     if not correction_reason or not isinstance(correction_reason, str):
@@ -341,7 +340,6 @@ def merge_memories(
     )
     from daecore.time_utils import utc_now
 
-    _s._check_mcp_rate_limit('merge_memories', ctx)
     if not isinstance(target_memory_ids, list) or not all(
         isinstance(t, str) and t for t in target_memory_ids
     ):
@@ -557,7 +555,6 @@ def revert_correction(
     from daecore.memory.correction import CorrectionError
     from daecore.memory.correction import revert_correction as _revert_correction
 
-    _s._check_mcp_rate_limit('revert_correction', ctx)
     if not correction_id or not isinstance(correction_id, str):
         return "ERROR: correction_id must be a non-empty string."
 
@@ -662,7 +659,6 @@ def annotate_memory(
         is_annotate_denied,
     )
 
-    _s._check_mcp_rate_limit('annotate_memory', ctx)
     if not target_memory_id or not isinstance(target_memory_id, str):
         return "ERROR: target_memory_id must be a non-empty string."
     if not annotation_class or not isinstance(annotation_class, str):

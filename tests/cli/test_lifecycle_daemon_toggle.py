@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -18,13 +19,8 @@ class _ColorTTY(io.StringIO):
         return True
 
 
-def _args(tmp_path, *, scope="user", dry_run=False):
-    return SimpleNamespace(
-        project_root=tmp_path,
-        scope=scope,
-        dry_run=dry_run,
-        reason=None,
-    )
+def _args(tmp_path, *, scope="user"):
+    return SimpleNamespace(project_root=tmp_path, scope=scope, reason=None)
 
 
 def _sentinel_result(tmp_path, *, status, scope="user"):
@@ -167,8 +163,9 @@ def test_disable_project_noop_does_not_touch_daemon(tmp_path, monkeypatch):
     assert calls == []
 
 
-def test_enable_user_transition_starts_daemon(tmp_path, monkeypatch, capsys):
-    calls = []
+def test_enable_user_transition_leaves_startup_to_the_next_demand(
+    tmp_path, monkeypatch, capsys,
+):
     monkeypatch.setattr(
         "daecore.sentinel.lifecycle.is_disabled",
         lambda **_kwargs: False,
@@ -178,17 +175,16 @@ def test_enable_user_transition_starts_daemon(tmp_path, monkeypatch, capsys):
         lambda **_kwargs: [_sentinel_result(tmp_path, status="removed")],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_start_daemon_for_lifecycle",
-        lambda: calls.append("start") or _daemon_result("started"),
-        raising=False,
+        'daecore.scripts.mcp_launcher._spawn_and_wait_with_backoff',
+        lambda *_a, **_k: pytest.fail('enable pre-started an unattached daemon'),
     )
 
     code = daemon_commands.cmd_enable(_args(tmp_path))
 
     assert code == exit_codes.OK
-    assert calls == ["start"]
-    assert "enabled; daemon healthy" in capsys.readouterr().out
+    rendered = capsys.readouterr().out
+    assert "enabled" in rendered
+    assert "daemon healthy" not in rendered
 
 
 @pytest.mark.parametrize(
@@ -207,9 +203,9 @@ def test_enable_user_transition_starts_daemon(tmp_path, monkeypatch, capsys):
             "removed",
             True,
             "Removing disabled state",
-            "Starting daemon",
-            "started",
-            "enabled; daemon healthy",
+            None,
+            None,
+            "enabled",
         ),
         (
             "disable",
@@ -258,11 +254,12 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
         f"daecore.sentinel.lifecycle.{verb}",
         sentinel_transition,
     )
-    monkeypatch.setattr(
-        daemon_commands,
-        f"_{'start' if verb == 'enable' else 'stop'}_daemon_for_lifecycle",
-        daemon_transition,
-    )
+    if daemon_stage is not None:
+        monkeypatch.setattr(
+            daemon_commands,
+            "_stop_daemon_for_lifecycle",
+            daemon_transition,
+        )
 
     handler = getattr(daemon_commands, f"cmd_{verb}")
     assert handler(_args(tmp_path)) == exit_codes.OK
@@ -273,27 +270,21 @@ def test_user_transition_morphs_one_live_row_into_compact_verdict(
     assert final_detail in visible[1]
     assert str(tmp_path) not in "\n".join(visible)
     assert sentinel_stage not in "\n".join(visible)
-    assert daemon_stage not in "\n".join(visible)
+    if daemon_stage is not None:
+        assert daemon_stage not in "\n".join(visible)
 
 
-def test_enable_user_noop_reconciles_daemon(tmp_path, monkeypatch):
-    # Symmetric with the disable case: a no-op `enable` on the sentinel does
-    # not prove the daemon is actually running, so it must still be checked
-    # (and restarted if a prior `enable` left it down).
-    calls = []
+def test_enable_user_noop_does_not_prestart_a_daemon(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "daecore.sentinel.lifecycle.enable",
         lambda **_kwargs: [_sentinel_result(tmp_path, status="noop")],
     )
     monkeypatch.setattr(
-        daemon_commands,
-        "_start_daemon_for_lifecycle",
-        lambda: calls.append("start") or _daemon_result("started"),
-        raising=False,
+        'daecore.scripts.mcp_launcher._spawn_and_wait_with_backoff',
+        lambda *_a, **_k: pytest.fail('enable no-op pre-started a daemon'),
     )
 
     assert daemon_commands.cmd_enable(_args(tmp_path)) == exit_codes.OK
-    assert calls == ["start"]
 
 
 def test_enable_project_transition_does_not_touch_singleton_daemon(
@@ -306,13 +297,6 @@ def test_enable_project_transition_does_not_touch_singleton_daemon(
             _sentinel_result(tmp_path, status="removed", scope="project")
         ],
     )
-    monkeypatch.setattr(
-        daemon_commands,
-        "_start_daemon_for_lifecycle",
-        lambda: calls.append("start") or _daemon_result("started"),
-        raising=False,
-    )
-
     assert daemon_commands.cmd_enable(
         _args(tmp_path, scope="project")
     ) == exit_codes.OK
@@ -335,25 +319,6 @@ def test_daemon_transition_failure_makes_command_fail(tmp_path, monkeypatch, cap
 
     assert code == exit_codes.FAILED
     assert "daemon remained reachable" in capsys.readouterr().out
-
-
-def test_disable_dry_run_never_touches_daemon(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable",
-        lambda **_kwargs: [_sentinel_result(tmp_path, status="dry-run-create")],
-    )
-    monkeypatch.setattr(
-        daemon_commands,
-        "_stop_daemon_for_lifecycle",
-        lambda: calls.append("stop") or _daemon_result("stopped"),
-        raising=False,
-    )
-
-    assert daemon_commands.cmd_disable(
-        _args(tmp_path, dry_run=True)
-    ) == exit_codes.OK
-    assert calls == []
 
 
 def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
@@ -379,9 +344,13 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
         mcp_launcher, "_read_daemon_health", lambda *_args: {"service": "daecore"}
     )
     monkeypatch.setattr(mcp_launcher, "_health_claims_daecore", lambda _health: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_claims_daemon", lambda *_args: True)
+    monkeypatch.setattr(
+        mcp_launcher, "_pidfile_claims_daemon", lambda *_args, **_kwargs: True,
+    )
     monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", lambda *_args: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", lambda *_args: 4242)
+    monkeypatch.setattr(
+        mcp_launcher, "_pidfile_daemon_pid", lambda *_args, **_kwargs: 4242,
+    )
     monkeypatch.setattr(mcp_launcher, "_terminate_pid", lambda pid: pid == 4242)
     monkeypatch.setattr(mcp_launcher, "_wait_for_tcp_down", lambda *_args: True)
     monkeypatch.setattr(mcp_launcher, "_pidfile_path", lambda: tmp_path / "daemon.pid")
@@ -401,6 +370,7 @@ def _stop_helper_seams(
     terminate_ok=True,
     tcp_down_ok=True,
     process_exit_ok=True,
+    health_owned=True,
 ):
     """Wire `_stop_daemon_for_lifecycle`'s launcher seams; return the call log."""
     from daecore.daemon import lifecycle_gate
@@ -424,10 +394,17 @@ def _stop_helper_seams(
     monkeypatch.setattr(
         mcp_launcher, "_read_daemon_health", lambda *_args: {"service": "daecore"}
     )
-    monkeypatch.setattr(mcp_launcher, "_health_claims_daecore", lambda _health: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_claims_daemon", lambda *_args: True)
-    monkeypatch.setattr(mcp_launcher, "_request_daemon_replace", lambda *_args: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", lambda *_args: pid)
+    monkeypatch.setattr(
+        mcp_launcher, "_health_claims_daecore", lambda _health: health_owned,
+    )
+    monkeypatch.setattr(
+        mcp_launcher,
+        "_request_daemon_replace",
+        lambda *_args: calls.setdefault("drained", True),
+    )
+    monkeypatch.setattr(
+        mcp_launcher, "_pidfile_daemon_pid", lambda *_args, **_kwargs: pid,
+    )
     def terminate(pid):
         calls.setdefault('terminated', []).append(pid)
         return terminate_ok
@@ -453,11 +430,12 @@ def test_stop_helper_accepts_a_down_port_when_terminate_was_unconfirmed(
 ):
     # The reported incident: TerminateProcess was issued, the loaded host did
     # not surface the exit inside the poll budget, and the daemon died moments
-    # later. The endpoint is the contract an operator can observe, so a port
-    # that reached the stopped state — with the process exit then CONFIRMED
-    # under its own budget — is a successful stop, reported honestly as
-    # slow-to-exit rather than as a failure.
-    (tmp_path / "daemon.pid").write_text("{}", encoding="utf-8")
+    # later. Success rests on the process exit being CONFIRMED under its own
+    # wider budget, not on the port closing; the freed port only licenses the
+    # second poll. Reported honestly as slow-to-exit rather than as a failure.
+    (tmp_path / "daemon.pid").write_text(
+        '{"schema": 2, "state": "running", "pid": 4242}', encoding="utf-8",
+    )
     calls = _stop_helper_seams(monkeypatch, tmp_path, terminate_ok=False)
 
     result = daemon_commands._stop_daemon_for_lifecycle()
@@ -486,7 +464,9 @@ def test_stop_helper_keeps_pidfile_and_errors_when_the_process_never_exits(
     # Port freed, process stuck: reporting 'stopped' here would exit 0 with a
     # live daemon, and clearing the pidfile would discard the only remaining
     # handle on it. The stop must surface an error naming the pid.
-    (tmp_path / "daemon.pid").write_text("{}", encoding="utf-8")
+    (tmp_path / "daemon.pid").write_text(
+        '{"schema": 2, "state": "running", "pid": 4242}', encoding="utf-8",
+    )
     calls = _stop_helper_seams(
         monkeypatch, tmp_path, terminate_ok=False, process_exit_ok=False,
     )
@@ -497,6 +477,51 @@ def test_stop_helper_keeps_pidfile_and_errors_when_the_process_never_exits(
     assert "4242" in result.detail and "did not exit" in result.detail
     assert "pidfile was kept" in result.detail
     assert (tmp_path / "daemon.pid").exists()
+    assert calls.get("released") is True
+
+
+def test_stop_helper_refuses_before_drain_when_process_identity_changes(
+    tmp_path, monkeypatch,
+):
+    # The pidfile/health pair passed the first check but changed before PID
+    # capture. No drain or signal is safe after that race.
+    pidfile = tmp_path / "daemon.pid"
+    pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 9999}', "utf-8")
+    calls = _stop_helper_seams(
+        monkeypatch, tmp_path, pid=None, tcp_down_ok=False,
+    )
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "unowned"
+    assert "same Daecore process" in result.detail
+    assert pidfile.exists()
+    assert calls.get("released") is True
+    assert "drained" not in calls
+    assert "terminated" not in calls
+    assert calls["tcp_down"] == [
+        ("127.0.0.1", 7424, daemon_commands._IDENTITY_SETTLE_TIMEOUT_SEC),
+    ]
+    assert "process_down" not in calls
+
+
+def test_stop_helper_never_signals_from_health_identity_alone(
+    tmp_path, monkeypatch,
+):
+    calls = _stop_helper_seams(
+        monkeypatch,
+        tmp_path,
+        health_owned=True,
+        pid=None,
+        tcp_down_ok=False,
+    )
+
+    result = daemon_commands._stop_daemon_for_lifecycle()
+
+    assert result.status == "unowned"
+    assert "same Daecore process" in result.detail
+    assert "drained" not in calls
+    assert "terminated" not in calls
     assert calls.get("released") is True
 
 
@@ -526,7 +551,7 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     )
     drained = False
 
-    def _pid_before_drain(_host, _port):
+    def _pid_before_drain(_host, _port, **_kwargs):
         return 4242 if not drained else None
 
     def _drain(_host, _port):
@@ -547,9 +572,11 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     ]
     # The drain removed the ordinary pidfile, so the controller must restore a
     # durable recovery identity instead of losing its only handle on the live
-    # process.
+    # process — written through the one schema-aware writer so every
+    # classified reader trusts it.
     recovered = json.loads(pidfile.read_text(encoding="utf-8"))
     assert recovered == {
+        "schema": 2,
         "host": "127.0.0.1",
         "pid": 4242,
         "port": 7424,
@@ -564,7 +591,10 @@ def test_running_daemon_observes_user_disable_and_exits_after_drain(
     from daecore.daemon import drain
 
     pidfile = tmp_path / "daemon.pid"
-    pidfile.write_text('{"pid": 4242}', encoding="utf-8")
+    pidfile.write_text(
+        f'{{"schema": 2, "state": "running", "pid": {os.getpid()}}}',
+        encoding="utf-8",
+    )
     calls: list[object] = []
 
     controller = SimpleNamespace(
@@ -756,52 +786,3 @@ def test_sentinel_failure_does_not_claim_the_state_holds(
     rendered = capsys.readouterr().out
     assert code == exit_codes.FAILED
     assert "the disabled sentinel is in place" not in rendered
-
-
-def test_enable_partial_failure_states_the_sentinel_is_removed(
-    tmp_path, monkeypatch, capsys,
-):
-    monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.is_disabled",
-        lambda **_kwargs: True,
-    )
-    monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.enable",
-        lambda **_kwargs: [_sentinel_result(tmp_path, status="removed")],
-    )
-    monkeypatch.setattr(
-        daemon_commands,
-        "_start_daemon_for_lifecycle",
-        lambda: _daemon_result("error", "did not become healthy"),
-        raising=False,
-    )
-
-    code = daemon_commands.cmd_enable(_args(tmp_path))
-
-    rendered = capsys.readouterr().out
-    assert code == exit_codes.FAILED
-    assert "the disabled sentinel is removed" in rendered
-    assert "unfenced" in rendered
-
-
-def test_start_helper_spawns_and_verifies_daemon(monkeypatch):
-    from daecore.daemon import spawn_guard
-    from daecore.scripts import mcp_launcher
-
-    monkeypatch.setattr(spawn_guard, "daemon_spawn_refusal", lambda: None)
-    monkeypatch.setattr(
-        mcp_launcher,
-        "_resolve_daemon_url",
-        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
-    )
-    monkeypatch.setattr(
-        mcp_launcher, "_daemon_alive_and_trusted", lambda *_args, **_kwargs: False
-    )
-    monkeypatch.setattr(mcp_launcher, "_tcp_alive", lambda *_args, **_kwargs: False)
-    monkeypatch.setattr(
-        mcp_launcher, "_spawn_and_wait_with_backoff", lambda *_args: True
-    )
-
-    result = daemon_commands._start_daemon_for_lifecycle()
-
-    assert result.status == "started"

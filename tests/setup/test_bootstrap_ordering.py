@@ -43,7 +43,6 @@ def test_pidfile_written_after_bind(tmp_path):
 
     env = os.environ.copy()
     env["DAECORE_HOME"] = str(home)
-    env["DAECORE_EAGER_LOAD"] = "0"   # skip ONNX warmup to speed up test
     env["PYTHONPATH"] = pythonpath
     platform_control = tmp_path / "platform-control"
     if os.name == "nt":
@@ -60,7 +59,6 @@ def test_pidfile_written_after_bind(tmp_path):
         sys.executable, "-m", "daecore.cli", "serve",
         "--host", "127.0.0.1",
         "--port", str(port),
-        "--idle-timeout-sec", "0",
     ]
 
     proc = subprocess.Popen(

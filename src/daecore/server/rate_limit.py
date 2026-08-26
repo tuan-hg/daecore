@@ -1,9 +1,10 @@
 """MCP tool rate-limit wrapper.
 
 This module bridges the import-light limiter in ``daecore.mcp.rate_limit``
-to MCPServer tool handlers. It keeps the policy local to the MCP surface:
-tools call ``check_mcp_rate_limit(...)`` before expensive retrieval or
-write work, and over-cap requests return a structured JSON-RPC error.
+to the MCP surface. The common tool guard (``tool_runtime.run_mcp_tool``)
+calls ``check_mcp_rate_limit(...)`` before any other gate, so every
+registered public tool is limited by construction; over-cap requests
+return a structured JSON-RPC error. Tool bodies carry no enforcement.
 """
 from __future__ import annotations
 
@@ -101,6 +102,12 @@ def _limiter_for(limit: int) -> RateLimiter:
         return limiter
 
 
+def reset_rate_limiters_for_tests() -> None:
+    """Clear process buckets so one pytest example cannot rate-limit another."""
+    with _LIMITER_LOCK:
+        _LIMITERS.clear()
+
+
 def _client_id(ctx: Any | None) -> str:
     """Stable rate-limit identity: ``runtime:session``.
 
@@ -141,4 +148,5 @@ def _emit_rate_limited_event(
 __all__ = [
     'RATE_LIMIT_ERROR_CODE',
     'check_mcp_rate_limit',
+    'reset_rate_limiters_for_tests',
 ]

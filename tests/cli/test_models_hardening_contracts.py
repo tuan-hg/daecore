@@ -97,9 +97,7 @@ def test_models_status_stays_reachable_while_disabled(
     assert reached == ['status']
 
 
-def test_models_prepare_is_fenced_unless_explicitly_overridden(
-    disabled_home, monkeypatch,
-):
+def test_models_prepare_is_fenced_while_disabled(disabled_home, monkeypatch):
     reached = []
     handlers = cli_parser._build_command_handlers()
     handlers['models'] = lambda _args: reached.append('prepare') or exit_codes.OK
@@ -107,9 +105,3 @@ def test_models_prepare_is_fenced_unless_explicitly_overridden(
         ['daecore', 'models', 'prepare'], monkeypatch, handlers=handlers,
     ) == exit_codes.DISABLED
     assert not reached
-    assert _run(
-        ['daecore', 'models', 'prepare', '--while-disabled'],
-        monkeypatch,
-        handlers=handlers,
-    ) == exit_codes.OK
-    assert reached == ['prepare']

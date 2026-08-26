@@ -915,19 +915,39 @@ def _flip_and_emit(
     flip_current_symlink: Callable[[Path, Path], None] | None,
     operation: str,
 ) -> InstallOutcome:
-    """Flip ``current`` onto ``target_dir`` and record the install event.
+    """Publish the candidate relay, flip ``current``, and record the event.
 
     Shared tail of the fresh-build and adopt-existing paths — both end in the
-    same atomic flip + stable-relay refresh + ``update.installed`` emit.
+    same stable-relay publication + atomic flip + ``update.installed`` emit.
     ``prior_dir`` (the pointer's target before the flip) rides the event as
-    the rollback target. A flip failure is the one way an otherwise-
-    provisioned runtime still fails."""
+    the rollback target.
+
+    The stable relay is published before the pointer moves. New relay
+    processes are barred by ``update.lock`` during this window, while already
+    running relays keep their in-memory code. If publication fails, activation
+    has made no runtime change. After a crash between publication and flip, the
+    candidate relay's promotion-handoff compatibility can still speak to the
+    predecessor daemon; the more dangerous inverse (new daemon with an old
+    request-only relay) is impossible.
+    """
     flip_fn = (
         flip_current_symlink
         if flip_current_symlink is not None
         else _default_flip_current_symlink
     )
     current_link = root / 'current'
+    try:
+        _refresh_stable_relay(target_dir)
+    except Exception as exc:  # noqa: BLE001 - activation must fail before the flip
+        return InstallOutcome(
+            status='error',
+            target_dir=target_dir,
+            detail=(
+                'stable relay publication failed before runtime activation: '
+                f'{exc}'
+            ),
+            operation='error',
+        )
     try:
         flip_fn(current_link, target_dir)
     except Exception as exc:  # noqa: BLE001
@@ -937,7 +957,6 @@ def _flip_and_emit(
             detail=f'symlink flip failed: {exc}',
             operation='error',
         )
-    _refresh_stable_relay(target_dir)
     _emit_install_event(
         target_version=target_version,
         target_dir=target_dir,
@@ -955,11 +974,11 @@ def _flip_and_emit(
 
 
 def _refresh_stable_relay(target_dir: Path) -> None:
-    """Re-copy the just-flipped runtime's ``mcp_relay.py`` to the stable,
+    """Publish the candidate runtime's ``mcp_relay.py`` to the stable,
     GC-immune path host MCP configs point at (``daecore.paths.relay_script_path``).
 
-    Runs on every successful explicit update flip, so a relay-code change ships
-    and stays protocol-compatible with the swapped daemon.
+    Runs before every explicit update flip, so a relay-code change ships and
+    stays protocol-compatible with the daemon the pointer is about to select.
 
     Located by path arithmetic under ``target_dir``, never by import: this
     process may still have an OLDER runtime's modules loaded, so ``import
@@ -968,9 +987,10 @@ def _refresh_stable_relay(target_dir: Path) -> None:
     regardless of who is copying it. Mirrors ``_seed_dist_version``'s
     Windows/POSIX site-packages discovery.
 
-    Best-effort: any I/O failure here must never fail an otherwise-successful
-    install -- the stable relay path is a robustness enhancement, not an
-    install prerequisite. The copy itself is atomic (see
+    This is part of activation, not best-effort: demand lifetime depends on the
+    shipped relay holding its conversation lease. Missing source bytes or a
+    failed publication raises and leaves the runtime pointer unchanged. The
+    copy itself is atomic (see
     :func:`daecore._atomic_file.atomic_copy_file`) so a daemon reading the stable path mid-refresh
     never observes a half-written file, and an interrupted refresh never
     corrupts the relay the just-swapped daemon is still serving through.
@@ -988,14 +1008,18 @@ def _refresh_stable_relay(target_dir: Path) -> None:
             source = candidate
             break
     if source is None:
-        return
+        raise RuntimeError(
+            f'candidate runtime does not contain daecore/scripts/mcp_relay.py: '
+            f'{target_dir}'
+        )
     try:
         from daecore.paths import relay_script_path
         dest = relay_script_path()
         dest.parent.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return
-    atomic_copy_file(source, dest)
+    except OSError as exc:
+        raise RuntimeError(f'cannot prepare the stable relay destination: {exc}') from exc
+    if not atomic_copy_file(source, dest):
+        raise RuntimeError(f'could not atomically publish the stable relay to {dest}')
 
 
 def update_in_progress() -> bool:

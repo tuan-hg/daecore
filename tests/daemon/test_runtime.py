@@ -40,14 +40,13 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.daemon import runtime  # noqa: E402
+from daecore.daemon.pidfile import STATE_DRAINING, STATE_RUNNING, transition_state  # noqa: E402
 from daecore.daemon.runtime import (  # noqa: E402
     RuntimeState,
-    clear_draining,
     current_target,
     find_repair_target,
     flip_to,
     health,
-    mark_draining,
     rollback,
 )
 
@@ -419,12 +418,12 @@ class PidStateParsingTests(unittest.TestCase):
             _write_pid(home_dir, "")
             self.assertIsNone(runtime._read_pid_state())
 
-    def test_parses_legacy_integer_form(self):
+    def test_parses_legacy_integer_form_as_running(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, "12345")
-            self.assertEqual(runtime._read_pid_state(), ("alive", 12345))
+            self.assertEqual(runtime._read_pid_state(), ("running", 12345))
 
-    def test_parses_json_alive_form(self):
+    def test_parses_pre_schema_json_form(self):
         with _Sandbox() as home_dir:
             _write_pid(home_dir, json.dumps({"state": "alive", "pid": 12345}))
             self.assertEqual(runtime._read_pid_state(), ("alive", 12345))
@@ -441,26 +440,27 @@ class PidStateParsingTests(unittest.TestCase):
 
 
 class DrainSentinelLifecycleTests(unittest.TestCase):
-    def test_mark_draining_writes_json_form(self):
+    def test_transition_to_draining_is_visible_to_read_pid_state(self):
         with _Sandbox() as home_dir:
-            mark_draining(12345)
-            content = (home_dir / "daemon.pid").read_text()
-            data = json.loads(content)
-            self.assertEqual(data, {"state": "draining", "pid": 12345})
-
-    def test_clear_draining_writes_integer_form(self):
-        with _Sandbox() as home_dir:
-            mark_draining(12345)
-            clear_draining(12345)
-            content = (home_dir / "daemon.pid").read_text().strip()
-            self.assertEqual(content, "12345")
-
-    def test_drain_roundtrip_via_read_pid_state(self):
-        with _Sandbox():
-            mark_draining(12345)
+            pid_path = home_dir / "daemon.pid"
+            pid_path.write_text(json.dumps({
+                "schema": 2,
+                "state": "running",
+                "pid": 12345,
+            }))
+            transition_state(pid_path, STATE_DRAINING, pid=12345)
             self.assertEqual(runtime._read_pid_state(), ("draining", 12345))
-            clear_draining(12345)
-            self.assertEqual(runtime._read_pid_state(), ("alive", 12345))
+
+    def test_transition_preserves_identity_fields(self):
+        with _Sandbox() as home_dir:
+            pid_path = home_dir / "daemon.pid"
+            record = {"schema": 2, "state": "running", "pid": 12345, "host": "127.0.0.1", "port": 7424}
+            pid_path.write_text(json.dumps(record))
+            transition_state(pid_path, STATE_DRAINING, pid=12345)
+            data = json.loads(pid_path.read_text())
+            self.assertEqual((data["state"], data["host"], data["port"]), ("draining", "127.0.0.1", 7424))
+            transition_state(pid_path, STATE_RUNNING, pid=12345)
+            self.assertEqual(runtime._read_pid_state(), ("running", 12345))
 
 
 # === _read_pointer + dual-mode (symlink vs text-marker) =====================

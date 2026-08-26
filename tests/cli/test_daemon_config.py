@@ -5,6 +5,7 @@ import pytest
 
 from daecore.cli.common import _load_daemon_config
 from daecore.cli.daemon_commands import _effective_config_identity
+from daecore.cli.parser import build_parser
 from daecore.config import load_config
 from daecore.paths import home
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
@@ -78,3 +79,16 @@ class TestEffectiveConfigIdentity:
 
     def test_unprovisioned_installation_still_has_stable_home_identity(self):
         assert _effective_config_identity() == str(home() / 'daecore.toml')
+
+
+@pytest.mark.parametrize('port', ['0', '65536', '-1'])
+def test_serve_rejects_out_of_range_ports(port):
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(['serve', '--port', port])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize('port', ['1', '7424', '65535'])
+def test_serve_accepts_publishable_ports(port):
+    args = build_parser().parse_args(['serve', '--port', port])
+    assert args.port == int(port)

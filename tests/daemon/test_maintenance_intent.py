@@ -540,7 +540,6 @@ def test_direct_serve_refuses_durable_intent_after_owner_exit(
         Namespace(
             host="127.0.0.1",
             port=7424,
-            idle_timeout_sec=0,
             pidfile=str(tmp_path / "daemon.pid"),
             allow_remote=False,
         )

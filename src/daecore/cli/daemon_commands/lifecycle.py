@@ -13,8 +13,6 @@ _LIFECYCLE_STATUS = {
     'created': 'ok',
     'removed': 'ok',
     'noop': 'skip',
-    'dry-run-create': 'info',
-    'dry-run-remove': 'info',
     'error': 'fail',
 }
 
@@ -34,14 +32,11 @@ def _render_lifecycle_results(
     action: str,
     daemon_result: DaemonControlResult | None = None,
 ) -> int:
-    """Render static sentinel results for dry-runs and no-op transitions.
+    """Render static sentinel results for a no-op transition.
 
-    `daemon_result` carries a same-call daemon reconciliation outcome for a
-    sentinel no-op (see `_reconcile_daemon_for_noop`). The sentinel not
-    changing does not mean the daemon already matched its intent — a prior
-    invocation may have flipped the sentinel and then failed to stop/start
-    the daemon — so this still has to gate the final verdict rather than
-    rubber-stamping "nothing changed".
+    `daemon_result` carries a same-call shutdown reconciliation outcome for a
+    disabled-sentinel no-op (see `_reconcile_daemon_for_noop`). Enabling only
+    removes the fence; the next real demand owns daemon startup.
     """
     if not results:
         term.summary('no applicable scope changed', stream=sys.stdout)
@@ -96,7 +91,6 @@ def _render_lifecycle_results(
         return exit_codes.OK
     term.header(label, stream=sys.stdout)
     errors = 0
-    dry_run = any(str(r.status).startswith('dry-run-') for r in results)
     for r in results:
         status = _LIFECYCLE_STATUS.get(r.status, 'info')
         term.step(
@@ -106,13 +100,7 @@ def _render_lifecycle_results(
         if r.status == 'error':
             errors += 1
     term.summary(
-        'lifecycle preview failed'
-        if errors and dry_run
-        else 'lifecycle change failed'
-        if errors
-        else 'lifecycle preview ready · no changes applied'
-        if dry_run
-        else 'lifecycle state updated',
+        'lifecycle change failed' if errors else 'lifecycle state updated',
         ok=errors == 0,
         stream=sys.stdout,
     )
@@ -122,23 +110,20 @@ def _render_lifecycle_results(
 def _reconcile_daemon_for_noop(
     *,
     scope: str,
-    dry_run: bool,
     results,
     daemon_control,
 ) -> DaemonControlResult | None:
     """Verify + repair daemon state when a live transition changed nothing.
 
-    A no-op on the sentinel is not a no-op on the daemon: the live daemon
+    A no-op on the disable sentinel is not a no-op on the daemon: the live daemon
     does not continuously enforce the sentinel file, so a prior invocation
     could have flipped it and then failed to stop/start the daemon, leaving
-    the two out of sync. Every non-dry-run invocation touching the 'user'
-    scope re-verifies the daemon against the sentinel's intent, even when
-    the sentinel itself needed no change this call. `daemon_control` (one of
-    `_stop_daemon_for_lifecycle` / `_start_daemon_for_lifecycle`) already
-    checks live state before acting, so calling it here is cheap when the
-    daemon already matches intent.
+    the two out of sync. Every invocation touching the 'user' scope
+    re-verifies shutdown even when the sentinel itself needed no change this
+    call. `_stop_daemon_for_lifecycle` already checks live state before acting,
+    so calling it here is cheap when the daemon already matches intent.
     """
-    if dry_run or scope not in ('user', 'all') or not results:
+    if scope not in ('user', 'all') or not results:
         return None
     if not all(r.status == 'noop' for r in results):
         return None
@@ -226,7 +211,7 @@ def _finish_lifecycle_transition(
 
     detail = past
     if daemon_result is not None:
-        detail += '; daemon healthy' if action == 'enable' else '; daemon stopped'
+        detail += '; daemon stopped'
     flow.finish('complete', detail=detail)
     return exit_codes.OK
 
@@ -239,7 +224,7 @@ def _run_lifecycle_transition(
     daemon_stage: str,
     daemon_stage_detail: str,
     transition,
-    daemon_control,
+    daemon_control=None,
     results=None,
 ) -> int:
     """Run one real toggle through a single live lifecycle row."""
@@ -256,7 +241,9 @@ def _run_lifecycle_transition(
         # invocation's stop/start leg failed after its sentinel write
         # succeeded). `daemon_control` already checks live state first, so
         # this is cheap when nothing actually needs to move.
-        if any(result.scope == 'user' for result in results):
+        if daemon_control is not None and any(
+            result.scope == 'user' for result in results
+        ):
             flow.stage('apply', daemon_stage, detail=daemon_stage_detail)
             daemon_result = daemon_control()
         return _finish_lifecycle_transition(
@@ -294,15 +281,19 @@ def _drop_stale_pidfile(mcp_launcher) -> None:
     """
     try:
         pidfile = mcp_launcher._read_pidfile()
-        if not pidfile:
+        if pidfile is None:
             return
-        pid = int(pidfile["pid"])
+        pid = pidfile.pid
+        if pid is None:
+            return
     except (KeyError, TypeError, ValueError, OSError):
         return
     if mcp_launcher._process_alive(pid):
         return
     try:
-        mcp_launcher._pidfile_path().unlink(missing_ok=True)
+        from daecore.daemon.pidfile import remove_pidfile
+
+        remove_pidfile(mcp_launcher._pidfile_path(), expected_pid=pid)
     except OSError:
         pass
 
@@ -317,20 +308,22 @@ def _preserve_shutdown_identity(mcp_launcher, *, pid: int, host: str, port: int)
     process handle; the disable sentinel simultaneously prevents a replacement
     daemon from racing this recovery record.
     """
-    import json
+    from daecore.daemon.pidfile import (
+        PIDFILE_SCHEMA,
+        STATE_SHUTDOWN_INCOMPLETE,
+        write_pidfile,
+    )
 
     path = mcp_launcher._pidfile_path()
     payload = {
+        'schema': PIDFILE_SCHEMA,
+        'state': STATE_SHUTDOWN_INCOMPLETE,
         'host': host,
         'pid': int(pid),
         'port': int(port),
-        'state': 'shutdown-incomplete',
     }
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.tmp')
-        tmp.write_text(json.dumps(payload, sort_keys=True), encoding='utf-8')
-        tmp.replace(path)
+        write_pidfile(path, payload)
     except OSError:
         # The returned error still names the captured PID. Persistence is
         # defense-in-depth and must never hide the primary shutdown verdict.
@@ -372,8 +365,12 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
 
         health = mcp_launcher._read_daemon_health(host, port)
         health_owned = mcp_launcher._health_claims_daecore(health)
-        pidfile_owned = mcp_launcher._pidfile_claims_daemon(host, port)
-        if not health_owned and not pidfile_owned:
+        pid = (
+            mcp_launcher._pidfile_daemon_pid(host, port, health=health)
+            if health_owned
+            else None
+        )
+        if pid is None:
             if mcp_launcher._wait_for_tcp_down(
                 host, port, _IDENTITY_SETTLE_TIMEOUT_SEC,
             ):
@@ -384,32 +381,24 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
                 )
             return DaemonControlResult(
                 'unowned',
-                f'a process on {host}:{port} does not identify as Daecore '
-                'and was left running',
+                f'the listener on {host}:{port} was not proven to be the '
+                'same Daecore process named by this installation pidfile and '
+                'was left running',
             )
 
         # Freeze the owned process identity before graceful drain.  The drain
         # can unwind the HTTP main thread, whose finally block removes
         # daemon.pid, while watchdog/native workers still keep Python alive.
         # Reading the pidfile after drain turns that dangerous half-shutdown
-        # into ``pid is None`` and used to report success on port closure alone.
-        pid = mcp_launcher._pidfile_daemon_pid(host, port)
-        if pid is None and isinstance(health, dict):
-            try:
-                health_pid = int(health.get('pid'))
-            except (TypeError, ValueError):
-                health_pid = 0
-            if health_pid > 0 and mcp_launcher._process_alive(health_pid):
-                pid = health_pid
-
-        if health_owned:
-            mcp_launcher._request_daemon_replace(host, port)
-        # The contract an operator can observe is the endpoint, not the
-        # process table. A termination that could not be confirmed inside its
-        # own poll budget is therefore not yet a failure: a loaded host can
-        # take longer to tear a process down than to release its listener, so
-        # the port is asked -- with a wider budget -- before any verdict.
-        terminated = pid is not None and mcp_launcher._terminate_pid(pid)
+        # into ``pid is None``, which no longer proves anything about the
+        # process and therefore cannot close out a shutdown.
+        mcp_launcher._request_daemon_replace(host, port)
+        # A termination that could not be confirmed inside its own poll budget
+        # is not yet a failure: a loaded host can take longer to tear a process
+        # down than to release its listener, so the port is asked -- with a
+        # wider budget -- before the process is re-polled below. The port going
+        # down is a precondition for a clean stop, never the proof of one.
+        terminated = mcp_launcher._terminate_pid(pid)
         port_down = (
             mcp_launcher._wait_for_tcp_down(host, port)
             if terminated
@@ -427,19 +416,6 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
             return DaemonControlResult(
                 'error',
                 f'{host}:{port} remained reachable after shutdown',
-            )
-        if pid is None:
-            # Ownership was proven and the graceful replace settled the port,
-            # but no process identity was capturable before the drain (pidfile
-            # endpoint mismatch, health without a pid field). The contract an
-            # operator observes is the endpoint: report stopped with the
-            # caveat instead of demanding intervention on a daemon that is
-            # gone — an 'error' here made `daecore disable` exit 1 after a
-            # clean shutdown.
-            return DaemonControlResult(
-                'stopped',
-                f'{host}:{port} is down; the daemon process identity was '
-                'unavailable before drain, so process exit was not verified',
             )
         if not terminated and not mcp_launcher._wait_for_process_down(
             pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
@@ -459,9 +435,18 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
                 f'stop pid {pid} manually, then re-run',
             )
         try:
-            mcp_launcher._pidfile_path().unlink(missing_ok=True)
+            from daecore.daemon.pidfile import remove_pidfile
+
+            if not remove_pidfile(mcp_launcher._pidfile_path(), expected_pid=pid):
+                return DaemonControlResult(
+                    'error',
+                    'daemon stopped, but its pidfile changed ownership before '
+                    'cleanup and was left untouched',
+                )
         except OSError:
-            pass
+            return DaemonControlResult(
+                'error', 'daemon stopped, but its pidfile could not be removed',
+            )
         if not terminated:
             return DaemonControlResult(
                 'stopped',
@@ -476,45 +461,6 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
         )
     finally:
         lease.release()
-
-
-def _start_daemon_for_lifecycle() -> DaemonControlResult:
-    """Start or adopt the trusted singleton after enable removes its sentinel."""
-    from daecore.daemon.spawn_guard import daemon_spawn_refusal
-    from daecore.scripts import mcp_launcher
-
-    try:
-        refusal = daemon_spawn_refusal()
-        if refusal is not None:
-            return DaemonControlResult(
-                'error',
-                getattr(refusal, 'reason', '') or 'daemon startup is refused',
-            )
-        _url, host, port, explicit_url = mcp_launcher._resolve_daemon_url()
-        if mcp_launcher._daemon_alive_and_trusted(
-            host,
-            port,
-            explicit_url=explicit_url,
-        ):
-            return DaemonControlResult('running', f'{host}:{port} was already healthy')
-        if mcp_launcher._tcp_alive(host, port):
-            if not mcp_launcher._recover_untrusted_daemon(host, port):
-                return DaemonControlResult(
-                    'error',
-                    f'{host}:{port} could not be replaced safely',
-                )
-            return DaemonControlResult('started', f'{host}:{port} is healthy')
-        if not mcp_launcher._spawn_and_wait_with_backoff(host, port, explicit_url):
-            return DaemonControlResult(
-                'error',
-                f'{host}:{port} did not become healthy',
-            )
-        return DaemonControlResult('started', f'{host}:{port} is healthy')
-    except Exception as exc:  # noqa: BLE001 - convert process faults to CLI state
-        return DaemonControlResult(
-            'error',
-            f'daemon startup failed: {type(exc).__name__}: {exc}',
-        )
 
 
 def _resolve_workspace_token(token: str):
@@ -547,7 +493,7 @@ def _resolve_workspace_token(token: str):
     return entry, None
 
 
-def _sync_workspace_mirror(entry, *, disabled: bool, reason=None, dry_run=False):
+def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
     """Reconcile the registry-owned mirror at `<root>/.daecore/disabled`.
 
     The mirror exists for the no-import hook layer (JS hooks and the MCP
@@ -573,10 +519,9 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None, dry_run=False)
                 scope='project',
                 project_root=root,
                 reason=reason or f'workspace {entry.display_name} disabled',
-                dry_run=dry_run,
             )
         else:
-            sentinel_enable(scope='project', project_root=root, dry_run=dry_run)
+            sentinel_enable(scope='project', project_root=root)
     except Exception as exc:  # noqa: BLE001 - surfaced as DRIFT + Doctor evidence
         return (
             f'could not update the workspace sentinel mirror at '
@@ -593,7 +538,6 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     from daecore.workspace.registry import set_workspace_disabled
 
     token = str(getattr(args, 'workspace', '') or '').strip()
-    dry_run = bool(getattr(args, 'dry_run', False))
     reason = getattr(args, 'reason', None)
     entry, error = _resolve_workspace_token(token)
     if entry is None:
@@ -601,14 +545,6 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
         return exit_codes.FAILED
 
     state_word = 'disabled' if disable else 'enabled'
-    if dry_run:
-        term.step(
-            'info',
-            f'would mark workspace {state_word}',
-            detail=f'{entry.display_name} ({entry.workspace_id})',
-            stream=sys.stdout,
-        )
-        return exit_codes.OK
     already = entry.disabled == disable
     if not already:
         entry = set_workspace_disabled(entry.workspace_id, disable)
@@ -626,7 +562,7 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     if disable:
         term.summary(
             'recall, indexing, watching, and hooks skip this workspace until '
-            f'`daecore enable {entry.display_name}`',
+            f'`daecore enable {entry.workspace_id}`',
             stream=sys.stdout,
         )
     else:
@@ -662,7 +598,6 @@ def cmd_disable(args):
 
     project_root = Path.cwd().resolve()
     scope = 'user'
-    dry_run = bool(getattr(args, 'dry_run', False))
     reason = getattr(args, 'reason', None)
 
     def _transition():
@@ -670,11 +605,10 @@ def cmd_disable(args):
             scope=scope,
             project_root=project_root,
             reason=reason,
-            dry_run=dry_run,
         )
 
-    label = 'Disable Daecore (preview)' if dry_run else 'Disable Daecore'
-    transition_expected = not dry_run and _sentinel_transition_expected(
+    label = 'Disable Daecore'
+    transition_expected = _sentinel_transition_expected(
         scope=scope,
         project_root=project_root,
         target_disabled=True,
@@ -691,7 +625,7 @@ def cmd_disable(args):
         )
 
     results = _transition()
-    if not dry_run and any(result.status == 'created' for result in results):
+    if any(result.status == 'created' for result in results):
         return _run_lifecycle_transition(
             label=label,
             action='disable',
@@ -704,7 +638,6 @@ def cmd_disable(args):
         )
     daemon_result = _reconcile_daemon_for_noop(
         scope=scope,
-        dry_run=dry_run,
         results=results,
         daemon_control=_pkg._stop_daemon_for_lifecycle,
     )
@@ -716,32 +649,24 @@ def cmd_disable(args):
 def cmd_enable(args):
     """Re-enable Daecore hooks + MCP server by removing the disable sentinel.
 
-    Bare form: removes the installation-wide sentinel, starts the singleton
-    daemon, and re-verifies it is running even when the sentinel was already
-    absent — the sentinel and the live daemon are independent state, so a
-    repeat call still checks and repairs the daemon rather than trusting the
-    earlier attempt. With a workspace selector, re-enables that workspace's
-    registry availability flag instead. Inverse of `daecore disable`.
-    Idempotent on already-enabled scopes.
+    Bare form removes the installation-wide sentinel. It does not pre-start a
+    daemon with no attachment; the next MCP or daemon-backed CLI demand owns
+    startup. With a workspace selector, re-enables that workspace's registry
+    availability flag instead. Inverse of `daecore disable` and idempotent on
+    already-enabled scopes.
     """
     if getattr(args, 'workspace', None):
         return _cmd_workspace_availability(args, disable=False)
-    import daecore.cli.daemon_commands as _pkg
     from daecore.sentinel.lifecycle import enable as lifecycle_enable
 
     project_root = Path.cwd().resolve()
     scope = 'user'
-    dry_run = bool(getattr(args, 'dry_run', False))
 
     def _transition():
-        return lifecycle_enable(
-            scope=scope,
-            project_root=project_root,
-            dry_run=dry_run,
-        )
+        return lifecycle_enable(scope=scope, project_root=project_root)
 
-    label = 'Enable Daecore (preview)' if dry_run else 'Enable Daecore'
-    transition_expected = not dry_run and _sentinel_transition_expected(
+    label = 'Enable Daecore'
+    transition_expected = _sentinel_transition_expected(
         scope=scope,
         project_root=project_root,
         target_disabled=False,
@@ -751,30 +676,22 @@ def cmd_enable(args):
             label=label,
             action='enable',
             sentinel_stage='Removing disabled state',
-            daemon_stage='Starting daemon',
-            daemon_stage_detail='waiting for health',
+            daemon_stage='',
+            daemon_stage_detail='',
             transition=_transition,
-            daemon_control=_pkg._start_daemon_for_lifecycle,
         )
 
     results = _transition()
-    if not dry_run and any(result.status == 'removed' for result in results):
+    if any(result.status == 'removed' for result in results):
         return _run_lifecycle_transition(
             label=label,
             action='enable',
             sentinel_stage='Removing disabled state',
-            daemon_stage='Starting daemon',
-            daemon_stage_detail='waiting for health',
+            daemon_stage='',
+            daemon_stage_detail='',
             transition=_transition,
-            daemon_control=_pkg._start_daemon_for_lifecycle,
             results=results,
         )
-    daemon_result = _reconcile_daemon_for_noop(
-        scope=scope,
-        dry_run=dry_run,
-        results=results,
-        daemon_control=_pkg._start_daemon_for_lifecycle,
-    )
     return _render_lifecycle_results(
-        label, results, action='enable', daemon_result=daemon_result,
+        label, results, action='enable', daemon_result=None,
     )

@@ -154,6 +154,7 @@ _NEVER_TOUCH_NAMES = frozenset({
     'store.enc-shm',
     '.store.lock',
     'daemon.pid',
+    '.daemon.pid.publish.lock',
     'daemon.lock',
     'update.lock',
     'spawn.lock',

@@ -124,6 +124,32 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
     tool_runtime._reset_tool_runtime_for_tests()
 
 
+def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch):
+    exits: list[int] = []
+    events: list[tuple[str, str, float]] = []
+
+    class _UnstartableThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError('thread unavailable')
+
+    monkeypatch.setattr(tool_runtime.threading, 'Thread', _UnstartableThread)
+    monkeypatch.setattr(tool_runtime, '_hard_exit', lambda code: exits.append(code))
+    monkeypatch.setattr(
+        tool_runtime,
+        '_emit_tool_timeout_hard_exit_event',
+        lambda name, client, seconds: events.append((name, client, seconds)),
+    )
+
+    cancel = tool_runtime._schedule_timeout_hard_exit('recall', 'client', 5.0)
+
+    assert isinstance(cancel, threading.Event)
+    assert exits == [tool_runtime.MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+    assert events == [('recall', 'client', 5.0)]
+
+
 def test_guard_can_be_disabled_with_zero_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
@@ -290,6 +316,28 @@ def test_locked_store_precedes_recall_breach_probe(monkeypatch):
     finally:
         lock_state.clear_locked()
     assert raised.value.error.data['store_locked'] is True
+
+
+def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '1')
+    tool_runtime._reset_tool_runtime_for_tests()
+    monkeypatch.setattr(
+        tool_runtime,
+        '_enforce_public_tool_rate_limit',
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        tool_runtime.ThreadPoolExecutor,
+        'submit',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError('thread unavailable')
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match='thread unavailable'):
+        tool_runtime.run_mcp_tool('health', None, lambda: 'never ran')
+
+    assert tool_runtime._active_worker_count() == 0
 
 
 # The legacy-WAL migration gate was retired with daecore.store.legacy: the

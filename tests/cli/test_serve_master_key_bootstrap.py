@@ -277,11 +277,11 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         config = types.SimpleNamespace(
             index_path=self._tmp / 'index.db',
             memory_root=self._tmp / 'memory',
+            daemon=types.SimpleNamespace(keep_running=False),
         )
         args = types.SimpleNamespace(
             host='127.0.0.1',
             port=0,
-            idle_timeout_sec=0,
             pidfile=str(self._tmp / 'daemon.pid'),
             allow_remote=False,
             config=None,

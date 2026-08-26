@@ -111,15 +111,15 @@ class TestHelpScreens:
     def test_machine_command_rows_do_not_wrap_at_normal_terminal_width(
         self, monkeypatch,
     ):
+        from daecore.cli.help_screens import _ROOT_SECTIONS
         monkeypatch.setenv('COLUMNS', '80')
-
         result = _run_cli('--help')
         lines = result.stdout.splitlines()
         start = lines.index('machine') + 1
         end = lines.index('command groups')
         rows = [line for line in lines[start:end] if line.strip()]
-
-        assert len(rows) == 10
+        # One rendered row per declared member: a wrap would add a line.
+        assert len(rows) == len(dict(_ROOT_SECTIONS)['machine'])
 
     def test_no_brace_wall_on_any_help_path(self):
         for argv in (('--help',), ('store', '--help'), ('store', 'backup', '--help')):

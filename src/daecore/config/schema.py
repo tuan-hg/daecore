@@ -186,15 +186,15 @@ class LiveReindexConfig:
 
 @dataclass(frozen=True)
 class DaemonConfig:
-    """`[daemon]` table — runtime daemon behaviour.
+    """`[daemon]` table — daemon lifetime policy.
 
-    `idle_timeout_sec = None` means "unset in the installation authority"; the CLI
-    argparse default (28800) then applies. A toml value overrides the
-    argparse default but is itself overridden by the
-    `DAECORE_IDLE_TIMEOUT_SEC` env var (highest precedence).
-    Set to 0 (env or toml) to disable idle shutdown entirely.
+    The daemon is demand-lived: it runs while attachments or in-flight work
+    hold it and stops a fixed grace period after the final attachment
+    disappears. `keep_running = true` suppresses that final-detach shutdown
+    after the first demand start; it never starts the daemon at login or
+    boot. There is no environment override and no idle timeout.
     """
-    idle_timeout_sec: int | None = None
+    keep_running: bool = False
 
 
 @dataclass(frozen=True)

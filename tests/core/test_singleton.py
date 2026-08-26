@@ -15,27 +15,17 @@ def _bind_free_port() -> tuple[socket.socket, int]:
     return srv, srv.getsockname()[1]
 
 
-def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path, capsys):
-    """When pidfile points at a live TCP socket with matching env, return 0."""
+def test_singleton_refuses_tcp_only_listener_even_when_pidfile_matches(
+    monkeypatch, tmp_path, capsys,
+):
+    """A live socket is not daemon identity without the Daecore health PID."""
     from daecore.cli.daemon_commands.serve import _check_singleton
 
     srv, port = _bind_free_port()
     try:
         pidfile = tmp_path / "daemon.pid"
-        pidfile.write_text(json.dumps({
-            "pid": 99999999,          # not checked when TCP alive in this path
-            "host": "127.0.0.1",
-            "port": port,
-            "python_executable": sys.executable,
-            "config": None,
-        }), encoding="utf-8")
-
         monkeypatch.setattr("daecore.cli.daemon_commands.sys", sys)
 
-        # Provide a fake pid that appears alive by patching _check_singleton
-        # internals via monkeypatching os.kill / ctypes only on POSIX.
-        # On Windows the handle path is used; skip PID liveness by writing
-        # an actual alive PID.
         import os
         alive_pid = os.getpid()
         pidfile.write_text(json.dumps({
@@ -48,9 +38,9 @@ def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path, ca
 
         result = _check_singleton("127.0.0.1", port, pidfile)
 
-        assert result == 0, f"expected 0, got {result!r}"
+        assert result == 2, f"expected ownership refusal, got {result!r}"
         captured = capsys.readouterr()
-        assert "already running" in captured.out
+        assert "do not prove one process" in captured.err
     finally:
         srv.close()
 

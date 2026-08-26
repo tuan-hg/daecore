@@ -27,7 +27,6 @@ from daecore.cli.parser.dispatch import (  # noqa: F401
     _cmd_store,
     _cmd_verify,
     _designed_bare_screens,
-    _disabled_blocked_leaf,
     _dispatch,
     _machine_output_requested,
     _maybe_autonomous_forget_sweep,
@@ -64,7 +63,6 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     _UNSTABLE_JSON_NOTICE,
     _USER_SCOPE_ONLY_COMMANDS,
     _VERIFY_COMMAND_VISIBILITY,
-    _WHILE_DISABLED_FLAG,
     CommandSurfaceError,
     DiscoveryKind,
     RecoveryDisclosure,
@@ -74,4 +72,3 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     _unstable_json_help,
     classification_for,
 )
-from daecore.sentinel.lifecycle import _DISABLED_ALLOWED_COMMANDS  # noqa: F401

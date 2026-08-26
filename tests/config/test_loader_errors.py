@@ -130,8 +130,8 @@ class ConfigErrorBranchTests(ConfigLoaderTestBase):
                 'schema_version=1\n[live_reindex]\nmax_wait_ms=-1\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
-            'negative_idle_timeout': (
-                'schema_version=1\n[daemon]\nidle_timeout_sec=-1\n'
+            'retired_idle_timeout': (
+                'schema_version=1\n[daemon]\nidle_timeout_sec=3600\n'
                 '[[sources]]\nname="a"\npath="x"\n'
             ),
             'bad_graph_type': (

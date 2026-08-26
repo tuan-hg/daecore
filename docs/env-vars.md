@@ -20,8 +20,7 @@ applies.
 | `DAECORE_CLI` | Path | _(unset)_ | Absolute path to the venv `daecore` console script. Rendered into the MCP host env so the native-free relay (which imports no daecore and cannot resolve the venv interpreter) can cold-start the daemon via `daecore serve` without importing the package |
 | `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
-| `DAECORE_DAEMON_URL` | str | _(unset)_ | Override daemon URL for client connections |
-| `DAECORE_IDLE_TIMEOUT_SEC` | int | `28800` | Idle seconds before daemon auto-shutdown (default 28800 = 8h, matching the CLI/hook default); 0 disables |
+| `DAECORE_DAEMON_URL` | str | _(unset)_ | Connect to an explicit daemon URL; never authorises local auto-spawn |
 | `DAECORE_INSTALL_TRANSACTION_ID` | str | _(unset)_ | Exact completed full-uninstall transaction temporarily passed by an approved install to its readiness daemon child; consumed before the daemon enters its long-lived environment (process plumbing, not an operator knob) |
 | `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before the launcher gives up |
 | `DAECORE_REEXEC` | str | _(unset)_ | Set by the entry stub on the redirected child so it runs the CLI directly instead of redirecting again (loop breaker; process plumbing, not an operator knob) |
@@ -67,7 +66,6 @@ applies.
 | `DAECORE_DENSE_EXACT_MAX_ROWS` | int | `50000` | Largest corpus the dense lane will scan exactly when a caller asks for a pool wider than sqlite-vec's 4096 KNN cap (0 = no bound; negative or invalid values read as this default, never as no-bound). The scan is linear in corpus size (~13us/row) and one query can run up to 4 scans (2 query variants x 2 lanes), so the default bounds worst-case dense time to ~2.6s; past it the lane truncates to the cap and reports a dense_pool_truncated degradation instead of stalling every recall |
 | `DAECORE_DISABLE_RERANKER` | bool | `False` | Hard-disable reranker entirely |
 | `DAECORE_DML_EMBED_BATCH` | int | `0` | Max embed batch on DirectML, where the gte-modernbert seq-512 attention (batch x seq x seq) OOMs a small GPU with no recovery — a DML OOM kills the session, so this caps to AVOID the OOM, never retries it. 0 (default) = auto: derive the cap from detected VRAM (8GB-class -> 16, the measured-safe max where batch 24 already spills ~7x slower; larger GPUs scale up conservatively). >0 = pin the cap explicitly (per-machine tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA ignore it. |
-| `DAECORE_EAGER_LOAD` | bool | `True` | Initialize and prime recall models during background daemon startup instead of charging first use; sessions remain warm for the daemon lifetime. Set to false to use lazy loading |
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
 | `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |

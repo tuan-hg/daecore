@@ -178,18 +178,18 @@ def test_hand_off_forwards_the_operator_serve_contract(monkeypatch, tmp_path):
         divergence,
         host='127.0.0.1',
         port=7424,
-        idle_timeout_sec=0,
         pidfile=str(tmp_path / 'custom.pid'),
         allow_remote=True,
     ) is True
     (cmd, _kwargs), = calls
-    # "Never idle-exit" must not revert to the 8h default across the hop.
-    assert cmd[cmd.index('--idle-timeout-sec') + 1] == '0'
     # A launcher probing a custom pidfile must find the successor there.
     assert cmd[cmd.index('--pidfile') + 1] == str(tmp_path / 'custom.pid')
     # Explicit remote-bind consent crosses the hop, or the successor's
     # safety gate refuses the very bind this process was asked to serve.
     assert '--allow-remote' in cmd
+    # Lifetime policy never crosses the hop: the successor reads
+    # `[daemon] keep_running` from the installation authority itself.
+    assert '--idle-timeout-sec' not in cmd
 
 
 def test_hand_off_without_interpreter_reports_failure(tmp_path):

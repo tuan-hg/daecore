@@ -75,18 +75,18 @@ def test_status_json_daemon_running_envelope_and_exit_zero():
     snapshot = {
         'alive': True, 'host': '127.0.0.1', 'port': 7424,
         'accelerator': {'label': 'CUDA'}, 'models_warm': True,
-        'idle_countdown_sec': 120,
+        'attachments': {'keep_running': False, 'attachments': {'conversation': 1}, 'active_requests': 0, 'grace_remaining_sec': None, 'shutdown_pending': False},
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
          mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     assert code == exit_codes.OK
-    assert obj['schema_version'] == 3
+    assert obj['schema_version'] == 4
     assert obj['ok'] is True
     assert obj['daemon'] == {
-        'alive': True, 'host': '127.0.0.1', 'port': 7424,
-        'accelerator': 'CUDA', 'models_warm': True, 'idle_countdown_sec': 120,
+        'alive': True, 'host': '127.0.0.1', 'port': 7424, 'accelerator': 'CUDA', 'models_warm': True,
+        'attachments': {'keep_running': False, 'attachments': {'conversation': 1}, 'active_requests': 0, 'grace_remaining_sec': None, 'shutdown_pending': False},
         'locked': {},
     }
     assert obj['maintenance'] == {
@@ -149,7 +149,7 @@ def test_status_surfaces_live_update_coverage_queue_and_pause():
     snapshot = {
         'alive': True, 'host': '127.0.0.1', 'port': 7424,
         'accelerator': {'label': 'DirectML'}, 'models_warm': True,
-        'idle_countdown_sec': 120, 'live_updates': live_updates,
+        'live_updates': live_updates,
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
          mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
@@ -167,7 +167,7 @@ def test_status_surfaces_live_update_coverage_queue_and_pause():
 def test_status_json_daemon_not_running_is_still_a_valid_success():
     snapshot = {
         'alive': False, 'host': None, 'port': None,
-        'accelerator': None, 'models_warm': None, 'idle_countdown_sec': None,
+        'accelerator': None, 'models_warm': None,
         'locked': None,
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
@@ -181,7 +181,7 @@ def test_status_json_daemon_not_running_is_still_a_valid_success():
     assert obj['ok'] is True
     assert obj['daemon'] == {
         'alive': False, 'host': None, 'port': None,
-        'accelerator': None, 'models_warm': None, 'idle_countdown_sec': None,
+        'accelerator': None, 'models_warm': None, 'attachments': None,
         'locked': None,
     }
 
@@ -267,7 +267,7 @@ def test_status_json_gatherer_failure_emits_error_envelope_and_exit_one():
         code, obj = _run_json(dc.cmd_status, _status_args())
 
     assert code == exit_codes.FAILED
-    assert obj['schema_version'] == 3
+    assert obj['schema_version'] == 4
     assert obj['ok'] is False
     assert 'sentinel unreadable' in obj['error']
     assert 'daemon' not in obj  # a failed probe has no partial report

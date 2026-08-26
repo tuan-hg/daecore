@@ -1077,6 +1077,24 @@ def test_stop_daemon_returns_false_on_dead_pidfile(tmp_path):
     assert stop_daemon(source) is False
 
 
+def test_stop_daemon_reports_failure_when_force_kill_does_not_settle(
+    monkeypatch, tmp_path,
+):
+    from daecore.cli.relocate_commands import move
+
+    source = tmp_path / 'home'
+    source.mkdir()
+    clock = iter([0.0, 1.0, 2.0, 4.0])
+    monkeypatch.setattr(move, '_read_daemon_pid', lambda _source: 4242)
+    monkeypatch.setattr(move, '_process_alive', lambda _pid: True)
+    monkeypatch.setattr(move, '_send_terminate', lambda _pid: None)
+    monkeypatch.setattr(move, '_send_force_kill', lambda _pid: None)
+    monkeypatch.setattr(move.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(move.time, 'sleep', lambda _seconds: None)
+
+    assert move.stop_daemon(source, timeout=0.0) is False
+
+
 # --- A relocation backup must be inert from its first byte ---
 
 

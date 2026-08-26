@@ -65,7 +65,9 @@ def _capture_daemon_snapshot() -> _DaemonSnapshot:
 
     payload = None
     health_error = None
-    request = Request(f'http://{host}:{port}/health', method='GET')
+    from daecore._http_endpoint import http_url
+
+    request = Request(http_url(host, port, '/health'), method='GET')
     try:
         with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
             payload = json.loads(response.read(65536).decode('utf-8'))
@@ -104,9 +106,10 @@ def _daemon_pidfile_finding(snapshot: _DaemonSnapshot) -> ProbeFinding:
         return ProbeFinding(
             'daemon', 'WARN',
             f'daemon listening on {snapshot.host}:{snapshot.port} but {pidfile} is missing. '
-            'MCP launchers cannot verify ownership and will refuse to proxy. '
-            'Restart the daemon or set DAECORE_DAEMON_URL explicitly to bypass '
-            'the ownership check.',
+            'MCP launchers cannot obtain the per-run attachment token or prove '
+            'ownership. Run `daecore doctor --fix` to stop this listener; the '
+            'next MCP demand will start a clean daemon and publish the complete '
+            'identity.',
         )
 
     # Pidfile present — confirm it is parseable (both legacy int and JSON forms).
@@ -125,25 +128,35 @@ def _daemon_pidfile_finding(snapshot: _DaemonSnapshot) -> ProbeFinding:
             f'{pidfile} is empty. Remove the file and restart the daemon.',
         )
 
-    # Try legacy bare-integer form first, then JSON form.
-    recorded_pid: int | None = None
-    try:
-        recorded_pid = int(raw)
-    except ValueError:
-        pass
+    # One schema-aware parser classifies every shape (schema-2 current,
+    # pre-schema dict, legacy bare integer); anything it refuses is
+    # unparseable by definition, with no hand-rolled fallback to drift.
+    from daecore.daemon.pidfile import parse_pidfile_document
 
-    if recorded_pid is None:
-        try:
-            data = json.loads(raw)
-            recorded_pid = int(data.get('pid', 0))
-        except (json.JSONDecodeError, ValueError, TypeError) as exc:
-            return ProbeFinding(
-                'daemon', 'WARN',
-                f'{pidfile} exists but is unparseable ({exc.__class__.__name__}). '
-                'Remove the file and restart the daemon.',
-            )
+    record = parse_pidfile_document(raw)
+    if record is None:
+        return ProbeFinding(
+            'daemon', 'WARN',
+            f'{pidfile} exists but is unparseable. '
+            'Remove the file and restart the daemon.',
+        )
+    if record.pid is None or record.pid <= 0:
+        return ProbeFinding(
+            'daemon', 'WARN',
+            f'{pidfile} is parseable but has no valid process id. '
+            'Restart the daemon so it can publish a complete identity record.',
+        )
+    if record.kind == 'current' and (
+        not record.complete_current_identity
+        or record.state == 'shutdown-incomplete'
+    ):
+        return ProbeFinding(
+            'daemon', 'WARN',
+            f'{pidfile} does not carry a complete attachable daemon identity. '
+            'Run `daecore doctor --fix` to replace the listener cleanly.',
+        )
 
-    return ProbeFinding('daemon', 'OK', f'daemon.pid present (pid={recorded_pid})')
+    return ProbeFinding('daemon', 'OK', f'daemon.pid present (pid={record.pid})')
 
 
 _HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
@@ -191,7 +204,9 @@ def _daemon_http_health_finding(snapshot: _DaemonSnapshot) -> ProbeFinding:
             'restart the MCP host if the current tool transport is already closed.',
         )
     payload = snapshot.health_payload
-    if isinstance(payload, dict) and isinstance(payload.get('version'), str) and isinstance(payload.get('drain'), dict):
+    from daecore.scripts.mcp_launcher import health_identifies_daecore
+
+    if health_identifies_daecore(payload):
         current_fingerprint = snapshot.current_fingerprint
         daemon_fingerprint = payload.get('runtime_fingerprint')
         if daemon_fingerprint != current_fingerprint:

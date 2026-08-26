@@ -14,32 +14,32 @@ Two scopes:
   quiet when EITHER sentinel exists.
 
 The CLI enforces the same state at its dispatch boundary: while either
-sentinel is set, every verb refuses except `enable`, `disable`, `status`,
-`version`, `reports`, `doctor`, `sync`, and the help/no-command screens, and the
-operator can override any single invocation with `--while-disabled`. The
-allowlist is leaf-aware: the mutating modes of the inspection verbs
-(`doctor --fix`, `reports telemetry --reset`) refuse like any blocked verb,
-because a kill switch that lets repairs and telemetry erasure through its own
-inspection surface is not a kill switch. Without that gate the switch would
-only be as strong as the set of entry points that happen to consult it, and
-an uncovered trigger — a scheduled refresh, a host adapter — would keep
-acting on a workspace the operator had fenced. `serve` is the one verb read
-against user scope alone: it is the cross-workspace singleton, and a project
-sentinel governs that project, not the daemon every other workspace shares.
+sentinel is set, an operation runs only if the operations registry declares it
+exempt (`daecore.operations.registry.WHILE_DISABLED_POLICY`), and the
+help/no-command screens return before the gate. Exemption is granted per leaf
+by declared effect, so an inspection verb that grows a mutating mode loses its
+exemption for that mode rather than carrying its name past the fence. There is
+no per-invocation override: an operator who wants the installation to act runs
+`daecore enable`. Without that gate the switch would only be as strong as the
+set of entry points that happen to consult it, and an uncovered trigger — a
+scheduled refresh, a host adapter — would keep acting on a workspace the
+operator had fenced. `serve` is the one verb read against user scope alone: it
+is the cross-workspace singleton, and a project sentinel governs that project,
+not the daemon every other workspace shares.
 
 The dispatch gate reads the sentinel through the three-state probes below and
 FAILS CLOSED when the state is indeterminate: a fence that cannot be read
-cannot be ruled out, so non-allowlisted commands refuse rather than act on a
-workspace the operator may have fenced. The recovery verbs stay reachable and
-`--while-disabled` remains the explicit override, so a filesystem fault can
-never lock an operator out of inspecting or repairing the state. The serving
-path — the MCP launcher/relay, the stdio transport, and the daemon spawn
-guard — fails closed the same way: the daemon those gates admit serves
-mutation tools and runs entry-path forget sweeps, so "indeterminate" must
-refuse the spawn, not start it. The boolean `is_disabled*` probes, which read
-indeterminate as "not disabled", remain only for callers whose whole action
-is display or staying quiet (status rendering, transition UX), where a probe
-fault silencing an integration would be the worse outcome.
+cannot be ruled out, so non-exempt commands refuse rather than act on a
+workspace the operator may have fenced. The exempt inspection and lifecycle
+operations stay reachable, so a filesystem fault can never lock an operator
+out of inspecting or repairing the state. The serving path — the MCP
+launcher/relay, the stdio transport, and the daemon spawn guard — fails closed
+the same way: the daemon those gates admit serves mutation tools and runs
+entry-path forget sweeps, so "indeterminate" must refuse the spawn, not start
+it. The boolean `is_disabled*` probes, which read indeterminate as "not
+disabled", remain only for callers whose whole action is display or staying
+quiet (status rendering, transition UX), where a probe fault silencing an
+integration would be the worse outcome.
 
 The global memory store (`$DAECORE_HOME/projects/default/store.enc`) is never touched
 by these operations — disable is a host-integration toggle, not a memory
@@ -59,14 +59,6 @@ SentinelState = Literal['enabled', 'disabled', 'indeterminate']
 
 
 _SENTINEL_FILENAME = 'disabled'
-_DISABLED_ALLOWED_COMMAND_ORDER = (
-    'enable', 'disable', 'status', 'version', 'reports', 'doctor', 'models', 'sync',
-)
-_DISABLED_ALLOWED_COMMANDS = frozenset(_DISABLED_ALLOWED_COMMAND_ORDER)
-
-
-def _disabled_allowed_commands_text() -> str:
-    return '/'.join(_DISABLED_ALLOWED_COMMAND_ORDER)
 
 
 def user_daecore_home() -> Path:
@@ -164,7 +156,7 @@ class SentinelResult:
 
     scope: Scope
     target_path: Path
-    status: Literal['created', 'removed', 'noop', 'dry-run-create', 'dry-run-remove', 'error']
+    status: Literal['created', 'removed', 'noop', 'error']
     detail: str = ''
 
 
@@ -224,7 +216,6 @@ def disable(
     scope: ScopeOrAll,
     project_root: Path | None = None,
     reason: str | None = None,
-    dry_run: bool = False,
 ) -> list[SentinelResult]:
     """Create the disable sentinel for the requested scope(s).
 
@@ -247,17 +238,6 @@ def disable(
                     target_path=target,
                     status='noop',
                     detail='sentinel already present',
-                )
-            )
-            continue
-
-        if dry_run:
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status='dry-run-create',
-                    detail='would create sentinel',
                 )
             )
             continue
@@ -293,7 +273,6 @@ def enable(
     *,
     scope: ScopeOrAll,
     project_root: Path | None = None,
-    dry_run: bool = False,
 ) -> list[SentinelResult]:
     """Remove the disable sentinel for the requested scope(s).
 
@@ -315,17 +294,6 @@ def enable(
                     target_path=target,
                     status='noop',
                     detail='no sentinel present',
-                )
-            )
-            continue
-
-        if dry_run:
-            results.append(
-                SentinelResult(
-                    scope=sc,
-                    target_path=target,
-                    status='dry-run-remove',
-                    detail='would remove sentinel',
                 )
             )
             continue
@@ -391,8 +359,7 @@ def status(
                 f'The {scope_name}-scope disable sentinel could not be read '
                 f'({scope_path}): permission or I/O fault. Gated commands, '
                 f'the launcher, and the daemon are FAILING CLOSED until the '
-                f'filesystem answers — fix access to that path, or override '
-                f'a single command with `--while-disabled`.'
+                f'filesystem answers — fix access to that path.'
             )
 
     from daecore.paths import memory_store_present
@@ -406,19 +373,15 @@ def status(
     elif user_off:
         notes.append(
             'Daecore is disabled installation-wide. Hooks + MCP server stay '
-            'quiet in every workspace, and CLI verbs other than '
-            f'{_disabled_allowed_commands_text()} refuse unless run with '
-            '--while-disabled (mutating modes like `doctor --fix` and '
-            '`reports telemetry --reset`, `models prepare`, plus sync catch-up modes, refuse '
-            'too). Run `daecore enable` '
-            'to restore.'
+            'quiet in every workspace; inspection commands remain available '
+            'and everything that would act refuses. Run `daecore enable` to '
+            'restore.'
         )
     elif project_off:
         notes.append(
             'This workspace is disabled. Hooks + MCP server stay quiet here '
-            'and CLI verbs refuse here (--while-disabled overrides); other '
-            'workspaces are unaffected. Run `daecore enable <workspace>` to '
-            'restore.'
+            'and CLI verbs that would act refuse here; other workspaces are '
+            'unaffected. Run `daecore enable <workspace>` to restore.'
         )
     if not memory_present:
         notes.append(

@@ -21,20 +21,11 @@ _UNSTABLE_JSON_NOTICE = (
     '(shape may change).'
 )
 
-_WHILE_DISABLED_FLAG = '--while-disabled'
-
-# Default-deny gate: while a lifecycle sentinel holds Daecore off, only the
-# verbs that report or repair that state itself stay reachable. Everything
-# else — indexing, serving, mutating, host wiring — stops at dispatch, because
-# a kill switch is only as strong as its least-covered entry point. `--help`
-# and the bare screens return before the gate; the MCP stdio path is a
-# separate console script and never reaches this parser at all. The allowlist
-# is LEAF-AWARE: `doctor` and `reports` pass only in their read-only modes —
-# their mutating leaves refuse via `_disabled_blocked_leaf` in dispatch.
 # The daemon is a cross-workspace singleton, so one project's sentinel must
 # not decide whether it may run: project scope means "stay quiet in this
 # project", never "stop the daemon every other workspace shares". These verbs
-# therefore read user scope alone; everything else composes both scopes.
+# therefore read user scope alone at the lifecycle gate; everything else
+# composes both scopes.
 _USER_SCOPE_ONLY_COMMANDS: frozenset[str] = frozenset({'serve'})
 
 
@@ -75,7 +66,11 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Versioning, update & daemon
     'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
-    'restart': VisibilityClass.OPERATOR,
+    # Daemon lifetime is demand-driven: hosts start it, `update`/`sync` restart
+    # it, and doctor repairs it. `restart` stays invocable by exact name for the
+    # findings that print it, but an operator who has to learn it from the help
+    # inventory is being handed the daemon to manage by hand.
+    'restart': VisibilityClass.DEV_ONLY,
     # Diagnostics
     'status': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
@@ -89,9 +84,12 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # but it is installation machinery rather than a command family users
     # should learn from the general or developer help inventory.
     'maintenance': VisibilityClass.INTERNAL,
-    # Hidden (DEV_ONLY): serve is launcher-spawned (name FROZEN);
-    # verify is governance machinery an operator rarely drives directly.
-    'serve': VisibilityClass.DEV_ONLY,
+    # `serve` is the daemon body itself, spawned by the launcher and relay
+    # (name FROZEN). Nobody types it: a hand-started daemon bypasses the spawn
+    # guard and the lifecycle lease, so it never appears in any help mode.
+    'serve': VisibilityClass.INTERNAL,
+    # Hidden (DEV_ONLY): verify is governance machinery an operator rarely
+    # drives directly.
     'verify': VisibilityClass.DEV_ONLY,
     # Host adapters invoke this exact-runtime bridge. It is machinery, not an
     # operator or developer command, and never appears in help.
@@ -215,6 +213,13 @@ class RecoveryDisclosure:
 
 
 _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
+    'restart': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Sync, refresh, and runtime findings print it when the live daemon '
+        'still carries superseded state.',
+        owner='cli/sync_commands.py',
+        evidence='daecore restart',
+    ),
     'serve': RecoveryDisclosure(
         DiscoveryKind.CALLER,
         'The daemon spawn guard and MCP launcher start this child route.',

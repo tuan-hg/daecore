@@ -22,39 +22,6 @@ pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 _REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
 
 
-class StopDaemonPidfileTests(unittest.TestCase):
-    """The daemon writes daemon.pid as JSON; a silently unparsed pidfile
-    would leave the OLD daemon serving the OLD code after an update."""
-
-    def _stop_with_pidfile(self, content):
-        with tempfile.TemporaryDirectory() as tmp:
-            pidfile = Path(tmp) / 'daemon.pid'
-            pidfile.write_text(content, encoding='utf-8')
-            with mock.patch(
-                'daecore.cli.daemon_commands._default_pidfile_path',
-                return_value=pidfile,
-            ), mock.patch(
-                'daecore.scripts.mcp_launcher._terminate_pid',
-                return_value=True,
-            ) as terminate:
-                stopped = up._stop_daemon()
-        return stopped, terminate
-
-    def test_json_pidfile_pid_is_terminated(self):
-        import json as _json
-        stopped, terminate = self._stop_with_pidfile(_json.dumps({
-            'pid': 4242, 'host': '127.0.0.1', 'port': 7424,
-            'runtime_fingerprint': 'abc',
-        }))
-        self.assertTrue(stopped)
-        terminate.assert_called_once_with(4242)
-
-    def test_unparseable_pidfile_returns_false(self):
-        stopped, terminate = self._stop_with_pidfile('not a pidfile')
-        self.assertFalse(stopped)
-        terminate.assert_not_called()
-
-
 class CmdUpdateFlowTests(unittest.TestCase):
     def setUp(self):
         # Runtime-update orchestration tests are hermetic to the operator's

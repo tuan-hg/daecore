@@ -354,7 +354,6 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     args = Namespace(
         host='127.0.0.1',
         port=7424,
-        idle_timeout_sec=0,
         pidfile=str(tmp_path / 'daemon.pid'),
         allow_remote=False,
     )
@@ -413,7 +412,6 @@ def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
     rc = daemon_commands.cmd_serve(Namespace(
         host='127.0.0.1',
         port=7424,
-        idle_timeout_sec=0,
         pidfile=str(tmp_path / 'daemon.pid'),
         allow_remote=False,
     ))
@@ -473,7 +471,6 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
     rc = daemon_commands.cmd_serve(Namespace(
         host='127.0.0.1',
         port=7424,
-        idle_timeout_sec=0,
         pidfile=str(system_home / 'daemon.pid'),
         allow_remote=False,
     ))

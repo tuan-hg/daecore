@@ -234,7 +234,7 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     this runtime at all (the feature-detection gate below); once it says yes,
     the arg baked into the config is always the stable path. ``daecore setup``
     provisions that stable copy (``daecore.setup.execute.provision_stable_relay``)
-    and ``daecore update`` re-provisions it after every runtime flip
+    and ``daecore update`` publishes the candidate copy before every runtime flip
     (``daecore.daemon.update._refresh_stable_relay``), so the file is in
     place before any host actually launches the relay.
 

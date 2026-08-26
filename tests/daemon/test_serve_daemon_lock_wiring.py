@@ -37,18 +37,14 @@ def _make_args(tmp_path: Path) -> Namespace:
     return Namespace(
         host='127.0.0.1',
         port=0,  # OS-picked free port → bind probe always succeeds
-        idle_timeout_sec=0,  # disables _start_idle_watcher
         pidfile=str(tmp_path / 'daemon.pid'),
         allow_remote=False,
     )
 
 
 def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
-    """Patch out singleton check, inference warmup, heartbeat, and run_http."""
+    """Patch out singleton check, heartbeat, and run_http."""
     monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
-    # Neutralise the whole startup warmup (embedder + write classifier) in one
-    # stub — the lock-wiring assertions don't need real model loads.
-    monkeypatch.setattr(cli_daemon, '_preflight_warmup', lambda: None)
     monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
     # The assurance monitor is a daemon thread that outlives cmd_serve's return
     # when run_http is stubbed, so it would keep touching this test's stale home.
@@ -68,6 +64,11 @@ class CmdServeLockWiringTests:
         from daecore import server as srv_mod
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.cli import exit_codes
+        from daecore.inference.model import assets
+
+        model_posture = []
+        monkeypatch.setattr(assets, 'enforce_read_only_model_home',
+                            lambda: model_posture.append('read-only'))
 
         def invalid_config():
             raise ValueError('invalid configuration authority')
@@ -83,6 +84,7 @@ class CmdServeLockWiringTests:
         rc = cli_daemon.cmd_serve(_make_args(tmp_path))
 
         assert rc == exit_codes.FAILED
+        assert model_posture == ['read-only']
         rendered = capsys.readouterr().err
         assert 'configuration authority' in rendered
         assert 'falling back' not in rendered
@@ -186,7 +188,7 @@ class CmdServeLockWiringTests:
         from daecore.cli import daemon_commands as cli_daemon
         from daecore.storage import fs_safety
 
-        config = types.SimpleNamespace(memory_root=tmp_path / 'memory')
+        config = types.SimpleNamespace(memory_root=tmp_path / 'memory', daemon=types.SimpleNamespace(keep_running=False))
         monkeypatch.setattr(
             cli_daemon, '_load_daemon_boot_state', lambda: (config, None),
         )
@@ -258,7 +260,6 @@ class LockContractIntegrationTests:
             release_signal.wait(timeout=5.0)
 
         monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
-        monkeypatch.setattr(cli_daemon, '_preflight_embed_warmup', lambda: None)
         monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
         # See _neutralise_cmd_serve_side_effects: the assurance monitor thread
         # must never start, or it leaks past this test into later mock windows.
@@ -316,7 +317,6 @@ class LockContractIntegrationTests:
         args = Namespace(
             host='0.0.0.0',
             port=0,
-            idle_timeout_sec=0,
             pidfile=str(tmp_path / 'daemon.pid'),
             allow_remote=False,
         )

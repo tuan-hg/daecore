@@ -94,7 +94,6 @@ from daecore.server.lifecycle import (
     index_build_in_progress,
 )
 from daecore.server.prompts import register_agentic_prompts
-from daecore.server.rate_limit import check_mcp_rate_limit as _check_mcp_rate_limit
 from daecore.server.search import (
     _HISTORY_MAX_RESULTS,
     _MCP_DEFAULT_THRESHOLD,
@@ -549,25 +548,18 @@ from daecore.server.tools.recall import (  # noqa: F401
 )
 
 # ---------------------------------------------------------------------------
-# Daemon idle-tracking state — owned here so monkeypatching in tests works.
+# Daemon process state — owned here so monkeypatching in tests works.
 # Functions in daecore.server.transport read and write these via sys.modules at
 # call time, so patches on `server.<name>` are visible without extra indirection.
 # ---------------------------------------------------------------------------
 
-# The CLI's `_start_idle_watcher` reads these every 60s to decide whether the
-# singleton can self-exit. Updated by ASGI middleware registered in run_http.
-_last_request_at: float | None = None
-_active_request_count: int = 0
-_idle_track_lock = threading.Lock()
-
 # Process start anchors — populated lazily so import-time side effects stay
-# minimal. Wall-clock + monotonic captured together so /health can translate
-# the monotonic last_request_at back into a wall-clock value.
+# minimal. Wall-clock + monotonic captured together so /health can report a
+# wall-clock start beside a monotonic uptime.
 _daemon_started_mono: float | None = None
 _daemon_started_wall: float | None = None
 
-# Registration flags — prevent double-wrapping mcp.streamable_http_app.
-_idle_tracking_registered = False
+# Registration flag — prevents double-wrapping mcp.streamable_http_app.
 _admin_routes_registered = False
 
 # ---------------------------------------------------------------------------
@@ -580,11 +572,7 @@ from daecore.server.transport import (  # noqa: E402
     _common_boot,
     _daecore_version_inline,
     _ensure_daemon_start_times,
-    _get_active_request_count,
-    _mark_request_end,
-    _mark_request_start,
     _register_admin_routes_once,
-    _register_idle_tracking_once,
     run_http,
     run_stdio,
 )

@@ -535,6 +535,10 @@ class UpdateLockTests:
 
 
 class InstallPrimitiveTests:
+    @pytest.fixture(autouse=True)
+    def _isolate_non_relay_primitive_tests(self, monkeypatch):
+        monkeypatch.setattr(update, '_refresh_stable_relay', lambda _target: None)
+
     def test_side_by_side_install_does_not_touch_running_venv(self, tmp_path):
         runtime_root = tmp_path / 'runtime'
         running = runtime_root / 'daecore-0.1.0'
@@ -753,11 +757,7 @@ class InstallPrimitiveTests:
 
 
 class StableRelayRefreshTests:
-    """A successful explicit runtime flip must refresh the stable relay copy
-    (`daecore.paths.relay_script_path`)
-    from the JUST-FLIPPED runtime's own `mcp_relay.py`, so a relay-code
-    change ships and stays protocol-compatible with the swapped daemon even
-    before any later `daecore setup` subprocess runs."""
+    """Activation publishes the candidate relay before switching runtimes."""
 
     @staticmethod
     def _build_runtime_with_relay(target_dir, relay_body: bytes) -> None:
@@ -826,9 +826,7 @@ class StableRelayRefreshTests:
         assert relay_script_path().read_bytes() == b'# relay v3\n'
 
     def test_refresh_uses_atomic_replace_no_partial_dest_on_failure(self, monkeypatch, tmp_path):
-        """A copy interrupted mid-write must never corrupt the stable relay --
-        the prior file stays intact, no temp file is left behind, and a
-        later successful refresh still replaces cleanly."""
+        """A failed relay copy preserves both relay and runtime predecessor."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.paths import relay_script_path
         stable = relay_script_path()
@@ -853,10 +851,10 @@ class StableRelayRefreshTests:
                 pip_install=lambda v, t: None,
                 flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
             )
-        # The flip itself is independent of the relay refresh and must still succeed.
-        assert outcome.status == 'installed'
+        assert outcome.status == 'error'
+        assert 'stable relay publication failed before runtime activation' in outcome.detail
+        assert not (runtime_root / 'current').exists()
 
-        # The stable relay must be untouched -- old content, never truncated/partial.
         assert stable.read_bytes() == old_body
         leftovers = [p for p in stable.parent.iterdir() if p != stable]
         assert leftovers == [], f'interrupted refresh left temp file(s) behind: {leftovers}'
@@ -907,7 +905,9 @@ class VersionParsingTests:
 
 
 class UpdateHistoryTests:
-    """Update history reported by `daecore version`."""
+    @pytest.fixture(autouse=True)
+    def _isolate_history_from_relay_publication(self, monkeypatch):
+        monkeypatch.setattr(update, '_refresh_stable_relay', lambda _target: None)
 
     def test_install_emits_update_event(self, tmp_path, monkeypatch):
         """A successful install writes one update.installed event to the log."""

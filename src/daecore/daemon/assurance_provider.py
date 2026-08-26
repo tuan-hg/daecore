@@ -1,6 +1,7 @@
 """Feature-owned providers for daemon and transport continuity."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
@@ -231,19 +232,41 @@ class BackgroundServicesProvider:
         from http.client import HTTPConnection
 
         from daecore import __version__
+        from daecore.scripts.mcp_launcher import health_identifies_daecore
 
+        host = '127.0.0.1'
+        record = None
         try:
             port = int(os.environ.get("DAECORE_DAEMON_PORT", "7424"))
         except ValueError:
             port = 7424
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            from daecore.daemon.pidfile import read_pidfile
+
+            record = read_pidfile(self._home / 'daemon.pid')
+            if (
+                record is not None
+                and record.complete_current_identity
+                and record.state != 'shutdown-incomplete'
+            ):
+                candidate = str(record.fields['host']).strip().strip('[]')
+                try:
+                    local = ipaddress.ip_address(candidate).is_loopback
+                except ValueError:
+                    local = candidate.casefold() == 'localhost'
+                if local:
+                    host = candidate
+                    port = int(record.fields['port'])
+        except (KeyError, OSError, TypeError, ValueError):
+            pass
+        try:
+            with socket.create_connection((host, port), timeout=0.2):
                 pass
         except OSError:
             return ServiceProbe(listening=False)
 
         payload: object = None
-        connection = HTTPConnection("127.0.0.1", port, timeout=0.5)
+        connection = HTTPConnection(host, port, timeout=0.5)
         try:
             connection.request("GET", "/health")
             response = connection.getresponse()
@@ -252,12 +275,12 @@ class BackgroundServicesProvider:
             return ServiceProbe(listening=True)
         finally:
             connection.close()
-        health_valid = (
-            isinstance(payload, dict)
-            and isinstance(payload.get("version"), str)
-            and isinstance(payload.get("drain"), dict)
+        health_valid = health_identifies_daecore(
+            payload if isinstance(payload, dict) else None
         )
         pidfile_valid = self._valid_pidfile(self._home / "daemon.pid")
+        if health_valid and pidfile_valid and record is not None:
+            health_valid = payload.get('pid') == record.pid
         return ServiceProbe(
             listening=True,
             health_valid=health_valid,
@@ -274,18 +297,20 @@ class BackgroundServicesProvider:
 
     @staticmethod
     def _valid_pidfile(path: Path) -> bool:
-        try:
-            raw = path.read_text(encoding="utf-8").strip()
-        except OSError:
+        from daecore.daemon.pidfile import read_pidfile
+
+        record = read_pidfile(path)
+        if record is None or record.pid is None or record.pid <= 0:
             return False
-        try:
-            return int(raw) > 0
-        except ValueError:
-            try:
-                payload = json.loads(raw)
-                return isinstance(payload, dict) and int(payload.get("pid", 0)) > 0
-            except (TypeError, ValueError, json.JSONDecodeError):
-                return False
+        if record.kind != 'current':
+            # A promotion-handoff reader may replace a legacy daemon, but a
+            # current background-service observation must not call that
+            # transitional identity healthy.
+            return False
+        return (
+            record.complete_current_identity
+            and record.state != 'shutdown-incomplete'
+        )
 
     def _result(
         self,

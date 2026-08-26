@@ -45,7 +45,6 @@ def _memory_item(*, memory_id: str, content_type: str) -> dict:
 
 @pytest.fixture
 def recall_boundary(monkeypatch):
-    monkeypatch.setattr(server, "_check_mcp_rate_limit", lambda *_args: None)
     monkeypatch.setattr(server, "_extract_agent_attribution", lambda _ctx: (None, None))
     monkeypatch.setattr(server, "_extract_request_cwd", lambda _ctx: None)
     monkeypatch.setattr(

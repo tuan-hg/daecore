@@ -31,7 +31,7 @@ class TestHealthSnapshot:
         snap = server._build_health_snapshot()
         assert set(snap.keys()) >= {
             'version', 'started_at', 'uptime_sec', 'in_flight',
-            'last_request_at', 'drain', 'last_update',
+            'attachments', 'readiness', 'drain', 'last_update',
         }
 
     def test_snapshot_exposes_live_update_coverage_queue_and_pause(
@@ -185,38 +185,37 @@ class TestHealthSnapshot:
         snap = server._build_health_snapshot()
         assert snap['uptime_sec'] >= 0.0
 
-    def test_in_flight_reflects_idle_tracker(self, monkeypatch, tmp_path):
+    def test_in_flight_reflects_the_drain_controllers_count(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
-        monkeypatch.setattr(server, '_active_request_count', 3)
-        snap = server._build_health_snapshot()
-        assert snap['in_flight'] == 3
+        from daecore.daemon.drain import get_controller
+        monkeypatch.setattr('daecore.daemon.drain._global_controller', None)
+        controller = get_controller()
+        assert controller.try_admit_request()
+        assert server._build_health_snapshot()['in_flight'] == 1
+        controller.finish_request()
+        assert server._build_health_snapshot()['in_flight'] == 0
 
-    def test_last_request_at_translates_monotonic_to_wallclock(self, monkeypatch, tmp_path):
+    def test_attachments_is_none_outside_a_serve_context(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        # Pin start anchors for deterministic translation assertions.
-        monkeypatch.setattr(server, '_daemon_started_mono', 1000.0)
-        monkeypatch.setattr(server, '_daemon_started_wall', 1_700_000_000.0)
-        monkeypatch.setattr(server, '_last_request_at', 1042.5)
-        snap = server._build_health_snapshot()
-        # delta = 1042.5 - 1000.0 = 42.5; expected wall = 1_700_000_042.5
-        assert snap['last_request_at'] == pytest.approx(1_700_000_042.5, abs=0.01)
+        monkeypatch.setattr('daecore.daemon.attachments._registry', None)
+        assert server._build_health_snapshot()['attachments'] is None
 
-    def test_no_requests_yet_yields_none_last_request_at(self, monkeypatch, tmp_path):
+    def test_attachments_carries_the_registry_snapshot(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        monkeypatch.setattr(server, '_daemon_started_mono', None)
-        monkeypatch.setattr(server, '_daemon_started_wall', None)
-        monkeypatch.setattr(server, '_last_request_at', None)
-        snap = server._build_health_snapshot()
-        assert snap['last_request_at'] is None
+        from daecore.daemon import attachments
+        # Patch first so teardown restores whatever registry was installed.
+        monkeypatch.setattr(attachments, '_registry', None)
+        attachments.install_registry(attachments.AttachmentRegistry()).acquire('conversation')
+        block = server._build_health_snapshot()['attachments']
+        # Content-free lifetime facts: counts and posture, never lease ids.
+        assert block['attachments'] == {'conversation': 1}
+        assert block['shutdown_pending'] is False
 
     def test_drain_block_includes_state(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr(server, '_daemon_started_mono', None)
         monkeypatch.setattr(server, '_daemon_started_wall', None)
-        from daecore.daemon.drain import reset_controller_for_tests
-        reset_controller_for_tests()
+        monkeypatch.setattr('daecore.daemon.drain._global_controller', None)
         snap = server._build_health_snapshot()
         assert 'state' in snap['drain']
         assert snap['drain']['state'] in ('active', 'draining', 'drained', 'forced')
@@ -237,7 +236,7 @@ class TestHealthSnapshot:
 
 
 class TestHealthSnapshotVisibilityFields:
-    """_build_health_snapshot exposes models_warm, accelerator, idle_timeout_sec."""
+    """_build_health_snapshot exposes models_warm, accelerator, readiness."""
 
     def _reset(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -250,13 +249,12 @@ class TestHealthSnapshotVisibilityFields:
         monkeypatch.setattr(_daemon_mod, '_ACCEL_INFO_DONE', False, raising=False)
         monkeypatch.setattr(_daemon_mod, '_ACCEL_INFO_CACHE', None, raising=False)
 
-    def test_snapshot_includes_three_visibility_keys(self, monkeypatch, tmp_path):
+    def test_snapshot_includes_both_visibility_keys(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
         from daecore.server import transport as server_daemon
         snap = server_daemon._build_health_snapshot()
         assert 'models_warm' in snap
         assert 'accelerator' in snap
-        assert 'idle_timeout_sec' in snap
 
     def test_models_warm_is_bool(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
@@ -283,16 +281,20 @@ class TestHealthSnapshotVisibilityFields:
         self._reset(monkeypatch, tmp_path)
         from daecore.server import transport as server_daemon
 
-        def _boom():
-            raise OSError('onnxruntime probe failed')
+        calls = []
+
+        def _unexpected_probe():
+            calls.append(1)
+            raise OSError('health ran the hardware probe')
 
         monkeypatch.setattr(
             'daecore.inference.accelerator.detect_accelerator_status',
-            _boom,
+            _unexpected_probe,
             raising=False,
         )
         snap = server_daemon._build_health_snapshot()
         assert snap['accelerator'] is None
+        assert calls == []
 
     def test_accelerator_detection_is_memoized(self, monkeypatch, tmp_path):
         # /health must NOT re-run the (subprocess-spawning) GPU detection on
@@ -314,7 +316,7 @@ class TestHealthSnapshotVisibilityFields:
             _counting,
             raising=False,
         )
-        first = server_daemon._build_health_snapshot()['accelerator']
+        first = server_daemon._accelerator_info_cached()
         second = server_daemon._build_health_snapshot()['accelerator']
         assert len(calls) == 1  # detected once, cached for the second call
         assert first == second == {'providers': ['DmlExecutionProvider'], 'label': 'DirectML'}
@@ -330,29 +332,31 @@ class TestHealthSnapshotVisibilityFields:
             assert 'providers' in snap['accelerator']
             assert isinstance(snap['accelerator']['providers'], list)
 
-    def test_idle_timeout_sec_none_when_no_pidfile(self, monkeypatch, tmp_path):
-        # tmp_path has no daemon.pid — expect graceful None.
+    def test_readiness_carries_the_coordinator_payload(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
+        from daecore.server import readiness
         from daecore.server import transport as server_daemon
-        snap = server_daemon._build_health_snapshot()
-        assert snap['idle_timeout_sec'] is None
+        monkeypatch.setattr(readiness, '_coordinator', None)
+        block = server_daemon._build_health_snapshot()['readiness']
+        assert set(block) == {'phase', 'posture', 'failure_class', 'detail', 'repair', 'warm_ms'}
+        assert block['phase'] == 'pending'
 
-    def test_idle_timeout_sec_read_from_pidfile(self, monkeypatch, tmp_path):
+    def test_readiness_reports_a_terminal_failure_and_its_repair(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        import json as _json
-        (tmp_path / 'daemon.pid').write_text(
-            _json.dumps({'pid': 999, 'idle_timeout_sec': 3600}), encoding='utf-8'
-        )
+        from daecore.server import readiness
         from daecore.server import transport as server_daemon
-        snap = server_daemon._build_health_snapshot()
-        assert snap['idle_timeout_sec'] == 3600
+        monkeypatch.setattr(readiness, '_coordinator', None)
+        readiness.get_coordinator().begin(locked_reason='master key unavailable')
+        block = server_daemon._build_health_snapshot()['readiness']
+        assert block['phase'] == 'failed'
+        assert block['failure_class'] == 'locked'
+        assert block['repair'] == 'daecore doctor'
 
-    def test_idle_timeout_sec_none_when_pidfile_missing_key(self, monkeypatch, tmp_path):
+    def test_readiness_is_none_when_the_coordinator_cannot_be_read(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        import json as _json
-        (tmp_path / 'daemon.pid').write_text(
-            _json.dumps({'pid': 999}), encoding='utf-8'
-        )
         from daecore.server import transport as server_daemon
-        snap = server_daemon._build_health_snapshot()
-        assert snap['idle_timeout_sec'] is None
+
+        def _boom():
+            raise RuntimeError('readiness state broken')
+        monkeypatch.setattr('daecore.server.readiness.get_coordinator', _boom)
+        assert server_daemon._build_health_snapshot()['readiness'] is None

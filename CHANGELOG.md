@@ -6,6 +6,27 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the daemon now lives for active demand, not an idle timer
+  (2026-08-25).** The shipped MCP relay acquires one renewable conversation
+  attachment as soon as a host opens its stdio connection, including while
+  model readiness is still warming or diagnostically failed. After the final
+  attachment and request disappear, the daemon waits 30 seconds and then
+  attempts a bounded safe drain; active work postpones shutdown instead of
+  being killed. `[daemon] keep_running = true` is the single opt-in resident
+  posture. The old idle-timeout and eager-load switches are removed. Startup
+  readiness is authenticated by a per-run pidfile token, opens only verified
+  installed model assets, and never downloads or stages them. Recall waits for
+  readiness inside its one tool deadline, so a model-free cold start completes
+  its first recall without retry; a longer required-model warm-up returns a
+  structured retry rather than exceeding the relay timeout. Pidfile writes,
+  daemon identity checks, update handoff, request spans, rate limiting, and the
+  disabled-operation allowlist now each have one enforcing path. Hardware
+  detection populates health visibility in the background, so the relay's
+  short `/health` identity check cannot inherit GPU/ONNX probe latency. An MCP relay
+  process already running before this release keeps its old request-bounded
+  behavior until that host session reconnects; no daemon-side compatibility
+  lease is retained for old relay code.
+
 - **Fixed: schema-7 retirement boundaries are now complete
   (2026-08-25).** SQLite may quote a table name while performing the supported
   create-copy-rename operation; store validation now compares the complete SQL

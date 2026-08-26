@@ -1,16 +1,14 @@
-"""HTTP/stdio transport entry points and idle-tracking bridge for the MCP server.
+"""HTTP/stdio transport entry points for the MCP server.
 
 Defines `run_http` and `run_stdio` (the two process-level entry points), the
-boot helpers shared by both transports, the ASGI middleware that drives idle
-tracking, the `/health` and `/admin/replace` admin routes, and the health
-snapshot builder.
+boot helpers shared by both transports, the drain-gate middleware, the
+`/health`, `/admin/*`, and `/attach*` routes, and the health snapshot builder.
 
-Primitive idle-tracking state (`_last_request_at`, `_active_request_count`,
-`_idle_track_lock`, `_daemon_started_mono`, `_daemon_started_wall`) is owned
-by `daecore.server` (the package `__init__`). Functions here that read or write
-those values fetch the live module object from `sys.modules` at call time so
-that test monkeypatches applied to `daecore.server.<name>` are visible without
-any extra indirection.
+Process start anchors (`_daemon_started_mono`, `_daemon_started_wall`) are
+owned by `daecore.server` (the package `__init__`). Functions here that read
+or write those values fetch the live module object from `sys.modules` at call
+time so that test monkeypatches applied to `daecore.server.<name>` are visible
+without any extra indirection.
 
 This module must NOT import from `daecore.server` at module load time — doing
 so would create a circular import because `daecore.server.__init__` imports
@@ -24,9 +22,9 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from daecore import envconf
 from daecore.daemon.identity import RELAY_PROTOCOL_VERSION, runtime_fingerprint
 
 # ---------------------------------------------------------------------------
@@ -44,44 +42,30 @@ def _server_mod():
 # ---------------------------------------------------------------------------
 
 def _background_boot(*, start_lifecycle_services: bool = True) -> None:
-    """Optional model warmup, then daemon-owned background sync services.
+    """Daemon-owned background services and noncritical housekeeping.
 
-    `_warmup` acquires `_singleton_lock` per critical section (singleton
-    init, stale-check flag, swap). The whole body is not wrapped under an
-    outer lock because parallel sub-threads inside warmup (embedder +
-    reranker) call `_get_model` which also acquires the lock; an outer
-    RLock held by this thread would deadlock the children.
-
-    Model warmup is a default-on latency optimization with an explicit
-    `DAECORE_EAGER_LOAD=0` opt-out. The watcher and native-memory sync are NOT
-    optimizations — they are the automatic corpus and mirror synchronization
-    services of the singleton HTTP daemon — so that process starts them
-    regardless of eager-load preference. A direct stdio process follows the
-    same warmup preference but never claims these installation-global
-    lifecycle services.
-
-    Watcher start stays after warmup: starting the Observer mid-rebuild
-    would queue events against a searcher about to be swapped out. When
-    warmup is skipped there is no swap to order against, and a
-    background-rebuild still in flight is handled by `_rebuild_lock`.
+    Model warm-up is owned by the readiness coordinator
+    (`daecore.server.readiness`), which resolves the installed model posture
+    and drives the critical recall warm on its own thread. This thread owns
+    the installation-global lifecycle services (file watcher and native-memory
+    sync) plus catch-up housekeeping that must never delay the HTTP bind. A
+    direct stdio process skips only the singleton lifecycle services.
     """
-    from daecore.server.lifecycle import _profile, _warmup
+    from daecore.server.lifecycle import _profile
     from daecore.server.watcher import (
         _start_file_watcher,
         _start_native_memory_sync,
     )
 
-    if bool(envconf.get('DAECORE_EAGER_LOAD')):
-        t0 = time.perf_counter()
-        try:
-            _warmup()
-            dt = time.perf_counter() - t0
-            _profile('warmup_outer', dt * 1000)
-            print(f"daecore: warmup complete in {dt:.1f}s", file=sys.stderr)
-        except Exception as exc:  # noqa: BLE001 — warmup is best-effort
-            # Log but never fail. First tool call falls back to lazy init.
-            print(f"daecore: warmup skipped ({exc})", file=sys.stderr)
     if start_lifecycle_services:
+        # Hardware/provider discovery can spawn PowerShell, nvidia-smi, and
+        # ONNX Runtime probes. Populate its process-static cache here, off the
+        # listener and /health paths; health must remain a cheap identity
+        # boundary even while this optional detail is still unknown.
+        try:
+            _accelerator_info_cached()
+        except Exception as exc:  # noqa: BLE001 - visibility is noncritical
+            print(f"daecore: accelerator visibility skipped ({exc})", file=sys.stderr)
         try:
             t = time.perf_counter()
             _start_file_watcher()
@@ -96,23 +80,81 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
             _profile('native_memory_sync_start', (time.perf_counter() - t) * 1000)
         except Exception as exc:  # noqa: BLE001
             print(f"daecore: native memory sync boot failed ({exc})", file=sys.stderr)
+    _run_boot_housekeeping(_profile)
+
+
+def _run_boot_housekeeping(profile) -> None:
+    """Catch up due forgets and drift evidence off the listener bind path.
+
+    The MCP guard independently checks due forgets before every tool body, so
+    moving this startup sweep to the background does not let an overdue record
+    be served. It only prevents store scans and drift capture from making the
+    relay look dead before the HTTP listener exists.
+    """
+    try:
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+        from daecore.memory.forget import maybe_sweep_due
+        from daecore.server import _get_config, _get_memory_store
+
+        t = time.perf_counter()
+        with background_mutation_unit("due-forget-sweep") as admitted:
+            swept = (
+                maybe_sweep_due(
+                    _get_config(),
+                    trigger='autonomous',
+                    store_factory=_get_memory_store,
+                )
+                if admitted
+                else []
+            )
+        profile('forget_startup_sweep', (time.perf_counter() - t) * 1000)
+        if swept:
+            print(
+                f"daecore: executed {len(swept)} due forget operation(s) on startup",
+                file=sys.stderr,
+            )
+    except Exception as exc:  # noqa: BLE001 — boot must survive a forget hiccup
+        print(f"daecore: startup forget sweep skipped ({exc})", file=sys.stderr)
+
+    try:
+        from daecore.daemon.drift_state import capture as _capture_drift
+        from daecore.server import _get_config
+
+        t = time.perf_counter()
+        _capture_drift(_get_config(), source='daemon', include_store_axis=True)
+        profile('drift_snapshot', (time.perf_counter() - t) * 1000)
+    except Exception as exc:  # noqa: BLE001 — boot must survive a detection hiccup
+        print(f"daecore: startup drift snapshot skipped ({exc})", file=sys.stderr)
 
 
 def _common_boot(*, start_lifecycle_services: bool = True) -> None:
-    """Eager-warmup + query-log prune shared by stdio and http entries.
+    """Shared session boot: read-only model opens, store plane, readiness.
 
     Centralised so adding a new transport doesn't drift the boot sequence.
     ``start_lifecycle_services`` is true only for the singleton HTTP daemon.
-    Warmup runs in a daemon thread because cold ONNX load can exceed the MCP
-    `initialize` deadline.
+    The readiness coordinator drives warm-up on its own thread because a cold
+    ONNX load can exceed the MCP `initialize` deadline.
     """
+    # Session startup opens verified installed models only. Arm process-wide
+    # read-only model opens FIRST so no boot or request path can download,
+    # stage, or repair model artifacts; preparation belongs to install,
+    # update, and explicit `daecore models prepare`.
+    from daecore.inference.model.assets import enforce_read_only_model_home
     from daecore.security.lock_state import snapshot as _lock_snapshot
+    enforce_read_only_model_home()
+
+    from daecore.server.readiness import get_coordinator
 
     # Locked startup is a content-blind diagnostic plane. Do not warm models,
     # inspect or prune query text, execute forgets, capture store drift, or
     # start the file watcher. The HTTP health/admin routes are registered by
-    # the caller without any of these content-plane hooks.
-    if _lock_snapshot().locked:
+    # the caller without any of these content-plane hooks. Readiness still
+    # reaches a terminal state so the attachment boundary fails clearly.
+    lock_snap = _lock_snapshot()
+    if lock_snap.locked:
+        get_coordinator().begin(
+            locked_reason=str(getattr(lock_snap, 'reason', None) or 'store locked'),
+        )
         return
 
     # Pair recovery must finish before startup mutates or accepts any content
@@ -134,18 +176,13 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable plane
         print(f"daecore: memory store initialization skipped ({exc})", file=sys.stderr)
 
-    from daecore.server.lifecycle import _profile
-
     # Arm the cold-model admission gate for recall-class tools. Daemon serve
     # paths only: from here a cold singleton means a real multi-second ONNX
     # load that must never run inside a tool deadline (the post-timeout
     # watchdog would hard-exit the daemon mid-load and loop the next call
     # into the same fate). CLI/direct/test callers never arm it.
-    try:
-        from daecore.server.tool_runtime import enable_warm_admission_gate
-        enable_warm_admission_gate()
-    except Exception as exc:  # noqa: BLE001 — availability gate is optional
-        print(f"daecore: warm admission gate not armed ({exc})", file=sys.stderr)
+    from daecore.server.tool_runtime import enable_warm_admission_gate
+    enable_warm_admission_gate()
 
     # Keep model staging silent for the whole server process. A warmup-thread
     # download writes to an undrained pipe; progress output there fills the OS
@@ -156,65 +193,31 @@ def _common_boot(*, start_lifecycle_services: bool = True) -> None:
     except Exception as exc:  # noqa: BLE001 — quieting is best-effort
         print(f"daecore: staging progress not suppressed ({exc})", file=sys.stderr)
 
-    # Always start the boot thread: it decides internally whether to warm
-    # models. Only the singleton HTTP daemon also owns the file watcher and
-    # native-memory sync; those services never depend on eager-load preference.
-    threading.Thread(
+    # One readiness owner drives the critical recall warm-up (or the
+    # model-free / integrity-failure resolution) off the request path.
+    # Recall-class admission waits on its completion event; conversation
+    # attachment remains independent so diagnostics stay resident.
+    get_coordinator().begin()
+
+    # The boot thread owns the file watcher and native-memory sync of the
+    # singleton HTTP daemon; readiness above owns model warm-up.
+    background = threading.Thread(
         target=lambda: _background_boot(
             start_lifecycle_services=start_lifecycle_services,
         ),
         name='daecore-boot',
         daemon=True,
-    ).start()
+    )
+    try:
+        background.start()
+    except RuntimeError as exc:
+        # Watchers and startup catch-up are noncritical. A process that has
+        # already settled its store and readiness posture must still serve
+        # diagnostics/content rather than fail before binding because the OS
+        # could not allocate one housekeeping thread.
+        print(f'daecore: background boot skipped ({exc})', file=sys.stderr)
     # Query telemetry is retained indefinitely; boot performs no telemetry
     # maintenance (rotation archives rolls at append time, nothing prunes).
-    # Autonomous scheduled-forget catch-up. A forget whose execute_after
-    # elapsed while the daemon was down fires here on the next boot — the
-    # startup sweep + the throttled MCP/CLI entry check together ARE the
-    # periodic tick (no separate scheduler thread). Best-effort + idempotent:
-    # the helper never raises into boot, and a swallowed error retries on the
-    # next activity. No throttle on startup — every boot is a real check.
-    try:
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
-        from daecore.memory.forget import maybe_sweep_due
-        from daecore.server import _get_config, _get_memory_store
-
-        t = time.perf_counter()
-        # Sweep on the daemon's store so the deletions project live rather
-        # than waiting for a manual refresh. Factory, not an instance: boot
-        # must not pay for opening the store when no forget is due.
-        with background_mutation_unit("due-forget-sweep") as admitted:
-            swept = (
-                maybe_sweep_due(
-                    _get_config(),
-                    trigger='autonomous',
-                    store_factory=_get_memory_store,
-                )
-                if admitted
-                else []
-            )
-        _profile('forget_startup_sweep', (time.perf_counter() - t) * 1000)
-        if swept:
-            print(
-                f"daecore: executed {len(swept)} due forget operation(s) on startup",
-                file=sys.stderr,
-            )
-    except Exception as exc:  # noqa: BLE001 — boot must survive a forget hiccup
-        print(f"daecore: startup forget sweep skipped ({exc})", file=sys.stderr)
-    # Boot-time drift snapshot (full three-axis + seed). The daemon has the
-    # master key bootstrapped by now, so the classifier axis is cheap. Records
-    # what drifted for doctor/reconcile to act on; execution is a separate,
-    # daemon-owned step, not run here. Best-effort like the sweep above — a
-    # swallowed error retries on the next boot, and detection never blocks it.
-    try:
-        from daecore.daemon.drift_state import capture as _capture_drift
-        from daecore.server import _get_config
-
-        t = time.perf_counter()
-        _capture_drift(_get_config(), source='daemon', include_store_axis=True)
-        _profile('drift_snapshot', (time.perf_counter() - t) * 1000)
-    except Exception as exc:  # noqa: BLE001 — boot must survive a detection hiccup
-        print(f"daecore: startup drift snapshot skipped ({exc})", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -283,26 +286,39 @@ def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
 
     Pairs with `cmd_serve` (CLI) and the auto-spawn launcher. Localhost
     bind is enforced by the CLI; this function passes the endpoint to
-    MCPServer and starts the transport. Idle shutdown is driven by the
-    CLI's watcher thread reading the module globals updated here.
+    MCPServer and starts the transport. Lifetime is owned by the daemon's
+    attachment registry: public requests and attachment leases hold the
+    process open, and the final detach drives shutdown through the drain
+    machinery.
     """
     mod = _server_mod()
     from daecore.server import _state as _server_state
 
     _server_state._lifecycle_stopping.clear()
-    _register_idle_tracking_once()
     _register_admin_routes_once()
     _common_boot(start_lifecycle_services=True)
     try:
         mod.mcp.run(transport='streamable-http', host=host, port=port)
     finally:
+        # A direct signal/console stop may bypass the admin drain route. Close
+        # admission here as well so any readiness long-polls wake on their
+        # next one-second slice, then join the attachment executors before
+        # normal interpreter teardown (ThreadPoolExecutor workers are not
+        # daemon threads and otherwise can delay exit for the full 60s cap).
+        try:
+            from daecore.daemon.drain import get_controller
+
+            get_controller().request_drain()
+        except Exception:  # noqa: BLE001 - shutdown still must continue
+            pass
+        _shutdown_attach_executors()
         from daecore.server.watcher import _stop_file_watchers
 
         _stop_file_watchers()
 
 
 # ---------------------------------------------------------------------------
-# Idle-tracking start-time helpers
+# Daemon start-time helpers
 # ---------------------------------------------------------------------------
 
 def _ensure_daemon_start_times() -> None:
@@ -313,37 +329,256 @@ def _ensure_daemon_start_times() -> None:
         mod._daemon_started_wall = time.time()
 
 
-# ---------------------------------------------------------------------------
-# In-flight request counter — written by ASGI middleware, read by watcher
-# ---------------------------------------------------------------------------
+def _attachment_registry():
+    """The daemon's attachment registry, or None outside a serve context."""
+    try:
+        from daecore.daemon.attachments import get_registry
 
-def _mark_request_start() -> None:
-    """Idle-tracker hook. Counts in-flight requests; updates last-seen ts."""
-    mod = _server_mod()
-    with mod._idle_track_lock:
-        mod._active_request_count += 1
-        mod._last_request_at = time.monotonic()
+        return get_registry()
+    except Exception:  # noqa: BLE001 — transports must serve without a registry
+        return None
 
 
-def _mark_request_end() -> None:
-    """Pair of `_mark_request_start`; decrements in-flight count."""
-    mod = _server_mod()
-    with mod._idle_track_lock:
-        if mod._active_request_count > 0:
-            mod._active_request_count -= 1
-        mod._last_request_at = time.monotonic()
+def _publish_pidfile_state_draining() -> None:
+    """Advertise the drain in the pidfile without losing identity fields."""
+    _publish_pidfile_state('draining')
 
 
-def _get_active_request_count() -> int:
-    """Snapshot of the in-flight request counter for the drain controller.
+def _publish_pidfile_state_running() -> None:
+    """Restore the running pidfile state after a cancelled provisional drain."""
+    _publish_pidfile_state('running')
 
-    The drain wait loop polls this every 50 ms; the lock keeps the read
-    consistent with the increment/decrement pair in `_mark_request_*`.
+
+# The pidfile this daemon actually published. `serve` binds it before boot so
+# state transitions follow a `--pidfile` override instead of writing drain
+# states into the default location (which may not be this daemon's record).
+_PIDFILE_PATH: Path | None = None
+
+
+def set_pidfile_path(path: Path) -> None:
+    """Bind the daemon's published pidfile for state transitions."""
+    global _PIDFILE_PATH
+    _PIDFILE_PATH = path
+
+
+def _publish_pidfile_state(state: str) -> None:
+    try:
+        import os as _os
+
+        from daecore.daemon.pidfile import transition_state
+        from daecore.paths import home
+
+        path = _PIDFILE_PATH if _PIDFILE_PATH is not None else home() / 'daemon.pid'
+        if not path.exists():
+            # Not yet published: the bind-time writer thread is the only
+            # first publisher, and it re-checks the drain state after
+            # writing, so a pre-publication drain is not lost.
+            return
+        transition_state(path, state, pid=_os.getpid())
+    except Exception:  # noqa: BLE001 — advisory state, never a drain failure
+        pass
+
+
+# The exact refusal text the drain gate returns with HTTP 503. The stable
+# relay's never-sent classification string-matches it (the relay imports no
+# daecore module by contract), so treat this as a cross-module constant:
+# tests pin the relay against this exact value.
+DRAIN_REFUSAL_ERROR = 'daemon draining'
+
+
+_ATTACH_READY_WAIT_CAP_SEC = 60.0
+
+# Readiness handlers block worker threads for up to the long-poll cap, while
+# lease acquire/renew/release must stay prompt enough to cancel the 30-second
+# final-detach grace. Separate pools prevent a burst of readiness observers
+# from starving the lifetime-control calls that keep their sessions alive.
+_ATTACH_READY_EXECUTOR: ThreadPoolExecutor | None = None
+_ATTACH_CONTROL_EXECUTOR: ThreadPoolExecutor | None = None
+_ATTACH_EXECUTOR_LOCK = threading.Lock()
+
+
+def _attach_executor(action: str) -> ThreadPoolExecutor:
+    global _ATTACH_CONTROL_EXECUTOR, _ATTACH_READY_EXECUTOR
+    with _ATTACH_EXECUTOR_LOCK:
+        if action == 'ready':
+            if _ATTACH_READY_EXECUTOR is None:
+                _ATTACH_READY_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=16, thread_name_prefix='daecore-attach-ready',
+                )
+            return _ATTACH_READY_EXECUTOR
+        if _ATTACH_CONTROL_EXECUTOR is None:
+            _ATTACH_CONTROL_EXECUTOR = ThreadPoolExecutor(
+                max_workers=4, thread_name_prefix='daecore-attach-control',
+            )
+        return _ATTACH_CONTROL_EXECUTOR
+
+
+def _shutdown_attach_executors() -> None:
+    """Join the two bounded attachment lanes during ordinary server exit."""
+    global _ATTACH_CONTROL_EXECUTOR, _ATTACH_READY_EXECUTOR
+    with _ATTACH_EXECUTOR_LOCK:
+        executors = (_ATTACH_CONTROL_EXECUTOR, _ATTACH_READY_EXECUTOR)
+        _ATTACH_CONTROL_EXECUTOR = None
+        _ATTACH_READY_EXECUTOR = None
+    for executor in executors:
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
+
+
+def reset_transport_for_tests() -> None:
+    """Clear process-owned transport state between test examples."""
+    global _PIDFILE_PATH
+    _shutdown_attach_executors()
+    _PIDFILE_PATH = None
+
+
+def _coerce_wait_sec(raw, default: float) -> float:
+    """One tolerant wait-budget parse for the attachment surface.
+
+    Invalid shapes fall back to the default instead of escaping as an
+    unhandled 500; an explicit 0 means "answer immediately" and must not be
+    or-swallowed into the cap.
     """
-    mod = _server_mod()
-    with mod._idle_track_lock:
-        return mod._active_request_count
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
 
+
+def _attach_ready_wait(wait_sec: float) -> dict | None:
+    """Wait on the shared readiness state in drain-aware slices.
+
+    Bounded by the caller's requested budget and the cap; aborts early when
+    the drain gate stops accepting work so a readiness long-poll can never
+    hold a replacement drain to its force-close timeout. ``None`` means the
+    daemon began draining while the observation was pending.
+    """
+    from daecore.daemon.drain import get_controller
+    from daecore.server.readiness import get_coordinator
+
+    coordinator = get_coordinator()
+    budget = max(0.0, min(float(wait_sec), _ATTACH_READY_WAIT_CAP_SEC))
+    deadline = time.monotonic() + budget
+    while True:
+        if not get_controller().is_accepting_requests():
+            return None
+        remaining = deadline - time.monotonic()
+        snap = coordinator.wait(min(1.0, max(0.0, remaining)))
+        if snap.terminal or remaining <= 0:
+            return snap.payload()
+        if not get_controller().is_accepting_requests():
+            return None
+
+
+async def _handle_attach_request(request, json_response, *, action: str):
+    """Authenticated attachment-control endpoint bodies.
+
+    Possession of the pidfile-published attachment token is the identity
+    proof; loopback origin, PID, and MCP client metadata are never identity.
+    """
+    registry = _attachment_registry()
+    if registry is None:
+        return json_response(
+            {'error': 'attachment registry unavailable', 'retryable': True},
+            status_code=503,
+        )
+    token = request.headers.get('x-daecore-attach')
+    if not registry.attach_token_valid(token):
+        return json_response(
+            {'error': 'attachment authentication failed'}, status_code=403,
+        )
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001 — tolerate empty bodies
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    import asyncio as _asyncio
+
+    from daecore.operations.errors import OperationRefusedError
+
+    loop = _asyncio.get_running_loop()
+    route = {
+        'acquire': '/attach',
+        'renew': '/attach/renew',
+        'release': '/attach/release',
+        'ready': '/attach/ready',
+    }[action]
+
+    def _sync():
+        from daecore.daemon.attachments import ATTACHMENT_KINDS
+
+        # The readiness waits run OUTSIDE central admission: the maintenance
+        # coordinator waits on live admission holders before arming its
+        # fence, so a long-poll held inside operation_scope would delay
+        # maintenance entry by up to the full readiness budget. The drain
+        # gate has already applied the maintenance refusal to this route;
+        # the admitted section is only the bounded-short registry action.
+        if action == 'ready':
+            maintenance = maintenance_admission_refusal()
+            if maintenance is not None:
+                # Readiness is observational, but a wait that starts after a
+                # durable maintenance fence can never become useful in this
+                # daemon generation. Refuse before occupying a long-poll
+                # worker; the operation scope below remains the final race
+                # check when maintenance begins during the wait.
+                return maintenance, 503
+            wait_value = _coerce_wait_sec(
+                payload.get('wait_sec'), _ATTACH_READY_WAIT_CAP_SEC,
+            )
+            readiness = _attach_ready_wait(wait_value)
+            if readiness is None:
+                from daecore.daemon.drain import get_controller
+
+                return {
+                    'error': DRAIN_REFUSAL_ERROR,
+                    'state': get_controller().state.value,
+                    'retryable': True,
+                }, 503
+            return _run_http_operation(route, lambda: ({'readiness': readiness}, 200))
+        if action == 'acquire':
+            kind = payload.get('kind')
+            if kind not in ATTACHMENT_KINDS:
+                return {'error': f'unknown attachment kind: {kind!r}'}, 400
+
+            def _acquire_admitted():
+                from daecore.server.readiness import get_coordinator
+
+                lease = registry.acquire(kind)
+                if lease is None:
+                    return {'error': 'daemon shutting down', 'retryable': True}, 503
+                # A host session is demand even while models warm or the
+                # content plane is locked. Readiness remains a separate
+                # observation/tool-admission concern; coupling it to the
+                # lease would make the diagnostic daemon kill itself because
+                # no client could attach to a terminally failed posture.
+                readiness = get_coordinator().snapshot().payload()
+                return {**lease, 'readiness': readiness}, 200
+
+            return _run_http_operation(route, _acquire_admitted)
+        attachment_id = payload.get('attachment_id')
+        if not isinstance(attachment_id, str) or not attachment_id:
+            return {'error': 'attachment_id is required'}, 400
+
+        def _lease_admitted():
+            if action == 'renew':
+                lease = registry.renew(attachment_id)
+                if lease is None:
+                    return {'error': 'unknown or expired attachment'}, 404
+                return lease, 200
+            released = registry.release(attachment_id)
+            return {'released': released}, 200
+
+        return _run_http_operation(route, _lease_admitted)
+
+    try:
+        body, status = await loop.run_in_executor(_attach_executor(action), _sync)
+    except OperationRefusedError as exc:
+        return _http_operation_refusal(exc)
+    return json_response(body, status_code=status)
 
 
 def maintenance_admission_refusal() -> dict[str, object] | None:
@@ -395,46 +630,6 @@ class _MaintenanceAdmissionCache:
             self._has_cached_value = True
             self._expires_at = time.monotonic() + self._ttl_sec
             return None if self._cached is None else dict(self._cached)
-
-
-# ---------------------------------------------------------------------------
-# ASGI middleware registration — idle tracking
-# ---------------------------------------------------------------------------
-
-def _register_idle_tracking_once() -> None:
-    """Install ASGI middleware that bumps the idle tracker per request.
-
-    MCPServer builds the Starlette app lazily via `streamable_http_app()`;
-    wrapping that builder ensures every reconnect picks up the
-    middleware. Stdio mode never calls this — `_last_request_at` stays
-    None and the idle-watcher is never started in stdio mode.
-    """
-    mod = _server_mod()
-    if mod._idle_tracking_registered:
-        return
-    mod._idle_tracking_registered = True
-
-    try:
-        original_app_builder = mod.mcp.streamable_http_app
-    except AttributeError:
-        return
-
-    def _wrapped_app_builder(*a, **kw):
-        app = original_app_builder(*a, **kw)
-        from starlette.middleware.base import BaseHTTPMiddleware
-
-        class _IdleMW(BaseHTTPMiddleware):
-            async def dispatch(self, request, call_next):
-                _mark_request_start()
-                try:
-                    return await call_next(request)
-                finally:
-                    _mark_request_end()
-
-        app.add_middleware(_IdleMW)
-        return app
-
-    mod.mcp.streamable_http_app = _wrapped_app_builder
 
 
 # ---------------------------------------------------------------------------
@@ -561,13 +756,17 @@ def _quiesce_for_maintenance_unlocked(
         }, 409)
 
     triggered = drain.request_drain()
+    if triggered:
+        # Same advisory publication as /admin/replace: the pidfile must not
+        # keep saying 'running' while the drain gate refuses every request.
+        _publish_pidfile_state_draining()
     final = drain.wait_for_drain(
         timeout_sec=timeout_sec,
         cancel_event=_maintenance_quiesce_cancel,
     )
     if final is not DrainState.DRAINED:
-        if triggered:
-            drain.reopen_after_failed_maintenance()
+        if triggered and drain.reopen_after_failed_maintenance():
+            _publish_pidfile_state_running()
         return ({
             'quiesced': False,
             'drain_state': final.value,
@@ -616,8 +815,8 @@ def _quiesce_for_maintenance_unlocked(
             else 'background mutation did not quiesce'
         )
         quiescence.reopen_after_failed_maintenance()
-        if triggered:
-            drain.reopen_after_failed_maintenance()
+        if triggered and drain.reopen_after_failed_maintenance():
+            _publish_pidfile_state_running()
         return body, 409
     return body, 200
 
@@ -705,7 +904,8 @@ def _reopen_after_failed_maintenance_unlocked(
             'error': 'only provisional maintenance quiescence can be cancelled',
         }, 409)
     quiescence.reopen_after_failed_maintenance()
-    drain.reopen_after_failed_maintenance()
+    if drain.reopen_after_failed_maintenance():
+        _publish_pidfile_state_running()
     return ({
         'reopened': True,
         'operation': intent.operation,
@@ -735,17 +935,17 @@ def reopen_after_failed_maintenance(
         _maintenance_quiesce_cancel.clear()
 
 def _register_admin_routes_once() -> None:
-    """Install drain-gate middleware + `/admin/replace` route on the Starlette app.
+    """Install the drain gate plus the admin, health, and attachment routes.
 
-    Composes with `_register_idle_tracking_once`; both wrap
-    `mcp.streamable_http_app` so the chain of wrappers stays additive.
+    Wraps `mcp.streamable_http_app` so every reconnect picks the routes up.
     Idempotent — multiple calls leave the existing wrap in place.
 
-    The drain gate runs FIRST on the request path (Starlette runs the
-    last-added middleware first) so requests blocked during DRAINING
-    never bump the in-flight counter.  The `/admin/*` prefix bypasses
-    the gate; the replace endpoint must remain reachable mid-drain to
-    serve idempotent retries from the explicit updater.
+    The drain gate runs on the request path so requests blocked during
+    DRAINING never register as in-flight work. The `/admin/*` prefix and
+    `/health` bypass the gate (the replace endpoint must remain reachable
+    mid-drain for idempotent updater retries), and neither counts as demand
+    toward the attachment lifetime: only admitted public content requests
+    and explicit attachment leases hold the daemon open.
     """
     mod = _server_mod()
     if mod._admin_routes_registered:
@@ -780,7 +980,10 @@ def _register_admin_routes_once() -> None:
                 # /admin/* and /health bypass the drain gate so the
                 # explicit updater and monitoring tools stay reachable
                 # while the daemon is shutting down.
-                if path.startswith('/admin/') or path == '/health':
+                if path.startswith('/admin/') or path in {'/health', '/attach/ready'}:
+                    # Health and readiness are diagnostic observations.  A
+                    # readiness long-poll must neither create demand nor join
+                    # the drain counter; only /attach itself becomes a lease.
                     return await call_next(request)
                 maintenance = await maintenance_cache.get()
                 if maintenance is not None:
@@ -788,25 +991,106 @@ def _register_admin_routes_once() -> None:
                 if not controller.is_accepting_requests():
                     return JSONResponse(
                         {
-                            'error': 'daemon draining',
+                            'error': DRAIN_REFUSAL_ERROR,
                             'state': controller.state.value,
                         },
                         status_code=503,
                     )
+                if request.method == 'GET':
+                    # A streamable-HTTP GET is the long-lived server->client
+                    # listen stream, not work: it must neither hold the
+                    # demand lifetime (an idle host with an open stream would
+                    # make the daemon resident) nor enter the drain counter
+                    # (a held stream would pin wait_for_drain to its force
+                    # timeout). Every content tool call is a POST and gets
+                    # the full admitted span. New streams are still refused
+                    # above once a drain begins.
+                    return await call_next(request)
                 if not controller.try_admit_request():
                     return JSONResponse(
                         {
-                            'error': 'daemon draining',
+                            'error': DRAIN_REFUSAL_ERROR,
                             'state': controller.state.value,
                         },
                         status_code=503,
                     )
+                # Admission opens the request span; the OUTER pure-ASGI
+                # wrapper closes it once the response has fully completed.
+                # BaseHTTPMiddleware's call_next returns at response START
+                # (header time) — for the SSE tool surface that is BEFORE
+                # the tool body runs, so ending the span here would let the
+                # final-detach grace (and a drain) treat an executing tool
+                # as finished and shut the daemon down mid-call.
+                span = request.scope.get('daecore.request_span')
+                registry = _attachment_registry()
+                try:
+                    if registry is not None:
+                        registry.begin_request()
+                except BaseException:
+                    # Drain admission and lifetime admission form one span.
+                    # If lifetime accounting cannot open, release the drain
+                    # count immediately or every replacement will wait on a
+                    # request that never reached the application.
+                    controller.finish_request()
+                    raise
+                if isinstance(span, dict):
+                    span['admitted'] = True
+                    return await call_next(request)
+                # No outer wrapper (direct app use in tests): close inline.
                 try:
                     return await call_next(request)
                 finally:
                     controller.finish_request()
+                    if registry is not None:
+                        registry.end_request()
 
         app.add_middleware(_DrainGateMW)
+
+        class _RequestSpanASGI:
+            """Outermost ASGI wrapper owning request-span RELEASE.
+
+            The span ends only when the response has fully completed — the
+            final body message is sent, or the request coroutine unwinds
+            (client disconnect, exception) — never at header time. Release
+            is idempotent and fires only for spans the drain gate admitted.
+            """
+
+            def __init__(self, app):
+                self._app = app
+
+            def __getattr__(self, name):
+                # Tests and tooling reach Starlette attributes (routes,
+                # add_middleware) through the wrapper.
+                return getattr(self._app, name)
+
+            async def __call__(self, scope, receive, send):
+                if scope.get('type') != 'http':
+                    await self._app(scope, receive, send)
+                    return
+                span = {'admitted': False, 'ended': False}
+                scope['daecore.request_span'] = span
+
+                def _end_span():
+                    if span['ended'] or not span['admitted']:
+                        return
+                    span['ended'] = True
+                    get_controller().finish_request()
+                    registry = _attachment_registry()
+                    if registry is not None:
+                        registry.end_request()
+
+                async def _send(message):
+                    await send(message)
+                    if (
+                        message.get('type') == 'http.response.body'
+                        and not message.get('more_body', False)
+                    ):
+                        _end_span()
+
+                try:
+                    await self._app(scope, receive, _send)
+                finally:
+                    _end_span()
 
         async def _admin_replace(request):
             try:
@@ -829,6 +1113,8 @@ def _register_admin_routes_once() -> None:
                         'target': target_version,
                     }, 409)
                 triggered = controller.request_drain()
+                if triggered:
+                    _publish_pidfile_state_draining()
                 final = controller.wait_for_drain()
                 return ({
                     'state': final.value,
@@ -909,6 +1195,30 @@ def _register_admin_routes_once() -> None:
                 return _http_operation_refusal(exc)
             return JSONResponse(snap)
 
+        async def _attach_route(request):
+            return await _handle_attach_request(request, JSONResponse, action='acquire')
+
+        async def _attach_renew(request):
+            return await _handle_attach_request(request, JSONResponse, action='renew')
+
+        async def _attach_release(request):
+            return await _handle_attach_request(request, JSONResponse, action='release')
+
+        async def _attach_ready(request):
+            return await _handle_attach_request(request, JSONResponse, action='ready')
+
+        app.routes.append(
+            Route('/attach', _attach_route, methods=['POST']),
+        )
+        app.routes.append(
+            Route('/attach/renew', _attach_renew, methods=['POST']),
+        )
+        app.routes.append(
+            Route('/attach/release', _attach_release, methods=['POST']),
+        )
+        app.routes.append(
+            Route('/attach/ready', _attach_ready, methods=['POST']),
+        )
         app.routes.append(
             Route('/admin/replace', _admin_replace, methods=['POST']),
         )
@@ -930,7 +1240,7 @@ def _register_admin_routes_once() -> None:
             Route('/health', _health, methods=['GET']),
         )
 
-        return app
+        return _RequestSpanASGI(app)
 
     mod.mcp.streamable_http_app = _wrapped_app_builder
 
@@ -1115,6 +1425,17 @@ def _accelerator_info_cached() -> dict | None:
         return _ACCEL_INFO_CACHE
 
 
+def _accelerator_info_snapshot() -> dict | None:
+    """Return only a settled accelerator observation; never run detection.
+
+    ``/health`` is the relay's process-identity boundary and is polled on a
+    short timeout. It must not synchronously spawn hardware probes. The
+    background boot thread owns cache population; until then the optional
+    field is honestly unavailable.
+    """
+    return _ACCEL_INFO_CACHE if _ACCEL_INFO_DONE else None
+
+
 def _read_generation_state() -> tuple[int | None, float | None]:
     """The served index generation and when its pointer was installed.
 
@@ -1153,9 +1474,8 @@ def _read_generation_state() -> tuple[int | None, float | None]:
 def _build_health_snapshot() -> dict:
     """Compose the /health response payload.
 
-    Pulls live tracking state under the idle-track lock, drain
-    controller state from the singleton, and the last update event
-    via the update-history reader.  Failure-tolerant: optional
+    Pulls demand-lifetime and drain state from their singletons, plus the last
+    update event via the update-history reader. Failure-tolerant: optional
     sub-components that raise degrade to ``None`` so /health stays
     serializable even when one subsystem is broken.
     """
@@ -1165,13 +1485,6 @@ def _build_health_snapshot() -> dict:
     started_mono = mod._daemon_started_mono or time.monotonic()
     now_mono = time.monotonic()
     uptime = max(0.0, now_mono - started_mono)
-
-    with mod._idle_track_lock:
-        in_flight = mod._active_request_count
-        last_req_mono = mod._last_request_at
-    last_request_at_wall = None
-    if last_req_mono is not None:
-        last_request_at_wall = started_wall + (last_req_mono - started_mono)
 
     drain_block: dict
     try:
@@ -1249,7 +1562,7 @@ def _build_health_snapshot() -> dict:
 
     # Static per process — detected once + cached so /health never re-spawns the
     # GPU-detection subprocesses on the event loop.
-    accelerator_info = _accelerator_info_cached()
+    accelerator_info = _accelerator_info_snapshot()
 
     # Served-generation observability. Pointer-only read: no index open, no
     # memoization (see _read_generation_state).
@@ -1262,17 +1575,27 @@ def _build_health_snapshot() -> dict:
     except Exception:  # noqa: BLE001 - health remains available if watcher state is broken
         live_updates = None
 
-    idle_timeout_sec: int | None
+    # Demand-lifetime facts: content-free counts and posture only — no lease
+    # ids or tokens ever leave the process.
+    attachments_block: dict | None
+    registry = _attachment_registry()
     try:
-        import json as _json_idle
-
-        from daecore.paths import home as _ph
-        _pid_path = _ph() / 'daemon.pid'
-        _pid_data = _json_idle.loads(_pid_path.read_text(encoding='utf-8'))
-        _raw_timeout = _pid_data.get('idle_timeout_sec')
-        idle_timeout_sec = int(_raw_timeout) if _raw_timeout is not None else None
+        attachments_block = registry.snapshot() if registry is not None else None
     except Exception:  # noqa: BLE001
-        idle_timeout_sec = None
+        attachments_block = None
+    in_flight: int
+    try:
+        from daecore.daemon.drain import get_controller as _inflight_get
+        in_flight = _inflight_get().active_request_count
+    except Exception:  # noqa: BLE001
+        in_flight = 0
+
+    readiness_block: dict | None
+    try:
+        from daecore.server.readiness import get_coordinator as _readiness_get
+        readiness_block = _readiness_get().snapshot().payload()
+    except Exception:  # noqa: BLE001
+        readiness_block = None
 
     return {
         'pid': os.getpid(),
@@ -1286,7 +1609,8 @@ def _build_health_snapshot() -> dict:
         'started_at': started_wall,
         'uptime_sec': uptime,
         'in_flight': in_flight,
-        'last_request_at': last_request_at_wall,
+        'attachments': attachments_block,
+        'readiness': readiness_block,
         'drain': drain_block,
         'last_update': last_update,
         'last_index_duration_ms': _read_last_index_duration_ms(
@@ -1304,7 +1628,6 @@ def _build_health_snapshot() -> dict:
         # fail-closed state where the pointer no longer resolves.
         'generation': generation,
         'last_flip': last_flip,
-        'idle_timeout_sec': idle_timeout_sec,
         'live_updates': live_updates,
         'locked': {
             'active': _locked.locked,

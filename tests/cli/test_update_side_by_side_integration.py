@@ -1,11 +1,9 @@
 """Integration coverage for `daecore update`'s side-by-side install.
 
-Unlike test_update_command.py (which mocks `update.install_side_by_side`
-wholesale to exercise cmd_update's orchestration), this file lets the REAL
-`install_side_by_side` -> `runtime.flip_to` chain run under an isolated
-DAECORE_HOME. Only the network/subprocess seams (wheel build, pip install,
-venv creation, and `_run`) are faked, so the pointer/rollback/GC machinery is
-exercised end to end.
+Unlike test_update_command.py, this file lets the real `install_side_by_side`
+-> `runtime.flip_to` chain run under an isolated DAECORE_HOME. Only the
+network/subprocess seams (wheel build, pip install,
+venv creation, and `_run`) are faked; pointer, rollback, and GC stay real.
 """
 from __future__ import annotations
 
@@ -27,15 +25,17 @@ from daecore.inference import profile as execution_profile
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 def _fake_create_venv(target_dir: Path) -> None:
-    """Stand-in for `update._default_create_venv`: no real venv, just a
-    placeholder dir plus the two exe paths `cmd_update` resolves post-install
-    (new_exe / new_python). Lets the REAL `install_side_by_side` run its REAL
-    flip (`runtime.flip_to`, writing `runtime/current`)."""
+    """Create the executable and candidate-relay paths used by the real install flow."""
     target_dir.mkdir(parents=True, exist_ok=True)
     for name in ('daecore', 'python'):
         exe = up._exe(target_dir, name)
         exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text('', encoding='utf-8')
+    parts = ('Lib',) if os.name == 'nt' else ('lib', 'python3.12')
+    site = target_dir.joinpath(*parts, 'site-packages')
+    relay = site / 'daecore' / 'scripts' / 'mcp_relay.py'
+    relay.parent.mkdir(parents=True, exist_ok=True)
+    relay.write_text('# candidate stable relay\n', encoding='utf-8')
 
 
 class _Harness:

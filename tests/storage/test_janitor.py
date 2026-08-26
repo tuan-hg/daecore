@@ -42,6 +42,14 @@ def _reclassify_stamp(now: float, age_days: float) -> str:
     return dt.strftime('%Y%m%dT%H%M%SZ')
 
 
+def test_pidfile_publication_lock_is_hard_excluded(tmp_path):
+    lock = tmp_path / '.daemon.pid.publish.lock'
+    lock.write_text('held', encoding='utf-8')
+
+    assert janitor._is_hard_excluded(lock)
+    assert all(action.path != lock for action in janitor.plan_prune(tmp_path))
+
+
 # ---------------------------------------------------------------------------
 # Family retention: reclassify-* backups
 # ---------------------------------------------------------------------------

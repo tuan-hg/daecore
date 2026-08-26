@@ -1221,7 +1221,6 @@ def _make_alive_snap(accel_label: str = 'DirectML', port: int = 7424) -> dict:
         'port': port,
         'accelerator': {'label': accel_label, 'providers': ['DmlExecutionProvider']},
         'models_warm': True,
-        'idle_countdown_sec': 60,
         # other keys are not read by cmd_refresh tail
     }
 

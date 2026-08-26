@@ -644,9 +644,9 @@ def cmd_telemetry_report(args):
     One verb, two modes (the parser requires exactly one): ``--routing`` for
     focus-share and browse-share recall adoption, ``--reset`` to clear the
     query log.
-    The reset mode is leaf-blocked while a lifecycle sentinel holds Daecore
-    off (see ``parser.dispatch._disabled_blocked_leaf``) — it erases exactly
-    the evidence an operator may be preserving.
+    Only the view mode is exempt while a lifecycle sentinel holds Daecore off
+    (see ``operations.registry.WHILE_DISABLED_POLICY``) — the reset erases
+    exactly the evidence an operator may be preserving.
 
     Collapsing the verbs into one moded verb puts every flag on every mode's
     command line, so the window flags are checked against the chosen mode here

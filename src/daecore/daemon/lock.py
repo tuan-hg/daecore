@@ -22,9 +22,9 @@ this to distinguish ``STARTING`` (lock held, no pid file yet) from
 no lock — daemon crashed without cleanup).
 
 Lifecycle invariant: a daemon holds ``daemon.lock`` for its entire
-lifetime. ``mark_draining`` / ``clear_draining`` writes to ``daemon.pid``
-are therefore lock-protected externally — the daemon process holds the
-lock while issuing them.
+lifetime. Pidfile state transitions (``daecore.daemon.pidfile``) are
+therefore lock-protected externally — the daemon process holds the lock
+while issuing them.
 """
 from __future__ import annotations
 

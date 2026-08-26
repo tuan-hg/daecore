@@ -1,0 +1,189 @@
+"""Daemon startup arms safety first and binds before noncritical work."""
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from daecore.cli.daemon_commands import serve
+from daecore.server import transport
+
+
+def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    class _LockState:
+        locked = False
+
+    class _Store:
+        def list_records(self, **_kwargs):
+            return []
+
+    class _Coordinator:
+        def begin(self, **_kwargs):
+            return None
+
+    def _blocked_background(**_kwargs):
+        started.set()
+        release.wait(timeout=5.0)
+
+    monkeypatch.setattr(
+        'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
+    )
+    monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
+    monkeypatch.setattr(transport, '_reassert_execution_profile', lambda: None)
+    monkeypatch.setattr('daecore.server._get_memory_store', lambda: _Store())
+    monkeypatch.setattr(
+        'daecore.server.tool_runtime.enable_warm_admission_gate', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.server.readiness.get_coordinator', lambda: _Coordinator(),
+    )
+    monkeypatch.setattr(transport, '_background_boot', _blocked_background)
+
+    before = time.perf_counter()
+    transport._common_boot(start_lifecycle_services=True)
+    elapsed = time.perf_counter() - before
+
+    try:
+        assert started.wait(timeout=1.0)
+        assert elapsed < 0.5
+    finally:
+        release.set()
+
+
+def test_common_boot_survives_noncritical_background_thread_exhaustion(
+    monkeypatch, capsys,
+):
+    class _LockState:
+        locked = False
+
+    class _Store:
+        def list_records(self, **_kwargs):
+            return []
+
+    class _Coordinator:
+        def begin(self, **_kwargs):
+            return None
+
+    monkeypatch.setattr(
+        'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
+    )
+    monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
+    monkeypatch.setattr(transport, '_reassert_execution_profile', lambda: None)
+    monkeypatch.setattr('daecore.server._get_memory_store', lambda: _Store())
+    monkeypatch.setattr(
+        'daecore.server.tool_runtime.enable_warm_admission_gate', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.inference.model.assets.suppress_staging_progress', lambda: None,
+    )
+    monkeypatch.setattr(
+        'daecore.server.readiness.get_coordinator', lambda: _Coordinator(),
+    )
+    monkeypatch.setattr(
+        threading.Thread,
+        'start',
+        lambda _thread: (_ for _ in ()).throw(RuntimeError('thread unavailable')),
+    )
+
+    transport._common_boot(start_lifecycle_services=True)
+
+    assert 'background boot skipped (thread unavailable)' in capsys.readouterr().err
+
+
+def test_post_bind_service_construction_never_blocks_the_listener(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    stop = threading.Event()
+
+    def _blocked_services(**_kwargs):
+        started.set()
+        release.wait(timeout=5.0)
+
+    monkeypatch.setattr(serve, '_start_noncritical_daemon_services', _blocked_services)
+
+    before = time.perf_counter()
+    thread = serve._launch_noncritical_daemon_services(
+        args=object(), config=object(), master_key=b'key', stop_event=stop,
+    )
+    elapsed = time.perf_counter() - before
+
+    try:
+        assert started.wait(timeout=1.0)
+        assert elapsed < 0.5
+    finally:
+        stop.set()
+        release.set()
+        thread.join(timeout=5.0)
+
+
+def test_boot_refuses_when_read_only_model_enforcement_cannot_arm(monkeypatch):
+    monkeypatch.setattr(
+        'daecore.inference.model.assets.enforce_read_only_model_home',
+        lambda: (_ for _ in ()).throw(RuntimeError('guard unavailable')),
+    )
+    monkeypatch.setattr(
+        'daecore.server.readiness.get_coordinator',
+        lambda: pytest.fail('readiness began without model write protection'),
+    )
+
+    with pytest.raises(RuntimeError, match='guard unavailable'):
+        transport._common_boot(start_lifecycle_services=False)
+
+
+def test_boot_refuses_when_warm_admission_cannot_arm(monkeypatch):
+    class _LockState:
+        locked = False
+
+    monkeypatch.setattr(
+        'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
+    )
+    monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
+    monkeypatch.setattr(transport, '_reassert_execution_profile', lambda: None)
+    monkeypatch.setattr(
+        'daecore.server._get_memory_store',
+        lambda: type('_Store', (), {'list_records': lambda self, **_k: []})(),
+    )
+    monkeypatch.setattr(
+        'daecore.server.tool_runtime.enable_warm_admission_gate',
+        lambda: (_ for _ in ()).throw(RuntimeError('warm gate unavailable')),
+    )
+    monkeypatch.setattr(
+        'daecore.server.readiness.get_coordinator',
+        lambda: pytest.fail('readiness began without warm admission'),
+    )
+
+    with pytest.raises(RuntimeError, match='warm gate unavailable'):
+        transport._common_boot(start_lifecycle_services=False)
+
+
+def test_model_open_never_retries_staging_after_read_only_refusal(monkeypatch):
+    from daecore.inference.model.assets import ModelAssetsReadOnly
+    from daecore.server import _state, lifecycle
+
+    monkeypatch.setattr(_state, '_model', None)
+    monkeypatch.setattr(
+        lifecycle,
+        '_get_config',
+        lambda: type('_Config', (), {'embedder_model': 'missing-model'})(),
+    )
+    monkeypatch.setattr(
+        'daecore.inference.model.registry.register_embed_model',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ModelAssetsReadOnly('model bytes are absent')
+        ),
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        'make_embedder',
+        lambda **_kwargs: pytest.fail('read-only refusal re-entered model staging'),
+    )
+
+    with pytest.raises(ModelAssetsReadOnly, match='model bytes are absent'):
+        lifecycle._get_model()

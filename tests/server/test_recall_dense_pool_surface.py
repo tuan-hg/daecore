@@ -67,7 +67,6 @@ def recall_boundary(monkeypatch):
         'items': [], 'filtered_total': 0, 'filtered_reasons': {}, 'dropped': [],
     }
 
-    monkeypatch.setattr(server, '_check_mcp_rate_limit', lambda *_a: None)
     monkeypatch.setattr(server, '_extract_agent_attribution', lambda _c: (None, None))
     monkeypatch.setattr(server, '_extract_request_cwd', lambda _c: None)
     monkeypatch.setattr(
@@ -197,7 +196,6 @@ def test_a_searcher_without_the_attribute_is_tolerated(recall_boundary, monkeypa
 def timeline_boundary(monkeypatch):
     seen: dict = {'channel_status': None}
 
-    monkeypatch.setattr(server, '_check_mcp_rate_limit', lambda *_a: None)
     monkeypatch.setattr(server, '_extract_agent_attribution', lambda _c: (None, None))
     monkeypatch.setattr(server, '_extract_request_cwd', lambda _c: None)
     monkeypatch.setattr(

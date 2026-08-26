@@ -341,13 +341,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_WARMUP_SKIP_REBUILD', bool, False,
         'Skip rebuild during warmup (debug)', OwnerCategory.SEARCH,
     ),
-    'DAECORE_EAGER_LOAD': EnvVar(
-        'DAECORE_EAGER_LOAD', bool, True,
-        'Initialize and prime recall models during background daemon startup '
-        'instead of charging first use; sessions remain warm for the daemon '
-        'lifetime. Set to false to use lazy loading',
-        OwnerCategory.SEARCH,
-    ),
 
     # === Profiling / observability ===
     'DAECORE_PROFILE_WARMUP': EnvVar(
@@ -464,7 +457,7 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_DAEMON_URL': EnvVar(
         'DAECORE_DAEMON_URL', str, None,
-        'Override daemon URL for client connections',
+        'Connect to an explicit daemon URL; never authorises local auto-spawn',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_DAEMON_PORT': EnvVar(
@@ -481,11 +474,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', float, 30.0,
         'Overall daemon auto-spawn budget before the launcher gives up',
         OwnerCategory.DAEMON,
-    ),
-    'DAECORE_IDLE_TIMEOUT_SEC': EnvVar(
-        'DAECORE_IDLE_TIMEOUT_SEC', int, 28800,
-        'Idle seconds before daemon auto-shutdown (default 28800 = 8h, matching '
-        'the CLI/hook default); 0 disables', OwnerCategory.DAEMON,
     ),
     'DAECORE_UPDATE_CHECK': EnvVar(
         'DAECORE_UPDATE_CHECK', bool, True,

@@ -253,9 +253,9 @@ def _isolated_runtime_env(overrides: dict | None = None) -> dict[str, str]:
 
     A development invocation may need ``PYTHONPATH`` to start from source, but
     update's post-install probes and convergence steps must import from the
-    executable they target. Preserve lifecycle authority and ordinary user
-    environment while removing Python import overrides that could silently
-    redirect that executable back into the source checkout.
+    executable they target. Preserve the ordinary user environment while
+    removing Python import overrides that could silently redirect that
+    executable back into the source checkout.
     """
     env = {**os.environ, **(overrides or {})}
     env.pop('PYTHONPATH', None)
@@ -479,23 +479,103 @@ def _refresh_stable_launcher(target_runtime: Path) -> str | None:
 
 
 def _stop_daemon() -> bool:
-    """Terminate the running daemon via its pidfile so the next MCP call
-    relaunches from the updated install. Returns True when one was stopped.
+    """Stop the daemon only after pidfile and live health prove one identity.
 
-    The daemon writes daemon.pid as a JSON document with a pid field. An
-    invalid or stale file is treated as no running daemon; retired pidfile
-    formats are not a second runtime contract."""
-    try:
-        from daecore.cli.daemon_commands import _default_pidfile_path
-        from daecore.scripts.mcp_launcher import _terminate_pid
-        pidfile = _default_pidfile_path()
-        if not pidfile.exists():
+    A pidfile PID alone is not process ownership: after a crash the operating
+    system may reuse it for an unrelated process.  The current and
+    promotion-handoff pidfile shapes therefore have to agree with a live
+    Daecore health response, including the PID, before update sends a signal.
+    """
+    from daecore.cli.daemon_commands import _default_pidfile_path
+    from daecore.daemon.pidfile import read_pidfile, remove_pidfile
+    from daecore.scripts.mcp_launcher import (
+        _health_claims_daecore,
+        _process_alive,
+        _read_daemon_health,
+        _request_daemon_replace,
+        _resolve_daemon_url,
+        _tcp_alive,
+        _terminate_pid,
+        _wait_for_tcp_down,
+    )
+
+    pidfile = _default_pidfile_path()
+    record = read_pidfile(pidfile)
+    if (
+        record is None
+        or record.kind not in {'current', 'legacy'}
+        or record.pid is None
+        or record.pid <= 0
+    ):
+        # Missing metadata is harmless only when the managed endpoint is also
+        # absent. A live listener that cannot be tied to a process must block
+        # activation; status intentionally hides untrusted listeners, so the
+        # caller's later `alive` check cannot make this distinction for us.
+        try:
+            _url, host, port, explicit = _resolve_daemon_url()
+        except (TypeError, ValueError, OSError):
             return False
-        raw = pidfile.read_text(encoding='utf-8').strip()
-        pid = int(json.loads(raw)['pid'])
-        return bool(_terminate_pid(pid))
-    except Exception:  # noqa: BLE001 — a missing/stale pidfile must not block the update
+        if not explicit and _tcp_alive(host, port):
+            raise RuntimeError(
+                f'{host}:{port} is live but daemon ownership cannot be proven '
+                'from the installation pidfile; run `daecore doctor --fix` '
+                'before updating'
+            )
         return False
+    try:
+        host = str(record.fields['host'])
+        raw_port = record.fields['port']
+        if isinstance(raw_port, bool):
+            raise ValueError('boolean port')
+        port = int(raw_port)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            'daemon pidfile does not carry a valid endpoint; run '
+            '`daecore doctor --fix` before updating'
+        ) from exc
+    if not host or not (0 < port <= 65535):
+        raise RuntimeError(
+            'daemon pidfile does not carry a valid endpoint; run '
+            '`daecore doctor --fix` before updating'
+        )
+    if not _tcp_alive(host, port):
+        if _process_alive(record.pid):
+            raise RuntimeError(
+                f'daemon pid {record.pid} is still alive without its listener; '
+                'stop it before updating'
+            )
+        if not remove_pidfile(pidfile, expected_pid=record.pid):
+            raise RuntimeError(
+                'stale daemon pidfile changed ownership during cleanup; '
+                'run `daecore doctor --fix` before updating'
+            )
+        return False
+    health = _read_daemon_health(host, port)
+    if not _health_claims_daecore(health):
+        raise RuntimeError(
+            f'{host}:{port} is live but does not prove Daecore identity; no '
+            'process was stopped and the runtime was not activated'
+        )
+    try:
+        raw_health_pid = health['pid']
+        if isinstance(raw_health_pid, bool) or int(raw_health_pid) != record.pid:
+            raise ValueError('pid mismatch')
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            'daemon health and pidfile identify different processes; no '
+            'process was stopped and the runtime was not activated'
+        ) from exc
+    _request_daemon_replace(host, port)
+    if not _terminate_pid(record.pid):
+        raise RuntimeError(f'daemon pid {record.pid} did not terminate')
+    if not _wait_for_tcp_down(host, port):
+        raise RuntimeError(f'{host}:{port} remained live after daemon shutdown')
+    # A forced process exit cannot run the daemon's own finally block. Remove
+    # only the record still owned by that stopped PID; a concurrent successor
+    # must never lose its publication.
+    if not remove_pidfile(pidfile, expected_pid=record.pid):
+        raise RuntimeError('daemon pidfile changed ownership during shutdown')
+    return True
 
 
 def _run(

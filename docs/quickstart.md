@@ -270,16 +270,18 @@ subagent paying a fresh ONNX model load and index hydration. Setup renders the i
 script from the active runtime so source checkout edits do not leak into
 MCP hosts until you install or update Daecore.
 
-To share one warm process across every MCP client on the host (`serve` is
-hidden from default help — the launcher normally spawns it for you):
+The stdio config that setup writes already shares one daemon: the launcher
+auto-probes it, demand-starts it when absent, and proxies stdio↔HTTP. There
+is nothing to start by hand. The stdio relay turns the life of its host pipe
+into one renewable conversation attachment, so the daemon remains warm while
+that MCP connection is open. It stops a fixed 30 seconds after the last relay
+pipe, explicit attachment, or in-flight request ends; a surviving relay
+demand-starts and reattaches to a replacement after an unexpected stop.
+Setup/update refreshes the stable relay file for the next host connection; an
+already-open host session continues its existing relay process until the host
+reconnects.
 
-```sh
-daecore serve --host 127.0.0.1 --port 7424 --idle-timeout-sec 3600
-```
-
-Then either keep the existing stdio config (the launcher auto-probes
-the daemon, spawns it if absent, and proxies stdio↔HTTP) or point
-clients directly at the daemon:
+Clients may also be pointed directly at the daemon:
 
 ```toml
 # Codex ~/.codex/config.toml
@@ -292,31 +294,38 @@ url = "http://127.0.0.1:7424/mcp"
 { "mcpServers": { "daecore": { "type": "http", "url": "http://127.0.0.1:7424/mcp" } } }
 ```
 
-The daemon self-exits after `--idle-timeout-sec` with no in-flight
-requests; the next client call respawns it transparently via the
-launcher. Localhost-bind is enforced unless `--allow-remote` —
-Daecore has no auth/CSRF and exposes the full write surface.
+A generic direct-HTTP client has no launcher and its requests do not prove a
+conversation lifetime, so the daemon may stop between calls and nothing
+respawns it afterward. A direct-HTTP-only setup must start `daecore serve`
+itself (or use an external process manager) and set `keep_running = true`
+under `[daemon]` in the installation `daecore.toml`. Alternatively, keep at
+least one launcher-connected client on the host. Localhost-bind is enforced
+unless `--allow-remote` — Daecore has no auth/CSRF on the tool surface and
+exposes the full write surface.
 
-Recall models warm by default during background daemon startup. Daecore
-initializes the embedder and, when the active profile serves a rerank
-realization (DirectML or CUDA), executes the reranker's registered
-maximum-shape batch so provider first-run work is normally paid before the
-first recall. Under the CPU profile, warmup notes the designed fusion-only
-posture and keeps retrieval available. Loaded sessions remain warm for the
-daemon's full idle-timeout lifetime. Set
-`DAECORE_EAGER_LOAD=0` in the MCP host environment before the daemon starts to
-prefer lazy loading on a memory-constrained machine or an installation that
-rarely performs recall. Warmup remains best-effort and does not block daemon
-health readiness.
+`DAECORE_DAEMON_URL` is also connect-only. An explicit URL may name a remote
+daemon or reverse proxy that a local `daecore serve` process cannot recreate,
+so neither the launcher nor relay auto-spawns when that endpoint is absent.
+The endpoint owner must start it and manage its residency.
+
+Startup readiness includes model warm-up. When the active execution profile
+serves recall models, the daemon opens the installed bundles, pays provider
+first-run work (including the reranker's registered maximum-shape batch on
+DirectML or CUDA), and reports ready only once the first recall can succeed
+without a retry. Startup never downloads or stages model assets: a required
+bundle that is missing fails readiness with a `daecore models prepare`
+repair instead of a silent network fetch. An installation with no prepared
+models serves the model-free posture (memory and lexical retrieval). Loaded
+sessions remain warm for the daemon's lifetime.
 
 Env overrides on the launcher side:
 
 | Env | Default | Effect |
 |---|---|---|
 | `DAECORE_DAEMON_MODE` | `auto` | `auto` (probe, spawn if needed, then proxy or refuse) / `off` (explicit in-process stdio) / `force` (proxy or fail) |
-| `DAECORE_DAEMON_URL` | (from pidfile) | Override target URL |
+| `DAECORE_DAEMON_URL` | (from pidfile) | Connect to an explicit target URL; never auto-spawn it locally |
 | `DAECORE_DAEMON_PORT` | `7424` | Port hint when no pidfile exists yet |
-| `DAECORE_SPAWN_TIMEOUT` | `60` | Seconds to wait for daemon readiness before refusing; automatic mode never falls back to an uncoordinated in-process server |
+| `DAECORE_SPAWN_TIMEOUT` | `60` | Seconds to wait for daemon spawn/bind before refusing; model readiness is observed off the MCP initialize path and recall waits within its own deadline |
 | `DAECORE_HOME` | `~/.daecore` | System state, including the daemon pidfile; launcher spawn coordination lives in a process-external user control directory so purge cannot remove its guard |
 
 ## What `daecore install` actually does

@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from daecore.operations.contract import (
     Authority,
@@ -120,6 +121,13 @@ HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     "/admin/maintenance/quiesce": _op("http", "maintenance quiesce"),
     "/admin/maintenance/reopen": _op("http", "maintenance reopen"),
     "/health": _op("http", "health"),
+    # Authenticated attachment boundary: lease control mutates the in-memory
+    # registry that owns the daemon's demand lifetime; the readiness wait is
+    # a pure observation of the shared readiness state.
+    "/attach": _op("http", "attach acquire"),
+    "/attach/renew": _op("http", "attach renew"),
+    "/attach/release": _op("http", "attach release"),
+    "/attach/ready": _op("http", "attach ready"),
 }
 
 INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
@@ -828,12 +836,21 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         )
 
     for path, operation_type in HTTP_ENTRYPOINT_OPERATION_TYPES.items():
-        safe = path in {"/health", "/admin/maintenance/quiesce", "/admin/maintenance/reopen"}
-        claims = (
-            _claims((Authority.CONTROL_PLANE, Effect.MUTATE if path != "/health" else Effect.OBSERVE))
-            if safe or path == "/admin/replace"
-            else _READ_CLAIMS
-        )
+        if path in {"/health", "/attach/ready"}:
+            # Pure observations: the health snapshot and the readiness wait.
+            claims = _claims((Authority.CONTROL_PLANE, Effect.OBSERVE))
+            safe = path == "/health"
+        elif path in {"/attach", "/attach/renew", "/attach/release", "/admin/replace"}:
+            # Lease control and lifecycle transitions mutate control-plane
+            # state only; the maintenance fence refuses /attach* through the
+            # ordinary admission middleware.
+            claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
+            safe = False
+        elif path in {"/admin/maintenance/quiesce", "/admin/maintenance/reopen"}:
+            claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
+            safe = True
+        else:
+            raise RuntimeError(f"unclassified HTTP operation path: {path}")
         descriptors[operation_type] = _descriptor(
             operation_type,
             initiator=Initiator.HTTP,
@@ -936,6 +953,170 @@ def _build_registry() -> dict[str, OperationDescriptor]:
 
 
 OPERATION_REGISTRY: Mapping[str, OperationDescriptor] = _build_registry()
+
+
+@dataclass(frozen=True, slots=True)
+class WhileDisabledRule:
+    """What one operation may still do while a lifecycle sentinel fences Daecore.
+
+    ``permitted_claims`` is a ceiling on effect, not a restatement of it:
+    registry construction refuses a rule whose live descriptor claims more, so
+    widening an operation's authority closes its exemption instead of silently
+    widening the kill switch. ``dry_run_only`` admits the planning half of an
+    operation whose execution half stays fenced.
+    """
+
+    permitted_claims: frozenset[AuthorityClaim]
+    condition: Literal["always", "dry_run_only"] = "always"
+
+
+def _permits(*pairs: tuple[Authority, Effect]) -> frozenset[AuthorityClaim]:
+    return frozenset(_claims(*pairs))
+
+
+_OBSERVE_PERMITTED = _permits((Authority.CONTROL_PLANE, Effect.OBSERVE))
+_READ_PERMITTED = _permits(
+    (Authority.CONFIGURATION, Effect.OBSERVE),
+    (Authority.CANONICAL_STORE, Effect.OBSERVE),
+    (Authority.INDEX_GENERATION, Effect.OBSERVE),
+)
+_KILL_SWITCH_PERMITTED = _permits((Authority.CONTROL_PLANE, Effect.MUTATE))
+# Doctor appends its assurance evidence as it checks, so the read paths carry
+# a governed canonical-store mutation. That append is the record of the
+# inspection an operator runs a fenced installation to get; refusing it would
+# leave the diagnosis unprovable.
+_DOCTOR_STANDARD_PERMITTED = _permits(
+    (Authority.CONFIGURATION, Effect.OBSERVE),
+    (Authority.CANONICAL_STORE, Effect.MUTATE),
+    (Authority.INDEX_GENERATION, Effect.OBSERVE),
+    (Authority.RUNTIME, Effect.OBSERVE),
+    (Authority.HOST_INTEGRATION, Effect.OBSERVE),
+)
+_DOCTOR_DEEP_PERMITTED = _DOCTOR_STANDARD_PERMITTED | _permits(
+    (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
+    (Authority.KEY_MATERIAL, Effect.OBSERVE),
+)
+_DOCTOR_FIX_PERMITTED = _permits(
+    (Authority.CONTROL_PLANE, Effect.MUTATE),
+    (Authority.CONFIGURATION, Effect.REPLACE),
+    (Authority.CANONICAL_STORE, Effect.MUTATE),
+    (Authority.INDEX_GENERATION, Effect.REPLACE),
+    (Authority.RUNTIME, Effect.REPLACE),
+    (Authority.HOST_INTEGRATION, Effect.MUTATE),
+)
+
+
+def _checked_while_disabled_policy(
+    table: Mapping[str, WhileDisabledRule],
+    registry: Mapping[str, OperationDescriptor] | None = None,
+) -> Mapping[str, WhileDisabledRule]:
+    """Refuse a policy row that outruns the operation it exempts.
+
+    Two failures are fatal at import rather than at the gate: a row naming an
+    operation the parser no longer registers (a stale exemption nothing
+    reaches), and a row whose live descriptor claims authority the rule never
+    permitted (an effect widened under an exemption written for the narrower
+    one).
+    """
+    live = OPERATION_REGISTRY if registry is None else registry
+    for operation_type, rule in table.items():
+        descriptor = live.get(operation_type)
+        if descriptor is None:
+            raise RuntimeError(
+                "while-disabled policy names an unregistered operation: "
+                f"{operation_type}"
+            )
+        excess = sorted(
+            f"{claim.authority.value}:{claim.effect.value}"
+            for claim in descriptor.authorities
+            if claim not in rule.permitted_claims
+        )
+        if excess:
+            raise RuntimeError(
+                f"while-disabled policy for {operation_type} permits less than "
+                f"the operation now claims: {excess}"
+            )
+    return table
+
+
+# Default-deny gate for the durable disable sentinel. Membership is derived
+# from what an operation DOES: only the effects an operator needs in order to
+# see the fenced state, or to lift it, stay reachable. Everything absent here
+# refuses at CLI dispatch, because a kill switch is only as strong as its
+# least-covered entry point.
+WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
+    _checked_while_disabled_policy({
+        # The fence owners themselves: without these the switch has no undo.
+        "daecore.cli.enable": WhileDisabledRule(_KILL_SWITCH_PERMITTED),
+        "daecore.cli.disable": WhileDisabledRule(_KILL_SWITCH_PERMITTED),
+        # Reporting the state the fence put the installation in.
+        "daecore.cli.status": WhileDisabledRule(_OBSERVE_PERMITTED),
+        "daecore.cli.version": WhileDisabledRule(_OBSERVE_PERMITTED),
+        "daecore.cli.sync.status": WhileDisabledRule(
+            _permits(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CONTROL_PLANE, Effect.OBSERVE),
+            ),
+        ),
+        # `sync --off` is the automatic-synchronization kill switch. It writes
+        # a policy and stops the daemon that would act on the old one, so it
+        # belongs with the fence owners rather than with the catch-up modes.
+        "daecore.cli.sync.off": WhileDisabledRule(
+            _permits(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CONTROL_PLANE, Effect.MUTATE),
+                (Authority.RUNTIME, Effect.REPLACE),
+            ),
+        ),
+        "daecore.cli.doctor.standard": WhileDisabledRule(
+            _DOCTOR_STANDARD_PERMITTED,
+        ),
+        "daecore.cli.doctor.deep": WhileDisabledRule(_DOCTOR_DEEP_PERMITTED),
+        # Planning a repair is side-effect-free; executing one is not.
+        "daecore.cli.doctor.fix": WhileDisabledRule(
+            _DOCTOR_FIX_PERMITTED, condition="dry_run_only",
+        ),
+        # A kill switch must not trap the operator inside the installation.
+        # Uninstall keeps its existing blast-radius-specific authority; each
+        # row is an exact ceiling so a future expansion closes the exemption
+        # at construction instead of silently widening it.
+        "daecore.cli.uninstall.preview": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.uninstall.host": WhileDisabledRule(_permits(
+            (Authority.CONTROL_PLANE, Effect.MUTATE),
+            (Authority.CONFIGURATION, Effect.MUTATE),
+            (Authority.HOST_INTEGRATION, Effect.MUTATE),
+        )),
+        "daecore.cli.uninstall.system": WhileDisabledRule(_permits(
+            (Authority.CONTROL_PLANE, Effect.MUTATE),
+            (Authority.CONFIGURATION, Effect.DESTROY),
+            (Authority.CANONICAL_STORE, Effect.DESTROY),
+            (Authority.INDEX_GENERATION, Effect.DESTROY),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+            (Authority.RUNTIME, Effect.DESTROY),
+            (Authority.KEY_MATERIAL, Effect.DESTROY),
+            (Authority.HOST_INTEGRATION, Effect.DESTROY),
+        )),
+        "daecore.cli.reports.stats": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.audit": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.monitoring": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.ingestion": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.inspect": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.explain": WhileDisabledRule(_READ_PERMITTED),
+        # The view reads the query log; `--reset` truncates it, and truncating
+        # it is exactly the evidence an operator may be preserving.
+        "daecore.cli.reports.telemetry.view": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.models.status": WhileDisabledRule(_READ_PERMITTED),
+    })
+)
+
+
+def while_disabled_permission(operation_type: str, *, dry_run: bool) -> bool:
+    """Whether ``operation_type`` may run while a lifecycle sentinel is set."""
+    rule = WHILE_DISABLED_POLICY.get(operation_type)
+    if rule is None:
+        return False
+    return rule.condition != "dry_run_only" or dry_run
+
 
 _REGISTRY_GENERATION: str | None = None
 
@@ -1041,9 +1222,12 @@ __all__ = [
     "REFRESH_OFFLINE_OPERATION_TYPE",
     "REFRESH_OPERATION_TYPE",
     "REGISTRY_SCHEMA_VERSION",
+    "WHILE_DISABLED_POLICY",
+    "WhileDisabledRule",
     "cli_entrypoint_path",
     "descriptor_for",
     "operation_type_for_cli",
     "policy_binding_for",
     "registry_generation",
+    "while_disabled_permission",
 ]

@@ -59,9 +59,8 @@ class Scheduler:
     Constructor takes the state-file path so tests can use tmp_path and
     production code can use `default_state_path()`.  Callers register
     tasks once at startup, then call `replay_overdue()` from daemon
-    bootstrap — the scheduler does not own a background thread; cadence
-    is driven by the daemon's existing idle-watcher loop or any explicit
-    timer the caller maintains.
+    bootstrap. The scheduler does not own a background thread; the daemon
+    service adapter drives cadence from its explicit timer thread.
     """
 
     #: When a callback raises, reschedule the retry this many seconds from now

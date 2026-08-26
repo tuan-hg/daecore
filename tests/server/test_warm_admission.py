@@ -102,6 +102,18 @@ class ContentServingColdTests(unittest.TestCase):
                 patch.object(_state, '_searcher', _Weird()):
             self.assertIsNone(_content_serving_cold())
 
+    def test_failed_warm_thread_start_leaves_the_next_attempt_available(self) -> None:
+        from daecore.server import _state
+        from daecore.server.lifecycle import _start_recall_path_warm
+
+        with patch.object(_state, '_recall_warm_start_started', False), patch(
+            'daecore.server.lifecycle.threading.Thread',
+        ) as thread:
+            thread.return_value.start.side_effect = RuntimeError('thread unavailable')
+            with self.assertRaisesRegex(RuntimeError, 'thread unavailable'):
+                _start_recall_path_warm()
+            self.assertFalse(_state._recall_warm_start_started)
+
 
 class WarmAdmissionGateTests(unittest.TestCase):
     """The guard-side refusal, scoped to armed daemons + recall-class tools."""
@@ -125,7 +137,7 @@ class WarmAdmissionGateTests(unittest.TestCase):
     def _recall_tool(self):
         from daecore.server.tool_runtime import mcp_tool_guard
 
-        @mcp_tool_guard('recall', breach_check=True)
+        @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
         def _inner(query: str) -> str:
             return f'hit:{query}'
 
@@ -163,11 +175,34 @@ class WarmAdmissionGateTests(unittest.TestCase):
         self.assertEqual(error.data.get('cold_component'), 'recall-path')
         warm_kick.assert_called_once_with()
 
-    def test_armed_gate_reports_reranker_component(self) -> None:
+    def test_known_cold_path_still_refuses_if_background_warm_cannot_start(self) -> None:
+        """Thread exhaustion cannot convert known-cold into admitted work."""
         from daecore.server.tool_runtime import (
             McpError,
             enable_warm_admission_gate,
         )
+
+        enable_warm_admission_gate()
+        tool = self._recall_tool()
+        with patch(
+            'daecore.server.lifecycle._content_serving_cold',
+            return_value='recall-path',
+        ), patch(
+            'daecore.server.lifecycle._start_recall_path_warm',
+            side_effect=RuntimeError('thread unavailable'),
+        ), patch('daecore.paths.home', return_value=self._tmp):
+            with self.assertRaises(McpError) as ctx:
+                tool('q')
+
+        self.assertTrue(ctx.exception.error.data.get('models_warming'))
+        self.assertEqual(
+            ctx.exception.error.data.get('cold_component'), 'recall-path',
+        )
+
+    def test_armed_gate_reports_reranker_component(self) -> None:
+        """UNPRIMED refuses (`_rerank` would prime inline on the request
+        path); FAILED admits fusion-only — the predicate says not-cold."""
+        from daecore.server.tool_runtime import McpError, enable_warm_admission_gate
         enable_warm_admission_gate()
         tool = self._recall_tool()
         with patch(
@@ -244,7 +279,7 @@ class StagingAdmissionTests(unittest.TestCase):
     def _recall_tool(self):
         from daecore.server.tool_runtime import mcp_tool_guard
 
-        @mcp_tool_guard('recall', breach_check=True)
+        @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
         def _inner(query: str) -> str:
             return f'hit:{query}'
 

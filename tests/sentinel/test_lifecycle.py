@@ -92,21 +92,6 @@ class DisableEnableTests(_SentinelTestBase):
         self.assertEqual(body['_daecore_owned'], 'lifecycle.disable-sentinel@1')
 
 
-class DryRunTests(_SentinelTestBase):
-    """dry_run reports the intended action without touching the filesystem."""
-
-    def test_disable_dry_run_does_not_write(self) -> None:
-        [result] = lifecycle.disable(scope='user', dry_run=True)
-        self.assertEqual(result.status, 'dry-run-create')
-        self.assertFalse(result.target_path.exists())
-
-    def test_enable_dry_run_does_not_remove(self) -> None:
-        lifecycle.disable(scope='user')
-        [result] = lifecycle.enable(scope='user', dry_run=True)
-        self.assertEqual(result.status, 'dry-run-remove')
-        self.assertTrue(result.target_path.exists())
-
-
 class ScopeCompositionTests(_SentinelTestBase):
     """is_disabled_any composes user OR project scope."""
 
@@ -336,8 +321,11 @@ class StatusReportTests(_SentinelTestBase):
         self.assertTrue(report.user_disabled)
         self.assertTrue(any('user' in n.lower() for n in report.notes))
         joined = ' '.join(report.notes)
-        self.assertIn('version/reports/doctor/sync', joined)
-        self.assertNotIn('version/report/doctor', joined)
+        # The note states the shape of the fence and the one way out of it.
+        # Enumerating the exempt verbs here duplicated a list the operations
+        # registry owns, and drifted from it.
+        self.assertIn('inspection commands remain available', joined)
+        self.assertIn('daecore enable', joined)
 
     def test_status_without_project_root_leaves_project_fields_none(self) -> None:
         report = lifecycle.status()

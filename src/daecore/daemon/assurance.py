@@ -36,6 +36,13 @@ def assurance_declarations() -> FeatureDeclarations:
             "http:/admin/maintenance/quiesce",
             "http:/admin/maintenance/reopen",
             "http:/admin/replace",
+            # The authenticated attachment boundary belongs to the same
+            # service-continuity capability: leases and the readiness wait
+            # are the daemon's demand-lifetime control surface.
+            "http:/attach",
+            "http:/attach/ready",
+            "http:/attach/release",
+            "http:/attach/renew",
             "http:/health",
             "job:artifact-prune",
             "job:daemon-scheduler",

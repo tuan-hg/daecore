@@ -108,24 +108,17 @@ def test_idempotent_enable(fake_daecore_home, tmp_path):
     assert results[0].status == 'noop'
 
 
-def test_dry_run_does_not_touch_disk(fake_daecore_home, tmp_path):
+def test_dry_run_mode_is_retired(fake_daecore_home, tmp_path):
+    # The lifecycle toggles apply or refuse; the observation mode left with
+    # the CLI flag, so a stale dry_run caller fails loudly instead of
+    # silently applying.
     project = tmp_path / 'project'
     project.mkdir()
-    sentinel = fake_daecore_home / 'disabled'
-    assert not sentinel.exists()
-
-    results = disable(scope='user', project_root=project, dry_run=True)
-    assert results[0].status == 'dry-run-create'
-    assert not sentinel.exists()
-
-    # Now actually disable so dry-run-remove has work to report.
-    disable(scope='user', project_root=project)
-    assert sentinel.exists()
-    pre_body = sentinel.read_text(encoding='utf-8')
-    results = enable(scope='user', project_root=project, dry_run=True)
-    assert results[0].status == 'dry-run-remove'
-    assert sentinel.exists()
-    assert sentinel.read_text(encoding='utf-8') == pre_body
+    with pytest.raises(TypeError):
+        disable(scope='user', project_root=project, dry_run=True)
+    with pytest.raises(TypeError):
+        enable(scope='user', project_root=project, dry_run=True)
+    assert not (fake_daecore_home / 'disabled').exists()
 
 
 def test_scope_all_with_project_root_disables_both(fake_daecore_home, tmp_path):

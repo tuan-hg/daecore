@@ -297,7 +297,7 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
     )
     monkeypatch.setattr(mcp_launcher, "_health_claims_daecore", lambda _health: True)
     monkeypatch.setattr(mcp_launcher, "_pidfile_claims_daemon", lambda *_args: True)
-    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", lambda *_args: next(pid_reads))
+    monkeypatch.setattr(mcp_launcher, "_pidfile_daemon_pid", lambda *_a, **_k: next(pid_reads))
     monkeypatch.setattr(
         fence_module,
         "_request_daemon_quiescence",

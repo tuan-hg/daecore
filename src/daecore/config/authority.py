@@ -55,7 +55,11 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
         # Retained only so the loader can emit its precise retired-key error.
         'enabled': bool,
     },
-    'daemon': {'idle_timeout_sec': int},
+    'daemon': {
+        'keep_running': bool,
+        # Retained only so the loader can emit its precise retired-key error.
+        'idle_timeout_sec': int,
+    },
     'update': {
         'auto_reconcile': bool,
         # Retained only so the loader can emit its precise retired-key error.

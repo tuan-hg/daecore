@@ -55,6 +55,7 @@ def _daemon_snapshot(**changes) -> _DaemonSnapshot:
         'pidfile_exists': True,
         'pidfile_raw': '42',
         'health_payload': {
+            'pid': 42,
             'version': '0.1.0',
             'runtime_fingerprint': 'runtime-current',
             'drain': {'state': 'active'},
@@ -74,7 +75,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
     def test_missing_pidfile_warns(self):
         finding = _daemon_pidfile_finding(_daemon_snapshot(pidfile_exists=False))
         self.assertEqual(finding.status, 'WARN')
-        self.assertIn('DAECORE_DAEMON_URL', finding.message)
+        self.assertIn('daecore doctor --fix', finding.message)
+        self.assertIn('attachment token', finding.message)
 
     def test_empty_and_unparseable_pidfiles_warn(self):
         for raw, expected in (('', 'empty'), ('not-a-pid-{{{', 'unparseable')):
@@ -90,7 +92,6 @@ class CheckDaemonPidfileTests(unittest.TestCase):
             finding = _daemon_pidfile_finding(_daemon_snapshot(pidfile_raw=raw))
             self.assertEqual(finding.status, 'OK')
             self.assertIn(expected, finding.message)
-
 
 class CheckDaemonHealthTests(unittest.TestCase):
     def test_no_daemon_returns_ok(self):
@@ -112,7 +113,9 @@ class CheckDaemonHealthTests(unittest.TestCase):
 
     def test_stale_or_missing_runtime_fingerprint_requires_activation(self):
         for daemon_fingerprint in ('runtime-stale', None):
-            payload = {'version': '0.1.0', 'drain': {'state': 'active'}}
+            payload = {
+                'pid': 42, 'version': '0.1.0', 'drain': {'state': 'active'},
+            }
             if daemon_fingerprint is not None:
                 payload['runtime_fingerprint'] = daemon_fingerprint
             finding = _daemon_http_health_finding(

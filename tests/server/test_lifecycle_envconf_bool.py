@@ -213,6 +213,28 @@ class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
             finally:
                 self._stop_all(patchers)
 
+    def test_warmup_surfaces_a_failed_embedder_execution(self):
+        """A constructed model that cannot embed is not a ready recall path."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            index_file = tmp / "daecore.index"
+            index_file.write_text("fake")
+
+            patchers, mocks = self._patch_all_heavy(tmp)
+            try:
+                cfg_mock = _make_config(tmp)
+                cfg_mock.index_path = str(index_file)
+                self._configure_mocks(mocks, cfg_mock)
+                mocks[6].side_effect = RuntimeError("provider execution failed")
+
+                with self.assertRaisesRegex(
+                    RuntimeError, "critical embedder warm-up failed",
+                ):
+                    lifecycle._warmup()
+            finally:
+                self._stop_all(patchers)
+
 
 if __name__ == "__main__":
     unittest.main()

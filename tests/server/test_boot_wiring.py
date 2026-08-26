@@ -1,14 +1,15 @@
 """Background boot wiring: what is optional, and what is not.
 
-Model warmup is enabled by default and can be disabled via
-`DAECORE_EAGER_LOAD=0`. The file watcher and native-memory sync are the
-daemon's only automatic corpus and mirror synchronization — they are not
-optimizations.
+Model warm-up belongs to the readiness coordinator (its own thread, begun in
+`_common_boot`); `_background_boot` owns the file watcher, native-memory sync,
+and noncritical catch-up housekeeping. The two synchronization services are
+not optimizations and never depend on model readiness.
 
-Two defects lived here. The whole boot thread was gated on the eager-load flag,
-so a default install started neither subsystem; and native-memory sync ran at
-the tail of `_start_file_watcher`, behind that function's early returns, so any
-corpus-side problem silently stranded mirrored native memory too.
+Two defects lived here historically. The whole boot thread was once gated on
+the retired eager-load flag, so a default install started neither subsystem;
+and native-memory sync ran at the tail of `_start_file_watcher`, behind that
+function's early returns, so any corpus-side problem silently stranded
+mirrored native memory too.
 """
 from __future__ import annotations
 
@@ -28,7 +29,6 @@ class BackgroundBootWiring(unittest.TestCase):
     def _run_boot(
         self,
         *,
-        eager: str | None,
         watcher_side_effect=None,
         start_lifecycle_services: bool = True,
     ):
@@ -39,64 +39,55 @@ class BackgroundBootWiring(unittest.TestCase):
             patch.dict(os.environ, {}, clear=False),
             patch('daecore.server.lifecycle._warmup',
                   side_effect=lambda: calls.append('warmup')),
-            patch('daecore.server.lifecycle._profile', lambda *a, **k: None),
             patch('daecore.server.watcher._start_file_watcher',
                   side_effect=watcher_side_effect
                   or (lambda: calls.append('watcher'))),
             patch('daecore.server.watcher._start_native_memory_sync',
                   side_effect=lambda: calls.append('native')),
+            patch.object(
+                transport, '_accelerator_info_cached',
+                side_effect=lambda: calls.append('accelerator'),
+            ),
+            patch.object(transport, '_run_boot_housekeeping'),
         ):
-            if eager is None:
-                os.environ.pop('DAECORE_EAGER_LOAD', None)
-            else:
-                os.environ['DAECORE_EAGER_LOAD'] = eager
             transport._background_boot(
                 start_lifecycle_services=start_lifecycle_services,
             )
         return calls
 
-    def test_watcher_and_native_sync_boot_when_eager_loading_is_disabled(self):
-        """Model-residency preference never gates synchronization services."""
-        calls = self._run_boot(eager='0')
-        self.assertIn('watcher', calls)
-        self.assertIn('native', calls)
-
-    def test_eager_load_defaults_on_and_supports_explicit_opt_out(self):
-        self.assertIn('warmup', self._run_boot(eager=None))
-        self.assertNotIn('warmup', self._run_boot(eager='0'))
-        self.assertIn('warmup', self._run_boot(eager='1'))
+    def test_watcher_and_native_sync_boot_and_warmup_is_not_here(self):
+        """Warm-up moved to the readiness coordinator; the boot thread owns
+        only the synchronization services and starts both."""
+        calls = self._run_boot()
+        self.assertEqual(calls, ['accelerator', 'watcher', 'native'])
 
     def test_native_sync_boots_even_when_the_watcher_fails(self):
         """Native memory is mirrored state; corpus watching must not strand it."""
         def _boom():
             raise RuntimeError('no watchdog / no specs / Observer.start failed')
 
-        calls = self._run_boot(eager='0', watcher_side_effect=_boom)
+        calls = self._run_boot(watcher_side_effect=_boom)
         self.assertIn('native', calls)
 
     def test_non_daemon_boot_never_starts_singleton_lifecycle_services(self):
-        calls = self._run_boot(
-            eager='1',
-            start_lifecycle_services=False,
+        calls = self._run_boot(start_lifecycle_services=False)
+        self.assertEqual(calls, [])
+
+    def test_boot_services_are_independent_of_model_readiness(self):
+        """A FAILED readiness (missing model bytes) must not strand corpus or
+        native-memory synchronization: the services boot regardless."""
+        from daecore.server.readiness import (
+            get_coordinator,
+            reset_coordinator_for_tests,
         )
-        self.assertEqual(calls, ['warmup'])
 
-    def test_warmup_failure_does_not_prevent_either_subsystem(self):
-        from daecore.server import transport
-
-        calls: list[str] = []
-        with (
-            patch.object(transport.envconf, 'get', return_value=True),
-            patch('daecore.server.lifecycle._warmup',
-                  side_effect=RuntimeError('cold model load failed')),
-            patch('daecore.server.lifecycle._profile', lambda *a, **k: None),
-            patch('daecore.server.watcher._start_file_watcher',
-                  side_effect=lambda: calls.append('watcher')),
-            patch('daecore.server.watcher._start_native_memory_sync',
-                  side_effect=lambda: calls.append('native')),
-        ):
-            transport._background_boot()
-        self.assertEqual(calls, ['watcher', 'native'])
+        reset_coordinator_for_tests()
+        try:
+            get_coordinator().begin(locked_reason='keychain unavailable')
+            calls = self._run_boot()
+            self.assertEqual(calls, ['accelerator', 'watcher', 'native'])
+        finally:
+            reset_coordinator_for_tests()
 
     def test_stdio_and_http_choose_their_process_ownership_explicitly(self):
         import inspect
@@ -120,7 +111,6 @@ class BackgroundBootWiring(unittest.TestCase):
         module = SimpleNamespace(mcp=mcp)
         with (
             patch.object(transport, '_server_mod', return_value=module),
-            patch.object(transport, '_register_idle_tracking_once'),
             patch.object(transport, '_register_admin_routes_once'),
             patch.object(transport, '_common_boot'),
         ):
@@ -140,7 +130,6 @@ class BackgroundBootWiring(unittest.TestCase):
         module = SimpleNamespace(mcp=mcp)
         with (
             patch.object(transport, '_server_mod', return_value=module),
-            patch.object(transport, '_register_idle_tracking_once'),
             patch.object(transport, '_register_admin_routes_once'),
             patch.object(transport, '_common_boot'),
             patch('daecore.server.watcher._stop_file_watchers') as stop_watchers,

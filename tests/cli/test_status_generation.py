@@ -121,12 +121,12 @@ def _patches(snapshot):
 
 _ALIVE = {
     'alive': True, 'host': '127.0.0.1', 'port': 7424,
-    'accelerator': {'label': 'CUDA'}, 'models_warm': True, 'idle_countdown_sec': 120,
+    'accelerator': {'label': 'CUDA'}, 'models_warm': True,
     'model_residency': {'embedder': True, 'searcher': True, 'write_classifier': False},
 }
 _DOWN = {
     'alive': False, 'host': None, 'port': None, 'accelerator': None,
-    'models_warm': None, 'idle_countdown_sec': None, 'locked': None,
+    'models_warm': None, 'locked': None,
     'model_residency': None,
 }
 
@@ -139,7 +139,7 @@ def test_json_generation_object_remains_additive_under_current_status_schema(hom
         code, obj = _run_json(_args())
 
     assert code == exit_codes.OK
-    assert obj['schema_version'] == 3
+    assert obj['schema_version'] == 4
     assert obj['generation'] == {'number': 3, 'last_flip': _recorded_flip(base)}
 
 

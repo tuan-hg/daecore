@@ -209,31 +209,49 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
 
 
 def _read_daemon_pid(source: Path) -> int | None:
-    """Return the live daemon PID under ``source`` or None.
+    """Return the daemon PID only when pidfile and live health agree.
 
     Reads ``<source>/daemon.pid`` directly rather than via the launcher's
     ``home()`` helper — by the time relocate-home runs, ``DAECORE_HOME``
-    may already be pointed at the target.
+    may already be pointed at the target. A live PID is not ownership proof:
+    a stale pidfile can name a recycled unrelated process, so relocation also
+    requires a Daecore health response carrying the same PID and source home.
     """
-    pidfile = source / "daemon.pid"
-    if not pidfile.exists():
-        return None
+    from daecore.daemon.pidfile import read_pidfile
+    from daecore.scripts.mcp_launcher import (
+        _health_claims_daecore,
+        _read_daemon_health,
+    )
+
     try:
-        raw = pidfile.read_text(encoding="utf-8").strip()
+        record = read_pidfile(source / "daemon.pid")
     except OSError:
         return None
-    if not raw:
+    if (
+        record is None
+        or record.kind not in {'current', 'legacy'}
+        or record.pid is None
+        or record.pid <= 0
+    ):
         return None
     try:
-        return int(raw)
-    except ValueError:
-        pass
-    try:
-        data = json.loads(raw)
-        pid = int(data.get("pid", 0))
-        return pid if pid > 0 else None
-    except (json.JSONDecodeError, ValueError, TypeError):
+        host = str(record.fields['host'])
+        port = int(record.fields['port'])
+    except (KeyError, TypeError, ValueError):
         return None
+    if not host or not (0 < port <= 65535):
+        return None
+    health = _read_daemon_health(host, port)
+    if not _health_claims_daecore(health):
+        return None
+    try:
+        health_pid = int(health['pid'])
+        health_home = Path(str(health['daecore_home']))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if health_pid != record.pid or not relocation_paths_equal(health_home, source):
+        return None
+    return record.pid
 
 
 def _process_alive(pid: int) -> bool:
@@ -293,8 +311,11 @@ def _send_force_kill(pid: int) -> None:
 
 
 def stop_daemon(source: Path, *, timeout: float = _DAEMON_STOP_TIMEOUT) -> bool:
-    """Stop the daemon owning ``<source>/daemon.pid``. Returns True if a
-    daemon was found + stopped (regardless of graceful vs forced)."""
+    """Stop the daemon owning ``<source>/daemon.pid``.
+
+    Returns true only after the owned process is confirmed gone, whether it
+    exited after the graceful request or the force-kill fallback.
+    """
     pid = _read_daemon_pid(source)
     if pid is None or not _process_alive(pid):
         return False
@@ -310,7 +331,7 @@ def stop_daemon(source: Path, *, timeout: float = _DAEMON_STOP_TIMEOUT) -> bool:
     end = time.monotonic() + 1.0
     while time.monotonic() < end and _process_alive(pid):
         time.sleep(_DAEMON_POLL_INTERVAL)
-    return True
+    return not _process_alive(pid)
 
 
 def restart_daemon(target: Path) -> bool:

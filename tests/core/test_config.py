@@ -154,17 +154,22 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.live_reindex.quiet_window_ms, 8000)
         self.assertEqual(cfg.live_reindex.max_wait_ms, 45000)
 
-    def test_daemon_idle_timeout_sec_parses(self):
-        # [daemon] idle_timeout_sec must survive as an int, not None.
+    def test_daemon_keep_running_parses(self):
+        # [daemon] keep_running must survive as a bool; default is False.
         f = self._write(
-            'schema_version = 1\n'
-            '[daemon]\n'
-            'idle_timeout_sec = 3600\n'
+            'schema_version = 1\n[daemon]\nkeep_running = true\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
-        cfg = load_test_config(f)
-        self.assertEqual(cfg.daemon.idle_timeout_sec, 3600)
-        self.assertIsInstance(cfg.daemon.idle_timeout_sec, int)
+        self.assertIs(load_test_config(f).daemon.keep_running, True)
+
+    def test_daemon_idle_timeout_is_retired(self):
+        # The retired lifetime knob fails naming its precise replacement.
+        f = self._write(
+            'schema_version = 1\n[daemon]\nidle_timeout_sec = 3600\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        with self.assertRaisesRegex(Exception, r'idle_timeout_sec is retired.*keep_running'):
+            load_test_config(f)
 
     def test_update_and_mcp_sections_parse(self):
         f = self._write(
@@ -183,9 +188,7 @@ class LoadConfigTests(unittest.TestCase):
 
     def test_retired_update_auto_is_rejected(self):
         f = self._write(
-            'schema_version = 1\n'
-            '[update]\n'
-            'auto = true\n'
+            'schema_version = 1\n[update]\nauto = true\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaisesRegex(config.ConfigError, r'update\.auto is retired'):
@@ -195,9 +198,7 @@ class LoadConfigTests(unittest.TestCase):
         # Encryption is mandatory; the [security] opt-in table is retired and
         # must fail closed with guidance instead of silently parsing.
         f = self._write(
-            'schema_version = 1\n'
-            '[security]\n'
-            'encrypt_at_rest = true\n'
+            'schema_version = 1\n[security]\nencrypt_at_rest = true\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaisesRegex(config.ConfigError, r'\[security\] is retired'):
@@ -205,9 +206,7 @@ class LoadConfigTests(unittest.TestCase):
 
     def test_mcp_rate_limit_per_min_must_be_positive(self):
         f = self._write(
-            'schema_version = 1\n'
-            '[mcp]\n'
-            'rate_limit_per_min = 0\n'
+            'schema_version = 1\n[mcp]\nrate_limit_per_min = 0\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaises(config.ConfigError):

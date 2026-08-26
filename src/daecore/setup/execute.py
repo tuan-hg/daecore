@@ -268,8 +268,9 @@ def provision_stable_relay(
     later sweep (see ``relay_script_path``'s own docstring for the full
     rationale). ``daecore setup`` calls this on every real (non-check,
     non-dry-run) run so the copy exists before any host tries to launch it;
-    ``daecore.daemon.update`` re-provisions it after every runtime flip
-    so a relay-code change ships.
+    ``daecore.daemon.update`` publishes the candidate relay before every
+    runtime flip so activation cannot select a daemon that only the old,
+    request-bounded relay knows how to reach.
 
     ``source`` is the file to copy; defaults to the CURRENTLY IMPORTABLE
     ``daecore.scripts.mcp_relay`` module's own file. Setup always runs INSIDE
@@ -277,10 +278,11 @@ def provision_stable_relay(
     safe -- unlike the relay module itself, which must stay import-free of
     ``daecore`` (see its own docstring).
 
-    Best-effort: any failure to locate or copy the source returns None rather
-    than raising -- the stable relay path is a robustness enhancement, not an
-    install prerequisite (mirrors ``render._resolve_relay_path``'s own
-    None-on-miss contract). Returns the destination path on success.
+    This low-level helper reports failure as None rather than raising. The
+    resolved setup executor treats that as a failed prerequisite and withholds
+    every host write that would reference the stable path; it never publishes
+    a success-shaped host configuration pointing at a missing relay. Returns
+    the destination path on success.
 
     The copy itself is atomic (see :func:`atomic_copy_file`): every host MCP
     config that resolves points at this one stable path, so a reader must

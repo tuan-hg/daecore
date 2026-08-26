@@ -41,7 +41,13 @@ def _with_health(monkeypatch, tmp_path, health):
     from daecore.daemon import status as live_status
 
     _pidfile(tmp_path)
-    monkeypatch.setattr(live_status, '_fetch_health', lambda h, p: health, raising=False)
+    payload = {
+        'pid': 1,
+        'version': 'test',
+        'drain': {'state': 'active'},
+        **health,
+    }
+    monkeypatch.setattr(live_status, '_fetch_health', lambda h, p: payload, raising=False)
 
 
 def test_build_snapshot_mirrors_model_residency_from_health(monkeypatch, tmp_path):

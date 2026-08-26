@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -171,99 +171,73 @@ def test_a_failed_sync_reports_only_what_the_operator_asked_about(capsys, mode, 
     rendered = capsys.readouterr().err
     assert said in rendered
     assert unsaid not in rendered
-def test_sync_auto_persists_then_restarts_after_success():
-    events = []
+@contextmanager
+def _auto_sync_seams(*, restart_rc=exit_codes.OK, saved_policy=None, daemon_alive=True):
+    """One `sync --auto` run whose catch-up succeeds; the rest varies.
+
+    `saved_policy` is the automatic flag read back before the write, or None
+    to make that read fail the way a corrupt policy file does. The yielded
+    list records every policy write and restart in the order they happened.
+    """
+    recorded: list[tuple[str, object]] = []
+    read_policy = (
+        patch('daecore.daemon.sync_policy.read_sync_policy',
+              side_effect=SyncPolicyError('broken JSON'))
+        if saved_policy is None else
+        patch('daecore.daemon.sync_policy.read_sync_policy',
+              return_value=SimpleNamespace(automatic=saved_policy))
+    )
     with (
         _registered_workspace(),
-        patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
-            return_value=exit_codes.OK,
-        ),
-        patch(
-            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-            return_value=exit_codes.OK,
-        ),
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            return_value=SimpleNamespace(automatic=False),
-        ),
-        patch(
-            'daecore.daemon.sync_policy.write_sync_policy',
-            side_effect=lambda **kwargs: events.append(('write', kwargs['automatic'])),
-        ) as write_policy,
-        patch(
-            'daecore.cli.restart_commands.cmd_restart',
-            side_effect=lambda _args: events.append(('restart', None)) or exit_codes.OK,
-        ),
+        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh',
+              return_value=exit_codes.OK),
+        patch('daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
+              return_value=exit_codes.OK),
+        patch('daecore.cli.sync_commands._daemon_running',
+              return_value=daemon_alive),
+        read_policy,
+        patch('daecore.daemon.sync_policy.write_sync_policy',
+              side_effect=lambda **kw: recorded.append(('write', kw['automatic']))),
+        patch('daecore.cli.restart_commands.cmd_restart',
+              side_effect=lambda _a: recorded.append(('restart', None)) or restart_rc),
     ):
+        yield recorded
+
+
+def test_sync_auto_persists_then_restarts_after_success():
+    with _auto_sync_seams(saved_policy=False) as recorded:
         rc = cmd_sync(_args('auto'))
 
     assert rc == exit_codes.OK
-    assert events == [('write', True), ('restart', None)]
-    assert write_policy.call_args_list == [call(automatic=True)]
+    assert recorded == [('write', True), ('restart', None)]
 
 
 def test_sync_auto_repairs_an_unreadable_policy_after_catch_up():
-    writes = []
-    with (
-        _registered_workspace(),
-        patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
-            return_value=exit_codes.OK,
-        ),
-        patch(
-            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-            return_value=exit_codes.OK,
-        ),
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            side_effect=SyncPolicyError('broken JSON'),
-        ),
-        patch(
-            'daecore.daemon.sync_policy.write_sync_policy',
-            side_effect=lambda **kwargs: writes.append(kwargs['automatic']),
-        ),
-        patch(
-            'daecore.cli.restart_commands.cmd_restart',
-            return_value=exit_codes.OK,
-        ),
-    ):
+    with _auto_sync_seams() as recorded:
         rc = cmd_sync(_args('auto'))
 
     assert rc == exit_codes.OK
-    assert writes == [True]
+    assert recorded == [('write', True), ('restart', None)]
 
 
 def test_sync_auto_restart_failure_restores_effective_off_state(capsys):
-    writes = []
-    with (
-        _registered_workspace(),
-        patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
-            return_value=exit_codes.OK,
-        ),
-        patch(
-            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-            return_value=exit_codes.OK,
-        ),
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            side_effect=SyncPolicyError('broken JSON'),
-        ),
-        patch(
-            'daecore.daemon.sync_policy.write_sync_policy',
-            side_effect=lambda **kwargs: writes.append(kwargs['automatic']),
-        ),
-        patch(
-            'daecore.cli.restart_commands.cmd_restart',
-            return_value=exit_codes.FAILED,
-        ),
-    ):
+    with _auto_sync_seams(restart_rc=exit_codes.FAILED) as recorded:
         rc = cmd_sync(_args('auto'))
 
     assert rc == exit_codes.FAILED
-    assert writes == [True, False]
+    assert recorded == [('write', True), ('restart', None), ('write', False)]
     assert 'off state was restored' in capsys.readouterr().err
+
+
+def test_sync_auto_does_not_demand_start_a_daemon_to_apply_the_policy():
+    # The policy is applied by the next demand start. Starting a daemon so it
+    # can read a setting inverts demand lifetime and leaves one running on a
+    # machine whose operator only changed a preference.
+    with _auto_sync_seams(saved_policy=False, daemon_alive=False) as recorded:
+        rc = cmd_sync(_args('auto'))
+
+    assert rc == exit_codes.OK
+    assert recorded == [('write', True)]
 
 
 def test_sync_off_disables_background_work_without_running_a_sync():

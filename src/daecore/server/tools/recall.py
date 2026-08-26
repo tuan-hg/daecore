@@ -265,7 +265,7 @@ def _merged_channel_status(
 
 
 @mcp.tool()
-@mcp_tool_guard('recall', breach_check=True)
+@mcp_tool_guard('recall', breach_check=True, content_readiness=True)
 def recall(
     query: str,
     focus: str = 'general',
@@ -318,7 +318,6 @@ def recall(
         sealed_exclusion_note,
     )
 
-    _s._check_mcp_rate_limit('recall', ctx)
     t0 = time.perf_counter()
     from daecore.time_utils import utc_now
 
@@ -862,7 +861,7 @@ def _make_timeline_recall_tool():
     tool_name = 'recall_timeline'
     label = 'Timeline'
 
-    @mcp_tool_guard(tool_name, breach_check=True)
+    @mcp_tool_guard(tool_name, breach_check=True, content_readiness=True)
     def _tool(
         query: str,
         since: str | None = None,
@@ -875,7 +874,6 @@ def _make_timeline_recall_tool():
         import daecore.server as _s
         from daecore.observability import query_log
 
-        _s._check_mcp_rate_limit(tool_name, ctx)
         t0 = time.perf_counter()
         from daecore.time_utils import utc_now
 
@@ -1101,7 +1099,6 @@ def _make_history_recall_tool():
         from daecore.observability import query_log
         from daecore.server.formatting import format_history_results
 
-        _s._check_mcp_rate_limit(tool_name, ctx)
         t0 = time.perf_counter()
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
         request_cwd = _s._extract_request_cwd(ctx)

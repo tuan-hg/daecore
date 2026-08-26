@@ -29,10 +29,40 @@ from daecore.daemon.status import (  # noqa: E402
     HEARTBEAT_FRESH_SEC,
     _fmt_duration,
     _fmt_duration_ms,
+    _fmt_readiness,
     build_snapshot,
     render_snapshot,
     run_live,
 )
+
+
+class ReadinessFormatterTests:
+    def test_failed_names_the_failure_and_repair(self):
+        rendered = _fmt_readiness({
+            'phase': 'failed',
+            'failure_class': 'models-missing',
+            'repair': 'daecore models prepare',
+        })
+        assert 'models-missing' in rendered
+        assert 'daecore models prepare' in rendered
+        assert '[' not in rendered and ']' not in rendered
+
+    def test_failed_without_a_repair_still_names_the_failure(self):
+        rendered = _fmt_readiness({'phase': 'failed'})
+        assert 'failed' in rendered
+
+    def test_ready_shows_phase_and_posture(self):
+        assert _fmt_readiness(
+            {'phase': 'ready', 'posture': 'model-free'}
+        ) == 'ready (model-free)'
+
+    def test_a_bare_phase_renders_alone(self):
+        assert _fmt_readiness({'phase': 'warming'}) == 'warming'
+
+    def test_absent_or_malformed_blocks_render_a_placeholder(self):
+        assert _fmt_readiness(None) == '—'
+        assert _fmt_readiness({'posture': 'no-phase'}) == '—'
+        assert _fmt_readiness('not a dict') == '—'
 
 
 class SnapshotShapeTests:
@@ -80,12 +110,12 @@ class SnapshotShapeTests:
         def fake_fetch_health(host, port):
             assert (host, port) == ('127.0.0.1', 7423)
             return {
+                'pid': 12345,
                 'version': '0.1.1',
                 'runtime_fingerprint': 'runtime-current',
                 'started_at': 850.0,
                 'uptime_sec': 150.0,
                 'in_flight': 2,
-                'last_request_at': 995.0,
                 'drain': {'state': 'draining'},
                 'last_index_duration_ms': 5432.1,
                 'last_update': {
@@ -104,9 +134,35 @@ class SnapshotShapeTests:
         assert snap['runtime_fingerprint'] == 'runtime-current'
         assert snap['in_flight'] == 2
         assert snap['drain_state'] == 'draining'
-        assert snap['last_request_at'] == 995.0
         assert snap['last_index_duration_ms'] == pytest.approx(5432.1)
         assert snap['last_update']['timestamp'] == 't-health'
+
+    def test_foreign_or_mismatched_health_cannot_claim_the_pidfile_alive(
+        self, monkeypatch, tmp_path,
+    ):
+        from daecore.daemon import status as live_status
+
+        (tmp_path / 'daemon.pid').write_text(json.dumps({
+            'pid': 12345,
+            'host': '127.0.0.1',
+            'port': 7423,
+            'version': '0.1.0',
+        }), encoding='utf-8')
+        (tmp_path / 'daemon.last_seen').write_text('999.0', encoding='utf-8')
+        monkeypatch.setattr(
+            live_status,
+            '_fetch_health',
+            lambda *_args: {
+                'pid': 99999,
+                'version': 'foreign',
+                'drain': {},
+            },
+        )
+
+        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
+
+        assert snap['alive'] is False
+        assert 'same Daecore process' in snap['health_error']
 
     def test_health_fetch_failure_keeps_disk_snapshot(self, monkeypatch, tmp_path):
         from daecore.daemon import status as live_status

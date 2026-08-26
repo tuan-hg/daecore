@@ -787,11 +787,11 @@ def _run_pump_with_recovery(
     saved_post = relay._post_jsonrpc
     saved_spawn = relay._maybe_spawn_daemon
     saved_update = relay._update_in_progress
-    saved_tcp = relay._tcp_alive
+    saved_tcp, saved_identity = relay._tcp_alive, relay._local_daemon_identity
     relay._post_jsonrpc = transport
     relay._maybe_spawn_daemon = _fake_spawn
     relay._update_in_progress = lambda: in_progress
-    relay._tcp_alive = lambda *a, **kw: daemon_alive
+    relay._tcp_alive = relay._local_daemon_identity = lambda *a, **kw: daemon_alive
     try:
         relay.run_relay(
             in_stream, out_stream, url="http://x/mcp", host="127.0.0.1",
@@ -801,7 +801,7 @@ def _run_pump_with_recovery(
         relay._post_jsonrpc = saved_post
         relay._maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
-        relay._tcp_alive = saved_tcp
+        relay._tcp_alive, relay._local_daemon_identity = saved_tcp, saved_identity
     out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
     return out, spawn_calls["n"]
 
@@ -954,7 +954,7 @@ def test_pump_refused_tools_call_replays_exactly_once():
     """Fix #1: a tools/call whose connection was REFUSED (never_sent=True -> the
     daemon never received the POST, the tool never ran) is REPLAYED exactly once
     against the respawned daemon and returns the real result, instead of failing
-    back with retry-me. This is the cold-start / idle-shutdown case the host used
+    back with retry-me. This is the cold-start / demand-shutdown case the host used
     to have to manually re-send."""
     relay = _load_relay()
     transport = _RefusedTransport()
@@ -2006,6 +2006,7 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
     monkeypatch.setattr(relay, "_daecore_serve_command", lambda: [sys.executable])
     monkeypatch.setattr(relay, "_tcp_alive", lambda *a, **k: True)
+    monkeypatch.setattr(relay, '_wait_local_daemon_identity', lambda *_a, **_k: True)
 
     captured: dict = {}
 
@@ -2016,7 +2017,6 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
         return None
 
     monkeypatch.setattr(subprocess_mod, "Popen", fake_popen)
-
     assert relay._maybe_spawn_daemon("127.0.0.1", 7424, timeout=1.0) is True
 
     stderr = captured["stderr"]

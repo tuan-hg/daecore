@@ -53,7 +53,6 @@ def recall_boundary(monkeypatch):
     """The recall tool with every seam stubbed except the embed call."""
     seen: dict = {"embeddings": [], "channel_status": None}
 
-    monkeypatch.setattr(server, "_check_mcp_rate_limit", lambda *_a: None)
     monkeypatch.setattr(server, "_extract_agent_attribution", lambda _c: (None, None))
     monkeypatch.setattr(server, "_extract_request_cwd", lambda _c: None)
     monkeypatch.setattr(

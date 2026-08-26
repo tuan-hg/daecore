@@ -8,42 +8,13 @@ at call time so those patches keep intercepting.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
 
 from daecore.cli import exit_codes
 from daecore.cli.parser.handlers import LazyHandler as lazy
-from daecore.cli.parser.visibility import (
-    _USER_SCOPE_ONLY_COMMANDS,
-    _WHILE_DISABLED_FLAG,
-)
-from daecore.sentinel.lifecycle import _DISABLED_ALLOWED_COMMANDS
-
-_CHILD_DISABLED_OVERRIDE_ENV = 'DAECORE_INTERNAL_DISABLED_OVERRIDE'
-
-
-@contextmanager
-def _forward_disabled_override(enabled: bool):
-    """Let Daecore child commands inherit one invocation's fence override.
-
-    Update and setup execute internal Daecore commands in child processes.
-    Their work is part of the already-authorized parent invocation, so they
-    must see the same lifecycle decision. The marker is scoped to handler
-    execution and restores any pre-existing value before returning.
-    """
-    previous = os.environ.get(_CHILD_DISABLED_OVERRIDE_ENV)
-    if enabled:
-        os.environ[_CHILD_DISABLED_OVERRIDE_ENV] = '1'
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(_CHILD_DISABLED_OVERRIDE_ENV, None)
-        else:
-            os.environ[_CHILD_DISABLED_OVERRIDE_ENV] = previous
+from daecore.cli.parser.visibility import _USER_SCOPE_ONLY_COMMANDS
 
 
 # Noun-group dispatch: each leaf stamps one deferred handler during parser
@@ -153,42 +124,19 @@ def _maybe_release_notice(args) -> None:
         return
 
 
-def _disabled_blocked_leaf(args) -> str | None:
-    """The mutating leaf under an otherwise-allowlisted verb, or None.
-
-    `doctor` and `reports` stay reachable while disabled so the fenced state
-    can be inspected, but their mutating modes act on the workspace exactly
-    like a blocked verb: `doctor --fix` executes remediations and `reports
-    telemetry --reset` erases query telemetry — precisely the evidence an
-    operator may be preserving during incident containment. Those leaves
-    refuse unless the operator overrides. `doctor --fix --dry-run` stays
-    reachable: it resolves and prints the fix plan without touching disk.
-    """
-    command = getattr(args, 'cmd', None)
-    if command == 'doctor':
-        if bool(getattr(args, 'fix', False)) and not bool(getattr(args, 'dry_run', False)):
-            return 'doctor --fix'
-        return None
-    if command == 'reports':
-        if (
-            getattr(args, 'reports_cmd', None) == 'telemetry'
-            and bool(getattr(args, 'reset', False))
-        ):
-            return 'reports telemetry --reset'
-        return None
-    if command == 'models':
-        return (
-            'models prepare'
-            if getattr(args, 'models_cmd', None) == 'prepare'
-            else None
-        )
-    if command == 'sync':
-        mode = getattr(args, 'sync_mode', 'manual')
-        return None if mode in {'status', 'off'} else 'sync'
-    return None
+# How a refusal names the work that did not run. Most verbs refuse whole, so
+# the command name is the honest subject; a verb whose exemption is
+# mode-scoped has to name the mode the operator typed, not the verb whose
+# other modes still work. Display only — the gate itself resolves through
+# `while_disabled_permission`.
+_REFUSAL_DISPLAY = {
+    'daecore.cli.doctor.fix': 'doctor --fix',
+    'daecore.cli.reports.telemetry.reset': 'reports telemetry --reset',
+    'daecore.cli.models.prepare': 'models prepare',
+}
 
 
-def _refuse_disabled_command(args, *, override: bool) -> int | None:
+def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     """Refuse an operational verb while a lifecycle sentinel holds Daecore off.
 
     Returns the refusal exit code, or None to let dispatch continue. The
@@ -196,26 +144,28 @@ def _refuse_disabled_command(args, *, override: bool) -> int | None:
     command reaching a handler while it is set would act on a workspace the
     operator has explicitly fenced.
 
+    What stays reachable is decided by ``while_disabled_permission`` over the
+    resolved operation type: exemption follows declared effect, so a verb that
+    grows a mutating mode loses its exemption at registry construction instead
+    of keeping it by name. There is no override — an operator who wants the
+    installation to act runs `daecore enable`.
+
     A probe fault fences dispatch: an unreadable sentinel resolves to
     "indeterminate" and gated commands FAIL CLOSED, because acting on a
     workspace whose fence cannot be read is the exact outcome the fence exists
-    to prevent. The operator is never locked out — the recovery allowlist
-    stays reachable and `--while-disabled` overrides any single invocation.
+    to prevent. The operator is never locked out — the exempt inspection and
+    lifecycle operations stay reachable on an unreadable sentinel too.
 
     Side effect: stamps ``args._daecore_lifecycle_fenced`` whenever the fence
-    is set or unreadable, INCLUDING for the allow-listed verbs that dispatch
+    is set or unreadable, INCLUDING for the exempt operations that dispatch
     anyway. Dispatch housekeeping (the autonomous forget sweep, drift capture)
-    reads it: those are durable mutations riding on ANY invocation, and a verb
-    allow-listed so the operator can inspect a fenced workspace must not
-    quietly execute deletions on it. The explicit override leaves the flag
-    unset — "act anyway" is exactly what the operator asked for.
+    reads it: those are durable mutations riding on ANY invocation, and an
+    operation exempted so the operator can inspect a fenced workspace must not
+    quietly execute deletions on it.
     """
-    if override:
-        return None
     command = getattr(args, 'cmd', None)
     if command is None:
         return None
-    blocked_leaf = _disabled_blocked_leaf(args)
     try:
         from pathlib import Path
 
@@ -230,10 +180,13 @@ def _refuse_disabled_command(args, *, override: bool) -> int | None:
     if state == 'enabled':
         return None
     args._daecore_lifecycle_fenced = True
-    if command in _DISABLED_ALLOWED_COMMANDS and blocked_leaf is None:
+    from daecore.operations.registry import while_disabled_permission
+    if while_disabled_permission(
+        operation_type, dry_run=bool(getattr(args, 'dry_run', False)),
+    ):
         return None
 
-    display = blocked_leaf or command
+    display = _REFUSAL_DISPLAY.get(operation_type, command)
     if state == 'disabled':
         code = 'disabled'
         try:
@@ -257,21 +210,24 @@ def _refuse_disabled_command(args, *, override: bool) -> int | None:
             # installation kill switch.
             code = 'workspace-disabled'
             workspace_name = None
+            workspace_id = None
             try:
                 from daecore.workspace.registry import load_registry
 
                 entry = load_registry().workspace_for_path(Path.cwd())
                 workspace_name = entry.display_name if entry is not None else None
+                workspace_id = entry.workspace_id if entry is not None else None
             except Exception:  # noqa: BLE001 - naming is best-effort
                 workspace_name = None
+                workspace_id = None
             scope_label = (
                 f'this workspace ({workspace_name})'
                 if workspace_name
                 else 'this workspace'
             )
             enable_command = (
-                f'daecore enable {workspace_name}'
-                if workspace_name
+                f'daecore enable {workspace_id}'
+                if workspace_id
                 else 'daecore enable <workspace>'
             )
         else:
@@ -322,32 +278,18 @@ def _dispatch() -> int:
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import operation_type_for_cli
     from daecore.operations.runtime import operation_scope
-    # Consumed before anything reads argv: the delegated resolver below stops
-    # at the first unknown flag, so leaving this in place would misroute
-    # `daecore --while-disabled setup`. Stripping here also makes the flag
-    # position-independent for every other verb — but only within the OPTION
-    # region: everything past an end-of-options `--` marker is data an
-    # operator may legitimately pass verbatim (`daecore search --
-    # --while-disabled`), so there it is neither an override nor stripped.
-    _argv_tail = sys.argv[1:]
-    _terminator = (
-        _argv_tail.index('--') if '--' in _argv_tail else len(_argv_tail)
-    )
-    explicit_while_disabled = _WHILE_DISABLED_FLAG in _argv_tail[:_terminator]
-    inherited_while_disabled = os.environ.get(_CHILD_DISABLED_OVERRIDE_ENV) == '1'
-    while_disabled = explicit_while_disabled or inherited_while_disabled
-    if explicit_while_disabled:
-        sys.argv = [sys.argv[0]] + [
-            token for index, token in enumerate(_argv_tail)
-            if token != _WHILE_DISABLED_FLAG or index > _terminator
-        ]
     # `setup` and `install` own their own argparse surface (in
     # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
-    # top-level parser so their flags can't be eaten as unknown args.
+    # top-level parser so their flags can't be eaten as unknown args. The
+    # lifecycle gate still runs here: the namespace carries the command name,
+    # which is all the operation type needs.
     command = _delegated_subcommand_from_argv(sys.argv[1:])
     if command is not None:
         delegated_args = argparse.Namespace(cmd=command)
-        refusal = _refuse_disabled_command(delegated_args, override=while_disabled)
+        operation_type = operation_type_for_cli(delegated_args)
+        refusal = _refuse_disabled_command(
+            delegated_args, operation_type=operation_type,
+        )
         if refusal is not None:
             return refusal
         # setup/install are daecore activities too: fire the same due-forget
@@ -355,12 +297,10 @@ def _dispatch() -> int:
         # daemon was down executes on the next invocation of ANY kind (the
         # delegated early-return would otherwise skip it). Watermark-gated +
         # fail-soft, so it is a swallowed no-op on a storeless fresh install.
-        operation_type = operation_type_for_cli(delegated_args)
-        with _forward_disabled_override(while_disabled):
-            with operation_scope(operation_type, initiator=Initiator.CLI):
-                _maybe_release_notice(delegated_args)
-                _pkg._maybe_autonomous_forget_sweep(delegated_args)
-                return _pkg._build_command_handlers()[command](delegated_args)
+        with operation_scope(operation_type, initiator=Initiator.CLI):
+            _maybe_release_notice(delegated_args)
+            _pkg._maybe_autonomous_forget_sweep(delegated_args)
+            return _pkg._build_command_handlers()[command](delegated_args)
     parser = _pkg.build_parser()
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
@@ -375,18 +315,13 @@ def _dispatch() -> int:
             '--cold requires --all; use `daecore refresh --all --cold` for a '
             'clean-room rebuild'
         )
-    # The parsed attribute is the second override source: argparse resolves
-    # unambiguous prefix abbreviations (`--while-dis`), which the exact-token
-    # strip above cannot see. Without this, the operator who typed the
-    # documented escape hatch abbreviated gets refused with a message telling
-    # them to pass the flag they just passed.
-    effective_while_disabled = while_disabled or bool(
-        getattr(args, 'while_disabled', False)
-    )
-    refusal = _refuse_disabled_command(args, override=effective_while_disabled)
+    # The gate reads the LIVE operation type, before residency can rewrite it:
+    # exemption is a property of the work the operator asked for, not of the
+    # fenced sibling an offline escalation would run it under.
+    operation_type = operation_type_for_cli(args)
+    refusal = _refuse_disabled_command(args, operation_type=operation_type)
     if refusal is not None:
         return refusal
-    operation_type = operation_type_for_cli(args)
     # Resolve automatic offline escalation BEFORE the scope opens: a
     # resource-heavy refresh that must run offline has to be admitted under the
     # maintenance-fence type, never the shared live lease (posture cannot be
@@ -415,37 +350,39 @@ def _dispatch() -> int:
         if operation_type == "daecore.cli.doctor.deep"
         else None
     )
-    with _forward_disabled_override(effective_while_disabled):
-        with operation_scope(
-            operation_type,
-            initiator=Initiator.CLI,
-            on_wait=on_wait,
-        ):
-            if wait_started is not None and not _machine_output_requested(args):
-                from daecore import term
+    with operation_scope(
+        operation_type,
+        initiator=Initiator.CLI,
+        on_wait=on_wait,
+    ):
+        if wait_started is not None and not _machine_output_requested(args):
+            from daecore import term
 
-                term.step(
-                    "ok",
-                    "Current Daecore work finished",
-                    detail="stable view ready; starting Deep Doctor",
-                    elapsed=term._fmt_secs(time.monotonic() - wait_started),
-                    stream=sys.stdout,
-                )
+            term.step(
+                "ok",
+                "Current Daecore work finished",
+                detail="stable view ready; starting Deep Doctor",
+                elapsed=term._fmt_secs(time.monotonic() - wait_started),
+                stream=sys.stdout,
+            )
+        # Claiming the daily release notice rewrites update state. Exempt
+        # inspection commands must remain genuinely read-only while the kill
+        # switch is set or unreadable, not merely skip the larger autonomous
+        # sweep below.
+        if not getattr(args, '_daecore_lifecycle_fenced', False):
             _maybe_release_notice(args)
-            # Fenced dispatch (sentinel set, or unreadable) suppresses
-            # autonomous housekeeping even for the allow-listed verbs: the
-            # forget sweep executes durable deletions and drift capture
-            # mutates state, and an operator inspecting a fenced workspace
-            # with `daecore status` did not ask for either. An effective
-            # override leaves the flag unset — "act anyway" includes
-            # housekeeping.
-            if not getattr(
-                args, '_skip_autonomous_housekeeping', False,
-            ) and not getattr(args, '_daecore_lifecycle_fenced', False):
-                _pkg._maybe_autonomous_forget_sweep(args)
-                _pkg._maybe_capture_drift(args)
-            handler = _pkg._build_command_handlers()[args.cmd]
-            return handler(args)
+        # Fenced dispatch (sentinel set, or unreadable) suppresses autonomous
+        # housekeeping even for the exempt operations: the forget sweep
+        # executes durable deletions and drift capture mutates state, and an
+        # operator inspecting a fenced workspace with `daecore status` did not
+        # ask for either.
+        if not getattr(
+            args, '_skip_autonomous_housekeeping', False,
+        ) and not getattr(args, '_daecore_lifecycle_fenced', False):
+            _pkg._maybe_autonomous_forget_sweep(args)
+            _pkg._maybe_capture_drift(args)
+        handler = _pkg._build_command_handlers()[args.cmd]
+        return handler(args)
 
 
 def _resolve_dispatch_residency(args, operation_type: str) -> str:

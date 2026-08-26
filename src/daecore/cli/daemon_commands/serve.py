@@ -1,92 +1,15 @@
 """The serve command: singleton admission, master-key bootstrap, warmup,
-heartbeat, and the idle watcher."""
+heartbeat, and the demand-lifetime attachment registry."""
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
 from daecore import term
-from daecore.assurance.access import resolve_assurance_home
 from daecore.cli import data, exit_codes
 from daecore.cli.daemon_commands.key_cache import _PROJECT_KEY_CACHE
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.security.keys import validate_master_key_against_existing_artifacts
-
-
-def _resolve_idle_timeout(argparse_default: int, *, config=None) -> int:
-    """Resolve the shared daemon's install-global idle-timeout policy.
-
-    Precedence (highest to lowest):
-      1. DAECORE_IDLE_TIMEOUT_SEC environment variable
-      2. [daemon].idle_timeout_sec in ~/.daecore/daecore.toml
-      3. argparse default (28800 = 8h)
-    Value 0 disables idle shutdown regardless of source.
-    """
-    import os as _os
-
-    import daecore.cli.daemon_commands as _pkg
-    # Env presence wins, but only when actually set — envconf returns
-    # the registry default for unset, which would collapse the precedence
-    # chain (env > toml > argparse). Read the raw env directly for the
-    # presence check + isolate coercion errors so the warning message
-    # surfaces the invalid value verbatim.
-    if 'DAECORE_IDLE_TIMEOUT_SEC' in _os.environ:
-        raw = _os.environ['DAECORE_IDLE_TIMEOUT_SEC']
-        try:
-            return int(raw)
-        except ValueError:
-            term.step(
-                'warn', f'DAECORE_IDLE_TIMEOUT_SEC={raw!r} is not an integer',
-                detail='falling back to the global config or command default',
-                stream=sys.stderr,
-            )
-    try:
-        # The daemon is a cross-workspace singleton. Its idle budget cannot
-        # come from whichever workspace happened to launch it.
-        cfg = config if config is not None else _pkg._load_daemon_config()
-        if cfg.daemon.idle_timeout_sec is not None:
-            return cfg.daemon.idle_timeout_sec
-    except Exception:
-        pass
-    return argparse_default
-
-
-def _preflight_embed_warmup() -> None:
-    """Fire a synthetic embed call to amortize ONNX InferenceSession init.
-
-    Deferred import of daecore.server keeps this helper patchable from
-    tests without forcing server module-level code to run at import time.
-    Best-effort: any exception logs a single warning and returns.
-    """
-    try:
-        from daecore.server import _embed as _server_embed
-        _server_embed("warmup")
-    except Exception as exc:
-        term.step(
-            'warn', 'pre-flight embedder warmup skipped', detail=str(exc),
-            stream=sys.stderr,
-        )
-
-
-def _preflight_warmup() -> None:
-    """Warm both inference engines on one startup thread, before traffic.
-
-    Embedder first, then the write-classifier, so both ONNX sessions are
-    constructed sequentially in the quiet pre-traffic window — not lazily on
-    the WAL drainer under concurrent recall load, the native heap-corruption
-    window. Sequential construction on this single thread also avoids the two
-    sessions racing each other's build. Both steps are individually fail-soft.
-    """
-    import daecore.cli.daemon_commands as _pkg
-    _pkg._preflight_embed_warmup()
-    try:
-        from daecore.memory.engine import warm_write_classifier
-        warm_write_classifier()
-    except Exception as exc:  # noqa: BLE001 — classifier warmup is best-effort
-        term.step(
-            'warn', 'pre-flight classifier warmup skipped', detail=str(exc),
-            stream=sys.stderr,
-        )
 
 
 def _ensure_daemon_store_filesystems(_config) -> None:
@@ -97,6 +20,76 @@ def _ensure_daemon_store_filesystems(_config) -> None:
 
     ack_present = _pkg.read_virtualization_ack() is not None
     ensure_active_store_fs(home(), ack_present=ack_present)
+
+
+def _start_noncritical_daemon_services(
+    *,
+    args,
+    config,
+    master_key,
+    stop_event,
+) -> None:
+    """Construct daemon housekeeping only after the listener is published.
+
+    Scheduler replay and assurance assembly can touch disk and model-cache
+    state. They are useful background services, not prerequisites for health,
+    attachment, or recall readiness, so none may delay the demand-start bind.
+    """
+    import daecore.cli.daemon_commands as _pkg
+
+    if stop_event.is_set():
+        return
+    try:
+        _pkg._start_scheduler(config=config, stop_event=stop_event)
+    except Exception as exc:  # noqa: BLE001 — background tasks fail independently
+        term.step(
+            'warn', 'scheduler startup skipped', detail=str(exc), stream=sys.stderr,
+        )
+
+    if stop_event.is_set():
+        return
+    try:
+        from daecore.assurance.access import resolve_assurance_home
+
+        _pkg._start_assurance_monitor_loop(
+            home=resolve_assurance_home(config_override=config),
+            master_key=master_key,
+            config=config,
+            stop_event=stop_event,
+        )
+    except Exception as exc:  # noqa: BLE001 — background tasks fail independently
+        term.step(
+            'warn', 'assurance monitor startup skipped',
+            detail=str(exc), stream=sys.stderr,
+        )
+
+    if stop_event.is_set():
+        return
+    try:
+        _pkg._start_convergence_executor(
+            args,
+            config,
+            stop_event=stop_event,
+        )
+    except Exception as exc:  # noqa: BLE001 — background tasks fail independently
+        term.step(
+            'warn', 'convergence executor startup skipped',
+            detail=str(exc), stream=sys.stderr,
+        )
+
+
+def _launch_noncritical_daemon_services(**kwargs):
+    """Launch post-bind services without adding work to the listener path."""
+    import threading
+
+    thread = threading.Thread(
+        target=_start_noncritical_daemon_services,
+        kwargs=kwargs,
+        name='daecore-services-start',
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 def cmd_serve(args):
@@ -173,7 +166,6 @@ def cmd_serve(args):
                 divergence,
                 host=getattr(args, 'host', '127.0.0.1'),
                 port=int(getattr(args, 'port', 7424)),
-                idle_timeout_sec=getattr(args, 'idle_timeout_sec', None),
                 pidfile=getattr(args, 'pidfile', None),
                 allow_remote=bool(getattr(args, 'allow_remote', False)),
             )
@@ -240,20 +232,29 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     (`remember`, conflict tools), so a non-loopback bind on an
     untrusted network leaks durable agent memory.
 
-    Idle shutdown: self-exits after `--idle-timeout-sec` with no
-    in-flight requests so the host doesn't hold an idle ONNX model.
-    The auto-spawn launcher resurrects on the next client call.
+    Demand lifetime: the daemon lives while attachments or in-flight
+    requests hold it and stops a fixed 30 seconds after the final
+    attachment ends (`[daemon] keep_running = true` keeps one resident).
+    The auto-spawn launcher resurrects it on the next client call.
 
     Transport is `streamable-http`; clients reach the same MCP tool
     surface via `http://<host>:<port>/mcp` (see MCPServer's
     `streamable_http_path`).
     """
-    import json as _json
     import os as _os
     import socket as _socket
     import time as _time
 
     import daecore.cli.daemon_commands as _pkg
+
+    # Arm the no-staging rule before any scheduler, convergence, assurance,
+    # or transport thread can start. `_common_boot` repeats this defensively
+    # for direct transport callers, but placing it at the owned serve boundary
+    # closes the pre-bind window as well: daemon startup may open verified
+    # installed models and must never download or repair them.
+    from daecore.inference.model.assets import enforce_read_only_model_home
+
+    enforce_read_only_model_home()
 
     # A crashed workspace intake may still hold the configuration authority
     # and registry apart. Serving against an ambiguous pair would make recall
@@ -324,10 +325,9 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 )
                 _pin_daemon_config(_daemon_cfg)
                 _daemon_config_pinned = True
-                idle_timeout = _pkg._resolve_idle_timeout(
-                    args.idle_timeout_sec,
-                    config=_daemon_cfg,
-                )
+                # The daemon is a cross-workspace singleton; its lifetime
+                # policy comes from the installation authority alone.
+                keep_running = bool(_daemon_cfg.daemon.keep_running)
             except Exception as exc:  # noqa: BLE001
                 term.step(
                     'fail', 'could not load the configuration authority',
@@ -437,7 +437,8 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
 
             # Fail-fast bind check — otherwise MCPServer can surface OSError deep
             # in uvicorn and leave a stale pidfile pointing at a dead daemon.
-            probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            probe_family = _socket.AF_INET6 if host == '::1' else _socket.AF_INET
+            probe = _socket.socket(probe_family, _socket.SOCK_STREAM)
             probe.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((host, port))
@@ -454,89 +455,61 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
             finally:
                 probe.close()
 
+            from daecore._http_endpoint import http_url as _http_url
+
             term.step(
                 'info', 'starting Daecore daemon',
                 detail=(
-                    f'pid={_os.getpid()} bind=http://{host}:{port}/mcp '
-                    f'idle_timeout={idle_timeout}s pidfile={pidfile}'
+                    f'pid={_os.getpid()} bind={_http_url(host, port, "/mcp")} '
+                    f'keep_running={keep_running} pidfile={pidfile}'
                 ),
                 stream=sys.stderr,
             )
 
-            # Inference warmup (embedder, then write-classifier) runs on a
-            # background thread so it cannot block the bind-and-pidfile
-            # readiness path. The launcher's TCP+pidfile probe has a fixed
-            # budget; a cold ONNX model load (especially first-run download)
-            # can exceed it and would otherwise fail auto-start hard. First
-            # real recall/write may briefly wait on a model lock if warmup
-            # hasn't finished — acceptable; orphan-proc accumulation from a
-            # failed launcher is the worse outcome.
-            if not _lock_state.snapshot().locked:
-                import threading as _warmup_threading
-                _warmup_threading.Thread(
-                    target=_pkg._preflight_warmup,
-                    name='daecore-warmup',
-                    daemon=True,
-                ).start()
+            # Model warm-up is owned by the readiness coordinator
+            # (daecore.server.readiness), started inside the transport boot;
+            # it runs off the bind path so a cold ONNX load cannot exceed the
+            # launcher's probe budget. Conversation attachment is independent;
+            # recall admission waits on the coordinator's completion event.
 
-            # Idle-shutdown watcher — wakes every 60s, calls `os._exit(0)` when
-            # `(now - last_request_at) > idle_timeout` AND no in-flight requests.
-            # The server module exposes `_last_request_at` + `_active_request_count`
-            # for this purpose (added in the same commit as `run_http`).
-            if idle_timeout > 0:
-                _pkg._start_idle_watcher(idle_timeout, pidfile)
+            # Demand-lifetime registry. A conversation lease or an in-flight
+            # public request holds the daemon open; the final detach arms the
+            # fixed grace and shutdown drains through the ordinary drain
+            # machinery. `keep_running` suppresses final-detach shutdown for
+            # this resident process.
+            from daecore.daemon.attachments import (
+                AttachmentRegistry,
+                install_registry,
+            )
+            from daecore.daemon.pidfile import mint_attach_token
+
+            attach_token = mint_attach_token()
+            attachments = install_registry(
+                AttachmentRegistry(keep_running=keep_running)
+            )
+            attachments.install_attach_token(attach_token)
+
+            # Bind the actual pidfile for transport-side state transitions:
+            # a `--pidfile` override must carry the draining/running states
+            # too, not just the initial publication.
+            from daecore.server import transport as _transport
+
+            _transport.set_pidfile_path(pidfile)
+
+            import threading as _threading
+
+            service_stop = _threading.Event()
+            startup_cancel = _threading.Event()
 
             # Heartbeat thread — writes wall-clock timestamp every 60s so downstream
             # tooling can compute offline duration without querying the daemon.
             last_seen_path = _default_last_seen_path()
             last_seen_path.parent.mkdir(parents=True, exist_ok=True)
-            _pkg._start_heartbeat(last_seen_path)
+            _pkg._start_heartbeat(last_seen_path, stop_event=service_stop)
             lifecycle_watcher_stop = _pkg._start_lifecycle_watcher(
                 pidfile,
                 baseline_doc=_daemon_authority_doc,
             )
-            if not _lock_state.snapshot().locked:
-                try:
-                    _pkg._start_scheduler(config=_daemon_cfg or _pkg._load_config(args))
-                except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                    term.step(
-                        'warn', 'scheduler startup skipped', detail=str(exc),
-                        stream=sys.stderr,
-                    )
-
-            # Durable assurance monitoring. Feature cadences come from the
-            # validated catalog; the short loop interval is only a wake-up
-            # poll and never changes those schedules.
-            if not _lock_state.snapshot().locked:
-                try:
-                    _assurance_config = _daemon_cfg or _pkg._load_config(args)
-                    _assurance_home = resolve_assurance_home(
-                        config_override=_assurance_config
-                    )
-                    _pkg._start_assurance_monitor_loop(
-                        home=_assurance_home,
-                        master_key=_master_key,
-                        config=_assurance_config,
-                    )
-                except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                    term.step(
-                        'warn', 'assurance monitor startup skipped', detail=str(exc),
-                        stream=sys.stderr,
-                    )
-
-            # Automatic convergence executor — applies drift work the boot pass detected
-            # (schema/embedder/classifier), daemon-side and serialized under
-            # its own held lock. Always-on (a core lifecycle guarantee, not a
-            # maintenance opt-in); best-effort startup like the loops above.
-            if not _lock_state.snapshot().locked:
-                try:
-                    _pkg._start_convergence_executor(args, _daemon_cfg or _pkg._load_config(args))
-                except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                    term.step(
-                        'warn', 'convergence executor startup skipped', detail=str(exc),
-                        stream=sys.stderr,
-                    )
-
             # Pidfile is written inside a startup thread that polls until the port is
             # actually bound. This ensures the launcher never reads a pidfile pointing
             # at a daemon that hasn't finished booting — the ownership check in
@@ -557,56 +530,124 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 _tool_timeout = _resolve_timeout_seconds()
             except Exception:  # noqa: BLE001 — pidfile must stay best-effort
                 _tool_timeout = None
-            pidfile_data = {
-                'pid': _os.getpid(),
-                'host': host,
-                'port': port,
-                'started_at': _time.time(),
-                'idle_timeout_sec': idle_timeout,
-                'tool_timeout_sec': _tool_timeout,
-                'version': _pkg._daecore_version(),
-                'runtime_fingerprint': runtime_fingerprint(),
-                'python_executable': _runtime_python,
-                'config': _config_path,
-            }
-            if _runtime_python != sys.executable:
-                pidfile_data['process_executable'] = sys.executable
+            from daecore.daemon.pidfile import running_record, write_pidfile
+            pidfile_data = running_record(
+                pid=_os.getpid(),
+                host=host,
+                port=port,
+                started_at=_time.time(),
+                tool_timeout_sec=_tool_timeout,
+                version=_pkg._daecore_version(),
+                runtime_fingerprint=runtime_fingerprint(),
+                python_executable=_runtime_python,
+                config=_config_path,
+                attach_token=attach_token,
+                process_executable=(
+                    sys.executable if _runtime_python != sys.executable else None
+                ),
+            )
 
             def _write_pidfile_after_bind():
-                import socket as _sock
                 import time as _t
                 try:
                     deadline = _t.monotonic() + 30.0
-                    bound = False
-                    while _t.monotonic() < deadline:
+                    owned_listener = False
+                    published = False
+                    while (
+                        _t.monotonic() < deadline
+                        and not startup_cancel.is_set()
+                    ):
+                        if _daemon_listener_owned(
+                            host, port, expected_pid=_os.getpid(),
+                        ):
+                            owned_listener = True
+                            break
+                        startup_cancel.wait(0.1)
+                    if startup_cancel.is_set():
+                        return
+                    if owned_listener:
                         try:
-                            with _sock.create_connection((host, port), timeout=1.0):
-                                bound = True
-                                break
-                        except OSError:
-                            _t.sleep(0.1)
-                    if not bound:
-                        # The port never came live within the bind window — the daemon
-                        # is non-functional. Publishing a pidfile here would advertise a
-                        # daemon that isn't serving; consumers already treat a TCP-dead
-                        # pidfile as stale, but not writing one is strictly cleaner.
+                            # Atomic publication — a launcher reading the pidfile
+                            # mid-write must never see a partial JSON document.
+                            write_pidfile(pidfile, pidfile_data)
+                        except OSError as e:
+                            term.step(
+                                'warn', f'cannot write pidfile {pidfile}', detail=str(e),
+                                stream=sys.stderr,
+                            )
+                        else:
+                            published = True
+                            # A drain requested before publication (an early
+                            # /admin/replace or maintenance quiesce) must not
+                            # be erased by this later 'running' write.
+                            try:
+                                from daecore.daemon.drain import get_controller
+                                from daecore.daemon.pidfile import (
+                                    STATE_DRAINING,
+                                    transition_state,
+                                )
+                                if not get_controller().is_accepting_requests():
+                                    transition_state(
+                                        pidfile, STATE_DRAINING, pid=_os.getpid(),
+                                    )
+                            except Exception:  # noqa: BLE001 — advisory state only
+                                pass
+                    else:
+                        # This process never proved ownership of the live
+                        # health endpoint within the bind window. Publishing a
+                        # pidfile from a bare TCP-open port could attach this
+                        # identity to an unrelated service, so skip it —
+                        # but the shutdown driver below is still armed: with no
+                        # pidfile, nothing can ever attach, so the final-detach
+                        # grace ends this process instead of leaving an
+                        # unreachable daemon holding the port and the daemon
+                        # lock forever.
                         term.step(
                             'warn', f'{host}:{port} was not live within 30s',
                             detail='skipping pidfile write', stream=sys.stderr,
                         )
-                        return
-                    pidfile.parent.mkdir(parents=True, exist_ok=True)
+                    # Begin lifetime accounting and arm the final-detach
+                    # shutdown driver in EVERY outcome — publication failure
+                    # included — so a daemon that cannot be attached always
+                    # retains its exit path. This must happen before any
+                    # noncritical thread launch: resource exhaustion in
+                    # housekeeping cannot strand an unowned listener.
                     try:
-                        # Write-then-rename for atomicity — a launcher reading the
-                        # pidfile mid-write must never see a partial JSON document.
-                        tmp = pidfile.with_suffix('.tmp')
-                        tmp.write_text(_json.dumps(pidfile_data, indent=2, default=str))
-                        tmp.replace(pidfile)
-                    except OSError as e:
+                        attachments.install_shutdown(
+                            lambda reason: _pkg._drain_and_exit(
+                                pidfile, reason=reason,
+                            )
+                        )
+                        attachments.mark_service_started(
+                            force_nonresident=not published,
+                        )
+                    except RuntimeError as exc:
+                        # The listener is already live, so abandoning this
+                        # worker would leave no owner for lease expiry or the
+                        # final-detach grace. Reuse the pidfile-publication
+                        # thread as the evaluator; it needs no new resource.
                         term.step(
-                            'warn', f'cannot write pidfile {pidfile}', detail=str(e),
+                            'warn', 'lifetime evaluator thread unavailable',
+                            detail=f'{exc}; supervising on the startup worker',
                             stream=sys.stderr,
                         )
+                        attachments.supervise_in_current_thread(
+                            force_nonresident=not published,
+                        )
+                        return
+                    if published and not _lock_state.snapshot().locked:
+                        try:
+                            _launch_noncritical_daemon_services(
+                                args=args,
+                                config=_daemon_cfg,
+                                master_key=_master_key,
+                                stop_event=service_stop,
+                            )
+                        except RuntimeError as exc:
+                            term.step(
+                                'warn', 'background service launch skipped',
+                                detail=str(exc), stream=sys.stderr,
+                            )
                 finally:
                     # This closes the startup-vs-uninstall race: maintenance
                     # cannot begin until bind/pidfile publication settles, and
@@ -614,7 +655,6 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                     # its lifetime.
                     startup_lease.release()
 
-            import threading as _threading
             _threading.Thread(
                 target=_write_pidfile_after_bind,
                 name='daecore-pidfile-writer',
@@ -625,12 +665,16 @@ def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
                 from daecore.server import run_http
                 run_http(host=host, port=port)
             finally:
+                startup_cancel.set()
+                service_stop.set()
                 try:
                     lifecycle_watcher_stop.set()
                 except (AttributeError, TypeError):
                     pass
                 try:
-                    pidfile.unlink(missing_ok=True)
+                    from daecore.daemon.pidfile import remove_pidfile
+
+                    remove_pidfile(pidfile, expected_pid=_os.getpid())
                 except OSError:
                     pass
     except LockHeldError:
@@ -657,6 +701,32 @@ def _default_pidfile_path():
     """
     from daecore.paths import home
     return home() / 'daemon.pid'
+
+
+def _daemon_listener_owned(host: str, port: int, *, expected_pid: int) -> bool:
+    """True only when the live Daecore health endpoint names this process.
+
+    A TCP connect is not listener ownership: another process can bind between
+    singleton preflight and uvicorn startup. Pidfile publication therefore
+    waits for the actual `/health` route and binds it to this process PID.
+    """
+    import json
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    from daecore._http_endpoint import http_url
+    from daecore.scripts.mcp_launcher import health_identifies_daecore
+
+    request = Request(http_url(host, port, '/health'), method='GET')
+    try:
+        with urlopen(request, timeout=1.0) as response:  # noqa: S310 - daemon bind
+            payload = json.loads(response.read(65536).decode('utf-8'))
+        return (
+            health_identifies_daecore(payload)
+            and payload['pid'] == int(expected_pid)
+        )
+    except (HTTPError, OSError, TimeoutError, URLError, TypeError, ValueError):
+        return False
 
 
 def _default_last_seen_path():
@@ -689,21 +759,25 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
       2 — pidfile claims a different interpreter or config; manual intervention needed.
       None — no valid daemon found; proceed with clean start.
     """
-    import json as _json
     import os as _os
     import socket as _socket
 
+    from daecore.daemon.pidfile import read_pidfile as _read_record
+
     try:
-        data = _json.loads(pidfile.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+        record = _read_record(pidfile)
+    except OSError:
+        return None  # unreadable — clean start
+    if record is None:
         return None  # absent or corrupt — clean start
+    data = record.fields
 
     try:
         pid = int(data['pid'])
         claimed_host = str(data['host'])
         claimed_port = int(data['port'])
     except (KeyError, TypeError, ValueError):
-        return None  # unreadable shape — treat as stale
+        return None  # unreadable shape (legacy bare-int included) — stale
 
     # Check process liveness
     alive = False
@@ -781,6 +855,26 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
         pass
 
     if tcp_alive and claimed_host == host and claimed_port == port:
+        # A live PID plus a bound port is not one identity: either can be
+        # reused independently after a crash. Bind the pidfile to the daemon's
+        # own health PID before treating the singleton as already running.
+        from daecore.scripts import mcp_launcher as _launcher
+
+        health = _launcher._read_daemon_health(claimed_host, claimed_port)
+        try:
+            health_pid = int(health['pid']) if isinstance(health, dict) else None
+        except (KeyError, TypeError, ValueError):
+            health_pid = None
+        if not _launcher._health_claims_daecore(health) or health_pid != pid:
+            term.step(
+                'fail', 'pidfile and daemon listener do not prove one process',
+                detail=(
+                    f'{claimed_host}:{claimed_port} is bound, but /health did '
+                    f'not identify pid {pid}; refusing singleton adoption'
+                ),
+                stream=sys.stderr,
+            )
+            return 2
         term.step(
             'info', 'daemon already running',
             detail=f'{claimed_host}:{claimed_port} (pid {pid}); exiting',
@@ -807,7 +901,9 @@ def _start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=Non
             if stop_event is not None and stop_event.is_set():
                 break
             try:
-                tmp = last_seen_path.with_suffix('.tmp')
+                # Full-suffix staging (daemon.last_seen.tmp) so this writer
+                # can never share a staging file with the pidfile's.
+                tmp = last_seen_path.with_suffix(last_seen_path.suffix + '.tmp')
                 tmp.write_text(str(_time.time()), encoding='utf-8')
                 tmp.replace(last_seen_path)
             except OSError:
@@ -821,46 +917,125 @@ def _start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=Non
     t.start()
 
 
-def _start_idle_watcher(idle_timeout_sec, pidfile):
-    """Spawn the daemon idle-shutdown watcher thread.
+def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
+    """One shutdown routine: drain, stop watchers, unpublish, exit.
 
-    Reads `daecore.server._last_request_at` / `_active_request_count`
-    every 60s; calls `os._exit(0)` when idle past the timeout AND no
-    in-flight requests remain. `os._exit` bypasses `try/finally`, so
-    the watcher unlinks the pidfile itself — a stale pidfile would
-    fool the launcher's TCP probe into proxying to a dead port.
+    Both planned self-stops — the final-detach expiry and the lifecycle
+    fence — route here so shutdown always passes through the ordinary
+    drain/quiescence machinery. In-flight tool requests drain first (the
+    drain gate refuses new public work with a structured retryable result,
+    which a client resolves by demand-starting a successor), then the file
+    watchers and their change queues stop so no queue worker dies mid-delta,
+    then the pidfile is unpublished. ``os._exit`` is last because resident
+    non-daemon threads (the uvicorn loop included) cannot be joined from a
+    watcher thread; every side effect that matters happens before it.
     """
     import os as _os
-    import threading as _threading
-    import time as _time
 
-    from daecore import server as _server
+    from daecore.daemon.drain import DrainState, get_controller
 
-    def _watch():
-        _time.sleep(max(60, idle_timeout_sec // 6))
-        while True:
-            now = _time.monotonic()
-            last = getattr(_server, '_last_request_at', None) or 0.0
-            active = getattr(_server, '_active_request_count', 0)
-            idle_for = now - last if last else now
-            if idle_for >= idle_timeout_sec and active == 0:
-                term.step(
-                    'info', 'daemon idle timeout reached',
-                    detail=(
-                        f'{idle_for:.0f}s > {idle_timeout_sec}s; exiting. The '
-                        'launcher will respawn on the next client call'
-                    ),
-                    stream=sys.stderr,
-                )
-                try:
-                    pidfile.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                _os._exit(0)
-            _time.sleep(60)
+    successor = (
+        '; a new attachment will demand-start a successor'
+        if reason == 'final-detach' else ''
+    )
+    term.step(
+        'info', 'daemon shutting down',
+        detail=f'{reason}{successor}',
+        stream=sys.stderr,
+    )
+    controller = get_controller()
+    triggered = controller.request_drain()
+    if not triggered:
+        # Another lifecycle owner already controls this one-way drain (for
+        # example an update replacement). Never reopen or complete a drain we
+        # did not start; that owner will either exit or restore the process.
+        return False
+    try:
+        from daecore.server.transport import _publish_pidfile_state_draining
 
-    t = _threading.Thread(target=_watch, name='daecore-idle-watcher', daemon=True)
-    t.start()
+        _publish_pidfile_state_draining()
+    except Exception:  # noqa: BLE001 - advisory state must not block shutdown
+        pass
+    drained = controller.wait_for_drain()
+    if drained is not DrainState.DRAINED:
+        # A request that missed the ordinary drain budget is still executing.
+        # Do not hard-exit it, and do not leave the process permanently
+        # refusing traffic. Restore the provisional drain and let the
+        # shutdown caller retry safely.
+        reopened = controller.reopen_after_failed_maintenance()
+        if reopened:
+            try:
+                from daecore.server.transport import _publish_pidfile_state_running
+
+                _publish_pidfile_state_running()
+            except Exception:  # noqa: BLE001 - diagnostic publication only
+                pass
+        term.step(
+            'warn', 'daemon shutdown deferred',
+            detail='an admitted request did not finish inside the drain budget',
+            stream=sys.stderr,
+        )
+        return False
+    quiescence = None
+    try:
+        from daecore.daemon.maintenance.quiescence import get_quiescence_controller
+
+        quiescence = get_quiescence_controller()
+        quiescence.request_quiescence(f'daemon shutdown: {reason}')
+        quiescent = quiescence.wait_for_quiescence(timeout_sec=30.0)
+    except Exception as exc:  # noqa: BLE001 - restore admission after a failed attempt
+        quiescent = False
+        quiescence_error = f'{type(exc).__name__}: {exc}'
+    else:
+        quiescence_error = None
+    if not quiescent:
+        try:
+            active_units = (
+                quiescence.snapshot().active_units
+                if quiescence is not None else ()
+            )
+        except Exception:  # noqa: BLE001 - diagnostics must not block restoration
+            active_units = ()
+        active = ', '.join(
+            f'{name}={count}'
+            for name, count in active_units
+        ) or quiescence_error or 'unknown work'
+        if quiescence is not None:
+            try:
+                quiescence.reopen_after_failed_maintenance()
+            except Exception:  # noqa: BLE001 - drain restoration still must run
+                pass
+        reopened = controller.reopen_after_failed_maintenance()
+        if reopened:
+            try:
+                from daecore.server.transport import _publish_pidfile_state_running
+
+                _publish_pidfile_state_running()
+            except Exception:  # noqa: BLE001 - diagnostic publication only
+                pass
+        # Demand shutdown is not an emergency kill. Abort this attempt rather
+        # than corrupting admitted work or leaving the listener in a permanent
+        # drain. The shutdown caller can retry after admission is restored.
+        term.step(
+            'warn', 'daemon shutdown deferred',
+            detail=active,
+            stream=sys.stderr,
+        )
+        return False
+    try:
+        from daecore.server.watcher import _stop_file_watchers
+
+        _stop_file_watchers()
+    except Exception:  # noqa: BLE001 - shutdown must reach the exit either way
+        pass
+    try:
+        from daecore.daemon.pidfile import remove_pidfile
+
+        remove_pidfile(pidfile, expected_pid=_os.getpid())
+    except OSError:
+        pass
+    (exit_process or _os._exit)(0)
+    return True
 
 
 _lifecycle_indeterminate_warned = False
@@ -883,9 +1058,6 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
     while the state is unreadable, so the fence holds without an ``os._exit``
     that would discard buffered watcher work over a one-poll blip.
     """
-    import os as _os
-
-    from daecore.daemon.drain import get_controller
     from daecore.sentinel.lifecycle import sentinel_state
 
     global _lifecycle_indeterminate_warned
@@ -907,24 +1079,11 @@ def _shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
             _lifecycle_indeterminate_warned = False
         return False
 
-    controller = get_controller()
-    controller.request_drain()
-    controller.wait_for_drain()
-    # ``os._exit`` skips ``run_http``'s ``finally``, so the watchers and
-    # change queues must be stopped here — otherwise a queue worker can die
-    # mid-delta under ``_rebuild_lock`` with its buffered work unaccounted.
-    try:
-        from daecore.server.watcher import _stop_file_watchers
+    import daecore.cli.daemon_commands as _pkg
 
-        _stop_file_watchers()
-    except Exception:  # noqa: BLE001 - shutdown must reach the exit either way
-        pass
-    try:
-        pidfile.unlink(missing_ok=True)
-    except OSError:
-        pass
-    (exit_process or _os._exit)(0)
-    return True
+    return _pkg._drain_and_exit(
+        pidfile, reason='user disable sentinel', exit_process=exit_process,
+    )
 
 
 def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):

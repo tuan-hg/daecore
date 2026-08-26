@@ -33,7 +33,7 @@ class _DaemonPidfilePlan:
     port: int
     pidfile: Any
     owning_pid: int | None
-    payload: bytes | None
+    health_generation: tuple[int, object, object] | None
     outcome: RemediationOutcome | None = None
 
 
@@ -74,7 +74,9 @@ def _daemon_health_payload(host: str, port: int) -> dict | None:
     if not _daemon_port_bound(host, port):
         return None
 
-    request = Request(f'http://{host}:{port}/health', method='GET')
+    from daecore._http_endpoint import http_url
+
+    request = Request(http_url(host, port, '/health'), method='GET')
     try:
         with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
             payload = json.loads(response.read(65536).decode('utf-8'))
@@ -91,11 +93,9 @@ def _current_stale_daemon_pid() -> int | None:
     if not _daemon_port_bound(host, port):
         return None
     payload = _daemon_health_payload(host, port)
-    if not (
-        isinstance(payload, dict)
-        and isinstance(payload.get('version'), str)
-        and isinstance(payload.get('drain'), dict)
-    ):
+    from daecore.scripts.mcp_launcher import health_identifies_daecore
+
+    if not health_identifies_daecore(payload):
         raise StaleDaemonPidUnavailable(
             f'daemon is listening on {host}:{port}, but /health did not return '
             'a Daecore health payload; refusing marker-only remediation',
@@ -111,6 +111,13 @@ def _current_stale_daemon_pid() -> int | None:
             f'(daemon fingerprint={daemon_fingerprint!r}, '
             f'current fingerprint={current_fingerprint!r}) but no owning PID '
             'could be determined',
+        )
+    health_pid = payload['pid']
+    if health_pid != pid:
+        raise StaleDaemonPidUnavailable(
+            f'stale Daecore health identified pid {health_pid}, but the '
+            f'operating-system listener owner is pid {pid}; refusing '
+            'automatic replacement',
         )
     return pid
 
@@ -384,22 +391,20 @@ def _find_pid_owning_port(host: str, port: int) -> int | None:
 
 
 def _remediate_daemon_pidfile(ctx: RemediationContext) -> RemediationOutcome:
-    """Write daemon.pid from the bound port's observed PID (best-effort).
+    """Replace a Daecore listener that cannot republish its own pidfile.
 
-    Discovers the PID owning the configured port via ``netstat``/``lsof``
-    and writes a recovery entry to ``~/.daecore/daemon.pid``. The written
-    file carries ``_recovered=True`` so operators can identify it, and
-    ``python_executable=None`` so ``_pidfile_claims_daemon`` treats the
-    interpreter field as unrecorded (match-all). If PID discovery fails,
-    surfaces operator instructions rather than writing an empty file.
+    The attachment token is process-private and only the daemon can publish a
+    usable schema-2 record. Synthesizing a tokenless pidfile would make the
+    launcher appear repaired while conversation leases still could not attach.
+    The safe repair therefore proves the listener through ``/health`` and its
+    owning PID, stops that exact process, and leaves demand-start to launch a
+    clean successor that publishes the complete identity itself.
     """
     return _apply_daemon_pidfile_plan(ctx, _resolve_daemon_pidfile_plan())
 
 
 def _resolve_daemon_pidfile_plan() -> _DaemonPidfilePlan:
-    """Freeze the observed listener PID and exact pidfile payload."""
-    import json
-
+    """Freeze the observed listener PID and exact pidfile record."""
     from daecore.envconf import get as envconf_get
     from daecore.paths import home
 
@@ -433,26 +438,41 @@ def _resolve_daemon_pidfile_plan() -> _DaemonPidfilePlan:
                 f'launcher can respawn cleanly with a fresh pidfile.',
             ),
         )
-    payload = json.dumps({
-        'pid': owning_pid,
-        'host': host,
-        'port': port,
-        'started_at': None,
-        'idle_timeout_sec': None,
-        'version': None,
-        'python_executable': None,
-        'config': None,
-        '_recovered': True,
-        '_recovered_at': time.time(),
-    }, indent=2, default=str).encode('utf-8')
-    return _DaemonPidfilePlan(host, port, pidfile, owning_pid, payload)
+    health = _daemon_health_payload(host, port)
+    from daecore.scripts.mcp_launcher import health_identifies_daecore
+
+    if not health_identifies_daecore(health):
+        return _DaemonPidfilePlan(
+            host, port, pidfile, owning_pid, None,
+            RemediationOutcome(
+                'prompt-required',
+                f'A listener owns {host}:{port}, but /health did not prove it '
+                'is Daecore. Refusing to stop an unidentified process.',
+            ),
+        )
+    health_pid = health['pid']
+    if health_pid != owning_pid:
+        return _DaemonPidfilePlan(
+            host, port, pidfile, owning_pid, None,
+            RemediationOutcome(
+                'prompt-required',
+                'The listener PID and Daecore health PID disagree; refusing '
+                'automatic replacement.',
+            ),
+        )
+    generation = (
+        health_pid,
+        health.get('started_at'),
+        health.get('runtime_fingerprint'),
+    )
+    return _DaemonPidfilePlan(host, port, pidfile, owning_pid, generation)
 
 
 def _apply_daemon_pidfile_plan(
     ctx: RemediationContext,
     plan: _DaemonPidfilePlan,
 ) -> RemediationOutcome:
-    """Validate and publish the frozen daemon pidfile plan."""
+    """Validate and replace the exact listener frozen by the plan."""
     if plan.outcome is not None:
         return plan.outcome
     if plan.pidfile.exists():
@@ -470,19 +490,63 @@ def _apply_daemon_pidfile_plan(
             'error',
             'daemon listener ownership changed after remediation planning',
         )
+    health = _daemon_health_payload(plan.host, plan.port)
+    try:
+        generation = (
+            int(health['pid']),
+            health.get('started_at'),
+            health.get('runtime_fingerprint'),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        generation = None
+    if generation != plan.health_generation:
+        return RemediationOutcome(
+            'error', 'daemon health identity changed after remediation planning',
+        )
     if ctx.dry_run:
         return RemediationOutcome(
             'fixed',
-            f'[dry-run] would write {plan.pidfile} with pid={plan.owning_pid}',
+            f'[dry-run] would stop daemon pid {plan.owning_pid}; the next MCP '
+            'demand would start a clean daemon and publish a complete pidfile',
         )
-    from daecore._atomic_file import atomic_write_bytes
-
     try:
-        plan.pidfile.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return RemediationOutcome('error', f'failed to create pidfile directory: {exc}')
-    if plan.payload is None or not atomic_write_bytes(plan.pidfile, plan.payload):
-        return RemediationOutcome('error', f'failed to write {plan.pidfile}')
+        from daecore.scripts.mcp_launcher import _request_daemon_replace
+
+        # Graceful drain is best-effort; the PID/generation proofs above are
+        # the authority for the bounded termination fallback.
+        _request_daemon_replace(plan.host, plan.port)
+        _terminate_pid(plan.owning_pid)
+    except Exception as exc:  # noqa: BLE001 - surface the exact repair failure
+        return RemediationOutcome(
+            'error',
+            f'failed to stop daemon pid {plan.owning_pid}: '
+            f'{type(exc).__name__}: {exc}',
+        )
+    if _daemon_port_bound(plan.host, plan.port):
+        return RemediationOutcome(
+            'error', f'{plan.host}:{plan.port} remained bound after replacement',
+        )
+    if plan.pidfile.exists():
+        from daecore.daemon.pidfile import read_pidfile, remove_pidfile
+
+        record = read_pidfile(plan.pidfile)
+        if record is None or record.pid != plan.owning_pid or _pid_exists(plan.owning_pid):
+            return RemediationOutcome(
+                'error',
+                f'{plan.pidfile} reappeared with an unproven identity; left untouched',
+            )
+        try:
+            removed = remove_pidfile(plan.pidfile, expected_pid=plan.owning_pid)
+        except OSError as exc:
+            return RemediationOutcome(
+                'error', f'could not remove the stopped daemon pidfile: {exc}',
+            )
+        if not removed:
+            return RemediationOutcome(
+                'error', 'the stopped daemon pidfile changed ownership during cleanup',
+            )
     return RemediationOutcome(
-        'fixed', f'wrote {plan.pidfile} from observed PID {plan.owning_pid}',
+        'fixed',
+        f'stopped daemon pid {plan.owning_pid}; the next MCP demand will '
+        'start a clean daemon with a complete pidfile',
     )

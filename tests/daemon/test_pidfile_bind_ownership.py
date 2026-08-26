@@ -1,0 +1,51 @@
+"""Pidfile publication proves the listener belongs to the serving process."""
+from __future__ import annotations
+
+import json
+
+from daecore.cli.daemon_commands import serve
+
+
+class _Response:
+    def __init__(self, payload: dict):
+        self._payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self, _limit: int) -> bytes:
+        return json.dumps(self._payload).encode('utf-8')
+
+
+def test_listener_ownership_requires_matching_health_pid(monkeypatch):
+    monkeypatch.setattr(
+        'urllib.request.urlopen',
+        lambda *_a, **_k: _Response({
+            'version': 'test', 'pid': 42, 'drain': {'state': 'active'},
+        }),
+    )
+
+    assert serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=43)
+
+
+def test_listener_ownership_rejects_a_non_daecore_response(monkeypatch):
+    monkeypatch.setattr(
+        'urllib.request.urlopen',
+        lambda *_a, **_k: _Response({'pid': 42}),
+    )
+
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)
+
+
+def test_listener_ownership_rejects_malformed_json(monkeypatch):
+    class _Malformed(_Response):
+        def read(self, _limit: int) -> bytes:
+            return b'{broken'
+
+    monkeypatch.setattr('urllib.request.urlopen', lambda *_a, **_k: _Malformed({}))
+
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)

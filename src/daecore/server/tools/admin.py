@@ -79,7 +79,6 @@ def health(ctx: Context | None = None) -> str:
     from daecore import storage
     from daecore.retrieval.strategy import assess_index_scale
 
-    _s._check_mcp_rate_limit('health', ctx)
     t0 = time.perf_counter()
     config = _s._get_config()
     from daecore.security.lock_state import snapshot as lock_snapshot
@@ -236,7 +235,6 @@ def refresh_archive(ctx: Context | None = None) -> str:
     from daecore.storage.index_generations import index_exists
     from daecore.workspace.registry import load_registry
 
-    _s._check_mcp_rate_limit('refresh_archive', ctx)
     if not envconf.get('DAECORE_MCP_ALLOW_REFRESH'):
         return (
             'refresh_archive is disabled over MCP by default (write-tool '
@@ -323,7 +321,6 @@ def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
     import daecore.server as _s
     from daecore.workspace.registry import load_registry, write_active_workspace
 
-    _s._check_mcp_rate_limit('set_active_workspace', ctx)
     if not isinstance(workspace_id, str) or not workspace_id.strip():
         return "ERROR: workspace_id must be a non-empty string"
     target = workspace_id.strip()

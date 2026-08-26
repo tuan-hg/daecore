@@ -4,7 +4,7 @@ MCPServer auto-registers ``subscriptions/listen``; the SDK's modern
 capability branch derives ``subscribe``/``listChanged`` from that
 registration alone, so an un-suppressed daemon advertises subscriptions it
 never serves — and a long-lived listen stream would pin the in-flight
-counter, wedging idle shutdown and drain. Daecore removes the handler at
+counter, wedging demand shutdown and drain. Daecore removes the handler at
 boot; these tests pin both the removal and the honest advertisement.
 
 The in-process conftest pre-loads a stub MCPServer, so the real-SDK

@@ -68,7 +68,6 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     host = pid_data.get('host') if pid_data else None
     port = pid_data.get('port') if pid_data else None
     runtime_fingerprint = pid_data.get('runtime_fingerprint') if pid_data else None
-    last_request_at = None
     in_flight = None
     drain_state = None
     last_index_duration_ms = None
@@ -78,13 +77,16 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     model_residency = None
     accelerator = None
     execution_profile = None
-    idle_countdown_sec = None
+    attachments = None
+    readiness = None
     locked = None
     live_updates = None
 
     uptime_sec: float | None = None
-    if started_at is not None:
-        uptime_sec = max(0.0, now - float(started_at))
+    started_at_value = _coerce_float(started_at)
+    if started_at_value is not None:
+        started_at = started_at_value
+        uptime_sec = max(0.0, now - started_at_value)
 
     heartbeat_age_sec: float | None = None
     alive = False
@@ -101,15 +103,43 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
             health_error = f'{type(exc).__name__}: {exc}'
 
     if isinstance(health, dict):
+        from daecore.scripts.mcp_launcher import health_identifies_daecore
+
+        raw_health_pid = health.get('pid')
+        expected_pid = (
+            pid
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+            else None
+        )
+        if (
+            not health_identifies_daecore(health)
+            or (
+                expected_pid is not None
+                and raw_health_pid != expected_pid
+            )
+        ):
+            health_error = (
+                'endpoint did not identify the same Daecore process as '
+                'the local pidfile'
+            )
+            # A fresh heartbeat is only fallback evidence when the endpoint
+            # cannot be reached. A live response that contradicts the
+            # pidfile is stronger negative evidence and must not leave the
+            # disk fallback reporting this daemon as alive.
+            alive = False
+            health = None
+
+    if isinstance(health, dict):
         alive = True
         version = health.get('version') or version
         runtime_fingerprint = health.get('runtime_fingerprint') or runtime_fingerprint
-        started_at = health.get('started_at') if health.get('started_at') is not None else started_at
+        health_started_at = _coerce_float(health.get('started_at'))
+        if health_started_at is not None:
+            started_at = health_started_at
         uptime_sec = _coerce_float(health.get('uptime_sec'))
         if uptime_sec is None and started_at is not None:
-            uptime_sec = max(0.0, now - float(started_at))
+            uptime_sec = max(0.0, now - started_at)
         in_flight = health.get('in_flight')
-        last_request_at = health.get('last_request_at')
         drain = health.get('drain')
         if isinstance(drain, dict):
             drain_state = drain.get('state')
@@ -138,12 +168,12 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         _profile_raw = health.get('execution_profile')
         if isinstance(_profile_raw, dict):
             execution_profile = _profile_raw
-        _idle_timeout = health.get('idle_timeout_sec')
-        if _idle_timeout is not None and last_request_at is not None:
-            try:
-                idle_countdown_sec = max(0, int(_idle_timeout) - int(now - float(last_request_at)))
-            except (TypeError, ValueError):
-                idle_countdown_sec = None
+        _attachments_raw = health.get('attachments')
+        if isinstance(_attachments_raw, dict):
+            attachments = _attachments_raw
+        _readiness_raw = health.get('readiness')
+        if isinstance(_readiness_raw, dict):
+            readiness = _readiness_raw
         _locked_raw = health.get('locked')
         if isinstance(_locked_raw, dict):
             locked = _locked_raw
@@ -172,7 +202,6 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'started_at': started_at,
         'uptime_sec': uptime_sec,
         'in_flight': in_flight,
-        'last_request_at': last_request_at,
         'drain_state': drain_state,
         'last_index_duration_ms': last_index_duration_ms,
         'last_seen': last_seen,
@@ -186,7 +215,8 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'model_residency': model_residency,
         'accelerator': accelerator,
         'execution_profile': execution_profile,
-        'idle_countdown_sec': idle_countdown_sec,
+        'attachments': attachments,
+        'readiness': readiness,
         'locked': locked,
         'live_updates': live_updates,
         'maintenance': maintenance,
@@ -196,23 +226,25 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
 def _fetch_health(host: str, port: int) -> dict | None:
     from urllib.request import Request, urlopen
 
-    request = Request(f'http://{host}:{port}/health', method='GET')
+    from daecore._http_endpoint import http_url
+
+    request = Request(http_url(host, port, '/health'), method='GET')
     with urlopen(request, timeout=1.0) as response:  # noqa: S310 - localhost daemon.
         payload = json.loads(response.read(65536).decode('utf-8'))
     return payload if isinstance(payload, dict) else None
 
 
 def _read_pidfile(home: Path) -> dict | None:
-    path = home / 'daemon.pid'
+    # One schema-aware parser: every classified shape (schema-2, pre-schema
+    # dict, legacy bare integer) yields a fields dict; refused shapes are
+    # None.
+    from daecore.daemon.pidfile import read_pidfile
+
     try:
-        text = path.read_text(encoding='utf-8')
-    except (FileNotFoundError, OSError):
+        record = read_pidfile(home / 'daemon.pid')
+    except OSError:
         return None
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
+    return None if record is None else dict(record.fields)
 
 
 def _read_last_seen(home: Path) -> float | None:
@@ -362,19 +394,20 @@ def render_snapshot(snapshot: dict) -> Any:
         ('heartbeat age', _fmt_duration(snapshot.get('heartbeat_age_sec'))),
         ('in-flight', _fmt_int(snapshot.get('in_flight'))),
         ('drain', _fmt_str(snapshot.get('drain_state'))),
-        ('last request', _fmt_str(snapshot.get('last_request_at'))),
         ('last index duration', _fmt_duration_ms(snapshot.get('last_index_duration_ms'))),
     ]
 
     _mw = snapshot.get('models_warm')
     rows.append(('recall path', 'ready' if _mw else ('cold' if _mw is not None else '-')))
+    rows.append(('readiness', _fmt_readiness(snapshot.get('readiness'))))
     rows.append(('model residency', _fmt_model_residency(snapshot.get('model_residency'))))
     rows.append(('accelerator', _fmt_accelerator(snapshot.get('accelerator'))))
     rows.append((
         'execution profile',
         _fmt_execution_profile(snapshot.get('execution_profile')),
     ))
-    rows.append(('idle shutdown in', _fmt_duration(snapshot.get('idle_countdown_sec'))))
+    rows.append(('attachments', _fmt_attachments(snapshot.get('attachments'))))
+    rows.append(('lifetime', _fmt_lifetime(snapshot.get('attachments'))))
     locked = snapshot.get('locked')
     if isinstance(locked, dict) and locked.get('active'):
         rows.append((
@@ -409,6 +442,68 @@ def render_snapshot(snapshot: dict) -> Any:
 
 def _fmt_str(value: Any) -> str:
     return str(value) if value is not None else '—'
+
+
+def _fmt_readiness(block: Any) -> str:
+    """Readiness boundary: phase and posture, or the failure and its repair.
+
+    A terminal ``failed`` readiness refuses every recall, so the row must
+    carry the exact repair command — without it the operator's only path to
+    the repair string is the raw ``/health`` endpoint.
+    """
+    if not isinstance(block, dict):
+        return '—'
+    phase = block.get('phase')
+    if not isinstance(phase, str) or not phase:
+        return '—'
+    if phase == 'failed':
+        failure = block.get('failure_class') or 'failed'
+        rendered = f'failed ({failure})'
+        repair = block.get('repair')
+        if repair:
+            rendered += f' — run `{repair}`'
+        return rendered
+    posture = block.get('posture')
+    return f'{phase} ({posture})' if posture else phase
+
+
+def _fmt_attachments(block: Any) -> str:
+    """Compact demand summary: live lease counts plus in-flight requests."""
+    if not isinstance(block, dict):
+        return '—'
+    counts = block.get('attachments')
+    parts = []
+    if isinstance(counts, dict):
+        parts = [f'{kind} {count}' for kind, count in sorted(counts.items()) if count]
+    active = block.get('active_requests')
+    if isinstance(active, int) and active:
+        parts.append(f'requests {active}')
+    return ', '.join(parts) if parts else 'none'
+
+
+def _fmt_lifetime(block: Any) -> str:
+    """Demand-lifetime posture: resident, held, in grace, or shutting down."""
+    if not isinstance(block, dict):
+        return '—'
+    if block.get('shutdown_pending'):
+        return 'shutting down'
+    if block.get('keep_running'):
+        return 'resident (keep_running)'
+    grace = block.get('grace_remaining_sec')
+    if isinstance(grace, int | float):
+        return f'final-detach grace ({grace:.0f}s remaining)'
+    counts = block.get('attachments')
+    active = block.get('active_requests')
+    if (
+        isinstance(counts, dict)
+        and not any(counts.values())
+        and not active
+    ):
+        # Nothing holds the daemon and the grace is not yet armed (the
+        # evaluator arms it within its next tick): 'demand-held' would
+        # contradict the adjacent 'attachments: none' row.
+        return 'idle (grace arming)'
+    return 'demand-held'
 
 
 def _fmt_model_residency(mr: Any) -> str:

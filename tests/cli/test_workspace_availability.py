@@ -34,7 +34,7 @@ def _register(tmp_path, name="repo-a", wsid="ws-aaa") -> WorkspaceEntry:
 
 
 def _args(workspace, **kw):
-    return SimpleNamespace(workspace=workspace, dry_run=False, reason=None, **kw)
+    return SimpleNamespace(workspace=workspace, reason=None, **kw)
 
 
 def test_disable_flips_registry_and_writes_the_mirror(tmp_path, capsys):
@@ -157,7 +157,6 @@ def test_bare_disable_still_reaches_the_installation_path(tmp_path, monkeypatch)
         return []
 
     monkeypatch.setattr("daecore.sentinel.lifecycle.disable", _fake_transition)
-    args = SimpleNamespace(workspace=None, dry_run=True, reason=None)
-    rc = cmd_disable(args)
+    rc = cmd_disable(SimpleNamespace(workspace=None, reason=None))
     assert sentinel.get("called") is True
     assert rc == exit_codes.OK

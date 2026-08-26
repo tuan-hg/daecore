@@ -121,7 +121,6 @@ def hand_off_serve_to_current(
     *,
     host: str,
     port: int,
-    idle_timeout_sec: int | None = None,
     pidfile: str | None = None,
     allow_remote: bool = False,
 ) -> bool:
@@ -136,11 +135,12 @@ def hand_off_serve_to_current(
     marker), so two mutually-stale installs can never ping-pong.
 
     The successor serves under the SAME contract the operator asked of this
-    process — idle timeout, pidfile location, and the explicit remote-bind
-    consent all cross the hop. Dropping them silently reverted a custom
-    pidfile (blinding the launcher's liveness probe), turned ``0`` (never
-    idle-exit) back into the default, and stripped the ``--allow-remote``
-    consent the successor's safety gate then refused.
+    process — the pidfile location and the explicit remote-bind consent
+    cross the hop. Dropping them silently reverted a custom pidfile
+    (blinding the launcher's liveness probe) and stripped the
+    ``--allow-remote`` consent the successor's safety gate then refused.
+    Lifetime policy does not cross the hop: the successor reads
+    ``[daemon] keep_running`` from the installation authority itself.
 
     ``True`` means the port ANSWERS, not merely that a process launched: a
     successor that dies during startup must not convert into a clean exit
@@ -178,11 +178,6 @@ def hand_off_serve_to_current(
         str(exe), '-m', 'daecore.cli', 'serve',
         '--host', str(host), '--port', str(port),
     ]
-    if idle_timeout_sec is not None:
-        # Forwarding the resolved argparse value is faithful even when the
-        # operator never passed the flag: the successor's own env > toml >
-        # flag precedence still applies on top of it.
-        argv += ['--idle-timeout-sec', str(int(idle_timeout_sec))]
     if pidfile:
         argv += ['--pidfile', str(pidfile)]
     if allow_remote:

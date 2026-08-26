@@ -4,7 +4,7 @@ Covered invariants:
 
     1. timestamp persists across daemon restart
     2. bootstrap fires overdue task
-    3. idle-shutdown-then-bootstrap-after-interval fires the task
+    3. demand-shutdown-then-bootstrap-after-interval fires the task
     4. concurrent bootstrap reads don't double-fire
 
 Tests construct fresh Scheduler instances per case (tmp_path-based state
@@ -117,7 +117,7 @@ class BootstrapReplayTests:
         state = tmp_path / 'scheduler_state.json'
         s1 = Scheduler(state)
         s1.mark_run('release_notice_refresh', ts=0.0)
-        # Daemon spins down, new daemon spins up after 8 h idle-timeout +
+        # Daemon spins down, a later demand starts a new daemon, and
         # an additional minute past the 1 h poll interval.
         s2 = Scheduler(state)
         fired: list[str] = []

@@ -69,7 +69,6 @@ def inspect_memory(
     )
     from daecore.observability.event_log import append_mcp_event
 
-    _s._check_mcp_rate_limit('inspect_memory', ctx)
     t0 = time.perf_counter()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
 

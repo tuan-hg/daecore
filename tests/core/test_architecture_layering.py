@@ -53,7 +53,8 @@ ALLOWED: dict[str, set[str]] = {
     # the daemon fence and storage publication boundary; operations provides
     # journal-bound rollback-snapshot integrity primitives.
     "backup": {"assurance", "daemon", "memory", "operations", "storage"},
-    # Operator plane: CLI may wire to any subsystem it fronts, including its sentinel.
+    # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
+    # probes are call-time imports now — no module-level edge remains.
     "cli": {
         "agent_use",
         "assurance",
@@ -65,7 +66,6 @@ ALLOWED: dict[str, set[str]] = {
         "observability",
         "operations",
         "security",
-        "sentinel",
         "setup",
         "storage",
     },

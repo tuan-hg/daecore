@@ -507,17 +507,11 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
         "daecore.sentinel.lifecycle.is_disabled",
         lambda **_kwargs: verb == "disable",
     )
-    # A sentinel no-op still reconciles the daemon (see
-    # `_reconcile_daemon_for_noop`); mock the probe quiet (already in the
-    # target state) so this stays a pure sentinel-rendering test.
+    # A disabled sentinel no-op still reconciles shutdown. Enabling merely
+    # removes the fence and leaves startup to the next real demand.
     if verb == "enable":
         monkeypatch.setattr(
             "daecore.sentinel.lifecycle.enable", lambda **_kwargs: [result]
-        )
-        monkeypatch.setattr(
-            daemon_commands,
-            "_start_daemon_for_lifecycle",
-            lambda: SimpleNamespace(status="running", detail="already healthy"),
         )
         handler = daemon_commands.cmd_enable
     else:
@@ -533,7 +527,7 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
 
     code = handler(
         SimpleNamespace(
-            project_root=tmp_path, scope="user", dry_run=False, reason=None,
+            project_root=tmp_path, scope="user", reason=None,
         )
     )
 
@@ -544,15 +538,15 @@ def test_lifecycle_toggle_noop_is_one_flat_timed_verdict(
     assert "0.0s" in rendered
 
 
-@pytest.mark.parametrize("verb", ["enable", "disable"])
+@pytest.mark.parametrize("verb", ["disable"])
 def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
     tmp_path, monkeypatch, capsys, verb,
 ):
     """A no-op sentinel whose daemon needed repair still renders flat.
 
     The sentinel not changing is not proof the daemon already matched it — a
-    prior run may have flipped the sentinel and then failed to stop/start the
-    daemon. That repair surfaces as an extra line, but the verdict stays the
+    prior run may have written the disable sentinel and then failed to stop
+    the daemon. That repair surfaces as an extra line, but the verdict stays the
     single-command flat form (no `term.lifecycle` rail), since only the
     already-mismatched-sentinel path escalates to the rail.
     """
@@ -566,30 +560,19 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
         "daecore.sentinel.lifecycle.is_disabled",
         lambda **_kwargs: verb == "disable",
     )
-    if verb == "enable":
-        monkeypatch.setattr(
-            "daecore.sentinel.lifecycle.enable", lambda **_kwargs: [result]
-        )
-        monkeypatch.setattr(
-            daemon_commands,
-            "_start_daemon_for_lifecycle",
-            lambda: SimpleNamespace(status="started", detail="was down; now healthy"),
-        )
-        handler = daemon_commands.cmd_enable
-    else:
-        monkeypatch.setattr(
-            "daecore.sentinel.lifecycle.disable", lambda **_kwargs: [result]
-        )
-        monkeypatch.setattr(
-            daemon_commands,
-            "_stop_daemon_for_lifecycle",
-            lambda: SimpleNamespace(status="stopped", detail="was reachable; now down"),
-        )
-        handler = daemon_commands.cmd_disable
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.disable", lambda **_kwargs: [result]
+    )
+    monkeypatch.setattr(
+        daemon_commands,
+        "_stop_daemon_for_lifecycle",
+        lambda: SimpleNamespace(status="stopped", detail="was reachable; now down"),
+    )
+    handler = daemon_commands.cmd_disable
 
     code = handler(
         SimpleNamespace(
-            project_root=tmp_path, scope="user", dry_run=False, reason=None,
+            project_root=tmp_path, scope="user", reason=None,
         )
     )
 
@@ -597,31 +580,6 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
     assert code == exit_codes.OK
     assert "lifecycle:" not in rendered
     assert f"already {verb}d" in rendered
-
-
-def test_lifecycle_toggle_dry_run_names_non_mutating_preview(
-    tmp_path, monkeypatch, capsys,
-):
-    result = SimpleNamespace(
-        status="dry-run-create",
-        scope="user",
-        target_path=tmp_path / "disabled",
-        detail="would create sentinel",
-    )
-    monkeypatch.setattr(
-        "daecore.sentinel.lifecycle.disable", lambda **_kwargs: [result]
-    )
-
-    code = daemon_commands.cmd_disable(
-        SimpleNamespace(
-            project_root=tmp_path, scope="user", dry_run=True, reason=None,
-        )
-    )
-
-    rendered = capsys.readouterr().out
-    assert code == exit_codes.OK
-    assert "lifecycle preview ready · no changes applied" in rendered
-    assert "lifecycle state updated" not in rendered
 
 
 def test_memory_reclassify_apply_uses_one_connected_lifecycle_verdict(

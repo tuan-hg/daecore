@@ -79,6 +79,28 @@ class EnsureMcpPathTests(unittest.TestCase):
         self.assertTrue(result.endswith('/mcp'))
 
 
+class HealthIdentityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.launcher = _load_launcher(Path(tempfile.mkdtemp()))
+
+    def test_health_requires_one_positive_integer_process_id(self):
+        for pid in (None, True, 0, -1, '4321'):
+            with self.subTest(pid=pid):
+                self.assertFalse(self.launcher._health_claims_daecore({
+                    'pid': pid,
+                    'version': '0.2.0',
+                    'drain': {'state': 'active'},
+                }))
+
+    def test_protocol_identity_rejects_a_boolean_version(self):
+        with mock.patch.object(
+            self.launcher, '_current_protocol_version', return_value=1,
+        ):
+            self.assertFalse(self.launcher._protocol_version_matches(True))
+
+
 class ResolveDaemonUrlExplicitTests(unittest.TestCase):
     """_resolve_daemon_url with DAECORE_DAEMON_URL set — normalization applied."""
 
@@ -120,7 +142,6 @@ class ResolveDaemonUrlExplicitTests(unittest.TestCase):
             url, host, port, is_explicit = self.launcher._resolve_daemon_url()
         self.assertFalse(is_explicit)
         self.assertIn('/mcp', url)
-
 
 if __name__ == '__main__':
     unittest.main()

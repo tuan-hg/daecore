@@ -1,9 +1,9 @@
 """Test-portfolio hygiene ratchets.
 
-Size ratchet: an existing test file may shrink or hold its recorded physical
-line count, never exceed it; a file not in the baseline (new) caps at 1,200
-lines — a larger suite starts a sibling file. Shrinking is banked by
-regenerating the baseline in the same change (ratchets tighten, never loosen).
+Size guard: ordinary test modules may grow up to a 1,200-line ceiling.  The
+baseline contains only inherited files already above that ceiling; those may
+shrink or hold, but never grow.  This keeps genuine legacy debt moving down
+without forcing healthy suites into artificial one-test sibling modules.
 
 Placement: every ``tests/<pkg>/`` directory maps to a ``src/daecore/<pkg>``
 package, an infrastructure-tier exemption, or an explicit semantic mapping.
@@ -24,7 +24,7 @@ from pathlib import Path
 from tests.architecture import _census
 
 _BASELINE_PATH = Path(__file__).parent / '_baselines' / 'test_file_lines.json'
-NEW_FILE_LINE_CAP = 1200
+TEST_FILE_LINE_CEILING = 1200
 
 INFRASTRUCTURE_EXEMPT_DIRS = frozenset({
     '.baseline',      # recorded suite baselines
@@ -40,16 +40,35 @@ INFRASTRUCTURE_EXEMPT_DIRS = frozenset({
 
 
 def test_file_size_ratchet():
-    baseline = json.loads(_BASELINE_PATH.read_text(encoding='utf-8'))
+    legacy_oversized = json.loads(_BASELINE_PATH.read_text(encoding='utf-8'))
+    invalid_baseline = {
+        path: limit
+        for path, limit in legacy_oversized.items()
+        if limit <= TEST_FILE_LINE_CEILING
+    }
+    assert not invalid_baseline, (
+        'test-file baseline is only for inherited files above the ordinary '
+        f'{TEST_FILE_LINE_CEILING}-line ceiling: {invalid_baseline}'
+    )
+
     current = _census.physical_line_counts()
+    stale_or_repaid = sorted(
+        path
+        for path in legacy_oversized
+        if path not in current or current[path] <= TEST_FILE_LINE_CEILING
+    )
+    assert not stale_or_repaid, (
+        'remove baseline rows when an oversized test is deleted or repays its '
+        f'debt below {TEST_FILE_LINE_CEILING} lines: {stale_or_repaid}'
+    )
     over = []
     for path, lines in sorted(current.items()):
-        limit = baseline.get(path, NEW_FILE_LINE_CAP)
+        limit = legacy_oversized.get(path, TEST_FILE_LINE_CEILING)
         if lines > limit:
             over.append(f'{path}: {lines} > {limit}')
     assert not over, (
-        'test-file size ratchet: a file grew past its recorded baseline '
-        '(split it, or bank a shrink by regenerating the baseline):\n'
+        'test-file size guard: a file crossed the ordinary ceiling or an '
+        'inherited oversized file grew past its recorded limit:\n'
         + '\n'.join(over)
     )
 

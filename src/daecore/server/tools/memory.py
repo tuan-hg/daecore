@@ -152,7 +152,6 @@ def remember(
     from daecore.memory.engine import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
-    _s._check_mcp_rate_limit('remember', ctx)
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
     # Resolve write provenance from the SAME per-request cwd the relay stamps
     # for recall -- NOT the daemon-global pointer. The daemon is a singleton
@@ -244,7 +243,6 @@ def set_memory_tier(
     from daecore.memory.lifecycle import tier_mode_from_user_value
     from daecore.memory.store import MemoryStoreWriteError
 
-    _s._check_mcp_rate_limit('set_memory_tier', ctx)
     requested = str(mode or 'auto').strip().lower()
     resolved = tier_mode_from_user_value(requested)
     if resolved is None:
@@ -294,7 +292,6 @@ def revive_memory(
     import daecore.server as _s
     from daecore.memory.store import MemoryStoreWriteError
 
-    _s._check_mcp_rate_limit('revive_memory', ctx)
     try:
         record = _s._get_memory_store().revive(str(memory_id).strip())
         _s._notify_projection_drainer()

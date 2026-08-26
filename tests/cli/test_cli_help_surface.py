@@ -53,13 +53,13 @@ def test_default_help_hides_dev_only_commands() -> None:
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
     assert {'install', 'setup', 'doctor', 'runtime'} <= commands
-    for hidden in (
-        'serve',
-        'verify',
-        'archon',
-    ):
+    for hidden in ('restart', 'serve', 'verify', 'archon'):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
+    # Hidden is not retired: the sync, refresh, and runtime findings that print
+    # `daecore restart` must still name a command that parses.
+    from daecore.cli.parser import build_parser
+    assert build_parser().parse_args(['restart']).cmd == 'restart'
 
 
 def test_runtime_help_lists_rollback_and_versions() -> None:
@@ -76,7 +76,7 @@ def test_show_dev_reveals_dev_only_commands() -> None:
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
     for visible in (
-        'serve',
+        'restart',
         'verify',
     ):
         assert visible in commands
@@ -90,6 +90,8 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
         commands = _screen_commands(root.stdout)
         assert 'maintenance' not in commands
         assert '_context-bind' not in commands
+        # A hand-started `serve` bypasses the spawn guard and lifecycle lease.
+        assert 'serve' not in commands
 
         maintenance = _run_cli('maintenance', '--help', env=env)
         assert maintenance.returncode == 0
@@ -178,13 +180,11 @@ def test_bare_reports_accepts_the_stats_json_mode() -> None:
     assert args.json is True
 
 
-def test_while_disabled_help_names_the_live_recovery_commands() -> None:
+def test_root_help_offers_no_lifecycle_fence_override() -> None:
+    """The kill switch has no per-invocation escape hatch to advertise."""
     from daecore.cli.parser import build_parser
 
-    rendered = build_parser().format_help()
-
-    assert 'version/reports/doctor/models/sync' in rendered
-    assert 'version/report/doctor' not in rendered
+    assert '--while-disabled' not in build_parser().format_help()
 
 
 def test_update_help_describes_automatic_normal_data_convergence() -> None:
