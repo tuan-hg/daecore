@@ -340,8 +340,35 @@ def managed_bundle_root() -> Path:
     return models_home() / "managed"
 
 
+class ModelAssetsReadOnly(RuntimeError):
+    """A staging path was reached while model assets are read-only.
+
+    Raised instead of downloading. The daemon session arms process-level
+    enforcement at boot: session startup may open verified installed bundles
+    but never downloads, stages, or repairs them — preparation belongs to
+    install, update, and explicit ``daecore models prepare``.
+    """
+
+
+_process_read_only_models = False
+
+
+def enforce_read_only_model_home() -> None:
+    """Arm process-wide read-only model opens (daemon session startup)."""
+    global _process_read_only_models
+    _process_read_only_models = True
+
+
+def reset_read_only_model_home_for_tests() -> None:
+    """Disarm the process-wide flag. Test isolation only: an in-process test
+    that drives the daemon boot path must not poison staging for every later
+    test in the same worker."""
+    global _process_read_only_models
+    _process_read_only_models = False
+
+
 def read_only_model_home() -> bool:
-    return bool(envconf.get("DAECORE_MODELS_READ_ONLY"))
+    return _process_read_only_models or bool(envconf.get("DAECORE_MODELS_READ_ONLY"))
 
 
 def write_bundle_sentinel(bundle: ManagedBundle) -> None:
@@ -884,7 +911,7 @@ def stage_managed_bundle(
     if read_only_model_home():
         if bundle_ready(bundle):
             return dest
-        raise RuntimeError(
+        raise ModelAssetsReadOnly(
             f"{name} bundle is missing or incomplete in read-only model home: {dest}"
         )
     with model_stage_lock(dest, wait=wait):
@@ -1087,6 +1114,8 @@ __all__ = [
     "managed_bundle_status",
     "model_stage_in_progress",
     "model_stage_lock",
+    "ModelAssetsReadOnly",
+    "enforce_read_only_model_home",
     "quiet_hub_download",
     "quiet_hub_progress",
     "read_only_model_home",

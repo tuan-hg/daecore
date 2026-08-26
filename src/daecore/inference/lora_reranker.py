@@ -41,6 +41,7 @@ from daecore.inference.accelerator import (
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
+    ModelAssetsReadOnly,
     _quiet_hub_noise,
     artifact_path,
     artifact_verified,
@@ -733,7 +734,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
         return None
     dest = spec.managed_bundle().dir()
     if read_only_model_home():
-        raise RuntimeError(
+        raise ModelAssetsReadOnly(
             f"reranker tokenizer is missing or invalid in read-only model home: {dest}"
         )
     with model_stage_lock(dest):

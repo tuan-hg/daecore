@@ -1,0 +1,357 @@
+"""Daemon attachment registry — demand lifetime in one authority.
+
+The daemon lives while real work holds it: an authenticated renewable
+conversation lease or an in-flight public request. Host application
+processes, TCP sockets, and health probes
+are deliberately NOT attachments. The shipped stdio relay explicitly turns
+its proved pipe lifetime into a renewable conversation lease; an arbitrary
+HTTP connection does not. When the
+final attachment disappears the registry arms one fixed product-owned
+grace period; a new valid attachment cancels the pending shutdown, and
+its expiry hands control to the shutdown routine the daemon installed
+(which drains through the ordinary drain/quiescence machinery).
+
+``[daemon] keep_running = true`` suppresses final-detach shutdown for the
+life of the process. It changes nothing about how the process was started:
+resident mode begins only after a demand start.
+
+The registry is in-memory with server-monotonic deadlines. Durable logs
+are diagnostic elsewhere; nothing here is lifetime authority across a
+restart. Lease identifiers are opaque and never leave the process except
+to the client that owns them; snapshots expose counts only.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import uuid
+from collections.abc import Callable
+
+FINAL_DETACH_GRACE_SEC = 30.0
+"""Fixed final-detach grace. Product-owned; deliberately not configurable."""
+
+LEASE_TTL_SEC = 90.0
+"""Lifetime granted per acquire/renew. A client that stops renewing expires."""
+
+ATTACHMENT_KINDS = frozenset({'conversation'})
+
+
+class AttachmentRegistry:
+    """Tracks durable leases and in-flight request spans; drives shutdown.
+
+    One instance per daemon process. ``install_shutdown`` wires the routine
+    that the expiry evaluator invokes exactly once; until it is installed the
+    registry observes but never shuts down (boot ordering: the HTTP listener
+    and readiness state come up first).
+    """
+
+    def __init__(
+        self,
+        *,
+        keep_running: bool = False,
+        grace_sec: float = FINAL_DETACH_GRACE_SEC,
+        lease_ttl_sec: float = LEASE_TTL_SEC,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._keep_running = bool(keep_running)
+        self._grace_sec = float(grace_sec)
+        self._lease_ttl_sec = float(lease_ttl_sec)
+        self._monotonic = monotonic
+        self._cond = threading.Condition()
+        self._leases: dict[str, dict] = {}
+        self._active_requests = 0
+        self._service_started = False
+        self._force_nonresident = False
+        self._grace_armed_at: float | None = None
+        self._closed = False
+        self._shutdown: Callable[[str], bool | None] | None = None
+        self._shutdown_fired = False
+        self._evaluator: threading.Thread | None = None
+        self._attach_token: str | None = None
+
+    # ------------------------------------------------------------- wiring
+
+    def install_attach_token(self, token: str) -> None:
+        """Bind this run's attachment secret (published in the pidfile)."""
+        with self._cond:
+            self._attach_token = token
+
+    def attach_token_valid(self, candidate: str | None) -> bool:
+        """Constant-time check of a presented attachment secret."""
+        import hmac
+
+        with self._cond:
+            expected = self._attach_token
+        if not expected or not isinstance(candidate, str) or not candidate:
+            return False
+        try:
+            candidate_bytes = candidate.encode('ascii')
+            expected_bytes = expected.encode('ascii')
+        except UnicodeEncodeError:
+            # Starlette decodes header bytes with latin-1.  compare_digest
+            # rejects non-ASCII str values with TypeError; malformed
+            # credentials are authentication failures, never server errors.
+            return False
+        return hmac.compare_digest(expected_bytes, candidate_bytes)
+
+    def install_shutdown(self, shutdown: Callable[[str], bool | None]) -> None:
+        """Install the process shutdown attempt.
+
+        A callback returns ``False`` only when shutdown was safely aborted
+        because admitted work did not reach a safe boundary. The registry then
+        reopens and applies a fresh grace before trying again. A successful
+        production callback exits the process and never returns.
+        """
+        with self._cond:
+            self._shutdown = shutdown
+            self._cond.notify_all()
+        self._ensure_evaluator()
+
+    def mark_service_started(self, *, force_nonresident: bool = False) -> None:
+        """Begin lifetime accounting; an unclaimed daemon may now age out.
+
+        ``force_nonresident`` is reserved for a listener whose attachable
+        pidfile could not be published. Resident mode cannot keep such an
+        unreachable process alive indefinitely.
+        """
+        with self._cond:
+            self._service_started = True
+            self._force_nonresident = bool(force_nonresident)
+            self._cond.notify_all()
+        self._ensure_evaluator()
+
+    def supervise_in_current_thread(self, *, force_nonresident: bool = False) -> None:
+        """Run lifetime evaluation on the caller after a thread-start failure.
+
+        The serve path already has a dedicated pidfile-publication thread. If
+        the process cannot allocate the evaluator thread after the listener is
+        live, that existing thread becomes the evaluator instead of leaving an
+        attachable daemon with no lease-expiry or final-detach owner.
+
+        This is deliberately blocking: in production a successful shutdown
+        exits the process, while an active lease or request keeps this caller
+        parked in the same condition loop the evaluator thread would use.
+        """
+        with self._cond:
+            if self._evaluator is not None:
+                raise RuntimeError('attachment evaluator is already running')
+            self._service_started = True
+            self._force_nonresident = bool(force_nonresident)
+            self._evaluator = threading.current_thread()
+            self._cond.notify_all()
+        self._run_evaluator()
+
+    # ------------------------------------------------------------- leases
+
+    def acquire(self, kind: str) -> dict | None:
+        """Grant one renewable lease; None once shutdown has begun."""
+        if kind not in ATTACHMENT_KINDS:
+            raise ValueError(f'unknown attachment kind: {kind!r}')
+        with self._cond:
+            if self._closed:
+                return None
+            self._prune_locked()
+            attachment_id = uuid.uuid4().hex
+            self._leases[attachment_id] = {
+                'kind': kind,
+                'deadline': self._monotonic() + self._lease_ttl_sec,
+            }
+            self._grace_armed_at = None
+            self._cond.notify_all()
+        return {'attachment_id': attachment_id, 'expires_in_sec': self._lease_ttl_sec}
+
+    def renew(self, attachment_id: str) -> dict | None:
+        """Extend one live lease; None for unknown/expired/after shutdown."""
+        with self._cond:
+            if self._closed:
+                return None
+            self._prune_locked()
+            lease = self._leases.get(attachment_id)
+            if lease is None:
+                return None
+            lease['deadline'] = self._monotonic() + self._lease_ttl_sec
+            self._cond.notify_all()
+        return {'attachment_id': attachment_id, 'expires_in_sec': self._lease_ttl_sec}
+
+    def release(self, attachment_id: str) -> bool:
+        with self._cond:
+            removed = self._leases.pop(attachment_id, None) is not None
+            if removed:
+                self._cond.notify_all()
+        return removed
+
+    # ------------------------------------------------------------ requests
+
+    def begin_request(self) -> None:
+        """Count one in-flight public request as live demand."""
+        with self._cond:
+            self._active_requests += 1
+            self._grace_armed_at = None
+            self._cond.notify_all()
+
+    def end_request(self) -> None:
+        with self._cond:
+            if self._active_requests > 0:
+                self._active_requests -= 1
+            self._cond.notify_all()
+
+    # ----------------------------------------------------------- observing
+
+    def snapshot(self) -> dict:
+        """Content-free lifetime facts for /health and status."""
+        with self._cond:
+            now = self._monotonic()
+            self._prune_locked()
+            counts = {kind: 0 for kind in sorted(ATTACHMENT_KINDS)}
+            for lease in self._leases.values():
+                counts[lease['kind']] += 1
+            grace_remaining = None
+            if self._grace_armed_at is not None and not self._closed:
+                grace_remaining = max(
+                    0.0, self._grace_sec - (now - self._grace_armed_at)
+                )
+            return {
+                'keep_running': self._keep_running,
+                'attachments': counts,
+                'active_requests': self._active_requests,
+                'final_detach_grace_sec': self._grace_sec,
+                'grace_remaining_sec': grace_remaining,
+                'shutdown_pending': self._closed,
+            }
+
+    # ----------------------------------------------------------- evaluator
+
+    def _ensure_evaluator(self) -> None:
+        with self._cond:
+            if (
+                self._evaluator is not None
+                or (self._keep_running and not self._force_nonresident)
+            ):
+                return
+            evaluator = threading.Thread(
+                target=self._run_evaluator, name='daecore-attachments', daemon=True,
+            )
+            self._evaluator = evaluator
+            try:
+                evaluator.start()
+            except BaseException:
+                # A failed thread start must remain retryable. Leaving the
+                # unstarted object installed would make every later wiring
+                # call believe lifetime evaluation was active while no grace
+                # or lease expiry could ever fire.
+                self._evaluator = None
+                raise
+
+    def _run_evaluator(self) -> None:
+        while True:
+            fire = False
+            with self._cond:
+                if self._closed:
+                    return
+                wait = self._evaluate_locked()
+                if wait is None:
+                    self._cond.wait()
+                    continue
+                if wait > 0:
+                    self._cond.wait(timeout=wait)
+                    continue
+                # Grace expired with the registry still empty.
+                self._closed = True
+                fire = self._shutdown is not None and not self._shutdown_fired
+                if fire:
+                    self._shutdown_fired = True
+                shutdown = self._shutdown
+            if fire and shutdown is not None:
+                try:
+                    completed = shutdown('final-detach')
+                except Exception as exc:  # noqa: BLE001 - retry a failed shutdown attempt
+                    print(
+                        'daecore: final-detach shutdown attempt failed '
+                        f'({type(exc).__name__}: {exc}); retrying after grace',
+                        file=sys.stderr,
+                    )
+                    completed = False
+                if completed is False:
+                    # A stuck request or durable unit must neither be killed
+                    # nor leave the daemon permanently draining. The shutdown
+                    # callback has reopened admission; re-arm from a fresh
+                    # grace and let a new attachment cancel it normally.
+                    with self._cond:
+                        self._closed = False
+                        self._shutdown_fired = False
+                        self._grace_armed_at = self._monotonic()
+                        self._evaluator = None
+                        self._cond.notify_all()
+                    self._ensure_evaluator()
+            return
+
+    def _stop_for_tests(self) -> None:
+        """Stop a waiting evaluator without invoking process shutdown."""
+        with self._cond:
+            self._shutdown = None
+            self._closed = True
+            self._cond.notify_all()
+
+    def _prune_locked(self) -> None:
+        """Drop expired leases so a crashed client releases without a call."""
+        now = self._monotonic()
+        expired = [
+            attachment_id
+            for attachment_id, lease in self._leases.items()
+            if lease['deadline'] <= now
+        ]
+        for attachment_id in expired:
+            del self._leases[attachment_id]
+
+    def _evaluate_locked(self) -> float | None:
+        """Return seconds until the next decision, or None to wait for events.
+
+        0 or negative means the grace deadline has passed and shutdown fires.
+        """
+        now = self._monotonic()
+        self._prune_locked()
+        if not self._service_started or self._shutdown is None:
+            return None
+        if self._leases or self._active_requests > 0:
+            self._grace_armed_at = None
+            next_expiry = min(
+                (lease['deadline'] for lease in self._leases.values()),
+                default=None,
+            )
+            if self._active_requests > 0 or next_expiry is None:
+                # Requests end via explicit notification; an empty lease set
+                # with requests in flight has no deadline to sleep toward.
+                return None
+            return max(0.05, next_expiry - now)
+        if self._grace_armed_at is None:
+            self._grace_armed_at = now
+        return self._grace_sec - (now - self._grace_armed_at)
+
+
+_registry: AttachmentRegistry | None = None
+_registry_lock = threading.Lock()
+
+
+def get_registry() -> AttachmentRegistry | None:
+    """The process registry, or None outside a daemon serve context."""
+    with _registry_lock:
+        return _registry
+
+
+def install_registry(registry: AttachmentRegistry) -> AttachmentRegistry:
+    """Bind the daemon's registry; the serve path calls this exactly once."""
+    global _registry
+    with _registry_lock:
+        _registry = registry
+    return registry
+
+
+def reset_registry_for_tests() -> None:
+    global _registry
+    with _registry_lock:
+        previous = _registry
+        _registry = None
+    if previous is not None:
+        previous._stop_for_tests()

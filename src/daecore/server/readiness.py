@@ -1,0 +1,433 @@
+"""Daemon recall readiness — one owner, one shared state, one completion event.
+
+Session startup opens already-installed, verified model bundles and constructs
+their in-memory sessions; it never downloads, stages, selects, or repairs
+model artifacts (the daemon process enforces read-only model opens, so any
+staging attempt fails instead of reaching the network). Install, update, and
+explicit ``daecore models prepare`` own preparation.
+
+The required model posture comes from the installed execution-profile record:
+
+- a stamped record — and a staged candidate runtime running through
+  ``daecore update`` — means models were prepared for this installation, so
+  the critical recall path (embedder + searcher, with the reranker primed or
+  in its qualified fusion-only fallback) must open before readiness
+  completes, and missing or corrupt required bundles are an integrity
+  failure naming ``daecore models prepare`` — never a cold-start mode;
+- a corrupt profile record fails closed the same way rather than silently
+  serving a prepared installation cold;
+- only an installation with no profile record has never prepared models; it
+  serves the model-free posture (memory and lexical evidence) and reaches
+  readiness without touching model assets.
+
+Clients observe this one state: conversation attachment is deliberately
+independent so a connected host keeps even a warming or diagnostic daemon
+alive, while a recall-class request waits on the completion event for a
+bounded slice of its tool deadline instead of being refused for a blind retry.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+
+PHASE_PENDING = 'pending'
+PHASE_WARMING = 'warming'
+PHASE_READY = 'ready'
+PHASE_FAILED = 'failed'
+
+POSTURE_FULL = 'full'
+POSTURE_RERANKER_FALLBACK = 'reranker-fallback'
+POSTURE_DEGRADED = 'degraded'
+POSTURE_MODEL_FREE = 'model-free'
+
+FAILURE_MODELS_MISSING = 'models-missing'
+FAILURE_LOCKED = 'locked'
+FAILURE_PROFILE_INVALID = 'profile-invalid'
+FAILURE_STARTUP = 'startup-failed'
+
+MODELS_MISSING_REPAIR = 'daecore models prepare'
+
+
+@dataclass(frozen=True)
+class ReadinessSnapshot:
+    phase: str
+    posture: str | None
+    failure_class: str | None
+    detail: str | None
+    repair: str | None
+    warm_ms: int | None
+
+    @property
+    def ready(self) -> bool:
+        return self.phase == PHASE_READY
+
+    @property
+    def terminal(self) -> bool:
+        return self.phase in (PHASE_READY, PHASE_FAILED)
+
+    def payload(self) -> dict:
+        return {
+            'phase': self.phase,
+            'posture': self.posture,
+            'failure_class': self.failure_class,
+            'detail': self.detail,
+            'repair': self.repair,
+            'warm_ms': self.warm_ms,
+        }
+
+
+class ReadinessCoordinator:
+    """Shared readiness state with one completion event."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._complete = threading.Event()
+        self._phase = PHASE_PENDING
+        self._posture: str | None = None
+        self._failure_class: str | None = None
+        self._detail: str | None = None
+        self._repair: str | None = None
+        self._started_at: float | None = None
+        self._warm_ms: int | None = None
+        self._begun = False
+
+    # ------------------------------------------------------------- results
+
+    def _finish(
+        self,
+        phase: str,
+        *,
+        posture: str | None = None,
+        failure_class: str | None = None,
+        detail: str | None = None,
+        repair: str | None = None,
+    ) -> None:
+        with self._lock:
+            if self._complete.is_set():
+                return
+            self._phase = phase
+            self._posture = posture
+            self._failure_class = failure_class
+            self._detail = detail
+            self._repair = repair
+            if self._started_at is not None:
+                self._warm_ms = int((time.monotonic() - self._started_at) * 1000)
+        self._complete.set()
+
+    @property
+    def begun(self) -> bool:
+        """Whether the boot path has started driving this coordinator.
+
+        A coordinator nobody began will never complete; waiters must not
+        spend their budget on it (armed-gate test contexts, mis-wired arms).
+        """
+        with self._lock:
+            return self._begun
+
+    def snapshot(self) -> ReadinessSnapshot:
+        with self._lock:
+            return ReadinessSnapshot(
+                phase=self._phase,
+                posture=self._posture,
+                failure_class=self._failure_class,
+                detail=self._detail,
+                repair=self._repair,
+                warm_ms=self._warm_ms,
+            )
+
+    def wait(self, timeout_sec: float | None) -> ReadinessSnapshot:
+        """Block until readiness is terminal or the budget expires."""
+        self._complete.wait(timeout=timeout_sec)
+        return self.snapshot()
+
+    # -------------------------------------------------------------- driver
+
+    def begin(self, *, locked_reason: str | None = None) -> None:
+        """Resolve posture and drive the critical warm-up off the request path.
+
+        Called once by the daemon boot path after the store plane resolved.
+        ``locked_reason`` marks the content-blind locked mode: the boundary
+        must fail with the keychain repair rather than admit recall clients.
+        """
+        with self._lock:
+            if self._begun:
+                return
+            self._begun = True
+            self._started_at = time.monotonic()
+
+        if locked_reason is not None:
+            self._finish(
+                PHASE_FAILED,
+                failure_class=FAILURE_LOCKED,
+                detail=locked_reason,
+                repair='daecore doctor',
+            )
+            return
+
+        try:
+            required, blocking_detail = _required_model_posture()
+        except Exception as exc:  # noqa: BLE001 — posture resolution must not kill boot
+            # Failure to read the authority cannot prove this is a never-
+            # prepared installation. Fail toward required exactly like an
+            # unknown/corrupt provenance, or a transient I/O fault could make
+            # a prepared installation advertise a false model-free posture.
+            required, blocking_detail = True, f'{type(exc).__name__}: {exc}'
+
+        if required and blocking_detail is not None:
+            # A corrupt profile record fails closed: serving a prepared
+            # installation cold would be the crash-respawn loop this
+            # boundary exists to end.
+            self._finish(
+                PHASE_FAILED,
+                failure_class=FAILURE_PROFILE_INVALID,
+                detail=blocking_detail,
+                repair=_profile_state_repair(),
+            )
+            return
+
+        if not required:
+            # Never-prepared installation: memory and lexical evidence serve
+            # without model assets, so the boundary is usable now. The warm
+            # thread still runs the index-side preparation below.
+            self._finish(PHASE_READY, posture=POSTURE_MODEL_FREE, detail=blocking_detail)
+        else:
+            with self._lock:
+                self._phase = PHASE_WARMING
+
+        def _warm() -> None:
+            try:
+                if required:
+                    # Bundle verification runs HERE, not on the boot thread:
+                    # a stamp-miss re-hash of a large bundle may take long,
+                    # and that time belongs to the WARMING phase — the port
+                    # bind and pidfile publication must not wait on it.
+                    try:
+                        missing = _missing_required_bundles()
+                    except Exception as exc:  # noqa: BLE001 - integrity is undecidable
+                        self._finish(
+                            PHASE_FAILED,
+                            failure_class=FAILURE_MODELS_MISSING,
+                            detail=(
+                                'required model verification failed: '
+                                f'{type(exc).__name__}: {exc}'
+                            ),
+                            repair=MODELS_MISSING_REPAIR,
+                        )
+                        return
+                    if missing is not None:
+                        self._finish(
+                            PHASE_FAILED,
+                            failure_class=FAILURE_MODELS_MISSING,
+                            detail=missing,
+                            repair=MODELS_MISSING_REPAIR,
+                        )
+                        return
+
+                from daecore.server.lifecycle import _content_serving_cold, _warmup
+
+                _warmup()
+                if required:
+                    cold = _content_serving_cold()
+                    if cold == 'recall-path':
+                        # Verified bundles are installed but a critical session
+                        # did not open; this is an integrity condition, not a
+                        # cold-start mode.
+                        self._finish(
+                            PHASE_FAILED,
+                            failure_class=FAILURE_MODELS_MISSING,
+                            detail='recall path failed to open after warm-up',
+                            repair=MODELS_MISSING_REPAIR,
+                        )
+                    elif cold == 'reranker':
+                        self._finish(
+                            PHASE_READY,
+                            posture=POSTURE_RERANKER_FALLBACK,
+                            detail='reranker unprimed after warm-up; serving fusion-only',
+                        )
+                    else:
+                        self._finish(PHASE_READY, posture=_warmed_posture())
+            except Exception as exc:  # noqa: BLE001 — classify, never crash the daemon
+                # Error classification is diagnostic and may itself cross a
+                # damaged import boundary in a partially replaced runtime.
+                # Never let that secondary failure strand the one readiness
+                # event permanently in WARMING.
+                try:
+                    staging_refusal = required and _is_staging_refusal(exc)
+                except Exception as classification_exc:  # noqa: BLE001
+                    if required:
+                        # A partially replaced runtime that cannot even load
+                        # the typed model-error vocabulary cannot justify a
+                        # usable/degraded recall claim. Settle fail-closed with
+                        # the preparation repair instead of stranding WARMING
+                        # or advertising readiness from an unclassifiable boot.
+                        self._finish(
+                            PHASE_FAILED,
+                            failure_class=FAILURE_MODELS_MISSING,
+                            detail=(
+                                f'warm-up failed: {type(exc).__name__}: {exc}; '
+                                'failure classification also failed: '
+                                f'{type(classification_exc).__name__}: '
+                                f'{classification_exc}'
+                            ),
+                            repair=MODELS_MISSING_REPAIR,
+                        )
+                        return
+                    staging_refusal = False
+                if staging_refusal:
+                    self._finish(
+                        PHASE_FAILED,
+                        failure_class=FAILURE_MODELS_MISSING,
+                        detail=f'{type(exc).__name__}: {exc}',
+                        repair=MODELS_MISSING_REPAIR,
+                    )
+                elif required:
+                    # A required path that raised has not proved it can serve
+                    # the first recall. Calling that posture ready merely
+                    # moves the boot failure onto the request and recreates
+                    # the retry loop this boundary exists to close. The
+                    # reranker is the one qualified exception: lifecycle
+                    # contains it and reports its fusion-only state without
+                    # raising before this branch.
+                    self._finish(
+                        PHASE_FAILED,
+                        failure_class=FAILURE_STARTUP,
+                        detail=f'warm-up failed: {type(exc).__name__}: {exc}',
+                        repair='daecore doctor',
+                    )
+            # Noncritical warm work continues after the boundary settles and
+            # never holds recall readiness open.
+            try:
+                from daecore.memory.engine import warm_write_classifier
+
+                warm_write_classifier()
+            except Exception:  # noqa: BLE001 — classifier warmth is best-effort
+                pass
+
+        warm_thread = threading.Thread(
+            target=_warm,
+            name='daecore-readiness-warm',
+            daemon=True,
+        )
+        try:
+            warm_thread.start()
+        except Exception as exc:
+            # Required-model readiness must always settle. If the worker
+            # cannot even start, leaving WARMING published forever would make
+            # every recall spend its deadline on an event no thread can set.
+            if required:
+                self._finish(
+                    PHASE_FAILED,
+                    failure_class=FAILURE_STARTUP,
+                    detail=f'warm-up worker could not start: {type(exc).__name__}: {exc}',
+                    repair='daecore doctor',
+                )
+
+
+def _required_model_posture() -> tuple[bool, str | None]:
+    """(models_required, blocking_detail) from profile provenance alone.
+
+    Deliberately cheap — one record read, no bundle hashing — because the
+    boot thread calls it before the port binds. ``'record'`` and
+    ``'pending-candidate'`` (the staged runtime an explicit update runs
+    through) both mean models were prepared and must open. A ``'corrupt'``
+    record fails closed with a blocking detail. Only ``'unconfigured'`` is
+    the never-prepared model-free posture; any unknown future provenance
+    also fails toward required, because treating it as never-prepared would
+    silently serve a prepared installation cold.
+    """
+    from daecore.inference.profile.state import active_profile
+
+    provenance = active_profile().provenance
+    if provenance == 'unconfigured':
+        return False, None
+    if provenance == 'corrupt':
+        return True, (
+            'execution-profile record is unreadable; the model posture '
+            'cannot be established'
+        )
+    return True, None
+
+
+def _profile_state_repair() -> str:
+    """The execution-profile authority's own repair command."""
+    try:
+        from daecore.inference.profile import PROFILE_STATE_REPAIR
+    except Exception:  # noqa: BLE001 — damaged runtime still must settle readiness
+        return 'daecore doctor'
+
+    return PROFILE_STATE_REPAIR
+
+
+def _missing_required_bundles() -> str | None:
+    """Name the missing or unverified required bundle, or None when ready.
+
+    Runs on the readiness warm thread: a stamp-miss forces a full re-hash of
+    the bundle (``bundle_ready``), which may take long on large models —
+    that cost belongs to the WARMING phase, never to the pre-bind boot path.
+    The reranker degrades to the qualified fusion-only fallback and the
+    classifier is noncritical, so only the embedder role blocks.
+    """
+    from daecore.inference.model.assets import bundle_ready
+    from daecore.inference.model.registry import embed_bundle
+    from daecore.server.lifecycle import _get_config
+
+    model_id = _get_config().embedder_model
+    bundle = embed_bundle(model_id)
+    if bundle is None:
+        # A native/unmanaged embedder has no staged bundle to verify; the
+        # open itself is the proof and runs under read-only enforcement.
+        return None
+    if not bundle_ready(bundle):
+        return (
+            f'required embedder bundle is not installed or failed '
+            f'verification: {model_id}'
+        )
+    return None
+
+
+def _warmed_posture() -> str:
+    """Distinguish a fully warmed path from the qualified reranker fallback."""
+    from daecore.server import _state
+
+    with _state._singleton_lock:
+        searcher = _state._searcher
+    try:
+        if searcher is not None and searcher._rerank_requested():
+            if getattr(searcher, '_reranker_failed_at', None) is not None:
+                return POSTURE_RERANKER_FALLBACK
+    except Exception:  # noqa: BLE001 — posture detail only
+        pass
+    return POSTURE_FULL
+
+
+def _is_staging_refusal(exc: Exception) -> bool:
+    """True when a warm-up failure means model bytes are absent or unstageable.
+
+    The daemon enforces read-only model opens, so a missing bundle surfaces as
+    the typed read-only refusal (or a concurrent stager's busy signal) rather
+    than a download.
+    """
+    from daecore.inference.model.assets import ModelAssetsReadOnly
+    from daecore.inference.model.registry import ModelStagingInProgress
+
+    return isinstance(exc, ModelAssetsReadOnly | ModelStagingInProgress)
+
+
+_coordinator: ReadinessCoordinator | None = None
+_coordinator_lock = threading.Lock()
+
+
+def get_coordinator() -> ReadinessCoordinator:
+    global _coordinator
+    with _coordinator_lock:
+        if _coordinator is None:
+            _coordinator = ReadinessCoordinator()
+        return _coordinator
+
+
+def reset_coordinator_for_tests() -> None:
+    global _coordinator
+    with _coordinator_lock:
+        _coordinator = None
