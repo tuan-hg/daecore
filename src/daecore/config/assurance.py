@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -61,6 +62,16 @@ def assurance_declarations() -> FeatureDeclarations:
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
         recipe_ids=("runtime.current-pointer.repair",),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="workspace.runtime",
+                capability_id=_CAPABILITY_ID,
+                title="Workspace and runtime control",
+                purpose="Inspect or change the active workspace and installation runtime posture.",
+                use_when="workspace scope or runtime configuration is ambiguous, unhealthy, or must change explicitly.",
+                avoid_when="scope is already resolved and the task needs no runtime diagnosis or control.",
+            ),
+        ),
     )
 
 

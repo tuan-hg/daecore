@@ -122,7 +122,8 @@ retrieval     retrieval ─→ memory, inference, storage, config, parsers,
               chunking ─→ storage      (geometry identity anchors to
                                         storage.schema hash primitives)
 
-policy        agent_use  (versioned agent-use policy + continuity constitution)
+policy        agent_use  (continuity constitution + stable policy + compiled
+                           feature-owned capability guidance)
               salience ─→ memory       (UNSHIPPED: retained engine source and
                                         direct evaluation only; no production
                                         entry imports salience or eval, and no

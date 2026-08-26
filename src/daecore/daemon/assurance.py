@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -100,6 +101,16 @@ def assurance_declarations() -> FeatureDeclarations:
         recipe_ids=(
             "daemon.pidfile.recover",
             "daemon.stale-runtime.replace",
+        ),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="runtime.continuity",
+                capability_id=_CAPABILITY_ID,
+                title="Service continuity",
+                purpose="Observe and recover the local daemon, readiness, maintenance, and tool transport.",
+                use_when="the daemon, readiness boundary, maintenance fence, or MCP connection appears unhealthy.",
+                avoid_when="ordinary Daecore operations are healthy and no service diagnosis is needed.",
+            ),
         ),
     )
 

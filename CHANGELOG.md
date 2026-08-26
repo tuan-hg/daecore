@@ -6,6 +6,21 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: connected agents learn Daecore capabilities from shipped
+  authorities (2026-08-26).** Each shipped feature now owns one concise
+  purpose, positive trigger, and negative boundary. Daecore compiles those
+  facts with the assurance and operation registries, verifies the live MCP
+  tool set, and publishes a bounded summary plus the content-free
+  `daecore://capabilities` resource. Exact MCP effects stay attached to each
+  tool; CLI spellings remain on the CLI/help boundary and are not copied into
+  model instructions. A capability-catalog reconciliation mismatch fails
+  package gates but cannot take recall down: the installed server emits an
+  explicit degraded-map notice and keeps exact registered tool descriptions
+  available. The current
+  agent-use policy has one stable `agent-use` identity plus a content digest;
+  former pre-release `agent-use.v*` renderings are not retained as compatibility
+  generations.
+
 - **Changed: the daemon now lives for active demand, not an idle timer
   (2026-08-25).** The shipped MCP relay acquires one renewable conversation
   attachment as soon as a host opens its stdio connection, including while
@@ -34,7 +49,9 @@ Notable changes to Daecore are recorded here. The format follows
   archives carry and validate the memory payload schema before any row is
   imported. Historical shadow-replay traces translate their retired creation
   tier at the evaluation boundary, while current captures no longer write that
-  field. The managed agent-use policy identity advances to `agent-use.v5`, and
+  field. The then-current managed agent-use policy identity advanced to
+  `agent-use.v5` (subsequently replaced before release by the stable
+  digest-bound identity described above), and
   record-hold validation now has an independent revision identity. The dormant
   coactivation-synthesis switch, its now-unused interval setting, scheduler
   task, operation descriptor, and implementation are removed because

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -86,6 +87,16 @@ def assurance_declarations() -> FeatureDeclarations:
         health_contracts=(health, integrity_signals),
         provider_ids=(_INTEGRITY_PROVIDER_ID, _PROVIDER_ID),
         recipe_ids=("storage.plaintext-residue.purge",),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="storage.custody",
+                capability_id=_CAPABILITY_ID,
+                title="Encrypted storage custody",
+                purpose="Manage encrypted stores, deletion, transfer, relocation, and integrity proofs.",
+                use_when="the operator explicitly requests storage custody, transfer, deletion, or verification work.",
+                avoid_when="the task only needs recall, memory correction, or routine workspace use.",
+            ),
+        ),
     )
 
 

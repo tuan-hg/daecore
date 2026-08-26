@@ -58,6 +58,13 @@ tools are not connected. It performs no retrieval; after the real task is
 known, the agent proactively invokes Daecore when continuity can materially
 improve the work.
 
+On MCP-capable local surfaces, Daecore's server instructions also provide the
+current stable agent-use policy and a compact capability map compiled from
+shipped feature declarations. `daecore://capabilities` exposes the full
+content-free map and current delivery and intent posture on demand. This does
+not upgrade the VS Code surface to Constitution-bound status; that host still
+receives only the MCP side of the integration.
+
 ## Caveats
 
 - Copilot's adherence to custom instructions is best-effort. Daecore installs

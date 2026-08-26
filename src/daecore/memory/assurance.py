@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -85,6 +86,16 @@ def assurance_declarations() -> FeatureDeclarations:
         capabilities=(capability,),
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="memory.stewardship",
+                capability_id=_CAPABILITY_ID,
+                title="Durable memory stewardship",
+                purpose="Create, correct, qualify, consolidate, retain, or revive Daecore-owned memory.",
+                use_when="reusable knowledge changed or a current owned memory needs a precise lifecycle action.",
+                avoid_when="nothing durable changed, the claim is unverified, or the target is corpus or mirrored evidence.",
+            ),
+        ),
     )
 
 

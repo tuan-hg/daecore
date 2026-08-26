@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -64,6 +65,16 @@ def assurance_declarations() -> FeatureDeclarations:
         capabilities=(capability,),
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="continuity.recall",
+                capability_id=_CAPABILITY_ID,
+                title="Continuity recall",
+                purpose="Retrieve relevant corpus and durable memory, recent continuity, or chronology.",
+                use_when="prior decisions, constraints, rationale, chronology, or indexed evidence could materially improve the work.",
+                avoid_when="the task is self-contained and no prior evidence could materially help.",
+            ),
+        ),
     )
 
 

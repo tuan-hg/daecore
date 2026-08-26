@@ -224,12 +224,22 @@ async def main():
     try:
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
-                await session.initialize()
+                initialized = await session.initialize()
+                assert initialized.instructions is not None
+                assert "DAECORE CAPABILITY MAP" in initialized.instructions
+                assert "daecore://capabilities" in initialized.instructions
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
                 assert "health" in names, names
                 assert "recall" in names, names
                 assert "recall_history" in names, names
+                resources = await session.list_resources()
+                resource_uris = {{str(resource.uri) for resource in resources.resources}}
+                assert "daecore://capabilities" in resource_uris, resource_uris
+                capability_result = await session.read_resource("daecore://capabilities")
+                capability_payload = json.loads(capability_result.contents[0].text)
+                assert capability_payload["catalog_digest"][:16] in initialized.instructions
+                assert capability_payload["intent_resolved"] is True
                 health = await session.call_tool("health", {{}})
                 assert not getattr(health, "isError", False), health
                 # Exercise a real read tool without making this transport smoke

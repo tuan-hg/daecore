@@ -20,6 +20,12 @@ class ActivationIntent(str, Enum):
     DISABLED = "disabled"
 
 
+class IntentRegistryStatus(str, Enum):
+    VALID = "valid"
+    ABSENT = "absent"
+    INVALID = "invalid"
+
+
 class StaleIntentRevisionError(RuntimeError):
     pass
 
@@ -63,6 +69,12 @@ class IntentRegistry:
     revision: int
     records: dict[str, CapabilityIntentRecord]
     history: tuple[CapabilityIntentRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class IntentRegistryLoad:
+    registry: IntentRegistry
+    status: IntentRegistryStatus
 
 
 def _record_from_dict(raw: dict) -> CapabilityIntentRecord:
@@ -112,17 +124,32 @@ def load_validated_intent_registry(
     is absent or unreadable. Optional capabilities then resolve as unproven,
     which is the fail-closed behavior shared by Doctor, Deep, and monitoring.
     """
+    return inspect_validated_intent_registry(home_dir, capabilities).registry
+
+
+def inspect_validated_intent_registry(
+    home_dir: Path | str,
+    capabilities: Iterable[CapabilityContract],
+) -> IntentRegistryLoad:
+    """Read bounded intent and preserve absent versus invalid provenance."""
     path = intent_registry_path(home_dir)
+    declared = tuple(capabilities)
     try:
         if path.stat().st_size > MAX_INTENT_REGISTRY_BYTES:
             raise ValueError("assurance intent registry exceeds its read limit")
         registry = read_intent_registry(path)
-        validate_intent_registry(registry, capabilities)
-        return registry
+        validate_intent_registry(registry, declared)
+        return IntentRegistryLoad(registry, IntentRegistryStatus.VALID)
     except FileNotFoundError:
-        return IntentRegistry(0, {}, ())
+        return IntentRegistryLoad(
+            IntentRegistry(0, {}, ()),
+            IntentRegistryStatus.ABSENT,
+        )
     except (OSError, TypeError, ValueError):
-        return IntentRegistry(0, {}, ())
+        return IntentRegistryLoad(
+            IntentRegistry(0, {}, ()),
+            IntentRegistryStatus.INVALID,
+        )
 
 
 def resolve_capability_intent(
@@ -367,12 +394,15 @@ __all__ = [
     "INTENT_SCHEMA_VERSION",
     "MAX_INTENT_REGISTRY_BYTES",
     "IntentRegistry",
+    "IntentRegistryLoad",
+    "IntentRegistryStatus",
     "IntentRegistryBusyError",
     "IntentResolution",
     "StaleIntentRevisionError",
     "reconcile_lifecycle_intents",
     "reconcile_builtin_intents",
     "intent_registry_path",
+    "inspect_validated_intent_registry",
     "load_validated_intent_registry",
     "read_intent_registry",
     "resolve_capability_intent",

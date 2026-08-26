@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from daecore.assurance.catalog import SurfaceOwnership
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -101,6 +102,24 @@ def assurance_declarations() -> FeatureDeclarations:
         surface_ownership=tuple(
             SurfaceOwnership(f"model:{model_id}", _MODELS_ID)
             for model_id in sorted(model_ids)
+        ),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="models.inference",
+                capability_id=_MODELS_ID,
+                title="Local inference models",
+                purpose="Inspect or prepare the installed model bundles used by retrieval.",
+                use_when="model readiness or integrity prevents recall, or an explicit model preparation is required.",
+                avoid_when="models are already ready and the task does not concern inference diagnostics.",
+            ),
+            AgentCapabilityDeclaration(
+                family_id="models.acceleration",
+                capability_id=_ACCELERATION_ID,
+                title="Hardware acceleration",
+                purpose="Report whether optional local-model acceleration is applicable and healthy.",
+                use_when="performance diagnosis requires knowing the active inference provider or acceleration posture.",
+                avoid_when="the task does not depend on model performance or provider selection.",
+            ),
         ),
     )
 

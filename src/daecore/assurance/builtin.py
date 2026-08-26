@@ -150,8 +150,10 @@ def _operation_exclusions(
     )
 
 
-def build_builtin_catalog() -> AssuranceCatalog:
-    declarations = builtin_feature_declarations()
+def build_catalog_from_declarations(
+    declarations: tuple[FeatureDeclarations, ...],
+) -> AssuranceCatalog:
+    """Compile one already-captured declaration set without re-running owners."""
     catalog = AssuranceCatalog.build(
         capabilities=(capability for item in declarations for capability in item.capabilities),
         health_contracts=(health for item in declarations for health in item.health_contracts),
@@ -174,7 +176,12 @@ def build_builtin_catalog() -> AssuranceCatalog:
     return catalog
 
 
+def build_builtin_catalog() -> AssuranceCatalog:
+    return build_catalog_from_declarations(builtin_feature_declarations())
+
+
 __all__ = [
+    "build_catalog_from_declarations",
     "build_builtin_catalog",
     "builtin_feature_declarations",
     "builtin_registry_ids",

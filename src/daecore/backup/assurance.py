@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -52,6 +53,16 @@ def assurance_declarations() -> FeatureDeclarations:
         capabilities=(capability,),
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="recovery.checkpoints",
+                capability_id=_CAPABILITY_ID,
+                title="Canonical recovery",
+                purpose="Create and use governed checkpoints for canonical-state recovery.",
+                use_when="the operator explicitly needs a backup or recovery from damaged canonical state.",
+                avoid_when="the task is ordinary history lookup, correction, or runtime rollback.",
+            ),
+        ),
     )
 
 

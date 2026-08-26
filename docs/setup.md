@@ -94,6 +94,41 @@ A rendering is current exactly when both match the installed Daecore.
 `daecore setup --check` reports any host whose rendering has drifted, and
 `daecore setup --refresh-templates` replaces it.
 
+## Capability discovery after connection
+
+The Constitution deliberately contains no tool menu. Once MCP connects, the
+server supplies two separate layers that can evolve with the installed
+runtime:
+
+- a stable, digest-bound agent-use policy for cross-capability behavior; and
+- a compact capability map compiled from feature-owned declarations, the
+  assurance catalog, the operation registry, and the live MCP tool registry.
+
+The compact map names the callable families and their positive and negative
+use boundaries without duplicating each tool's exact contract. Read and change
+tools are separated so a family-level evidence trigger never authorizes a
+write. The full content-free projection is available at
+`daecore://capabilities`. It labels a family `callable`, `suggest-only`,
+`report-only`, or `unavailable`, lists exact MCP operations and effects,
+records whether an operator-mediated path exists without publishing CLI
+spellings, and resolves explicit install-level capability intent. `callable`
+means registered on the current MCP surface; tool guards, readiness, locking,
+and the tool's own error contract still decide whether a particular request
+can complete. While the encrypted store is locked, this resource remains
+available as content-free diagnosis and explicitly reports `health-only`
+runtime admission.
+
+This is the update path for future features: a feature ships its semantic
+purpose, positive trigger, and negative boundary beside its existing
+capability declaration. Package and architecture gates refuse a missing
+family, duplicate MCP registration, dangling CLI operation mapping, or live
+MCP mismatch. If those catalog authorities nevertheless fail to reconcile in
+an installed package, MCP tools remain available and server instructions say
+capability discovery is degraded instead of publishing a partial map or taking
+recall down. Existing host
+sessions retain the map they connected with; reconnecting to an updated
+runtime receives the new digest and map.
+
 ## Native memory import during `daecore install`
 
 `daecore install` also performs external-memory discovery before

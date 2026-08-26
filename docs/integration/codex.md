@@ -26,6 +26,12 @@ unavailable when the tools are not connected. It ends with its
 `Continuity constitution v<n> · digest <hex>` identity line. Content outside
 the markers is preserved verbatim across updates.
 
+After MCP connects, Daecore's server instructions add the current stable
+agent-use policy and a compact capability map compiled from shipped feature
+declarations. Codex can read `daecore://capabilities` when it needs the full
+content-free map or current delivery and intent posture; it should not fetch
+that resource for every task.
+
 MCP registrations prefer a stable interpreter outside the Daecore virtualenv
 running the native-free relay script from its stable path,
 `~/.daecore/relay/mcp_relay.py`. The relay imports no Daecore code, so

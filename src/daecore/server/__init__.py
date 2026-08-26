@@ -204,23 +204,42 @@ def _configured_source_entries(
     return tuple(entry for entry in entries if entry.workspace_id in allowed)
 
 def _build_instructions() -> str:
-    """Render the MCP instruction contract from the versioned policy owner.
+    """Render the MCP instruction contract from source-owned authorities.
 
-    The instructions carry the cross-tool workflow policy plus the identity of
-    the current Continuity Constitution, so a connected host can verify which
-    constitutional contract its installed rendering matches. The Constitution
-    body itself lives in the host's user-scoped instruction surface — the two
-    surfaces deliberately do not restate each other.
+    The Constitution body stays in the host's user-scoped instruction surface.
+    MCP instructions carry its identity, the stable cross-capability policy,
+    and a bounded summary compiled from feature-owned capability declarations.
     """
+    from daecore.agent_use.capabilities import (
+        AdoptionCatalogError,
+        build_adoption_snapshot,
+        render_compact_capability_summary,
+    )
     from daecore.agent_use.constitution import constitution_identity
     from daecore.agent_use.policy import render_agent_use_policy
 
+    try:
+        adoption_summary = render_compact_capability_summary(
+            build_adoption_snapshot()
+        )
+    except AdoptionCatalogError:
+        # A damaged capability catalog must never make recall itself
+        # unavailable. Package/architecture gates still fail the build; an
+        # installed mismatch degrades explicitly to the exact live tool
+        # descriptions instead of publishing a partial or invented map.
+        adoption_summary = (
+            "DAECORE CAPABILITY MAP UNAVAILABLE\n"
+            "Use the registered tool descriptions as the exact current "
+            "contracts, and run `daecore doctor` to repair capability discovery.\n"
+        )
     return (
         "Daecore is the agent's durable, self-governed continuity substrate over "
         "the configured canonical corpus, generated memory, timeline/history, "
         "corrections, and lifecycle state. The connected host and model are the "
         "current execution vessel.\n"
         f"{constitution_identity()}.\n\n"
+        + adoption_summary
+        + "\n"
         + render_agent_use_policy()
     )
 
@@ -302,6 +321,44 @@ def _suppress_undelivered_capabilities(server) -> str:
 
 _CAPABILITY_TRUTH_MECHANISM = _suppress_undelivered_capabilities(mcp)
 register_agentic_prompts(mcp)
+
+@mcp.resource("daecore://capabilities")
+def resource_capabilities() -> str:
+    """Content-free capability map with current delivery and intent posture."""
+    from daecore.agent_use.capabilities import (
+        MAX_CAPABILITY_RESOURCE_BYTES,
+        AdoptionCatalogError,
+        build_adoption_snapshot,
+    )
+    from daecore.agent_use.constitution import constitution_identity
+    from daecore.agent_use.policy import policy_identity
+    from daecore.security.lock_state import snapshot as lock_snapshot
+    from daecore.server.tool_inventory import registered_mcp_tool_names
+
+    snapshot = build_adoption_snapshot(
+        resolve_install_intent=True,
+        registered_mcp_tools=registered_mcp_tool_names(mcp),
+    )
+    payload = snapshot.as_dict()
+    payload["constitution_identity"] = constitution_identity()
+    payload["policy_identity"] = policy_identity()
+    locked = lock_snapshot().locked
+    payload["runtime_admission"] = {
+        "store_locked": locked,
+        "scope": "health-only" if locked else "normal-runtime-guards",
+        "repair": (
+            "check the OS keychain, then run `daecore doctor`"
+            if locked
+            else None
+        ),
+    }
+    rendered = _resource_json(payload, compact=True)
+    if len(rendered.encode("utf-8")) > MAX_CAPABILITY_RESOURCE_BYTES:
+        raise AdoptionCatalogError(
+            "compiled capability resource exceeds its byte budget"
+        )
+    return rendered
+
 
 @mcp.resource("daecore://sources")
 def resource_sources() -> str:
@@ -523,17 +580,31 @@ for _tools_mod in (
     'daecore.server.tools.memory',
     'daecore.server.tools.admin',
     'daecore.server.tools.correction',
+    'daecore.server.tools.inspect',
     'daecore.server.tools',
 ):
     if _tools_mod in _sys.modules:
         _importlib.reload(_sys.modules[_tools_mod])
+
+# Import by qualified name rather than package attribute. Test isolation and
+# embedded hosts may remove the submodule while Python still retains a stale
+# ``server.tools`` attribute; attribute import would then silently reuse the
+# old decorators and leave the new MCPServer empty.
+tools = _importlib.import_module('daecore.server.tools')
 del _importlib, _tools_mod  # type: ignore[name-defined]  -- loop var always set
 
-from daecore.server import tools  # noqa: F401 — ensures sub-package is imported on first load
+from daecore.server.tool_inventory import (
+    require_public_mcp_tool_inventory as _require_public_mcp_tool_inventory,
+)
 from daecore.server.tool_runtime import harden_registered_tool_arguments as _harden_tool_arguments
 
 _harden_tool_arguments(mcp)
-del _harden_tool_arguments
+_registered_mcp_tools = _require_public_mcp_tool_inventory(mcp)
+del (
+    _harden_tool_arguments,
+    _registered_mcp_tools,
+    _require_public_mcp_tool_inventory,
+)
 
 # Re-export tool functions as module attributes so existing call-sites
 # (`server.remember(...)`, `server.health()`, etc.) continue to resolve.

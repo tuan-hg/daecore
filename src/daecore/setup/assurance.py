@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -63,6 +64,16 @@ def assurance_declarations() -> FeatureDeclarations:
         recipe_ids=(
             "host.sentinel-orphans.repair",
             "host.templates.refresh",
+        ),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="host.integration",
+                capability_id=_CAPABILITY_ID,
+                title="Host integration",
+                purpose="Install and maintain user-scoped Constitution and MCP wiring for supported hosts.",
+                use_when="a local agent host needs setup, parity checking, repair, refresh, or removal.",
+                avoid_when="host integration is not selected or the task concerns Daecore data rather than host wiring.",
+            ),
         ),
     )
 

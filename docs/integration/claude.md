@@ -39,6 +39,12 @@ The Constitution contains no retrieved content, no tool menu, and no
 per-conversation state. Evidence reaches Claude only when it calls a Daecore
 MCP recall tool for a real task.
 
+After MCP connects, Daecore's server instructions add the current stable
+agent-use policy and a compact capability map compiled from shipped feature
+declarations. Claude can read `daecore://capabilities` when it needs the full
+content-free map or current delivery and intent posture; it should not fetch
+that resource for every task.
+
 To hold one workspace out of Daecore without unwiring the host, use
 `daecore disable <workspace>`.
 

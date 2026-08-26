@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -49,6 +50,16 @@ def assurance_declarations() -> FeatureDeclarations:
         capabilities=(capability,),
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="event.integrity",
+                capability_id=_CAPABILITY_ID,
+                title="Event integrity",
+                purpose="Verify the structured event evidence emitted by Daecore operations.",
+                use_when="an audit or diagnosis depends on whether recorded operational events are structurally valid.",
+                avoid_when="the task needs ordinary recall or memory content rather than event verification.",
+            ),
+        ),
     )
 
 

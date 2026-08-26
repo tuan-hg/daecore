@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 _STABLE_ID = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
+_MAX_AGENT_GUIDANCE_CHARS = 280
 
 
 def _require_id(value: str, field: str) -> None:
@@ -57,6 +58,35 @@ class DeepRequirement(str, Enum):
 class EvidencePrivacyClass(str, Enum):
     CONTENT_FREE = "content_free"
     IDENTITY_ONLY = "identity_only"
+
+
+@dataclass(frozen=True, slots=True)
+class AgentCapabilityDeclaration:
+    """Feature-owned semantics used to compile agent capability guidance."""
+
+    family_id: str
+    capability_id: str
+    title: str
+    purpose: str
+    use_when: str
+    avoid_when: str
+
+    def __post_init__(self) -> None:
+        _require_id(self.family_id, "family_id")
+        _require_id(self.capability_id, "capability_id")
+        for field in ("title", "purpose", "use_when", "avoid_when"):
+            value = getattr(self, field)
+            if (
+                not isinstance(value, str)
+                or value != value.strip()
+                or not value
+                or "\n" in value
+                or len(value) > _MAX_AGENT_GUIDANCE_CHARS
+            ):
+                raise ValueError(
+                    f"{field} must be one non-empty line of at most "
+                    f"{_MAX_AGENT_GUIDANCE_CHARS} characters"
+                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +193,7 @@ class HealthContract:
 
 __all__ = [
     "ActivationState",
+    "AgentCapabilityDeclaration",
     "ApplicabilityPolicy",
     "AssuranceArea",
     "CapabilityContract",

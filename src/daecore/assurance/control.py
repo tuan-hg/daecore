@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from daecore.assurance.contracts import (
+    AgentCapabilityDeclaration,
     ApplicabilityPolicy,
     AssuranceArea,
     CapabilityContract,
@@ -75,6 +76,16 @@ def assurance_declarations() -> FeatureDeclarations:
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
         recipe_ids=("monitoring.breach.acknowledge",),
+        agent_capabilities=(
+            AgentCapabilityDeclaration(
+                family_id="evidence.inspection",
+                capability_id=_CAPABILITY_ID,
+                title="Exact evidence inspection",
+                purpose="Inspect one known evidence identity and diagnose assurance findings.",
+                use_when="a recall identity needs lineage, provenance, delivery, classifier, or lifecycle detail.",
+                avoid_when="the information need is open-ended relevance search rather than exact identity inspection.",
+            ),
+        ),
     )
 
 

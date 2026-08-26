@@ -66,7 +66,14 @@ def _format_counts(counts: dict[str, int]) -> str:
     return ', '.join(f'{key}={counts[key]}' for key in sorted(counts))
 
 
-def _resource_json(payload: dict) -> str:
+def _resource_json(payload: dict, *, compact: bool = False) -> str:
+    if compact:
+        return json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
     return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
 
 
