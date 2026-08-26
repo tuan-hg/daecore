@@ -1040,6 +1040,14 @@ def _post_attachment(
     return status, decoded if isinstance(decoded, dict) else {}
 
 
+_ATTACH_CONTROL_TIMEOUT_SEC = 5.0
+_ATTACH_RELEASE_TIMEOUT_SEC = 2.0
+_ATTACH_CLOSE_WAIT_SEC = (
+    _ATTACH_CONTROL_TIMEOUT_SEC + _ATTACH_RELEASE_TIMEOUT_SEC + 1.0
+)
+_ATTACH_SPAWN_ATTEMPT_LIMIT = 3
+
+
 class _ConversationAttachment:
     """Renew one stdio-host conversation lease until the pipe closes.
 
@@ -1060,6 +1068,13 @@ class _ConversationAttachment:
         self._port = port
         self._spawn_timeout = spawn_timeout
         self._allow_spawn = bool(allow_spawn)
+        self._spawn_budget_sec = max(
+            0.0,
+            _env_float("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", 30.0),
+        )
+        self._spawn_budget_started_at: float | None = None
+        self._spawn_attempts = 0
+        self._spawn_give_up_reported = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._lease: tuple[str, int, str, str] | None = None
@@ -1075,7 +1090,11 @@ class _ConversationAttachment:
     def close(self) -> None:
         self._stop.set()
         self._release_current()
-        self._thread.join(timeout=3.0)
+        # The worker can be inside one bounded 5s attach POST followed by its
+        # compensating 2s release. Wait long enough for that exact sequence,
+        # then make one final release pass for a lease published at the edge.
+        self._thread.join(timeout=_ATTACH_CLOSE_WAIT_SEC)
+        self._release_current()
 
     def _set_lease(
         self,
@@ -1104,12 +1123,28 @@ class _ConversationAttachment:
                 "/attach/release",
                 token,
                 {"attachment_id": attachment_id},
-                timeout=2.0,
+                timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
             )
         except (OSError, ValueError):
             # A dead or replaced daemon has already discarded the in-memory
             # lease.  A live daemon expires it by TTL if this best effort fails.
             pass
+
+    def _report_spawn_give_up(self) -> None:
+        if self._spawn_give_up_reported:
+            return
+        self._spawn_give_up_reported = True
+        print(
+            "daecore relay: automatic daemon restart stopped after its "
+            "bounded recovery attempts; run `daecore doctor --fix`, then "
+            "restart the MCP connection.",
+            file=sys.stderr,
+        )
+
+    def _reset_spawn_budget(self) -> None:
+        self._spawn_budget_started_at = None
+        self._spawn_attempts = 0
+        self._spawn_give_up_reported = False
 
     def _ensure_daemon(self) -> None:
         if not self._allow_spawn:
@@ -1124,7 +1159,28 @@ class _ConversationAttachment:
             or _update_in_progress()
         ):
             return
-        _maybe_spawn_daemon(self._host, self._port, self._spawn_timeout)
+        if self._spawn_attempts >= _ATTACH_SPAWN_ATTEMPT_LIMIT:
+            self._report_spawn_give_up()
+            return
+        now = time.monotonic()
+        if self._spawn_budget_started_at is None:
+            self._spawn_budget_started_at = now
+        remaining = self._spawn_budget_sec - (now - self._spawn_budget_started_at)
+        if remaining <= 0:
+            self._report_spawn_give_up()
+            return
+        self._spawn_attempts += 1
+        started = _maybe_spawn_daemon(
+            self._host,
+            self._port,
+            min(self._spawn_timeout, remaining),
+        )
+        elapsed = time.monotonic() - self._spawn_budget_started_at
+        if not started and (
+            self._spawn_attempts >= _ATTACH_SPAWN_ATTEMPT_LIMIT
+            or elapsed >= self._spawn_budget_sec
+        ):
+            self._report_spawn_give_up()
 
     def _run(self) -> None:
         retry_delay = 0.5
@@ -1143,7 +1199,7 @@ class _ConversationAttachment:
                     "/attach",
                     token,
                     {"kind": "conversation"},
-                    timeout=5.0,
+                    timeout=_ATTACH_CONTROL_TIMEOUT_SEC,
                 )
             except (OSError, ValueError):
                 self._stop.wait(retry_delay)
@@ -1165,11 +1221,12 @@ class _ConversationAttachment:
                         "/attach/release",
                         token,
                         {"attachment_id": attachment_id},
-                        timeout=2.0,
+                        timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
                     )
                 except (OSError, ValueError):
                     pass
                 return
+            self._reset_spawn_budget()
 
             expires = payload.get("expires_in_sec")
             try:
@@ -1187,7 +1244,7 @@ class _ConversationAttachment:
                         "/attach/renew",
                         token,
                         {"attachment_id": attachment_id},
-                        timeout=5.0,
+                        timeout=_ATTACH_CONTROL_TIMEOUT_SEC,
                     )
                 except (OSError, ValueError):
                     break

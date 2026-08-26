@@ -492,6 +492,19 @@ class AttachReadyWaitTests:
         assert payload['phase'] == 'pending'
         assert time.monotonic() - started < 1.0
 
+    def test_an_unbegun_coordinator_is_observed_without_waiting(self, monkeypatch):
+        from daecore.server import readiness
+
+        coordinator = readiness.get_coordinator()
+        assert coordinator.begun is False
+        monkeypatch.setattr(
+            coordinator,
+            'wait',
+            lambda _timeout: pytest.fail('an unbegun coordinator never completes'),
+        )
+
+        assert transport._attach_ready_wait(30.0)['phase'] == 'pending'
+
     def test_the_wait_aborts_once_the_drain_gate_stops_accepting(self):
         """A readiness long-poll must not hold a replacement to force-close."""
         from daecore.daemon.drain import get_controller

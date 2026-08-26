@@ -70,6 +70,15 @@ class PublicToolGuardCensusTests:
             f'outside its rate limiter): {unguarded}'
         )
 
+    def test_only_embedding_dependent_tools_request_the_readiness_wait(
+        self, registered_tools,
+    ):
+        guarded = sorted(
+            name for name, fn in registered_tools.items()
+            if getattr(fn, '_daecore_content_readiness', False)
+        )
+        assert guarded == ['recall', 'recall_timeline']
+
     def test_the_retired_per_tool_rate_limiter_is_gone_from_the_surface(self):
         """No tool body can reach a private limiter that no longer exists."""
         import daecore.server as server_package

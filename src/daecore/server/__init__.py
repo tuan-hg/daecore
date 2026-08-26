@@ -122,6 +122,7 @@ from daecore.server.search import (
     _search_timeline_merged,
     _workspace_rowids_for,
 )
+from daecore.server.tool_runtime import ReadinessWaitMiddleware
 
 # Re-export stable-identity primitives only. Locks are never reassigned —
 # import-time binding shares the same object identity with _state, so
@@ -256,6 +257,7 @@ mcp = MCPServer(
     instructions=_INSTRUCTIONS,
     cache_hints=_CACHE_HINTS,
     extensions=_delivery_receipt_extensions(),
+    middleware=[ReadinessWaitMiddleware()],
 )
 
 

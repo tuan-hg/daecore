@@ -22,7 +22,7 @@ applies.
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
 | `DAECORE_DAEMON_URL` | str | _(unset)_ | Connect to an explicit daemon URL; never authorises local auto-spawn |
 | `DAECORE_INSTALL_TRANSACTION_ID` | str | _(unset)_ | Exact completed full-uninstall transaction temporarily passed by an approved install to its readiness daemon child; consumed before the daemon enters its long-lived environment (process plumbing, not an operator knob) |
-| `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before the launcher gives up |
+| `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before a host connector gives up |
 | `DAECORE_REEXEC` | str | _(unset)_ | Set by the entry stub on the redirected child so it runs the CLI directly instead of redirecting again (loop breaker; process plumbing, not an operator knob) |
 | `DAECORE_SEED_VENV` | Path | _(unset)_ | Set by the entry stub on the redirected child: the pipx seed venv this invocation came through, read by seed-drift detection (process plumbing, not an operator knob) |
 | `DAECORE_SERVE_HANDOFF` | str | _(unset)_ | Set by an outdated installation on the serve successor it spawned from runtime/current, so a successor that still diverges refuses instead of hopping again (loop breaker; process plumbing, not an operator knob) |

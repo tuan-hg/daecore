@@ -99,6 +99,7 @@ def _stub_deps() -> None:
                 self._tools: list = []
                 self._prompts: list = []
                 self._resources: list = []
+                self.middleware = list(_kwargs.get('middleware', ()))
 
             def tool(self, name=None):
                 def _decorator(fn):

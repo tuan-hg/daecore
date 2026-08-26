@@ -80,6 +80,7 @@ class LeaseLifecycleTests:
         lease = registry.acquire('conversation')
         clock.now += 90.1
         assert registry.snapshot()['attachments']['conversation'] == 0
+        assert lease['attachment_id'] in registry._leases
         assert registry.renew(lease['attachment_id']) is None
 
 
@@ -182,6 +183,15 @@ class FinalDetachTests:
         assert registry.snapshot()['shutdown_pending'] is False
         snap = registry.snapshot()
         assert snap['keep_running'] is True
+
+    def test_keep_running_is_enforced_by_the_lifetime_decision(self):
+        registry, _clock = _registry(keep_running=True)
+        registry._service_started = True
+        registry._shutdown = lambda _reason: True
+        registry._grace_armed_at = 1.0
+
+        assert self._evaluate(registry) is None
+        assert registry._grace_armed_at is None
 
     def test_unpublished_pidfile_overrides_resident_mode(self):
         registry = AttachmentRegistry(keep_running=True, grace_sec=0.05)
@@ -295,6 +305,30 @@ def test_failed_evaluator_start_can_fall_back_to_the_calling_thread(monkeypatch)
 
     assert fired == ['final-detach']
     assert registry.snapshot()['shutdown_pending'] is True
+
+
+def test_aborted_shutdown_reuses_its_existing_evaluator_thread(monkeypatch):
+    registry = AttachmentRegistry(grace_sec=0.01)
+    attempts: list[str] = []
+    completed = threading.Event()
+
+    def _shutdown(reason: str) -> bool:
+        attempts.append(reason)
+        if len(attempts) == 1:
+            return False
+        completed.set()
+        return True
+
+    registry.install_shutdown(_shutdown)
+    monkeypatch.setattr(
+        threading.Thread,
+        'start',
+        lambda _thread: (_ for _ in ()).throw(RuntimeError('no more threads')),
+    )
+    registry.mark_service_started()
+
+    assert completed.wait(timeout=5.0)
+    assert attempts == ['final-detach', 'final-detach']
 
 
 def _write_owned_pidfile(path) -> None:

@@ -460,6 +460,11 @@ def _attach_ready_wait(wait_sec: float) -> dict | None:
 
     coordinator = get_coordinator()
     budget = max(0.0, min(float(wait_sec), _ATTACH_READY_WAIT_CAP_SEC))
+    if not get_controller().is_accepting_requests():
+        return None
+    initial = coordinator.snapshot()
+    if not coordinator.begun or initial.terminal or budget <= 0:
+        return initial.payload()
     deadline = time.monotonic() + budget
     while True:
         if not get_controller().is_accepting_requests():

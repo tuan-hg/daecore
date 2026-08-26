@@ -224,6 +224,79 @@ def test_unavailable_attachment_boundary_backs_off_instead_of_busy_polling(
     assert waits == [0.5, 1.0]
 
 
+def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
+    monkeypatch, capsys,
+):
+    attempts: list[float] = []
+    monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
+    attachment = mcp_relay._ConversationAttachment(
+        "127.0.0.1", 7424, 60.0,
+    )
+    monkeypatch.setattr(mcp_relay, "_tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(mcp_relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(
+        mcp_relay,
+        "_maybe_spawn_daemon",
+        lambda _host, _port, timeout: attempts.append(timeout) or False,
+    )
+
+    for _ in range(10):
+        attachment._ensure_daemon()
+
+    assert len(attempts) == 3
+    assert all(timeout <= attachment._spawn_budget_sec for timeout in attempts)
+    assert capsys.readouterr().err.count("automatic daemon restart stopped") == 1
+
+
+def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch):
+    attempts: list[float] = []
+    monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
+    attachment = mcp_relay._ConversationAttachment(
+        "127.0.0.1", 7424, 1.0,
+    )
+    monkeypatch.setattr(mcp_relay, "_tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(mcp_relay, "_native_lifecycle_disabled", lambda: False)
+    monkeypatch.setattr(mcp_relay, "_update_in_progress", lambda: False)
+    monkeypatch.setattr(
+        mcp_relay,
+        "_maybe_spawn_daemon",
+        lambda _host, _port, timeout: attempts.append(timeout) or False,
+    )
+
+    for _ in range(4):
+        attachment._ensure_daemon()
+    attachment._reset_spawn_budget()
+    attachment._ensure_daemon()
+
+    assert len(attempts) == 4
+
+
+def test_close_catches_a_lease_published_at_the_join_boundary(monkeypatch):
+    releases: list[str] = []
+    attachment = mcp_relay._ConversationAttachment(
+        "127.0.0.1", 7424, 1.0,
+    )
+
+    class _Thread:
+        def join(self, *, timeout):
+            assert timeout == mcp_relay._ATTACH_CLOSE_WAIT_SEC
+            attachment._lease = ("127.0.0.1", 7424, "late-lease", TOKEN)
+
+    def _post(_host, _port, path, _token, payload, *, timeout):
+        assert timeout == mcp_relay._ATTACH_RELEASE_TIMEOUT_SEC
+        if path == "/attach/release":
+            releases.append(payload["attachment_id"])
+        return 200, {}
+
+    attachment._thread = _Thread()
+    monkeypatch.setattr(mcp_relay, "_post_attachment", _post)
+
+    attachment.close()
+
+    assert releases == ["late-lease"]
+
+
 @pytest.mark.parametrize("kind", ["launcher", "relay"])
 def test_pidfile_ipv6_host_is_bracketed(monkeypatch, tmp_path, kind):
     home = tmp_path / "home"

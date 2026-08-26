@@ -471,6 +471,7 @@ if 'mcp.server.mcpserver' not in sys.modules:
             self._tools: list = []
             self._prompts: list = []
             self._resources: list = []
+            self.middleware = list(_kwargs.get('middleware', ()))
 
         def tool(self, name=None):
             def _decorator(fn):

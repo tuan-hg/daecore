@@ -114,7 +114,10 @@ class ReadinessCoordinator:
             self._repair = repair
             if self._started_at is not None:
                 self._warm_ms = int((time.monotonic() - self._started_at) * 1000)
-        self._complete.set()
+            # First writer wins under the same lock that guards the settled
+            # fields. A second finisher can neither overwrite the snapshot nor
+            # observe an unset event after terminal state is published.
+            self._complete.set()
 
     @property
     def begun(self) -> bool:

@@ -19,6 +19,7 @@ module flag explicitly and lets ``monkeypatch`` restore it.
 """
 from __future__ import annotations
 
+import asyncio
 import shutil
 import tempfile
 import threading
@@ -28,6 +29,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import anyio
 import pytest
 
 from daecore.server import readiness, tool_runtime
@@ -494,6 +496,135 @@ class WarmOutcomeTests:
         assert not snap.terminal
         assert snap.phase == readiness.PHASE_WARMING
         assert elapsed < 2.0
+
+
+def test_first_readiness_finisher_publishes_fields_and_event_atomically():
+    coordinator = readiness.ReadinessCoordinator()
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _BlockingEvent:
+        def __init__(self):
+            self.settled = False
+
+        def is_set(self):
+            return self.settled
+
+        def set(self):
+            entered.set()
+            release.wait(timeout=5.0)
+            self.settled = True
+
+    coordinator._complete = _BlockingEvent()
+    first = threading.Thread(
+        target=lambda: coordinator._finish(
+            readiness.PHASE_READY,
+            posture=readiness.POSTURE_MODEL_FREE,
+        ),
+    )
+    second = threading.Thread(
+        target=lambda: coordinator._finish(
+            readiness.PHASE_FAILED,
+            failure_class=readiness.FAILURE_STARTUP,
+        ),
+    )
+
+    first.start()
+    assert entered.wait(timeout=5.0)
+    second.start()
+    release.set()
+    first.join(timeout=5.0)
+    second.join(timeout=5.0)
+
+    snapshot = coordinator.snapshot()
+    assert snapshot.phase == readiness.PHASE_READY
+    assert snapshot.posture == readiness.POSTURE_MODEL_FREE
+    assert snapshot.failure_class is None
+
+
+def test_readiness_middleware_is_registered_on_the_real_server():
+    import daecore.server as server
+
+    assert any(
+        isinstance(item, tool_runtime.ReadinessWaitMiddleware)
+        for item in server.mcp.middleware
+    )
+
+
+def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
+    started = 0
+    all_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _wait(_timeout_sec):
+        nonlocal started
+        started += 1
+        if started == 40:
+            all_started.set()
+        await release.wait()
+
+    async def _scenario():
+        middleware = tool_runtime.ReadinessWaitMiddleware()
+        ctx = types.SimpleNamespace(
+            method='tools/call', params={'name': 'recall'},
+        )
+
+        async def _next(_ctx):
+            return 'recall'
+
+        calls = [
+            asyncio.create_task(middleware(ctx, _next))
+            for _ in range(40)
+        ]
+        await asyncio.wait_for(all_started.wait(), timeout=2.0)
+        health = await asyncio.wait_for(
+            anyio.to_thread.run_sync(lambda: 'health'),
+            timeout=2.0,
+        )
+        release.set()
+        assert await asyncio.gather(*calls) == ['recall'] * 40
+        return health
+
+    monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
+    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30.0)
+    monkeypatch.setattr(tool_runtime, '_wait_content_path_ready_async', _wait)
+
+    assert anyio.run(_scenario) == 'health'
+
+
+def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch):
+    async def _ready(_timeout_sec):
+        return None
+
+    async def _scenario():
+        middleware = tool_runtime.ReadinessWaitMiddleware()
+        ctx = types.SimpleNamespace(
+            method='tools/call', params={'name': 'recall'},
+        )
+
+        async def _next(_ctx):
+            return await anyio.to_thread.run_sync(
+                lambda: tool_runtime.run_mcp_tool(
+                    'health',
+                    None,
+                    lambda: 'ok',
+                    content_readiness=True,
+                ),
+            )
+
+        return await middleware(ctx, _next)
+
+    monkeypatch.setattr(tool_runtime, '_CONTENT_READINESS_TOOLS', {'recall'})
+    monkeypatch.setattr(tool_runtime, '_resolve_timeout_seconds', lambda: 30.0)
+    monkeypatch.setattr(tool_runtime, '_wait_content_path_ready_async', _ready)
+    monkeypatch.setattr(
+        tool_runtime,
+        '_wait_content_path_ready',
+        lambda _timeout: pytest.fail('middleware prewait ran twice'),
+    )
+    monkeypatch.setattr(tool_runtime, '_enforce_public_tool_rate_limit', lambda *_a: None)
+
+    assert anyio.run(_scenario) == 'ok'
 
 
 class WarmedPostureTests:

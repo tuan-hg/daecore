@@ -7,13 +7,15 @@ a structured MCP error instead of hanging the client forever.
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextvars import ContextVar
 from typing import Any, TypeVar
 
 try:
@@ -62,12 +64,64 @@ _ACTIVE_TIMED_WORKERS = 0
 # state where a cold singleton is not a multi-second ONNX load, so the gate
 # must never fire for them.
 _WARM_GATE_ENABLED = False
+_CONTENT_READINESS_TOOLS: set[str] = set()
+_READINESS_PREWAIT: ContextVar[tuple[float, float] | None] = ContextVar(
+    'daecore_readiness_prewait', default=None,
+)
 
 
 def enable_warm_admission_gate() -> None:
     """Arm the cold-model admission gate for recall-class tools."""
     global _WARM_GATE_ENABLED
     _WARM_GATE_ENABLED = True
+
+
+def _readiness_wait_budget(tool_timeout_sec: float) -> float:
+    if tool_timeout_sec <= 0:
+        return _UNLIMITED_DEADLINE_WARM_WAIT_SEC
+    return max(0.0, tool_timeout_sec - _WARM_WAIT_RESERVE_SEC)
+
+
+async def _wait_content_path_ready_async(tool_timeout_sec: float) -> None:
+    """Wait for daemon readiness without occupying the SDK thread pool."""
+    if not _WARM_GATE_ENABLED:
+        return
+    try:
+        from daecore.server.readiness import get_coordinator
+
+        coordinator = get_coordinator()
+        snap = coordinator.snapshot()
+        if snap.terminal or not coordinator.begun:
+            return
+        budget = _readiness_wait_budget(tool_timeout_sec)
+        deadline = asyncio.get_running_loop().time() + budget
+        while not snap.terminal:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.1, remaining))
+            snap = coordinator.snapshot()
+    except Exception:  # noqa: BLE001 — fail-open availability gate
+        return
+
+
+class ReadinessWaitMiddleware:
+    """Park recall-class MCP requests before the SDK allocates a sync thread."""
+
+    async def __call__(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
+        params = ctx.params if isinstance(ctx.params, Mapping) else {}
+        tool_name = params.get('name') if ctx.method == 'tools/call' else None
+        if tool_name not in _CONTENT_READINESS_TOOLS:
+            return await call_next(ctx)
+
+        timeout_sec = _resolve_timeout_seconds()
+        started = time.perf_counter()
+        await _wait_content_path_ready_async(timeout_sec)
+        token = _READINESS_PREWAIT.set((started, timeout_sec))
+        try:
+            return await call_next(ctx)
+        finally:
+            _READINESS_PREWAIT.reset(token)
 
 
 def harden_registered_tool_arguments(fastmcp: Any) -> None:
@@ -78,6 +132,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
     tools = getattr(manager, '_tools', None)
     if not isinstance(tools, dict):
         raise RuntimeError('MCPServer tool registry is unavailable')
+    content_readiness_tools: set[str] = set()
     for name, tool in tools.items():
         metadata = getattr(tool, 'fn_metadata', None)
         model = getattr(metadata, 'arg_model', None)
@@ -91,6 +146,10 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
                 f'MCPServer tool {name!r} did not reject unknown arguments'
             )
         tool.parameters = parameters
+        if getattr(tool.fn, '_daecore_content_readiness', False):
+            content_readiness_tools.add(name)
+    _CONTENT_READINESS_TOOLS.clear()
+    _CONTENT_READINESS_TOOLS.update(content_readiness_tools)
 
 
 def mcp_tool_guard(
@@ -125,6 +184,7 @@ def mcp_tool_guard(
         # tool passes through this one guard (and so through its rate limiter)
         # by construction rather than by per-tool call sites.
         _wrapped._daecore_tool_guard = tool_name
+        _wrapped._daecore_content_readiness = content_readiness
         return _wrapped
 
     return _decorate
@@ -233,11 +293,7 @@ def _wait_content_path_ready(tool_timeout_sec: float) -> None:
         coordinator = get_coordinator()
         snap = coordinator.snapshot()
         if not snap.terminal and coordinator.begun:
-            budget = (
-                _UNLIMITED_DEADLINE_WARM_WAIT_SEC
-                if tool_timeout_sec <= 0
-                else max(0.0, tool_timeout_sec - _WARM_WAIT_RESERVE_SEC)
-            )
+            budget = _readiness_wait_budget(tool_timeout_sec)
             coordinator.wait(budget)
     except Exception:  # noqa: BLE001 — fail-open availability gate
         return
@@ -262,6 +318,7 @@ def _assert_content_path_warm(tool_name: str) -> None:
         return
     try:
         from daecore.server.readiness import (
+            FAILURE_LOCKED,
             FAILURE_MODELS_MISSING,
             PHASE_FAILED,
             PHASE_READY,
@@ -276,7 +333,7 @@ def _assert_content_path_warm(tool_name: str) -> None:
     if snap.phase == PHASE_FAILED:
         if snap.failure_class == FAILURE_MODELS_MISSING:
             raise _models_missing_error(tool_name, detail=snap.detail, repair=snap.repair)
-        if snap.failure_class == 'locked':
+        if snap.failure_class == FAILURE_LOCKED:
             # Locked-store failures are refused by the store gate before this
             # one, whose error vocabulary is more specific.
             return
@@ -515,9 +572,10 @@ def run_mcp_tool(
     no tool body carries its own enforcement call.
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)
-    timeout_sec = _resolve_timeout_seconds()
-    deadline_started = time.perf_counter()
-    if content_readiness:
+    prewait = _READINESS_PREWAIT.get() if content_readiness else None
+    timeout_sec = prewait[1] if prewait is not None else _resolve_timeout_seconds()
+    deadline_started = prewait[0] if prewait is not None else time.perf_counter()
+    if content_readiness and prewait is None:
         # Recall-class only: park on the readiness completion event BEFORE
         # taking a timed-worker slot, so warm-up waits never occupy the
         # slots the rest of the tool surface needs. The wait still consumes

@@ -203,10 +203,10 @@ class AttachmentRegistry:
         """Content-free lifetime facts for /health and status."""
         with self._cond:
             now = self._monotonic()
-            self._prune_locked()
             counts = {kind: 0 for kind in sorted(ATTACHMENT_KINDS)}
             for lease in self._leases.values():
-                counts[lease['kind']] += 1
+                if lease['deadline'] > now:
+                    counts[lease['kind']] += 1
             grace_remaining = None
             if self._grace_armed_at is not None and not self._closed:
                 grace_remaining = max(
@@ -282,9 +282,12 @@ class AttachmentRegistry:
                         self._closed = False
                         self._shutdown_fired = False
                         self._grace_armed_at = self._monotonic()
-                        self._evaluator = None
                         self._cond.notify_all()
-                    self._ensure_evaluator()
+                    # This evaluator already owns the supervision loop. Keep
+                    # using it instead of trying to allocate a replacement
+                    # thread from inside the thread whose shutdown attempt
+                    # just aborted.
+                    continue
             return
 
     def _stop_for_tests(self) -> None:
@@ -313,6 +316,9 @@ class AttachmentRegistry:
         now = self._monotonic()
         self._prune_locked()
         if not self._service_started or self._shutdown is None:
+            return None
+        if self._keep_running and not self._force_nonresident:
+            self._grace_armed_at = None
             return None
         if self._leases or self._active_requests > 0:
             self._grace_armed_at = None

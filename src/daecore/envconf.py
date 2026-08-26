@@ -472,7 +472,7 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC': EnvVar(
         'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', float, 30.0,
-        'Overall daemon auto-spawn budget before the launcher gives up',
+        'Overall daemon auto-spawn budget before a host connector gives up',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_UPDATE_CHECK': EnvVar(
