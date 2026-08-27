@@ -6,6 +6,40 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: every local checkout is its own workspace, and corpus scope comes
+  from the request (2026-08-27).** A workspace identity is now minted once when
+  a root is registered and never recomputed. Two clones of one repository, and
+  a clone and its linked worktree, are separate workspaces with separate
+  corpora; the Git remote, first commit, and branch remain provenance that
+  explains a workspace without identifying, selecting, or moving one. Ordinary
+  output names a workspace by its display name and root. When two workspaces
+  share a name, commands refuse the bare name and print copyable
+  `NAME@SUFFIX` forms with each root rather than choosing one.
+
+  Corpus scope for a request is resolved from that request's own working
+  directory or an explicit selector, so concurrent callers from different
+  checkouts through one daemon stay independently scoped regardless of
+  ordering, retries, restarts, or reconnects. A request that resolves to no
+  workspace returns an empty corpus channel with a typed
+  `corpus_workspace_unresolved` explanation naming the cause and the remedy;
+  installation-global memory is unaffected, and a write with no workspace
+  evidence stays honestly unattributed.
+
+  `daecore use`, the `set_active_workspace` MCP tool, first-registration
+  pointer publication, and the `last_active.json` file are removed with no
+  alias, hidden command, or compatibility reader. `workspaces='active'` and
+  `workspaces='current'` now mean the requesting workspace and nothing
+  persisted.
+
+- **Added: `daecore absorb NEW_PATH --reattach WORKSPACE` (2026-08-27).** Moves
+  a registered workspace to a new root while preserving its identity, memory
+  attribution, history, and source references, and rebuilding its corpus at the
+  new location. It plans, shows both roots and everything that cannot be
+  preserved, requires the ordinary approval, revalidates immediately before its
+  first write, and journals the move so an interruption converges to the exact
+  predecessor or the complete successor. A matching remote is never evidence
+  that a folder is a moved workspace.
+
 - **Fixed: a DirectML native crash no longer tears down the daemon or fails
   the first recall (2026-08-27).** DirectML reranking, corpus embedding, and
   bulk classification now execute in one serialized child process. An ONNX

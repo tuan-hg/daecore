@@ -413,7 +413,7 @@ moved intact to a journal-bound preserved path before the source is restored.
 | `daecore store recover --from SNAPSHOT` | Restore an executed pre-forget snapshot within the recovery window |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore reports [stats]` | Index health snapshot; `stats` is the default when omitted |
-| `daecore reports ingestion [--workspace ID] [--path PATH \| --all] [--json]` | Verify the current generation's stored ingestion report; the default file list is bounded to attention rows and `--all` requests full evidence |
+| `daecore reports ingestion [--workspace WORKSPACE] [--path PATH \| --all] [--json]` | Verify the current generation's stored ingestion report; the default file list is bounded to attention rows and `--all` requests full evidence |
 | `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, the execution profile and its GPU runtime route, schema, ingestion-report integrity, index generation, host wiring, and memory-store state |
 | `daecore memory maintain --format json` | Dev-only memory maintenance report; hidden from default `--help` but callable by name |
 

@@ -88,13 +88,11 @@ All live operator configuration is in:
 `~/.daecore/config.toml` is the machine-written workspace registry; never put
 operator settings there.
 
-Find the stable workspace ID with:
-
-```bash
-daecore use
-```
-
-Then edit that ID's stanza in the global authority:
+`daecore absorb` writes each registered workspace's stanza into the global
+authority (`~/.daecore/daecore.toml`), keyed by the workspace ID minted for
+that root. If the ID must be mapped back to a root, read the machine-written
+registry; do not edit it. Make the policy change only in the matching stanza of
+the global authority:
 
 ```toml
 schema_version = 2

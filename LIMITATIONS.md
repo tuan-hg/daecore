@@ -22,9 +22,13 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 
 ## Workspace boundary
 
-Workspace selection isolates the canonical corpus only. A bare recall defaults
-to the request workspace (then the active workspace) and returns no corpus rows
-when neither resolves; `workspaces="all"` is the explicit merged-corpus posture.
+Workspace selection isolates the canonical corpus only. Every registered local
+root is its own workspace, including two clones of one repository and a clone
+and its linked worktree. A bare recall is scoped to the workspace the request
+itself resolves to — from the working directory the caller was in — and returns
+no corpus rows when the request resolves to none; `workspaces="all"` is the
+explicit merged-corpus posture. There is no installation-wide "current"
+workspace, so concurrent callers from different checkouts never share scope.
 
 Generated and imported memory is deliberately installation-global under every
 corpus selection. Its `workspace_id` records provenance and does not grant

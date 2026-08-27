@@ -24,8 +24,14 @@ not a user-selectable configuration generation: the product has one
 level. Every registered workspace, including a disabled one, has exactly one
 stanza keyed by its stable workspace ID.
 
-Run bare `daecore use` to show registered IDs. `daecore absorb <path>` creates
-the registry entry and authority stanza together.
+`daecore absorb <path>` creates the registry entry and authority stanza
+together, minting that root its own workspace ID. The ID is internal: it is
+never derived from the repository and never recomputed, so ordinary commands
+take the workspace's name instead — and `NAME@SUFFIX` when two workspaces
+share a name (any command refusing an ambiguous name prints the qualified
+forms to copy). The registry itself lives in `~/.daecore/config.toml`,
+written by `daecore absorb`; each workspace's stanza in the authority file
+below is keyed by the same ID.
 
 ```toml
 schema_version = 2

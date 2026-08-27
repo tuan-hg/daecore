@@ -282,7 +282,7 @@ docs/agents/logs/
 ```
 
 Wire archives in the workspace's stanza in `~/.daecore/daecore.toml` (replace
-`ws-example` with the stable ID shown by `daecore use`):
+`ws-example` with the workspace ID already written in that file):
 
 ```toml
 [[workspace."ws-example".sources]]
