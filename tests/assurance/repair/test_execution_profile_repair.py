@@ -31,5 +31,5 @@ def test_cpu_profile_repair_does_not_require_gpu_hardware(
 
     assert outcome.status == 'fixed'
     assert calls == [[
-        sys.executable, '-m', 'daecore', 'update', '--accelerator', 'cpu',
+        sys.executable, '-m', 'daecore.cli', 'update', '--accelerator', 'cpu',
     ]]

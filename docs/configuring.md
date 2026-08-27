@@ -137,7 +137,6 @@ The authority accepts these top-level tables:
 | `[fusion]` | `mode`, `alpha`, `rrf_k` | daemon restart |
 | `[live_reindex]` | `quiet_window_ms`, `max_wait_ms` | daemon restart |
 | `[daemon]` | `keep_running` | daemon restart |
-| `[update]` | `auto_reconcile` | daemon restart |
 | `[mcp]` | `rate_limit_per_min`, `tool_timeout_sec` | daemon restart |
 | `[recall.cross_workspace]` | `default` (`active`, `all`, or `global`) | daemon restart |
 | `[memory]` | `near_dup_dedup`, `near_dup_threshold` | daemon restart |
@@ -146,8 +145,12 @@ The authority accepts these top-level tables:
 | `[setup.codex]` | `approval_mode` (`approve` or `auto`) | `daecore setup` |
 
 `[embedder]`, `[reranker]`, `[induce]`, `[salience]`, `[retrieval]`,
-`live_reindex.enabled`, `update.auto`, `maintenance.decay_enabled`, and
-`maintenance.synthesis_enabled` are retired and rejected. The former
+`live_reindex.enabled`, `update.auto`, `update.auto_reconcile`,
+`maintenance.decay_enabled`, and
+`maintenance.synthesis_enabled` are retired and rejected. Package-data
+migrations are always explicit: the daemon and the affected commands report
+an owed `daecore refresh --all` or `daecore memory reclassify --all`, and
+the operator runs it. The former
 `maintenance.interval_sec` setting is also rejected because no configurable
 periodic memory task remains. `daemon.idle_timeout_sec` is retired and
 rejected: the daemon is demand-lived and stops a fixed 30 seconds after its

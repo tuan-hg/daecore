@@ -1,27 +1,21 @@
-"""Module entry point — makes `python -m daecore <verb>` work.
+"""Module entry point — makes ``python -m daecore <verb>`` work.
 
-The pipx-installed `daecore` console script is the normal invocation
-path. When that shim is unreachable (the user PATH did not pick up
-the pipx apps-bin — common on Windows when the user profile contains
-a space), agents can still drive the CLI by invoking the package
-directly through Python:
+The installed ``daecore`` console script is the normal invocation path.
+When that script's directory is absent from ``PATH`` (common on Windows
+when the user profile contains a space), ``python -m daecore`` is the
+documented recovery spelling — see ``docs/setup.md`` § Troubleshooting.
 
-    python -m daecore doctor
-
-or, with the pipx venv interpreter, by absolute path:
-
-    Windows: $env:USERPROFILE\\pipx\\venvs\\daecore\\Scripts\\python.exe -m daecore doctor
-    POSIX:   ~/.local/share/pipx/venvs/daecore/bin/python -m daecore doctor
-
-This entry point exists so the chicken-and-egg case (cannot run
-``daecore doctor`` to diagnose PATH because the shim is not on PATH)
-has a documented escape hatch. See ``docs/setup.md`` § Troubleshooting.
+Both spellings share one runtime-selection authority: this module delegates
+to the same ``_daecore_entry`` redirect stub the console script targets, so
+module invocation resolves ``runtime/current`` and hands off to the active
+managed runtime exactly as the script does — it never runs a stale seed
+package or diagnoses a different runtime than the one ``daecore`` serves.
+``daecore.__init__`` stays metadata-only so nothing heavier than the stub
+loads before that handoff decision.
 """
 from __future__ import annotations
 
-import sys
-
-from .cli import main
+from _daecore_entry import main
 
 if __name__ == '__main__':
-    sys.exit(main() or 0)
+    main()

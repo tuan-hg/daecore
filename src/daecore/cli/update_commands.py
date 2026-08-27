@@ -342,6 +342,24 @@ def _published_code_current(
     return _installed_version(current_rt) == target_version
 
 
+def _versions_equal(left: str, right: str) -> bool:
+    """PEP 440 equality, not string equality.
+
+    One side comes from ``importlib.metadata`` (normalized at build time)
+    and the other from the raw ``__version__`` literal, so a valid but
+    non-canonical release string (``0.3.0-rc1`` vs ``0.3.0rc1``) must not
+    fail the runtime-identity gate. Unparseable strings fall back to exact
+    equality, keeping the gate fail-closed on a genuine mismatch."""
+    if left == right:
+        return True
+    try:
+        from packaging.version import Version
+
+        return Version(left) == Version(right)
+    except Exception:  # noqa: BLE001 - an unparseable version cannot match
+        return False
+
+
 @dataclass(frozen=True)
 class _ReconcileAction:
     name: str
@@ -353,9 +371,21 @@ _SAFE_RECONCILE_COMMANDS = frozenset({
     ('memory', 'reclassify', '--all'),
 })
 
+# The bridge answer is a plan over already-persisted fingerprints: config
+# load plus a handful of index/store meta reads, with no model work. The
+# bound is generous because a cold candidate venv pays full interpreter and
+# import start-up; a probe that cannot answer inside it is treated as failed
+# and the update fails closed.
+_DRIFT_PLAN_TIMEOUT_SEC = 300.0
+
+# The internal `_drift-plan` protocol version this updater understands. A
+# candidate emitting a different integer changed the protocol deliberately;
+# the probe fails closed rather than guessing at its plan.
+_DRIFT_PLAN_SCHEMA = 2
+
 
 def _remaining_reconcile_rules(
-    new_exe: str, cwd: str,
+    new_exe: str, cwd: str, *, expected_version: str | None,
 ) -> list[_ReconcileAction] | None:
     """Actions the NEW runtime still plans (``[]`` = provably
     nothing), or ``None`` on any probe failure.
@@ -364,15 +394,48 @@ def _remaining_reconcile_rules(
     through the NEW runtime so the hint reflects the fingerprints the installed
     code actually carries. Rule identity matters: the classifier rule can only
     converge through ``daecore memory reclassify --all`` (an explicit offline
-    operation), so the hint always names the actual owning command."""
+    operation), so the hint always names the actual owning command.
+
+    Fail closed on every irregular answer: a timeout, an exit code other than
+    the plan verdicts (0 clean / 3 drift), stdout that is not exactly one JSON
+    object, an unexpected protocol version, an answer from a runtime other
+    than ``expected_version``, or a planned command outside the closed safe
+    vocabulary."""
+    if not isinstance(expected_version, str) or not expected_version:
+        # Without an independently read distribution version, the caller
+        # cannot prove that the subprocess answer came from the runtime it
+        # intended to probe.
+        return None
     cmd = [new_exe, '_drift-plan']
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', cwd=cwd,
-                              env=_isolated_runtime_env())
-        payload = json.loads(proc.stdout or '{}')
+                              env=_isolated_runtime_env(),
+                              timeout=_DRIFT_PLAN_TIMEOUT_SEC)
+        if proc.returncode not in (0, 3):
+            return None
+        # One JSON object and nothing else: json.loads refuses trailing text,
+        # and any leading chrome breaks the parse, so a noisy child cannot
+        # smuggle a plan past this read.
+        payload = json.loads(proc.stdout)
+        if not isinstance(payload, dict):
+            return None
+        if payload.get('ok') is not True:
+            return None
+        if payload.get('schema_version') != _DRIFT_PLAN_SCHEMA:
+            return None
+        responder = payload.get('runtime_version')
+        if not isinstance(responder, str) or not responder:
+            return None
+        if not _versions_equal(responder, expected_version):
+            return None
         planned = payload.get('planned')
-        if payload.get('ok') is not True or not isinstance(planned, list):
+        if not isinstance(planned, list):
+            return None
+        drift = payload.get('drift')
+        if not isinstance(drift, bool) or drift != bool(planned):
+            return None
+        if proc.returncode != (3 if drift else 0):
             return None
         actions: list[_ReconcileAction] = []
         for rule in planned:
@@ -393,7 +456,7 @@ def _remaining_reconcile_rules(
                 return None
             actions.append(_ReconcileAction(name, command_tuple))
         return actions
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
 
@@ -431,6 +494,8 @@ def _converge_data_migrations(
     new_exe: str,
     cwd: str,
     rules: list[_ReconcileAction] | None,
+    *,
+    expected_version: str | None,
 ) -> tuple[bool, str | None]:
     """Run planned migrations and prove the new runtime now plans nothing.
 
@@ -453,7 +518,9 @@ def _converge_data_migrations(
         if rc != 0:
             rendered = ' '.join(command[1:])
             return False, f'`daecore {rendered}` failed with exit {rc}'
-    remaining = _remaining_reconcile_rules(new_exe, cwd)
+    remaining = _remaining_reconcile_rules(
+        new_exe, cwd, expected_version=expected_version,
+    )
     if remaining is None:
         return False, 'the new runtime could not verify data migration convergence'
     if remaining:
@@ -1325,11 +1392,13 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     except (OSError, ValueError, RuntimeError):
         intent_pending = True
     reconcile_rules: list[_ReconcileAction] | None = []
+    pre_installed_version = _installed_version(pre_venv)
     if code_current:
         templates_stale = not _templates_current(daecore_exe_pre)
         reconcile_rules = _remaining_reconcile_rules(
             daecore_exe_pre,
             reconcile_cwd,
+            expected_version=pre_installed_version,
         )
         reconcile_pending = reconcile_rules is None or bool(reconcile_rules)
 
@@ -1442,6 +1511,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
                 daecore_exe_pre,
                 reconcile_cwd,
                 reconcile_rules,
+                expected_version=pre_installed_version,
             )
             if migration_error is not None:
                 term.step(
@@ -1730,7 +1800,10 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             stream=sys.stderr,
         )
 
-    migration_rules = _remaining_reconcile_rules(new_exe, reconcile_cwd)
+    new_installed_version = _installed_version(new_venv)
+    migration_rules = _remaining_reconcile_rules(
+        new_exe, reconcile_cwd, expected_version=new_installed_version,
+    )
     if migration_rules:
         _stage(
             'apply', 'Converging package data',
@@ -1740,6 +1813,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         new_exe,
         reconcile_cwd,
         migration_rules,
+        expected_version=new_installed_version,
     )
     if migration_error is not None:
         term.step(
@@ -1763,7 +1837,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     # Provenance is part of the journaled commit. Read it back here rather than
     # publishing a second, non-transactional receipt after the commit point.
     _stage('apply', 'Checking update currency', 'verifying the managed runtime receipt')
-    version_after = _installed_version(new_venv)
+    version_after = new_installed_version
     current_after = runtime.current_target()
     if version_after is None or current_after is None:
         state_error = 'the promoted runtime identity could not be read'

@@ -198,19 +198,6 @@ class DaemonConfig:
 
 
 @dataclass(frozen=True)
-class UpdateConfig:
-    """`[update]` table — package-data convergence policy.
-
-    `auto_reconcile` gates the daemon's boot-time convergence executor. Package
-    data migrations are currently all expensive, so detection is automatic but
-    execution remains explicit: `daecore refresh --all` owns index semantics and
-    `daecore memory reclassify --all` owns stored facets. False also disables
-    any future cheap background convergence rules.
-    """
-    auto_reconcile: bool = True
-
-
-@dataclass(frozen=True)
 class McpConfig:
     """`[mcp]` table — MCP server behavior."""
     rate_limit_per_min: int = 60
@@ -394,7 +381,6 @@ class Config:
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
-    update: UpdateConfig = field(default_factory=UpdateConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)

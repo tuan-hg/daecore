@@ -171,18 +171,15 @@ class LoadConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, r'idle_timeout_sec is retired.*keep_running'):
             load_test_config(f)
 
-    def test_update_and_mcp_sections_parse(self):
+    def test_mcp_section_parses(self):
         f = self._write(
             'schema_version = 1\n'
-            '[update]\n'
-            'auto_reconcile = false\n'
             '[mcp]\n'
             'rate_limit_per_min = 7\n'
             'tool_timeout_sec = 12.5\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         cfg = load_test_config(f)
-        self.assertIs(cfg.update.auto_reconcile, False)
         self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
         self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
 
@@ -192,6 +189,19 @@ class LoadConfigTests(unittest.TestCase):
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaisesRegex(config.ConfigError, r'update\.auto is retired'):
+            load_test_config(f)
+
+    def test_retired_update_auto_reconcile_is_rejected(self):
+        # The daemon's automatic-reconciliation executor is retired: migrations
+        # are always explicit, so the gate has nothing left to configure and a
+        # leftover key must fail loudly instead of silently parsing.
+        f = self._write(
+            'schema_version = 1\n[update]\nauto_reconcile = false\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        with self.assertRaisesRegex(
+            config.ConfigError, r'update\.auto_reconcile is retired',
+        ):
             load_test_config(f)
 
     def test_retired_security_table_is_rejected(self):

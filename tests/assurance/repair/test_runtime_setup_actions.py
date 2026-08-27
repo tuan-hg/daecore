@@ -114,7 +114,7 @@ class GpuRuntimeActionTests:
         assert outcome.status == 'fixed'
         assert 'CUDA' in outcome.detail
         (command,) = calls
-        assert command[:3] == [sys.executable, '-m', 'daecore']
+        assert command[:3] == [sys.executable, '-m', 'daecore.cli']
         assert command[-3:] == ['update', '--accelerator', 'cuda']
 
     def test_visible_provider_still_runs_the_fixed_runtime_gate(

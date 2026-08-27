@@ -63,7 +63,6 @@ from daecore.config.schema import (
     MemoryConfig,
     RetiredConfigKeyError,
     SourceConfig,
-    UpdateConfig,
     validate_current_config_data,
 )
 from daecore.paths import home
@@ -747,14 +746,12 @@ def _build_config(
             "update.auto is retired because Daecore never installs code "
             "unattended; remove it and run `daecore update` explicitly"
         )
-    raw_auto_reconcile = update_section.get("auto_reconcile")
-    if raw_auto_reconcile is not None and not isinstance(raw_auto_reconcile, bool):
+    if "auto_reconcile" in update_section:
         raise ConfigError(
-            f"update.auto_reconcile must be a boolean (got {raw_auto_reconcile!r})"
+            "update.auto_reconcile is retired because package-data migrations "
+            "are always explicit (`daecore refresh --all`, `daecore memory "
+            "reclassify --all`); the daemon only reports owed migrations"
         )
-    update_cfg = UpdateConfig(
-        auto_reconcile=raw_auto_reconcile if raw_auto_reconcile is not None else True,
-    )
 
     mcp_section = data.get("mcp") or {}
     _default_mcp = McpConfig()
@@ -810,7 +807,6 @@ def _build_config(
         discovery=discovery_cfg,
         live_reindex=live_reindex,
         daemon=daemon_cfg,
-        update=update_cfg,
         mcp=mcp_cfg,
         cross_workspace=cross_workspace_cfg,
         memory=memory_cfg,

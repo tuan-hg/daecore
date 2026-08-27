@@ -13,13 +13,13 @@ since.
 
 This module stays free of any import from the ``daecore`` package at
 module scope, and the functions below do not touch it either until the
-very last step. Importing even a single leaf module such as
-``daecore.paths`` runs ``daecore/__init__.py``, which pulls in the memory
-store and the rest of the retrieval stack -- exactly the startup cost this
-stub exists to avoid paying before it has even decided which installed
-version should handle the command. Everything here is standard library
-until the point where redirection is ruled out and the real CLI is
-imported lazily, on the one path that actually needs it.
+very last step: the stub must decide which installed version handles the
+command using this venv's standard library alone, so its behavior can
+never depend on the package bytes it exists to route around. The real CLI
+is imported lazily, on the one path where redirection is ruled out.
+``python -m daecore`` shares this exact authority — ``daecore.__main__``
+delegates to :func:`main` — so both public spellings select the same
+runtime.
 """
 from __future__ import annotations
 

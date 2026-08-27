@@ -83,8 +83,10 @@ def _apply_gpu_runtime_plan(
             status='error',
             detail='the approved runtime plan is not a registered provider contract',
         )
+    # ``-m daecore.cli`` is the private direct-dispatch boundary: the repair
+    # must run through THIS interpreter, not the ``runtime/current`` redirect.
     command = [
-        sys.executable, '-m', 'daecore', 'update', '--accelerator',
+        sys.executable, '-m', 'daecore.cli', 'update', '--accelerator',
         plan.provider_mode,
     ]
     if ctx.dry_run:

@@ -61,9 +61,9 @@ _GLOBAL_TABLE_SCHEMA: dict[str, dict[str, object]] = {
         'idle_timeout_sec': int,
     },
     'update': {
-        'auto_reconcile': bool,
-        # Retained only so the loader can emit its precise retired-key error.
+        # Retained only so the loader can emit its precise retired-key errors.
         'auto': bool,
+        'auto_reconcile': bool,
     },
     'mcp': {'rate_limit_per_min': int, 'tool_timeout_sec': _NUMBER},
     'recall': {'cross_workspace': {'default': str}},
@@ -617,7 +617,6 @@ def semantic_group_identities(doc: AuthorityDocument, registry=None) -> dict[str
         'fusion': asdict(cfg.fusion),
         'live_reindex': asdict(cfg.live_reindex),
         'daemon': asdict(cfg.daemon),
-        'update': asdict(cfg.update),
         'mcp': asdict(cfg.mcp),
         'cross_workspace': asdict(cfg.cross_workspace),
         'memory': asdict(cfg.memory),

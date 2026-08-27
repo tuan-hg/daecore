@@ -70,7 +70,7 @@ class AccelerationApplyTests:
         )
         assert note is None
         assert commands == [[
-            sys.executable, '-m', 'daecore', 'update', '--accelerator', 'dml',
+            sys.executable, '-m', 'daecore.cli', 'update', '--accelerator', 'dml',
         ]]
 
     def test_failed_transition_finishes_on_cpu_with_one_repair(

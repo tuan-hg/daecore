@@ -19,7 +19,6 @@ from daecore.config.schema import (
     LiveReindexConfig,
     McpConfig,
     SourceConfig,
-    UpdateConfig,
 )
 
 __all__ = [
@@ -38,7 +37,6 @@ __all__ = [
     "LiveReindexConfig",
     "McpConfig",
     "SourceConfig",
-    "UpdateConfig",
     # loader
     "load_config",
     "_load_daemon_boot_state",

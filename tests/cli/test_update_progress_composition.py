@@ -59,6 +59,7 @@ def test_data_migration_child_does_not_render_a_second_lifecycle() -> None:
             'C:/runtime/daecore.exe',
             'C:/workspace',
             [update._ReconcileAction('schema', ('refresh', '--all'))],
+            expected_version=None,
         )
 
     assert ok is True

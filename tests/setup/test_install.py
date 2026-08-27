@@ -726,54 +726,41 @@ class InstallReadinessTests:
         assert readiness.status == 'memory-ready'
         assert observed == ['approved-transaction']
 
-    def test_readiness_waits_for_daemon_owned_cheap_convergence(
-        self, tmp_path, monkeypatch,
+    def test_readiness_accepts_converged_fingerprints_in_one_read(
+        self, monkeypatch,
     ):
         from daecore.setup import install
 
         config = object()
-        pending = iter([
-            (SimpleNamespace(name='classifier', cost='cheap'),),
-            (),
-        ])
-        sleeps: list[float] = []
         monkeypatch.setattr(
             install,
             '_pending_install_reconciliations',
             lambda observed: (
-                next(pending)
+                ()
                 if observed is config
                 else pytest.fail('readiness inspected a different config')
             ),
         )
-        monkeypatch.setattr(install.time, 'sleep', sleeps.append)
 
-        converged, detail = install._wait_for_install_convergence(
-            config,
-            timeout_sec=1.0,
-            poll_sec=0.01,
-        )
+        converged, detail = install._wait_for_install_convergence(config)
 
         assert converged is True
         assert detail == 'stored fingerprints match the installed package'
-        assert sleeps == [0.01]
 
-    def test_readiness_never_waits_for_operator_only_expensive_reconcile(
+    def test_readiness_never_waits_for_operator_owned_reconcile(
         self, monkeypatch,
     ):
+        # Every registered rule is operator-owned, so pending drift fails
+        # readiness immediately with the exact owning command — install never
+        # turns readiness into an implicit rebuild approval or a poll loop.
         from daecore.setup import install
 
         monkeypatch.setattr(
             install,
             '_pending_install_reconciliations',
             lambda _config: (SimpleNamespace(
-                name='embedder', cost='expensive', command=('refresh', '--all'),
+                name='embedder', command=('refresh', '--all'),
             ),),
-        )
-        monkeypatch.setattr(
-            install.time,
-            'sleep',
-            lambda _seconds: pytest.fail('operator-only drift must fail immediately'),
         )
 
         converged, detail = install._wait_for_install_convergence(object())

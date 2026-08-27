@@ -1,8 +1,10 @@
-"""Pure planner tests for the reconcile registry (verification hooks for
-the self-reconciling reconciliation behavior)."""
+"""Pure planner tests for the reconcile registry.
+
+Verification hooks for the diff→rules mapping: ordering, dedup, the
+missing-anchor fail-safe, and purity."""
 from __future__ import annotations
 
-from daecore.cli.drift_planner import RECONCILE_RULES, plan_reconciliations
+from daecore.reconcile import RECONCILE_RULES, plan_reconciliations
 from daecore.storage.schema import SCHEMA_VERSION
 
 CURRENT_SCHEMA = str(SCHEMA_VERSION)
@@ -58,3 +60,23 @@ def test_plan_reconciliations_has_no_side_effects_and_uses_default_registry():
     second = plan_reconciliations(stored, package)
     assert [r.name for r in first] == [r.name for r in second]
     assert first[0].name in {r.name for r in RECONCILE_RULES}
+
+
+def test_unknown_rule_subject_is_refused_at_construction():
+    # An unknown subject would slip past the absence-is-not-drift filter and
+    # plan against a home with nothing to converge; construction fails first.
+    import pytest
+
+    from daecore.reconcile import ReconcileRule
+
+    with pytest.raises(ValueError, match="unknown subject 'stores'"):
+        ReconcileRule(
+            name='future', meta_key='future_key', package_fp=lambda: 'pkg',
+            command=['refresh', '--all'], order=0, subject='stores',
+        )
+
+
+def test_every_registered_rule_declares_a_known_subject():
+    from daecore.reconcile import RECONCILE_RULES
+
+    assert all(rule.subject in ('index', 'store') for rule in RECONCILE_RULES)

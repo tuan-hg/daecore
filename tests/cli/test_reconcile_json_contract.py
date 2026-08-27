@@ -1,8 +1,9 @@
-"""Host-internal drift-plan JSON handoff contract.
+"""Host-internal `_drift-plan` JSON handoff contract.
 
-The build-from-scratch contracted surface: exercises the envelope across the
-three states a machine consumer sees — no drift, drift planned, and a planning
-failure — asserting the versioned envelope shape and the exit-code mapping.
+Exercises the versioned envelope across the three states the cross-runtime
+caller sees — no drift, drift planned, and a planning failure — asserting the
+schema-2 shape (one object, ``runtime_version`` identity, no execution) and
+the exit-code mapping.
 """
 from __future__ import annotations
 
@@ -14,9 +15,11 @@ from unittest import mock
 
 import pytest
 
+import daecore.reconcile as reconcile_mod
+from daecore import __version__ as runtime_version
 from daecore.cli import drift_commands as rc
 from daecore.cli import exit_codes
-from daecore.cli.drift_planner import ReconcileRule
+from daecore.reconcile import ReconcileRule
 
 
 @pytest.fixture(autouse=True)
@@ -30,19 +33,21 @@ def _args(**kw):
     return Namespace(**base)
 
 
-def _rule(name, command, cost='cheap'):
+def _rule(name, command):
     return ReconcileRule(
         name=name, meta_key=f'{name}_key', package_fp=lambda: 'pkg',
-        command=command, cost=cost, order=0,
+        command=command, order=0, subject='index',
     )
 
 
 def _run_json(args, plan=None, raises=None):
     """Run the hidden read-only bridge with its planner mocked."""
     patch_plan = (
-        mock.patch.object(rc, 'plan_reconciliations', side_effect=raises)
+        mock.patch.object(reconcile_mod, 'plan_current', side_effect=raises)
         if raises is not None
-        else mock.patch.object(rc, 'plan_reconciliations', return_value=plan or [])
+        else mock.patch.object(
+            reconcile_mod, 'plan_current', return_value=tuple(plan or ()),
+        )
     )
     with patch_plan:
         buf = io.StringIO()
@@ -55,27 +60,29 @@ def _run_json(args, plan=None, raises=None):
 def test_no_drift_envelope_and_exit_zero():
     code, obj = _run_json(_args(), plan=[])
     assert code == exit_codes.OK
-    assert obj['schema_version'] == 1
+    assert obj['schema_version'] == 2
     assert obj['ok'] is True
     assert obj['drift'] is False
     assert obj['planned'] == []
+    assert obj['runtime_version'] == runtime_version
 
 
 def test_drift_envelope_and_exit_three():
-    plan = [_rule('schema', ['refresh', '--all'], cost='expensive')]
+    plan = [_rule('schema', ['refresh', '--all'])]
     code, obj = _run_json(_args(), plan=plan)
     assert code == exit_codes.DRIFT
     assert obj['ok'] is True
     assert obj['drift'] is True
     assert obj['planned'] == [
-        {'name': 'schema', 'cost': 'expensive', 'command': ['refresh', '--all']},
+        {'name': 'schema', 'command': ['refresh', '--all']},
     ]
+    assert obj['runtime_version'] == runtime_version
 
 
 def test_planning_failure_emits_error_envelope_and_exit_one():
     code, obj = _run_json(_args(), raises=RuntimeError('index unreadable'))
     assert code == exit_codes.FAILED
-    assert obj['schema_version'] == 1
+    assert obj['schema_version'] == 2
     assert obj['ok'] is False
     assert 'index unreadable' in obj['error']
     assert 'planned' not in obj  # a failed probe has no plan
@@ -85,3 +92,29 @@ def test_hidden_bridge_never_executes_a_migration():
     code, obj = _run_json(_args(), plan=[_rule('embedder', ['refresh', '--all'])])
     assert code == exit_codes.DRIFT
     assert obj['drift'] is True
+
+
+def test_bridge_rejects_arguments_outside_the_closed_protocol():
+    from tests.cli.test_cli_help_surface import _run_cli
+
+    result = _run_cli('_drift-plan', '--verbose')
+    assert result.returncode == 2
+    result = _run_cli('_drift-plan', 'extra')
+    assert result.returncode == 2
+
+
+def test_public_reconcile_verb_is_removed_and_internal_drift_bridge_is_hidden():
+    from daecore.cli.parser import _build_command_handlers, build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(['reconcile'])
+    assert exc.value.code == 2
+
+    args = parser.parse_args(['_drift-plan'])
+    assert args.cmd == '_drift-plan'
+    handlers = _build_command_handlers()
+    assert 'reconcile' not in handlers
+    assert (handlers['_drift-plan'].module, handlers['_drift-plan'].name) == (
+        'drift_commands', 'cmd_drift_plan',
+    )

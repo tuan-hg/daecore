@@ -172,7 +172,7 @@ class _Harness:
             up, '_templates_current', return_value=True))
         self.reconcile_probes: list[tuple] = []
 
-        def _record_probe(new_exe, cwd):
+        def _record_probe(new_exe, cwd, *, expected_version=None):
             self.reconcile_probes.append((new_exe, cwd))
             return []
 

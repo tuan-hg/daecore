@@ -1667,7 +1667,7 @@ def test_classifier_anchor_always_writes_the_package_version(
 
     assert anchored["classifier_version"] == CLASSIFIER_BUNDLE.classifier_version
 
-    from daecore.cli.drift_planner import (
+    from daecore.reconcile import (
         RECONCILE_RULES,
         plan_reconciliations,
     )

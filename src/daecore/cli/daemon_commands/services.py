@@ -176,18 +176,15 @@ def _start_convergence_executor(
     cadence_sec: float = 300.0,
     stop_event=None,
 ):
-    """Start the daemon-owned auto-reconcile executor thread.
+    """Start the daemon-owned drift-surfacing thread.
 
-    Converges drift the boot pass detected (schema / embedder / classifier)
-    and retries backed-off rules on a slow cadence. ALWAYS started —
-    convergence is a core lifecycle guarantee, so it must not sit behind
-    ``_start_scheduler``'s enablement gate. A DEDICATED thread rather than a
-    scheduler task: the per-rule backoff state (`reconcile-failures.json`)
-    already owns retry
-    timing, so a scheduler `last_run` would be a second, conflicting source of
-    truth. Each pass is drain-aware and serialized by `reconcile.lock`; the
-    thread dies with the process (a force-close drain kills it mid-rule
-    safely — see `daecore.daemon.convergence`).
+    Keeps drift the boot pass detected (schema / embedder / classifier)
+    visible on a slow cadence while the daemon runs; execution belongs to
+    `daecore update` and the exact owner commands findings name. ALWAYS
+    started — drift visibility is a core lifecycle guarantee, so it must not
+    sit behind ``_start_scheduler``'s enablement gate. Each pass is pure
+    reads plus one diagnostic event; the thread dies with the process
+    (see `daecore.daemon.convergence`).
     """
     import logging as _logging
     import threading as _threading
@@ -207,19 +204,30 @@ def _start_convergence_executor(
                 return
         else:
             _time.sleep(initial_delay_sec)
+        # The owed plan from this loop's last completed pass. An unchanged
+        # plan is not re-logged or re-recorded — one line per change keeps a
+        # standing migration visible without ~288 identical lines a day.
+        last_pending = None
         while True:
             try:
                 with background_mutation_unit("package-convergence") as admitted:
                     if admitted:
-                        result = run_convergence_pass(args, config=config)
-                        if result.ran:
+                        result = run_convergence_pass(
+                            args, config=config, previous_pending=last_pending,
+                        )
+                        if result.pending and result.pending != last_pending:
                             _log.info(
-                                "daecore convergence: reconciled %s",
-                                ", ".join(result.ran),
+                                "daecore drift: operator migration owed for %s",
+                                ", ".join(result.pending),
                             )
+                        if not result.deferred:
+                            # A deferred pass assessed nothing; keep the last
+                            # known plan so the post-update pass re-compares
+                            # against real state.
+                            last_pending = result.pending
             except Exception as exc:  # noqa: BLE001 — a pass hiccup never kills the loop
                 _log.warning(
-                    "daecore convergence: pass skipped — %s: %s",
+                    "daecore drift surfacing: pass skipped — %s: %s",
                     type(exc).__name__, exc,
                 )
             if stop_event is not None:

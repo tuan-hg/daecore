@@ -140,9 +140,11 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
     # The runtime change runs through the one update-owned transition: the
     # candidate is staged, provider-verified, and its models prepared before
     # activation. This runs after the base install work, so update also owns
-    # the real-daemon verification and automatic rollback.
+    # the real-daemon verification and automatic rollback. ``-m daecore.cli``
+    # is the private direct-dispatch boundary: the child must run THIS
+    # interpreter's update, not whatever ``runtime/current`` names.
     command = [
-        sys.executable, '-m', 'daecore', 'update',
+        sys.executable, '-m', 'daecore.cli', 'update',
         '--accelerator', str(plan.mode),
     ]
     try:
@@ -187,7 +189,7 @@ def _apply_acceleration_install_plan(plan, runtime_config) -> str | None:
         if active is not None and active.pending is not None:
             try:
                 completed = subprocess.run(
-                    [sys.executable, '-m', 'daecore', 'refresh'],
+                    [sys.executable, '-m', 'daecore.cli', 'refresh'],
                     check=False,
                     **no_window_kwargs(),
                 )

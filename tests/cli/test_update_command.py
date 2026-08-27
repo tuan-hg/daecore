@@ -138,7 +138,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         """
         calls: list[list[str]] = []
         requests: list[activation.UpdateActivationRequest] = []
-        from daecore.cli.drift_planner import RECONCILE_RULES
+        from daecore.reconcile import RECONCILE_RULES
 
         by_name = {rule.name: tuple(rule.command) for rule in RECONCILE_RULES}
         def to_actions(names):

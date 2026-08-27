@@ -1,4 +1,4 @@
-"""Held-handle file lock — the primitive behind ``reconcile.lock``.
+"""Held-handle file lock — the shared single-writer primitive.
 
 An OS-exclusive lock held for the life of a file handle: released when the
 handle closes or the owning process dies, never by an elapsed timer. Liveness
@@ -7,8 +7,10 @@ holder reads as stale regardless of age (no TTL). A non-blocking acquire
 returns ``None`` on contention — the caller defers, it never queues.
 
 Mirrors the semantics of ``daecore.daemon.update``'s update lock (the
-shipped side-by-side-update primitive) so reconcile-side callers reuse the
-platform dance rather than re-deriving it.
+shipped side-by-side-update primitive) so every other single-writer caller —
+reclassify, native-import consent, watcher state, registry and authority
+transactions, doctor sessions — reuses the platform dance rather than
+re-deriving it.
 """
 from __future__ import annotations
 

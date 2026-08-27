@@ -101,12 +101,18 @@ class ReconcilePlanProbeTests(unittest.TestCase):
 
     def test_exact_runtime_probe_threads_cwd(self):
         completed = mock.Mock(
-            stdout='{"ok":true,"planned":[{"name":"schema","command":["refresh","--all"]}]}',
+            returncode=3,
+            stdout=(
+                '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
+                '"drift":true,"planned":'
+                '[{"name":"schema","command":["refresh","--all"]}]}'
+            ),
         )
         with mock.patch.object(up.subprocess, 'run', return_value=completed) as run:
             result = up._remaining_reconcile_rules(
                 'C:/runtime/daecore.exe',
                 'C:/unregistered-cwd',
+                expected_version='9.9.9',
             )
 
         self.assertEqual(result, [up._ReconcileAction('schema', ('refresh', '--all'))])
@@ -121,9 +127,108 @@ class ReconcilePlanProbeTests(unittest.TestCase):
             'encoding': 'utf-8',
             'errors': 'replace',
             'cwd': 'C:/unregistered-cwd',
+            'timeout': up._DRIFT_PLAN_TIMEOUT_SEC,
         })
         self.assertNotIn('PYTHONPATH', env)
         self.assertNotIn('PYTHONHOME', env)
+
+    def _probe(self, *, returncode=3, stdout=None, expected_version='9.9.9'):
+        completed = mock.Mock(
+            returncode=returncode,
+            stdout=stdout if stdout is not None else (
+                '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
+                '"drift":true,"planned":'
+                '[{"name":"schema","command":["refresh","--all"]}]}'
+            ),
+        )
+        with mock.patch.object(up.subprocess, 'run', return_value=completed):
+            return up._remaining_reconcile_rules(
+                'C:/runtime/daecore.exe', 'C:/cwd',
+                expected_version=expected_version,
+            )
+
+    def test_probe_fails_closed_on_a_wrong_runtime_answer(self):
+        self.assertIsNone(self._probe(expected_version='1.0.0'))
+
+    def test_probe_fails_closed_when_expected_runtime_identity_is_unreadable(self):
+        with mock.patch.object(up.subprocess, 'run') as run:
+            self.assertIsNone(up._remaining_reconcile_rules(
+                'C:/runtime/daecore.exe', 'C:/cwd', expected_version=None,
+            ))
+        run.assert_not_called()
+
+    def test_probe_accepts_pep440_equivalent_version_spellings(self):
+        # importlib.metadata reports the normalized form while __version__ is
+        # the raw release literal; `0.3.0-rc1` and `0.3.0rc1` are the same
+        # PEP 440 version and must not fail the runtime-identity gate.
+        result = self._probe(
+            stdout=(
+                '{"ok":true,"schema_version":2,"runtime_version":"0.3.0rc1",'
+                '"drift":true,"planned":'
+                '[{"name":"schema","command":["refresh","--all"]}]}'
+            ),
+            expected_version='0.3.0-rc1',
+        )
+        self.assertEqual(
+            result, [up._ReconcileAction('schema', ('refresh', '--all'))],
+        )
+
+    def test_probe_fails_closed_on_unparseable_version_strings(self):
+        self.assertIsNone(self._probe(
+            stdout=(
+                '{"ok":true,"schema_version":2,"runtime_version":"not-a-version",'
+                '"drift":false,"planned":[]}'
+            ),
+            expected_version='also!bad',
+        ))
+
+    def test_probe_fails_closed_on_an_unexpected_protocol_version(self):
+        self.assertIsNone(self._probe(stdout=(
+            '{"ok":true,"schema_version":1,"runtime_version":"9.9.9",'
+            '"drift":false,"planned":[]}'
+        )))
+
+    def test_probe_fails_closed_on_a_nonzero_non_drift_exit(self):
+        self.assertIsNone(self._probe(returncode=1))
+
+    def test_probe_fails_closed_on_noisy_stdout(self):
+        self.assertIsNone(self._probe(stdout=(
+            'warming up...\n'
+            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
+            '"drift":false,"planned":[]}'
+        )))
+
+    def test_probe_fails_closed_on_an_unknown_planned_command(self):
+        self.assertIsNone(self._probe(stdout=(
+            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
+            '"drift":true,'
+            '"planned":[{"name":"schema","command":["rm","-rf"]}]}'
+        )))
+
+    def test_probe_fails_closed_when_exit_and_payload_disagree(self):
+        self.assertIsNone(self._probe(returncode=0))
+
+    def test_probe_fails_closed_when_drift_and_plan_disagree(self):
+        self.assertIsNone(self._probe(stdout=(
+            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
+            '"drift":false,'
+            '"planned":[{"name":"schema","command":["refresh","--all"]}]}'
+        )))
+
+    def test_probe_accepts_a_consistent_clean_answer(self):
+        self.assertEqual(self._probe(returncode=0, stdout=(
+            '{"ok":true,"schema_version":2,"runtime_version":"9.9.9",'
+            '"drift":false,"planned":[]}'
+        )), [])
+
+    def test_probe_fails_closed_on_timeout(self):
+        with mock.patch.object(
+            up.subprocess, 'run',
+            side_effect=up.subprocess.TimeoutExpired(cmd='x', timeout=1),
+        ):
+            self.assertIsNone(up._remaining_reconcile_rules(
+                'C:/runtime/daecore.exe', 'C:/cwd', expected_version='9.9.9',
+            ))
 
 
 class CwdWorkspaceLabelTests(unittest.TestCase):

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 import sys
-import time
 from typing import TYPE_CHECKING
 
 from daecore import envconf, term
@@ -479,56 +478,29 @@ def _unfinished_acceleration_repair() -> str:
 
 def _pending_install_reconciliations(config) -> tuple:
     """Return the live stored-vs-package reconciliation plan without mutation."""
-    from daecore.cli.drift_commands import (
-        _eligible_rules,
-        _package_fingerprints,
-        _stored_fingerprints_for,
-    )
-    from daecore.cli.drift_planner import plan_reconciliations
+    from daecore.reconcile import plan_current
 
-    rules = _eligible_rules(config)
-    stored = _stored_fingerprints_for(config)
-    package = _package_fingerprints(rules, config)
-    return tuple(plan_reconciliations(stored, package, rules=rules))
+    return plan_current(config)
 
 
-def _wait_for_install_convergence(
-    config,
-    *,
-    timeout_sec: float = 45.0,
-    poll_sec: float = 0.25,
-) -> tuple[bool, str]:
-    """Wait read-only for daemon-owned cheap convergence before claiming ready.
+def _wait_for_install_convergence(config) -> tuple[bool, str]:
+    """One read-only fingerprint check before claiming install readiness.
 
-    The install process never runs reconciliation here. It only observes the
-    daemon's already-enabled cheap auto-convergence pass. Expensive rules stay
-    operator-owned and fail immediately instead of turning install readiness
-    into an implicit rebuild approval.
+    The install process never runs reconciliation here, and nothing runs it
+    unattended: every registered rule is an operator-owned rebuild or restamp,
+    so a pending plan fails readiness immediately with the exact owning
+    commands instead of turning install readiness into an implicit rebuild
+    approval.
     """
     import daecore.setup.install as _install
-    deadline = time.monotonic() + max(0.0, timeout_sec)
-    while True:
-        pending = _install._pending_install_reconciliations(config)
-        if not pending:
-            return True, 'stored fingerprints match the installed package'
-        operator_owned = tuple(
-            rule.name for rule in pending if getattr(rule, 'cost', None) != 'cheap'
-        )
-        if operator_owned:
-            commands = ', then '.join(
-                f'`daecore {" ".join(rule.command)}`' for rule in pending
-            )
-            return False, (
-                'operator data migration required: '
-                f'{", ".join(operator_owned)}; run {commands}'
-            )
-        if time.monotonic() >= deadline:
-            names = ', '.join(rule.name for rule in pending)
-            commands = ', then '.join(
-                f'`daecore {" ".join(rule.command)}`' for rule in pending
-            )
-            return False, (
-                'timed out waiting for daemon-owned fingerprint convergence '
-                f'({names}); run {commands}'
-            )
-        time.sleep(max(0.01, poll_sec))
+
+    pending = _install._pending_install_reconciliations(config)
+    if not pending:
+        return True, 'stored fingerprints match the installed package'
+    names = ', '.join(rule.name for rule in pending)
+    commands = ', then '.join(
+        f'`daecore {" ".join(rule.command)}`' for rule in pending
+    )
+    return False, (
+        f'operator data migration required: {names}; run {commands}'
+    )
