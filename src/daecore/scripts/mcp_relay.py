@@ -3030,7 +3030,12 @@ def _windowless_prefix(prefix: list[str] | None) -> list[str] | None:
 
 def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
-    daecore import). Returns True once the daemon binds, False otherwise."""
+    daecore import). Returns True once the daemon binds, False otherwise.
+
+    On Windows the child must leave the host's Job Object as well as detach
+    from its console. Otherwise closing the stdio relay can kill the daemon
+    before its final-attachment grace and pidfile cleanup run.
+    """
     import subprocess
 
     refusal = _native_uninstall_spawn_refusal()
@@ -3071,6 +3076,7 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
         kwargs["creationflags"] = (
             subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_BREAKAWAY_FROM_JOB
         )
     else:
         kwargs["start_new_session"] = True

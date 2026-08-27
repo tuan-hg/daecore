@@ -943,6 +943,7 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     def fake_popen(cmd, **kwargs):
         captured["cmd"] = cmd
         captured["stderr"] = kwargs["stderr"]
+        captured["creationflags"] = kwargs.get("creationflags")
         assert not kwargs["stderr"].closed
         return None
 
@@ -954,6 +955,8 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     assert Path(stderr.name) == tmp_path / "daemon-boot.log"
     assert stderr.closed, "relay must release its boot-log handle after spawn"
     assert captured["cmd"][-4:] == ["--host", "127.0.0.1", "--port", "7424"]
+    if os.name == "nt":
+        assert captured["creationflags"] & subprocess_mod.CREATE_BREAKAWAY_FROM_JOB
     text = (tmp_path / "daemon-boot.log").read_text(encoding="utf-8")
     assert text.startswith("--- spawn ")
 

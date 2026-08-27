@@ -896,6 +896,7 @@ def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     def fake_popen(cmd, **kwargs):
         captured["cmd"] = cmd
         captured["stderr"] = kwargs["stderr"]
+        captured["creationflags"] = kwargs.get("creationflags")
         # The child would inherit the descriptor here; the parent-side handle
         # must still be open at spawn time.
         assert not kwargs["stderr"].closed
@@ -909,6 +910,8 @@ def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     assert stderr is not launcher.subprocess.DEVNULL
     assert Path(stderr.name) == launcher._daemon_boot_log_path()
     assert stderr.closed, "parent must release its boot-log handle after spawn"
+    if os.name == "nt":
+        assert captured["creationflags"] & subprocess.CREATE_BREAKAWAY_FROM_JOB
     text = launcher._daemon_boot_log_path().read_text(encoding="utf-8")
     assert text.startswith("--- spawn ")
     assert "serve" in text

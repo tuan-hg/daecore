@@ -1370,8 +1370,10 @@ def _spawn_daemon_detached(
     the stdio MCP transport this launcher is about to use; stderr is
     appended to the shared daemon boot log so a spawn that dies before
     (or after) binding leaves a diagnosable artifact.
-    Windows uses DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP so the
-    daemon survives the launcher's exit and Ctrl+C doesn't propagate;
+    Windows also breaks out of the launcher's Job Object: console detachment
+    alone does not prevent a host-owned job from killing the daemon when the
+    MCP process exits. CREATE_NEW_PROCESS_GROUP still prevents Ctrl+C from
+    propagating;
     POSIX uses `start_new_session` for the same effect. The launcher's
     full env is forwarded so DAECORE_HOME / PYTHONPATH propagate —
     otherwise a custom-pathed launcher would spawn a daemon reading
@@ -1422,6 +1424,7 @@ def _spawn_daemon_detached(
         kwargs["creationflags"] = (
             subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_BREAKAWAY_FROM_JOB
         )
     else:
         kwargs["start_new_session"] = True

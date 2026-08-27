@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: Windows MCP hosts no longer kill the demand-lived daemon when the
+  relay exits (2026-08-26).** Every Windows daemon spawn now leaves the
+  host-owned Job Object as well as detaching from its console. Closing an MCP
+  session therefore releases its conversation lease and starts the normal
+  30-second grace instead of terminating the daemon immediately and leaving a
+  stale `daemon.pid` record.
+
 - **Fixed: runtime activation verifies the daemon without depending on public
   status fields (2026-08-26).** Activation now reads the candidate runtime's
   internal daemon snapshot, so the intentionally compact `status --json`

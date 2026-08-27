@@ -171,6 +171,7 @@ def hand_off_serve_to_current(
         kwargs['creationflags'] = (
             subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
             | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_BREAKAWAY_FROM_JOB
         )
     else:
         kwargs['start_new_session'] = True

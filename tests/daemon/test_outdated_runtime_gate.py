@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 
@@ -162,6 +163,8 @@ def test_hand_off_spawns_current_runtime_with_loop_marker(monkeypatch, tmp_path)
     assert cmd[1:4] == ['-m', 'daecore.cli', 'serve']
     assert '--port' in cmd and '7424' in cmd
     assert kwargs['env']['DAECORE_SERVE_HANDOFF'] == '1'
+    if os.name == 'nt':
+        assert kwargs['creationflags'] & subprocess.CREATE_BREAKAWAY_FROM_JOB
     # Success is claimed only through the bind confirmation.
     assert confirmed == [('127.0.0.1', 7424)]
     # No flags the operator didn't ask for.
