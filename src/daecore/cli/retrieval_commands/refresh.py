@@ -679,6 +679,36 @@ def _print_no_workspace_registered(*, stream) -> None:
     term.fix_hint('daecore absorb <path>', stream=stream)
 
 
+def _memory_only_global_index_exists(config) -> bool:
+    """Prove an existing shared index has no corpus rows.
+
+    A memory projection can exist before the first corpus workspace is
+    absorbed.  ``refresh --all`` is the migration owner for that index too,
+    but an absent registry must never authorize deleting corpus rows whose
+    registry was lost.  Read the served generation without mutation and fail
+    closed on every unreadable or ambiguous state.
+    """
+    from daecore import storage
+    from daecore.storage import index_generations as gens
+
+    try:
+        if not gens.index_exists(config.index_path):
+            return False
+        conn = storage.open_db_readonly(
+            gens.resolve_index_path(config.index_path),
+            allow_wal=True,
+        )
+        try:
+            corpus_row = conn.execute(
+                "SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - uncertainty must preserve the refusal
+        return False
+    return corpus_row is None
+
+
 def _require_registered_workspace(args):
     """Intake gate for `refresh`: refuse an unregistered or disabled workspace.
 
@@ -921,27 +951,35 @@ def _cmd_refresh(
     # `--all` and `--reembed-only` are maintenance ops on the resolved
     # (global) index used by update/import/install/embedder-swap: they rebuild or
     # re-vector EXISTING rows and intake nothing, so they skip the per-workspace
-    # cwd gate ("rebuild the index", not "intake this directory") and require only
-    # a NON-EMPTY registry — there is nothing to rebuild before any workspace has
-    # been absorbed. A bare `refresh` additionally requires the cwd workspace to
-    # be registered (it is the per-workspace re-index path). reembed-only must NOT
-    # be cwd-gated: an embedder swap is naturally run from ~ or any directory.
+    # cwd gate ("rebuild the index", not "intake this directory"). A bare
+    # `refresh` additionally requires the cwd workspace to be registered (it is
+    # the per-workspace re-index path). `refresh --all` also owns an existing
+    # memory-only index created before any corpus intake; that exception is
+    # admitted only after a read-only proof that no corpus rows could be lost.
+    # reembed-only stays registry-gated: the package-data migration owner is the
+    # full refresh, and a fresh home still has nothing to rebuild.
     scoped_entry = None
     if refresh_all or reembed_only:
         from daecore.workspace.registry import load_registry
         reg = load_registry()
         if reg is None or not reg.workspaces:
-            _print_no_workspace_registered(stream=sys.stderr)
-            return exit_codes.FAILED
+            if not (
+                refresh_all
+                and reg is not None
+                and _memory_only_global_index_exists(config)
+            ):
+                _print_no_workspace_registered(stream=sys.stderr)
+                return exit_codes.FAILED
         if not reg.enabled_workspaces():
-            term.state_notice(
-                'Every registered workspace is disabled',
-                detail='nothing to rebuild',
-                action_label='enable',
-                action='daecore enable <workspace>',
-                stream=sys.stderr,
-            )
-            return exit_codes.DISABLED
+            if reg.workspaces:
+                term.state_notice(
+                    'Every registered workspace is disabled',
+                    detail='nothing to rebuild',
+                    action_label='enable',
+                    action='daecore enable <workspace>',
+                    stream=sys.stderr,
+                )
+                return exit_codes.DISABLED
     else:
         gate = _pkg._require_registered_workspace(args)
         if isinstance(gate, int):

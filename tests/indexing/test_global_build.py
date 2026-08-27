@@ -151,6 +151,35 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
     assert indexer._index_is_stale(cfg) is False
 
 
+def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
+    """The global build core supports the memory-only installation state."""
+    from daecore.memory.store import MemoryStore
+
+    cfg = load_config()
+    store = MemoryStore(cfg)
+    record = _remember_typed(
+        store,
+        "Durable memory before any corpus workspace is absorbed.",
+        ["observation"],
+    )
+    store.close()
+
+    result = _build_global(cfg, load_registry())
+
+    assert load_registry().workspaces == ()
+    assert result["chunk_count"] == 1
+    conn = storage.open_db(cfg.index_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE memory_id = ?",
+            (record.id,),
+        ).fetchone()[0] == 1
+        assert storage.get_meta(conn, "schema_version") is not None
+        assert storage.get_meta(conn, "embedder_fingerprint") is not None
+    finally:
+        conn.close()
+
+
 def test_global_build_refuses_incomplete_discovery_before_model_work(tmp_path):
     from daecore.auto_init.walker import DiscoveryInventory
 
