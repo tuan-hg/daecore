@@ -72,6 +72,12 @@ from daecore.paths import models_home
 _DML_LATENCY_WINDOW = 50
 _DML_LATENCY_LIMIT_SECONDS = 3.0
 _DML_SLOW_STREAK_TO_WARN = 3
+# Reranking is optional serving work. A native-provider restart must never
+# consume the MCP call's full 30-second deadline: fail this one stage within a
+# generous multiple of the normal full-window target and let retrieval return
+# the already-computed fusion order. Bulk embedding and classification retain
+# their one crash retry because they do not sit on the interactive recall path.
+_DML_OPERATION_TIMEOUT_SECONDS = 10.0
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -221,6 +227,12 @@ class LoraOnnxReranker:
                 disable_cpu_fallback=(
                     required_provider is not None
                     and not include_cpu_control_provider
+                ),
+                retry_on_crash=(required_provider != 'DmlExecutionProvider'),
+                operation_timeout_sec=(
+                    _DML_OPERATION_TIMEOUT_SECONDS
+                    if required_provider == 'DmlExecutionProvider'
+                    else None
                 ),
             )
         except Exception as exc:

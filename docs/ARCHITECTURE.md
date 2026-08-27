@@ -67,9 +67,11 @@ DirectML's native sessions run in one serialized child process owned by the
 calling daemon or CLI. The child is a fault boundary, not another service: it
 has no durable authority or listener, opens only published model bundles, and
 exits with its parent. If ONNX Runtime terminates that process, the caller sees
-a typed failure, recreates the pure-inference operation once, and then follows
-the existing visible role-degradation path if the retry also fails. CPU and
-CUDA sessions remain in-process.
+a typed failure. Background embedding and bulk classification recreate one
+pure-inference operation; interactive reranking instead has a fixed native
+operation ceiling and immediately returns the already-computed fusion order,
+so worker recovery cannot consume the MCP tool deadline. CPU and CUDA sessions
+remain in-process.
 
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and

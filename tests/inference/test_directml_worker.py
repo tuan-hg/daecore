@@ -240,6 +240,56 @@ def test_first_session_run_recreates_once_after_a_worker_crash(monkeypatch) -> N
     ]
 
 
+def test_fail_fast_session_surfaces_a_worker_crash_without_recreating(
+    monkeypatch,
+) -> None:
+    calls = []
+
+    class _Client:
+        generation = 1
+
+        def request(
+            self,
+            operation,
+            payload,
+            *,
+            timeout_sec,
+            start,
+            generation=None,
+        ):
+            calls.append((operation, timeout_sec, start))
+            if operation == "create_session":
+                return ({
+                    "providers": ["DmlExecutionProvider"],
+                    "inputs": [],
+                    "outputs": [],
+                }, self.generation)
+            raise worker.DirectMLWorkerCrashed(
+                exit_code=-1073741819,
+                operation=operation,
+            )
+
+        def release(self, *_args, **_kwargs):
+            pass
+
+    monkeypatch.setattr(worker, "_CLIENT", _Client())
+    session = worker.DirectMLSession(
+        "model.onnx",
+        providers=["DmlExecutionProvider"],
+        retry_on_crash=False,
+        operation_timeout_sec=10.0,
+    )
+
+    with pytest.raises(worker.DirectMLWorkerCrashed):
+        session.run(None, {})
+    session.close()
+
+    assert calls == [
+        ("create_session", 10.0, True),
+        ("run_session", 10.0, False),
+    ]
+
+
 def test_protocol_rejects_unknown_fields_before_native_execution() -> None:
     with pytest.raises(ValueError, match="unexpected fields"):
         worker._handle_worker_request(

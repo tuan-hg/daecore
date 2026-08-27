@@ -158,6 +158,8 @@ def test_registered_directml_session_uses_explicit_control_node_cpu_fallback(
         "CPUExecutionProvider",
     ]
     assert captured["disable_cpu_fallback"] is False
+    assert captured["retry_on_crash"] is False
+    assert captured["operation_timeout_sec"] == 10.0
 
 
 def test_registered_constructor_passes_the_directml_provider_chain_policy(
@@ -240,6 +242,8 @@ def test_registered_cuda_session_remains_provider_only(
 
     assert captured["providers"] == ["CUDAExecutionProvider"]
     assert captured["disable_cpu_fallback"] is True
+    assert captured["retry_on_crash"] is True
+    assert captured["operation_timeout_sec"] is None
 
 
 def test_sustained_slow_directml_warns_once_during_normal_calls(

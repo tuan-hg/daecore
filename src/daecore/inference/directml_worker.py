@@ -602,11 +602,24 @@ class DirectMLSession:
         providers: list[str],
         log_severity_level: int | None = None,
         disable_cpu_fallback: bool = False,
+        retry_on_crash: bool = True,
+        operation_timeout_sec: float | None = None,
     ) -> None:
         self._model_path = str(Path(model_path).resolve())
         self._requested_providers = list(providers)
         self._log_severity_level = log_severity_level
         self._disable_cpu_fallback = bool(disable_cpu_fallback)
+        self._retry_on_crash = bool(retry_on_crash)
+        self._operation_timeout_sec = (
+            None
+            if operation_timeout_sec is None
+            else float(operation_timeout_sec)
+        )
+        if (
+            self._operation_timeout_sec is not None
+            and self._operation_timeout_sec <= 0
+        ):
+            raise ValueError("DirectML operation timeout must be positive")
         self._state_lock = threading.RLock()
         self._release_state: dict[str, Any] = {}
         self._finalizer = weakref.finalize(
@@ -620,19 +633,28 @@ class DirectMLSession:
 
     def _create_remote(self) -> None:
         session_id = uuid.uuid4().hex
-        result, generation = _request_with_one_crash_retry(
-            "create_session",
-            {
-                "session_id": session_id,
-                "model_path": self._model_path,
-                "providers": list(self._requested_providers),
-                "options": {
-                    "disable_cpu_fallback": self._disable_cpu_fallback,
-                    "log_severity_level": self._log_severity_level,
-                },
+        payload = {
+            "session_id": session_id,
+            "model_path": self._model_path,
+            "providers": list(self._requested_providers),
+            "options": {
+                "disable_cpu_fallback": self._disable_cpu_fallback,
+                "log_severity_level": self._log_severity_level,
             },
-            timeout_sec=None,
-        )
+        }
+        if self._retry_on_crash:
+            result, generation = _request_with_one_crash_retry(
+                "create_session",
+                payload,
+                timeout_sec=self._operation_timeout_sec,
+            )
+        else:
+            result, generation = _CLIENT.request(
+                "create_session",
+                payload,
+                timeout_sec=self._operation_timeout_sec,
+                start=True,
+            )
         if not isinstance(result, dict) or set(result) != {
             "providers",
             "inputs",
@@ -663,6 +685,8 @@ class DirectMLSession:
             try:
                 result, _generation = self._run_remote(output_names, feeds)
             except DirectMLWorkerCrashed:
+                if not self._retry_on_crash:
+                    raise
                 self._create_remote()
                 result, _generation = self._run_remote(output_names, feeds)
         if not isinstance(result, list):
@@ -677,7 +701,7 @@ class DirectMLSession:
                 "output_names": output_names,
                 "feeds": feeds,
             },
-            timeout_sec=None,
+            timeout_sec=self._operation_timeout_sec,
             start=False,
             generation=self._generation,
         )
@@ -798,6 +822,8 @@ def create_resident_session(
     providers: list[str],
     log_severity_level: int | None = None,
     disable_cpu_fallback: bool = False,
+    retry_on_crash: bool = True,
+    operation_timeout_sec: float | None = None,
 ):
     """Create a resident session, isolating DirectML and keeping others local."""
     if providers and providers[0] == _DML_PROVIDER:
@@ -806,6 +832,8 @@ def create_resident_session(
             providers=providers,
             log_severity_level=log_severity_level,
             disable_cpu_fallback=disable_cpu_fallback,
+            retry_on_crash=retry_on_crash,
+            operation_timeout_sec=operation_timeout_sec,
         )
 
     import onnxruntime as ort

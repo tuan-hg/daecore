@@ -76,3 +76,26 @@ def test_directml_worker_crash_keeps_recall_on_fusion_order():
     assert instance._reranker is None
     assert 'fusion-only' in stderr.getvalue()
     assert instance.rerank_degradation.code == 'rerank-failed'
+
+
+def test_mid_rerank_worker_crash_returns_the_existing_fusion_order():
+    instance = _empty_searcher()
+    instance._reranker = mock.Mock()
+    instance._reranker_warmed = True
+    instance._reranker.rerank.side_effect = DirectMLWorkerCrashed(
+        exit_code=-1073741819,
+        operation='run_session',
+    )
+    instance._fetch_rows = lambda _rowids: [
+        {'rowid': 1, 'id': 'corp_one', 'content': 'first'},
+        {'rowid': 2, 'id': 'corp_two', 'content': 'second'},
+    ]
+
+    with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+        scores, chunk_ids = instance._score_passages('query', [1, 2])
+
+    assert scores is None
+    assert chunk_ids == {}
+    assert instance._reranker is None
+    assert instance.rerank_degradation.code == 'rerank-failed'
+    assert 'returning fusion-order candidates' in stderr.getvalue()
