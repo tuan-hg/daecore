@@ -7,11 +7,14 @@ Notable changes to Daecore are recorded here. The format follows
 ## [Unreleased]
 
 - **Fixed: Windows MCP hosts no longer kill the demand-lived daemon when the
-  relay exits (2026-08-26).** Every Windows daemon spawn now leaves the
-  host-owned Job Object as well as detaching from its console. Closing an MCP
-  session therefore releases its conversation lease and starts the normal
-  30-second grace instead of terminating the daemon immediately and leaving a
-  stale `daemon.pid` record.
+  relay exits (2026-08-26).** A relay contained by a host-owned Job Object now
+  asks `Win32_Process.Create` to run a short native-free broker outside that
+  job, and the broker launches the sandboxed `runtime/current` interpreter
+  directly rather than traversing console and virtual-environment redirectors.
+  Closing an MCP session therefore releases or expires its conversation lease
+  instead of terminating the daemon immediately and leaving a stale
+  `daemon.pid` record. Uncontained Windows spawns retain the cheaper explicit
+  breakaway path.
 
 - **Fixed: runtime activation verifies the daemon without depending on public
   status fields (2026-08-26).** Activation now reads the candidate runtime's

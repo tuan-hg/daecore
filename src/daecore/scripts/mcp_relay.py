@@ -81,6 +81,7 @@ reader can act on an out-of-band cancel while a call is outstanding.
 """
 from __future__ import annotations
 
+import base64
 import errno
 import hashlib
 import json
@@ -2971,31 +2972,67 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
                     pass
             os.close(fd)
 
+def _current_runtime_python() -> Path | None:
+    """Resolve ``runtime/current`` without importing the managed package.
+
+    Windows stores the pointer as text; POSIX uses a symlink. The resolved
+    target must remain inside this installation's runtime directory before an
+    interpreter is trusted, matching the full runtime owner's sandbox rule.
+    """
+    runtime_root = _daecore_home() / "runtime"
+    current = runtime_root / "current"
+    try:
+        root = runtime_root.resolve()
+        if current.is_symlink():
+            raw = Path(os.readlink(current))
+        elif current.is_file():
+            text = current.read_text(encoding="utf-8").strip()
+            if not text:
+                return None
+            raw = Path(text)
+        else:
+            return None
+        target = (current.parent / raw).resolve() if not raw.is_absolute() else raw.resolve()
+        target.relative_to(root)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    candidates = (
+        (target / "Scripts" / "pythonw.exe", target / "Scripts" / "python.exe")
+        if os.name == "nt"
+        else (target / "bin" / "python",)
+    )
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
 def _daecore_serve_command() -> list[str] | None:
     """Resolve the argv prefix that starts the daemon, WITHOUT importing daecore.
 
-    A native-free relay cannot resolve the venv interpreter the daemon must run
-    under (that needs ``daecore.daemon.runtime``), so daemon spawn is delegated
-    to the venv ``daecore`` CLI itself. Resolution order:
+    Resolution order:
 
-      1. ``DAECORE_CLI`` env override (the venv ``daecore`` console script,
-         rendered into the MCP host env by setup) -> ``[<cli>]``.
+      1. The sandboxed ``runtime/current`` interpreter. This avoids console and
+         venv redirectors that can re-enter a host-owned Windows Job Object.
       2. The pidfile's recorded ``python_executable`` (the venv interpreter the
          last daemon ran under) -> ``[<python>, "-m", "daecore.cli"]``.
-      3. A PATH lookup for ``daecore`` -> ``[<cli>]``.
+      3. ``DAECORE_CLI`` env override (the venv ``daecore`` console script,
+         rendered into the MCP host env by setup) -> ``[<cli>]``.
+      4. A PATH lookup for ``daecore`` -> ``[<cli>]``.
 
     Returns None when nothing resolves; the relay then refuses to spawn and only
     proxies an already-running daemon.
     """
-    explicit = os.environ.get("DAECORE_CLI", "").strip()
-    if explicit and Path(explicit).expanduser().is_file():
-        return [str(Path(explicit).expanduser())]
+    current_python = _current_runtime_python()
+    if current_python is not None:
+        return [str(current_python), "-m", "daecore.cli"]
 
     pidfile = _read_pidfile()
     if pidfile:
         recorded = pidfile.get("python_executable")
         if isinstance(recorded, str) and Path(recorded).expanduser().is_file():
             return [str(Path(recorded).expanduser()), "-m", "daecore.cli"]
+
+    explicit = os.environ.get("DAECORE_CLI", "").strip()
+    if explicit and Path(explicit).expanduser().is_file():
+        return [str(Path(explicit).expanduser())]
 
     from shutil import which
 
@@ -3028,6 +3065,310 @@ def _windowless_prefix(prefix: list[str] | None) -> list[str] | None:
     return prefix
 
 
+_SPAWN_REQUEST_ARG = "--daecore-daemon-spawn-request"
+_SPAWN_REQUEST_SCHEMA = 1
+_SPAWN_REQUEST_MAX_BYTES = 1_048_576
+_SPAWN_REQUEST_STALE_SEC = 300.0
+
+
+def _windows_process_in_job() -> bool:
+    """Whether this process belongs to any Windows Job Object.
+
+    MCP hosts commonly place stdio servers in a kill-on-close job. A child
+    inherits that job unless every job in the parent chain permits explicit
+    breakaway; console detachment alone does not change that ownership.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.IsProcessInJob.argtypes = [
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        kernel32.IsProcessInJob.restype = wintypes.BOOL
+        in_job = wintypes.BOOL()
+        queried = kernel32.IsProcessInJob(
+            kernel32.GetCurrentProcess(), None, ctypes.byref(in_job),
+        )
+        return bool(queried and in_job.value)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _spawn_request_path() -> Path:
+    directory = _daecore_home() / "relay"
+    directory.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - _SPAWN_REQUEST_STALE_SEC
+    try:
+        candidates = tuple(directory.glob(".daemon-spawn-*.json"))
+    except OSError:
+        candidates = ()
+    for candidate in candidates:
+        try:
+            if candidate.stat().st_mtime < cutoff:
+                candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return directory / (
+        f".daemon-spawn-{os.getpid()}-{uuid.uuid4().hex}.json"
+    )
+
+
+def _write_spawn_request(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    cwd: str | None,
+    boot_log_path: str | None,
+) -> Path:
+    path = _spawn_request_path()
+    payload = json.dumps({
+        "schema": _SPAWN_REQUEST_SCHEMA,
+        "cmd": list(cmd),
+        "env": dict(env),
+        "cwd": cwd,
+        "boot_log": boot_log_path,
+    }, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    if len(payload) > _SPAWN_REQUEST_MAX_BYTES:
+        raise OSError("daemon spawn environment exceeds the bounded request size")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _broker_python() -> Path:
+    base = getattr(sys, "_base_executable", None)
+    executable = (
+        Path(base) if isinstance(base, str) and Path(base).is_file()
+        else Path(sys.executable)
+    )
+    if executable.name.lower() == "python.exe":
+        windowless = executable.with_name("pythonw.exe")
+        if windowless.is_file():
+            return windowless
+    return executable
+
+
+def _spawn_via_windows_broker(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    cwd: str | None,
+    boot_log_path: str | None,
+) -> bool:
+    """Ask WMI to create a broker outside the host's Job Object.
+
+    Microsoft documents ``Win32_Process.Create`` children as outside the
+    caller's job. The command line carries only this script and a private
+    request path; the exact daemon environment stays in that short-lived file
+    rather than becoming process-list data.
+    """
+    import subprocess
+    from shutil import which
+
+    request = _write_spawn_request(
+        cmd, env=env, cwd=cwd, boot_log_path=boot_log_path,
+    )
+    broker_command = subprocess.list2cmdline([
+        str(_broker_python()),
+        str(Path(__file__).resolve()),
+        _SPAWN_REQUEST_ARG,
+        str(request),
+    ])
+    powershell = which("powershell.exe") or which("pwsh.exe")
+    if powershell is None:
+        request.unlink(missing_ok=True)
+        return False
+    source = (
+        "$ErrorActionPreference='Stop';"
+        "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
+        "-Arguments @{CommandLine=$env:DAECORE_WMI_SPAWN_COMMAND};"
+        "if([int]$r.ReturnValue -ne 0){throw "
+        "('Win32_Process.Create failed: '+[string]$r.ReturnValue)}"
+    )
+    encoded = base64.b64encode(source.encode("utf-16-le")).decode("ascii")
+    broker_env = dict(os.environ)
+    broker_env["DAECORE_WMI_SPAWN_COMMAND"] = broker_command
+    accepted = False
+    try:
+        completed = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+            env=broker_env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        accepted = completed.returncode == 0
+        return accepted
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        if not accepted:
+            try:
+                request.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _run_daemon_spawn_broker(request_path: Path) -> int:
+    """Consume one private request and start the daemon outside the host job."""
+    import subprocess
+
+    try:
+        raw = request_path.read_bytes()
+    except OSError:
+        return 2
+    finally:
+        try:
+            request_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if len(raw) > _SPAWN_REQUEST_MAX_BYTES:
+        return 2
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return 2
+    if not isinstance(data, dict) or set(data) != {
+        "schema", "cmd", "env", "cwd", "boot_log",
+    }:
+        return 2
+    cmd = data.get("cmd")
+    env = data.get("env")
+    cwd = data.get("cwd")
+    boot_log_path = data.get("boot_log")
+    if (
+        data.get("schema") != _SPAWN_REQUEST_SCHEMA
+        or not isinstance(cmd, list)
+        or not cmd
+        or not all(isinstance(item, str) and item for item in cmd)
+        or not isinstance(env, dict)
+        or not all(isinstance(key, str) and isinstance(value, str)
+                   for key, value in env.items())
+        or (cwd is not None and not isinstance(cwd, str))
+        or (boot_log_path is not None and not isinstance(boot_log_path, str))
+    ):
+        return 2
+    stderr = subprocess.DEVNULL
+    log_handle = None
+    if boot_log_path:
+        try:
+            log_handle = open(boot_log_path, "ab")
+            stderr = log_handle
+        except OSError:
+            pass
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": stderr,
+        "close_fds": True,
+        "env": env,
+        "cwd": cwd,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **kwargs)
+    except OSError as exc:
+        if log_handle is not None:
+            try:
+                log_handle.write(
+                    f"daecore spawn broker failed: {type(exc).__name__}: {exc}\n".encode(
+                        "utf-8", "replace",
+                    )
+                )
+                log_handle.flush()
+            except OSError:
+                pass
+        return 1
+    finally:
+        if log_handle is not None:
+            try:
+                log_handle.close()
+            except OSError:
+                pass
+    return 0
+
+
+def _spawn_daemon_process(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None,
+    cwd: str | None,
+    boot_log,
+) -> tuple[bool, object | None]:
+    """Spawn directly when uncontained; use the WMI broker inside a job."""
+    import subprocess
+
+    child_env = dict(os.environ) if env is None else dict(env)
+    boot_log_path = None if boot_log is None else str(Path(boot_log.name))
+    if os.name == "nt" and _windows_process_in_job():
+        if boot_log is not None:
+            boot_log.close()
+        try:
+            accepted = _spawn_via_windows_broker(
+                cmd,
+                env=child_env,
+                cwd=cwd,
+                boot_log_path=boot_log_path,
+            )
+        except OSError:
+            accepted = False
+        return accepted, None
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": boot_log if boot_log is not None else subprocess.DEVNULL,
+        "close_fds": True,
+        "env": child_env,
+        "cwd": cwd,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        process = subprocess.Popen(cmd, **kwargs)
+    except OSError:
+        return False, None
+    finally:
+        if boot_log is not None:
+            try:
+                boot_log.close()
+            except OSError:
+                pass
+    return True, process
+
+
 def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
     daecore import). Returns True once the daemon binds, False otherwise.
@@ -3036,8 +3377,6 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     from its console. Otherwise closing the stdio relay can kill the daemon
     before its final-attachment grace and pidfile cleanup run.
     """
-    import subprocess
-
     refusal = _native_uninstall_spawn_refusal()
     if refusal is not None:
         print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
@@ -3066,30 +3405,14 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
         return False
     cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
     boot_log = _open_daemon_boot_log(cmd)
-    kwargs: dict = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": boot_log if boot_log is not None else subprocess.DEVNULL,
-        "close_fds": True,
-    }
-    if os.name == "nt":
-        kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
-            | subprocess.CREATE_NEW_PROCESS_GROUP
-            | subprocess.CREATE_BREAKAWAY_FROM_JOB
-        )
-    else:
-        kwargs["start_new_session"] = True
-    try:
-        subprocess.Popen(cmd, **kwargs)
-    except OSError:
+    accepted, _process = _spawn_daemon_process(
+        cmd,
+        env=dict(os.environ),
+        cwd=None,
+        boot_log=boot_log,
+    )
+    if not accepted:
         return False
-    finally:
-        if boot_log is not None:
-            try:
-                boot_log.close()
-            except OSError:
-                pass
     return _wait_local_daemon_identity(host, port, timeout)
 
 
@@ -3268,4 +3591,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == _SPAWN_REQUEST_ARG:
+        raise SystemExit(_run_daemon_spawn_broker(Path(sys.argv[2])))
     main()

@@ -930,6 +930,7 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     relay = _load_relay()
+    monkeypatch.setattr(relay, "_windows_process_in_job", lambda: False)
     monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
     monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)
     monkeypatch.setattr(relay, "_native_lifecycle_disabled", lambda: False)

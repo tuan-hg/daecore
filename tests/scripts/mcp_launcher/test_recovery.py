@@ -885,6 +885,9 @@ def test_boot_log_unopenable_falls_back_to_none(monkeypatch, tmp_path):
 
 def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "daecore.scripts.mcp_relay._windows_process_in_job", lambda: False,
+    )
     (tmp_path / "home").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(
         "daecore.daemon.spawn_guard.daemon_spawn_refusal",
@@ -915,6 +918,29 @@ def test_spawn_daemon_detached_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     text = launcher._daemon_boot_log_path().read_text(encoding="utf-8")
     assert text.startswith("--- spawn ")
     assert "serve" in text
+
+
+def test_spawn_daemon_detached_accepts_a_job_broker_without_a_popen_handle(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    (tmp_path / "home").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        "daecore.daemon.spawn_guard.daemon_spawn_refusal",
+        lambda **_kwargs: None,
+    )
+    captured: dict = {}
+
+    def broker(cmd, *, env, cwd, boot_log):
+        captured.update(cmd=cmd, env=env, cwd=cwd, boot_log=boot_log)
+        boot_log.close()
+        return True, None
+
+    monkeypatch.setattr("daecore.scripts.mcp_relay._spawn_daemon_process", broker)
+
+    assert launcher._spawn_daemon_detached("127.0.0.1", 7424) is None
+    assert captured["cmd"][-5:] == ["serve", "--host", "127.0.0.1", "--port", "7424"]
+    assert captured["boot_log"].closed
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process-object semantics")

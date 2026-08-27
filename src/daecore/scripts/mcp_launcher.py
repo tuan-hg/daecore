@@ -1370,10 +1370,10 @@ def _spawn_daemon_detached(
     the stdio MCP transport this launcher is about to use; stderr is
     appended to the shared daemon boot log so a spawn that dies before
     (or after) binding leaves a diagnosable artifact.
-    Windows also breaks out of the launcher's Job Object: console detachment
-    alone does not prevent a host-owned job from killing the daemon when the
-    MCP process exits. CREATE_NEW_PROCESS_GROUP still prevents Ctrl+C from
-    propagating;
+    On Windows, a launcher inside a host-owned Job Object delegates creation
+    to the native-free WMI broker; an uncontained launcher uses ordinary
+    detached creation. This prevents host teardown from killing the daemon,
+    while CREATE_NEW_PROCESS_GROUP still prevents Ctrl+C from propagating.
     POSIX uses `start_new_session` for the same effect. The launcher's
     full env is forwarded so DAECORE_HOME / PYTHONPATH propagate —
     otherwise a custom-pathed launcher would spawn a daemon reading
@@ -1411,32 +1411,17 @@ def _spawn_daemon_detached(
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 
     boot_log = _open_daemon_boot_log(cmd)
-    kwargs: dict = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": boot_log if boot_log is not None else subprocess.DEVNULL,
-        "close_fds": True,
-        "cwd": os.getcwd(),
-        "env": spawn_env,
-    }
+    from daecore.scripts import mcp_relay
 
-    if os.name == "nt":
-        kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
-            | subprocess.CREATE_NEW_PROCESS_GROUP
-            | subprocess.CREATE_BREAKAWAY_FROM_JOB
-        )
-    else:
-        kwargs["start_new_session"] = True
-
-    try:
-        return subprocess.Popen(cmd, **kwargs)
-    finally:
-        if boot_log is not None:
-            try:
-                boot_log.close()
-            except OSError:
-                pass
+    accepted, process = mcp_relay._spawn_daemon_process(
+        cmd,
+        env=spawn_env,
+        cwd=os.getcwd(),
+        boot_log=boot_log,
+    )
+    if not accepted:
+        raise OSError("Windows job-isolated daemon broker could not start")
+    return process
 
 
 def _acquire_spawn_lock(timeout_sec: float = 5.0) -> int | None:

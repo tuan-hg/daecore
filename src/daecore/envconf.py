@@ -176,10 +176,10 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_CLI': EnvVar(
         'DAECORE_CLI', Path, None,
-        'Absolute path to the venv `daecore` console script. Rendered into the '
-        'MCP host env so the native-free relay (which imports no daecore and '
-        'cannot resolve the venv interpreter) can cold-start the daemon via '
-        '`daecore serve` without importing the package',
+        'Absolute path to the stable `daecore` console script. Rendered into '
+        'the MCP host env as the native-free relay\'s cold-start fallback when '
+        'neither the sandboxed runtime/current interpreter nor a prior '
+        'pidfile interpreter is available',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(

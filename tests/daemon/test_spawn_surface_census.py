@@ -40,6 +40,44 @@ def _qualified_popen_sites() -> set[str]:
     return found
 
 
+def _qualified_named_call_sites(name: str) -> set[str]:
+    found: set[str] = set()
+    for path in (ROOT / 'src' / 'daecore').rglob('*.py'):
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        relative = path.relative_to(ROOT).as_posix()
+
+        class Visitor(ast.NodeVisitor):
+            def __init__(self, source_id: str) -> None:
+                self.scope: list[str] = []
+                self.source_id = source_id
+
+            def visit_ClassDef(self, node: ast.ClassDef) -> None:
+                self.scope.append(node.name)
+                self.generic_visit(node)
+                self.scope.pop()
+
+            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+                self.scope.append(node.name)
+                self.generic_visit(node)
+                self.scope.pop()
+
+            visit_AsyncFunctionDef = visit_FunctionDef
+
+            def visit_Call(self, node: ast.Call) -> None:
+                called = (
+                    node.func.id if isinstance(node.func, ast.Name)
+                    else node.func.attr if isinstance(node.func, ast.Attribute)
+                    else None
+                )
+                if called == name:
+                    scope = '.'.join(self.scope) or '<module>'
+                    found.add(f'{self.source_id}::{scope}')
+                self.generic_visit(node)
+
+        Visitor(relative).visit(tree)
+    return found
+
+
 def _function_source(relative: str, qualified_name: str) -> str:
     path = ROOT / relative
     source = path.read_text(encoding='utf-8')
@@ -90,8 +128,8 @@ def test_process_spawn_site_census_is_exact() -> None:
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
         'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
-        'src/daecore/scripts/mcp_launcher.py::_spawn_daemon_detached',
-        'src/daecore/scripts/mcp_relay.py::_maybe_spawn_daemon',
+        'src/daecore/scripts/mcp_relay.py::_run_daemon_spawn_broker',
+        'src/daecore/scripts/mcp_relay.py::_spawn_daemon_process',
     }
 
 
@@ -100,14 +138,21 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'src/daecore/scripts/mcp_launcher.py',
         '_spawn_daemon_detached',
         'daemon_spawn_refusal(',
-        'subprocess.Popen',
+        '_spawn_daemon_process(',
     )
     _assert_guard_precedes_action(
         'src/daecore/scripts/mcp_relay.py',
         '_maybe_spawn_daemon',
         '_native_maintenance_artifact_refusal()',
-        'subprocess.Popen',
+        '_spawn_daemon_process(',
     )
+    # The helper is not a new admission surface. Exactly those two guarded
+    # callers may reach it; the WMI broker only transfers their sealed argv
+    # and the spawned `serve` process repeats the full startup gate below.
+    assert _qualified_named_call_sites('_spawn_daemon_process') == {
+        'src/daecore/scripts/mcp_launcher.py::_spawn_daemon_detached',
+        'src/daecore/scripts/mcp_relay.py::_maybe_spawn_daemon',
+    }
     _assert_guard_precedes_action(
         'src/daecore/cli/relocate_commands/move.py',
         'restart_daemon',

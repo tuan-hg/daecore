@@ -100,11 +100,55 @@ def test_resolve_daemon_url_defaults(monkeypatch, tmp_path):
     assert (host, port, explicit) == ("127.0.0.1", 7424, False)
 
 
-def test_daecore_serve_command_prefers_env_cli(monkeypatch, tmp_path):
+def test_daecore_serve_command_uses_env_cli_without_a_runtime(monkeypatch, tmp_path):
     relay = _load_relay()
     cli = tmp_path / "daecore.exe"
     cli.write_text("", encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "empty"))
     monkeypatch.setenv("DAECORE_CLI", str(cli))
+    assert relay._daecore_serve_command() == [str(cli)]
+
+
+def test_daecore_serve_command_prefers_the_sandboxed_current_runtime(
+    monkeypatch, tmp_path,
+):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    target = home / "runtime" / "daecore-current"
+    scripts = target / ("Scripts" if os.name == "nt" else "bin")
+    scripts.mkdir(parents=True)
+    python = scripts / ("pythonw.exe" if os.name == "nt" else "python")
+    python.write_text("", encoding="utf-8")
+    (home / "runtime" / "current").write_text(str(target), encoding="utf-8")
+    cli = tmp_path / "daecore.exe"
+    cli.write_text("", encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setenv("DAECORE_CLI", str(cli))
+
+    assert relay._daecore_serve_command() == [
+        str(python), "-m", "daecore.cli",
+    ]
+
+
+def test_daecore_serve_command_refuses_a_current_pointer_escape(
+    monkeypatch, tmp_path,
+):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    runtime = home / "runtime"
+    runtime.mkdir(parents=True)
+    outside = tmp_path / "foreign"
+    outside_scripts = outside / ("Scripts" if os.name == "nt" else "bin")
+    outside_scripts.mkdir(parents=True)
+    (outside_scripts / ("pythonw.exe" if os.name == "nt" else "python")).write_text(
+        "", encoding="utf-8",
+    )
+    (runtime / "current").write_text(str(outside), encoding="utf-8")
+    cli = tmp_path / "safe-daecore.exe"
+    cli.write_text("", encoding="utf-8")
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setenv("DAECORE_CLI", str(cli))
+
     assert relay._daecore_serve_command() == [str(cli)]
 
 

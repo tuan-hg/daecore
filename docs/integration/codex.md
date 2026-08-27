@@ -61,6 +61,10 @@ DAECORE_DAEMON_PORT = '7424'
 DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 ```
 
+`DAECORE_CLI` is the stable cold-start fallback. A managed installation
+normally launches the sandboxed `runtime/current` interpreter directly so a
+Windows host cannot re-capture the daemon through console or venv redirectors.
+
 Scalar paths render as TOML **literal strings** (`'...'`) with forward
 slashes, so Windows paths pass through without escape ambiguity. Do not
 switch them to basic strings — `\U`, `\b`, `\t` would be interpreted as

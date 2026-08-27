@@ -288,6 +288,9 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
     _write_completed_purge_journal()
     monkeypatch.setattr(mcp_launcher, '_daemon_python_executable', lambda: sys.executable)
+    monkeypatch.setattr(
+        'daecore.scripts.mcp_relay._windows_process_in_job', lambda: False,
+    )
     spawned: list[dict] = []
     monkeypatch.setattr(
         mcp_launcher.subprocess,
