@@ -1,4 +1,11 @@
-"""The models command group: read-only status and explicit preparation."""
+"""The hidden exact `models prepare` recovery command.
+
+Installation and update prepare models before activation, and startup
+never downloads or stages; this route exists for guided recovery when
+Doctor or a readiness refusal proves bundles are missing or corrupt.
+Explicit invocation is consent — the command disclosed what it is, and
+the run starts by disclosing exactly what it would transfer.
+"""
 from __future__ import annotations
 
 import contextlib
@@ -7,9 +14,7 @@ import threading
 import time
 from contextlib import nullcontext
 
-from daecore.cli import exit_codes, machine
-
-_MODELS_STATUS_JSON_SCHEMA = 2
+from daecore.cli import exit_codes
 
 
 def _fmt_bytes(count: int | None) -> str:
@@ -19,185 +24,6 @@ def _fmt_bytes(count: int | None) -> str:
     if mib >= 1024:
         return f'{mib / 1024:.1f} GiB'
     return f'{mib:.0f} MiB'
-
-
-def _role_payload(record) -> dict:
-    return {
-        'role': record.role,
-        'model': record.model_id,
-        'posture': record.posture,
-        'state': record.state,
-        'ready': record.ready,
-        'applicable': record.applicable,
-        'hf_repo': record.hf_repo,
-        'revision': record.revision,
-        'realization': record.realization,
-        'location': record.location,
-        'expected_download_bytes': record.expected_download_bytes,
-        'expected_installed_bytes': record.expected_installed_bytes,
-        'missing_download_bytes': record.missing_download_bytes,
-        'missing': list(record.missing),
-        'corrupt': list(record.corrupt),
-        'detail': record.detail,
-    }
-
-
-def _status_row(record) -> tuple[str, str]:
-    """(step status, detail) for one role's human row.
-
-    "verified" appears only for managed bundles whose exact registered bytes
-    were hashed; custom and native bundles report presence, never
-    verification."""
-    from daecore.inference.model.status import POSTURE_MANAGED
-
-    identity = record.model_id
-    if record.realization:
-        identity = f'{identity} [{record.realization}]'
-    if record.posture == POSTURE_MANAGED:
-        if record.state == 'verified':
-            return 'ok', f'{identity} — verified at {record.location}'
-        if record.state == 'not-applicable':
-            return 'skip', f'{identity} — {record.detail}'
-        if record.state == 'unknown':
-            return 'warn', f'{identity} — {record.detail}'
-        if record.state == 'staging':
-            return 'warn', f'{identity} — staging in progress at {record.location}'
-        if record.state == 'unstable':
-            return 'warn', f'{identity} — files changed during verification; retry status'
-        # What a prepare would actually transfer (the missing/corrupt
-        # artifacts), not the whole manifest — falling back to the manifest
-        # total only when the record carries no exact evidence.
-        need_bytes = record.missing_download_bytes
-        if need_bytes is None:
-            need_bytes = record.expected_download_bytes
-        if record.state == 'incomplete' and need_bytes == 0:
-            return (
-                'warn',
-                f'{identity} — verification metadata incomplete; '
-                'no artifact download expected',
-            )
-        need = _fmt_bytes(need_bytes)
-        detail = f'{identity} — {record.state}; up to {need} to download'
-        if record.detail:
-            detail = f'{detail} ({record.detail})'
-        return 'warn', detail
-    posture = 'custom bundle' if record.posture == 'custom' else 'native cache'
-    if record.ready:
-        return 'ok', f'{identity} — {posture} present at {record.location} (unverified)'
-    detail = f'{identity} — {posture} {record.state}'
-    if record.detail:
-        detail = f'{detail} ({record.detail})'
-    return 'warn', detail
-
-
-def cmd_models_status(args) -> int:
-    """Read-only, offline: exact per-role evidence and nothing else.
-
-    Never downloads, never writes; hashing present managed artifacts is the
-    exact evidence behind every "verified" it prints."""
-    import daecore.cli.retrieval_commands as _pkg
-    from daecore import term
-    from daecore.inference.model.cache import inspect_model_cache
-    from daecore.inference.model.status import model_role_statuses
-
-    as_json = bool(getattr(args, 'json', False))
-    try:
-        config = _pkg._load_config(args)
-        records = model_role_statuses(config)
-    except Exception as exc:  # noqa: BLE001 — one honest failure surface per form
-        if as_json:
-            machine.emit_error(str(exc), schema_version=_MODELS_STATUS_JSON_SCHEMA)
-        else:
-            term.step('fail', 'model status unavailable', detail=str(exc), stream=sys.stdout)
-        return exit_codes.FAILED
-    try:
-        cache = inspect_model_cache()
-    except Exception as exc:  # noqa: BLE001 — retain the independent role report
-        if as_json:
-            machine.emit_error(
-                str(exc),
-                schema_version=_MODELS_STATUS_JSON_SCHEMA,
-                roles=[_role_payload(record) for record in records],
-                cache=None,
-            )
-        else:
-            for record in records:
-                status, detail = _status_row(record)
-                term.step(status, record.role, detail=detail, stream=sys.stdout)
-            term.step(
-                'fail',
-                'cache status unavailable',
-                detail=str(exc),
-                stream=sys.stdout,
-            )
-        return exit_codes.FAILED
-    preparation_owed = any(
-        not record.ready and record.state != 'not-applicable'
-        for record in records
-    )
-    actionable = bool(cache.blockers) or preparation_owed
-    # Additive on schema 2: the execution-profile snapshot that governed the
-    # per-role realizations above. None only when the snapshot itself fails.
-    try:
-        from daecore.inference.profile import status_snapshot
-
-        profile_snapshot = status_snapshot(include_live=False)
-    except Exception:  # noqa: BLE001 — role evidence stands on its own
-        profile_snapshot = None
-    if as_json:
-        machine.emit_success(
-            {
-                'roles': [_role_payload(record) for record in records],
-                'cache': cache.as_dict(),
-                'execution_profile': profile_snapshot,
-            },
-            schema_version=_MODELS_STATUS_JSON_SCHEMA,
-        )
-        return exit_codes.DRIFT if actionable else exit_codes.OK
-    if profile_snapshot is not None:
-        profile_detail = (
-            f"{profile_snapshot.get('label')} "
-            f"({profile_snapshot.get('active_profile')})"
-        )
-        if profile_snapshot.get('provenance') != 'record':
-            profile_detail += (
-                f" — {profile_snapshot.get('provenance')}: "
-                f"{profile_snapshot.get('repair')}"
-            )
-        term.step('info', 'execution profile', detail=profile_detail, stream=sys.stdout)
-    for record in records:
-        status, detail = _status_row(record)
-        term.step(status, record.role, detail=detail, stream=sys.stdout)
-    cache_detail = (
-        f'{cache.managed_bundles} bundle(s) · '
-        f'{_fmt_bytes(cache.unique_bundle_bytes)} unique payload'
-    )
-    if cache.hardlink_savings_bytes:
-        cache_detail += f' · {_fmt_bytes(cache.hardlink_savings_bytes)} reused'
-    if cache.staging_bytes:
-        cache_detail += f' · {_fmt_bytes(cache.staging_bytes)} resumable staging'
-    if cache.eligible_bundle_bytes:
-        cache_detail += f' · {_fmt_bytes(cache.eligible_bundle_bytes)} eligible'
-    if cache.blockers:
-        cache_detail += ' · collection constrained'
-    term.step('info', 'cache', detail=cache_detail, stream=sys.stdout)
-    for blocker in cache.blockers[:3]:
-        term.step(
-            'warn',
-            'cache collection constrained',
-            detail=blocker,
-            stream=sys.stdout,
-        )
-    if len(cache.blockers) > 3:
-        term.step(
-            'info',
-            'additional cache blockers',
-            detail=f'{len(cache.blockers) - 3} more; use --json for the complete list',
-            stream=sys.stdout,
-        )
-    if preparation_owed:
-        term.fix_hint('daecore models prepare', stream=sys.stdout)
-    return exit_codes.DRIFT if actionable else exit_codes.OK
 
 
 def _staging_note(
@@ -363,6 +189,62 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
         term.step('fail', 'model identity mismatch', detail=str(e), stream=sys.stdout)
         term.fix_hint('daecore reports stats', stream=sys.stdout)
         return exit_codes.FAILED
+    # Disclose the owed work before any transfer: the missing bundles, the
+    # expected bytes when known, and the disk they need. The plan and the run
+    # resolve bundles through the same status/registry authority, so what is
+    # shown is what is staged. A provable shortfall refuses here, before any
+    # byte moves; an unknown size is reported as unknown, never invented.
+    from daecore.inference.model.prepare import preparation_plan
+
+    plan = preparation_plan(config)
+    for transfer in plan.transfers:
+        size = (
+            f'{_fmt_bytes(transfer.download_bytes)} to download'
+            if transfer.download_bytes is not None
+            else 'download size unknown'
+        )
+        parts = f'{len(transfer.artifacts)} artifact(s)' if transfer.artifacts else 'state unknown'
+        term.step(
+            'info',
+            f'{transfer.role} transfer owed',
+            detail=f'{transfer.identity} — {parts} · {size}',
+            stream=sys.stdout,
+        )
+    if plan.transfers:
+        # Known sizes always show; an unknown remainder is flagged, never
+        # allowed to erase the bytes that ARE known.
+        if plan.known_download_bytes:
+            total_part = f'{_fmt_bytes(plan.known_download_bytes)} to download'
+            if plan.has_unknown_sizes:
+                total_part += ' plus an unknown remainder'
+        elif plan.has_unknown_sizes:
+            total_part = 'total download size unknown'
+        else:
+            total_part = f'{_fmt_bytes(0)} to download'
+        term.step(
+            'info',
+            'transfer total',
+            detail=(
+                total_part
+                + ' · '
+                + (f'{_fmt_bytes(plan.free_disk_bytes)} free on the model volume'
+                   if plan.free_disk_bytes is not None
+                   else 'free disk space unknown')
+            ),
+            stream=sys.stdout,
+        )
+    if plan.disk_sufficient is False:
+        term.step(
+            'fail',
+            'not enough disk space for model preparation',
+            detail=(
+                f'requires at least {_fmt_bytes(plan.known_required_disk_bytes)} '
+                f'but only {_fmt_bytes(plan.free_disk_bytes)} is free; nothing '
+                'was downloaded'
+            ),
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
     lifecycle = (
         nullcontext(None)
         if connected
@@ -378,7 +260,11 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
             flow.stage(
                 'preflight',
                 'Verifying registered artifacts',
-                detail='downloading only missing or unverified bytes',
+                detail=(
+                    'downloading only missing or unverified bytes'
+                    if plan.transfers
+                    else 'all bundles verified; probing only'
+                ),
             )
         t0 = time.perf_counter()
         result = prepare_models(config, observe=_render_observer(config))

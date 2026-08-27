@@ -1,16 +1,16 @@
-"""`daecore models status` / `daecore models prepare` command behavior.
+"""The hidden `daecore models prepare` recovery command's behavior.
 
-Status must be read-only, offline, and honest about "verified"; prepare must
-map full readiness, supported degradation, and failure onto exits 0/4/1 and
-never render a success shape over a failed component. Prepare probes every
-role on every run — byte verification never substitutes for the functional
-probe, so the warm-era early return that left the classifier unstaged behind
-cached siblings cannot come back.
+Prepare must disclose the owed transfers, sizes, and available disk before
+any byte moves and refuse on a provable shortfall; it maps full readiness,
+supported degradation, and failure onto exits 0/4/1 and never renders a
+success shape over a failed component. Prepare probes every role on every
+run — byte verification never substitutes for the functional probe, so the
+warm-era early return that left the classifier unstaged behind cached
+siblings cannot come back.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from contextlib import ExitStack
 from pathlib import Path
@@ -24,7 +24,6 @@ if str(SRC) not in sys.path:
 
 from daecore.cli import exit_codes  # noqa: E402
 from daecore.inference.model.cache import CacheCollectionReport  # noqa: E402
-from daecore.inference.model.status import RoleStatus  # noqa: E402
 
 _CONFIG = SimpleNamespace(
     embedder_model='Alibaba-NLP/gte-modernbert-base',
@@ -32,60 +31,19 @@ _CONFIG = SimpleNamespace(
 )
 
 
-def _verified(role: str, model: str) -> RoleStatus:
-    return RoleStatus(
-        role=role, model_id=model, posture='managed', ready=True,
-        state='verified', hf_repo='org/x', revision='a' * 40,
-        location=f'C:/models/{role}',
-        expected_download_bytes=100, expected_installed_bytes=100,
-    )
+def _prepare_patches(stack, plan=None):
+    from daecore.inference.model.prepare import PreparePlan
 
-
-def _missing(role: str, model: str) -> RoleStatus:
-    return RoleStatus(
-        role=role, model_id=model, posture='managed', ready=False,
-        state='missing', hf_repo='org/x', revision='a' * 40,
-        location=f'C:/models/{role}',
-        expected_download_bytes=150_000_000, expected_installed_bytes=150_000_000,
-    )
-
-
-def _not_applicable(role: str, model: str) -> RoleStatus:
-    return RoleStatus(
-        role=role, model_id=model, posture='managed', ready=False,
-        state='not-applicable', applicable=False, hf_repo='org/x',
-        revision='a' * 40,
-        detail='no supported accelerator; search serves fusion order',
-    )
-
-
-def _status_patches(stack, records):
-    stack.enter_context(patch(
-        'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
-    ))
-    stack.enter_context(patch(
-        'daecore.inference.model.status.model_role_statuses',
-        return_value=tuple(records),
-    ))
-    cache = SimpleNamespace(
-        managed_bundles=3, unique_bundle_bytes=300,
-        hardlink_savings_bytes=100, staging_bytes=0,
-        eligible_bundle_bytes=0, blockers=(),
-        as_dict=lambda: {
-            'managed_bundles': 3, 'unique_bundle_bytes': 300,
-            'hardlink_savings_bytes': 100,
-        },
-    )
-    stack.enter_context(patch(
-        'daecore.inference.model.cache.inspect_model_cache', return_value=cache,
-    ))
-
-
-def _prepare_patches(stack):
     stack.enter_context(patch(
         'daecore.cli.retrieval_commands._load_config', return_value=_CONFIG,
     ))
     stack.enter_context(patch('daecore.storage._check_model_allowed'))
+    stack.enter_context(patch(
+        'daecore.inference.model.prepare.preparation_plan',
+        return_value=plan if plan is not None else PreparePlan(
+            transfers=(), free_disk_bytes=1 << 40,
+        ),
+    ))
     stack.enter_context(patch('daecore.cli.models_commands._tracked_bundle',
                               return_value=None))
     embedder = stack.enter_context(patch(
@@ -106,116 +64,6 @@ def _prepare_patches(stack):
     ))
     return embedder, reranker, classifier
 
-
-# --- models status ----------------------------------------------------------
-
-def test_status_json_uses_the_contracted_envelope(capsys):
-    from daecore.cli.models_commands import cmd_models_status
-    records = (
-        _verified('embedder', _CONFIG.embedder_model),
-        _not_applicable('reranker', _CONFIG.reranker_model),
-        _missing('classifier', 'daecore/classifier'),
-    )
-    with ExitStack() as stack:
-        _status_patches(stack, records)
-        rc = cmd_models_status(argparse.Namespace(json=True))
-    captured = capsys.readouterr()
-    assert rc == exit_codes.DRIFT
-    payload = json.loads(captured.out)
-    assert payload['ok'] is True
-    assert payload['schema_version'] == 2
-    roles = {row['role']: row for row in payload['roles']}
-    assert roles['embedder']['state'] == 'verified'
-    assert roles['embedder']['revision'] == 'a' * 40
-    assert roles['reranker']['applicable'] is False
-    assert roles['classifier']['expected_download_bytes'] == 150_000_000
-    assert payload['cache']['hardlink_savings_bytes'] == 100
-
-
-def test_status_renders_an_unservable_custom_bundle_as_incomplete(capsys):
-    """An override dir that exists but cannot load must not read as ready —
-    every stamp would silently be deterministic while status said present."""
-    from daecore.cli.models_commands import cmd_models_status
-    records = (
-        _verified('embedder', _CONFIG.embedder_model),
-        _verified('reranker', _CONFIG.reranker_model),
-        RoleStatus(
-            role='classifier', model_id='daecore/classifier', posture='custom',
-            ready=False, state='incomplete', location='C:/byo',
-            detail='does not resolve to a servable classifier bundle; '
-                   'facet stamping degrades to deterministic mode',
-        ),
-    )
-    with ExitStack() as stack:
-        _status_patches(stack, records)
-        rc = cmd_models_status(argparse.Namespace(json=False))
-    out = capsys.readouterr().out
-    assert rc == exit_codes.DRIFT
-    assert 'custom bundle incomplete' in out
-    assert 'servable' in out
-
-
-def test_status_download_estimate_covers_only_the_missing_artifacts(capsys):
-    # One small missing file must not render as the whole manifest's total.
-    from daecore.cli.models_commands import cmd_models_status
-    incomplete = RoleStatus(
-        role='embedder', model_id=_CONFIG.embedder_model, posture='managed',
-        ready=False, state='incomplete', hf_repo='org/x', revision='a' * 40,
-        location='C:/models/embedder',
-        expected_download_bytes=150_000_000, expected_installed_bytes=150_000_000,
-        missing_download_bytes=1_184, missing=('config.json',),
-    )
-    records = (
-        incomplete,
-        _verified('reranker', _CONFIG.reranker_model),
-        _verified('classifier', 'daecore/classifier'),
-    )
-    with ExitStack() as stack:
-        _status_patches(stack, records)
-        rc = cmd_models_status(argparse.Namespace(json=False))
-    out = capsys.readouterr().out
-    assert rc == exit_codes.DRIFT
-    assert 'up to 0 MiB to download' in out   # 1,184 bytes, not 143 MiB
-    assert '143 MiB' not in out
-
-
-def test_status_renders_an_uninspectable_provider_chain_as_unknown(capsys):
-    from daecore.cli.models_commands import cmd_models_status
-    records = (
-        _verified('embedder', _CONFIG.embedder_model),
-        RoleStatus(
-            role='reranker', model_id=_CONFIG.reranker_model, posture='managed',
-            ready=False, state='unknown', hf_repo='org/x', revision='a' * 40,
-            detail='provider state could not be inspected; '
-                   'the reranker is still required',
-        ),
-        _verified('classifier', 'daecore/classifier'),
-    )
-    with ExitStack() as stack:
-        _status_patches(stack, records)
-        rc = cmd_models_status(argparse.Namespace(json=False))
-    out = capsys.readouterr().out
-    assert rc == exit_codes.DRIFT
-    assert 'still required' in out
-    assert 'to download' not in out  # no honest byte estimate exists
-
-
-def test_status_failure_is_one_honest_error_envelope(capsys):
-    from daecore.cli.models_commands import cmd_models_status
-    with ExitStack() as stack:
-        stack.enter_context(patch(
-            'daecore.cli.retrieval_commands._load_config',
-            side_effect=RuntimeError('authority unreadable'),
-        ))
-        rc = cmd_models_status(argparse.Namespace(json=True))
-    captured = capsys.readouterr()
-    assert rc == exit_codes.FAILED
-    payload = json.loads(captured.out)
-    assert payload['ok'] is False
-    assert 'authority unreadable' in payload['error']
-
-
-# --- models prepare ---------------------------------------------------------
 
 def test_prepare_probes_every_role_on_every_invocation(capsys):
     """Byte verification never substitutes for the functional probe: a bundle
@@ -323,13 +171,12 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
 
 
 def test_models_verbs_skip_dispatch_housekeeping():
-    # `status` is contracted read-only and `prepare` runs inside install and
-    # update flows — neither may execute the dispatch-time forget sweep's
-    # durable deletions or the drift-snapshot write as a side effect.
+    # `prepare` runs inside install and update flows — it may not execute the
+    # dispatch-time forget sweep's durable deletions or the drift-snapshot
+    # write as a side effect.
     from daecore.cli.parser import build_parser
-    for verb in ('status', 'prepare'):
-        args = build_parser().parse_args(['models', verb])
-        assert args._skip_autonomous_housekeeping is True, verb
+    args = build_parser().parse_args(['models', 'prepare'])
+    assert args._skip_autonomous_housekeeping is True
 
 
 def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
@@ -344,3 +191,136 @@ def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
     out = capsys.readouterr().out
     assert rc == exit_codes.OK
     assert 'lifecycle:' not in out
+
+
+# --- pre-transfer disclosure -------------------------------------------------
+
+def _plan(transfers, free=1 << 40):
+    from daecore.inference.model.prepare import PlannedTransfer, PreparePlan
+
+    return PreparePlan(
+        transfers=tuple(
+            PlannedTransfer(
+                role=role,
+                identity=identity,
+                artifacts=tuple(artifacts),
+                download_bytes=download,
+                installed_bytes=installed,
+            )
+            for role, identity, artifacts, download, installed in transfers
+        ),
+        free_disk_bytes=free,
+    )
+
+
+def test_prepare_discloses_missing_bundles_size_and_disk_before_transfer(capsys):
+    from daecore.cli.models_commands import cmd_models_prepare
+    plan = _plan([
+        ('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20),
+        ('classifier', 'daecore/classifier', ('model.onnx', 'tokenizer.json'),
+         80 << 20, 80 << 20),
+    ])
+    with ExitStack() as stack:
+        _prepare_patches(stack, plan=plan)
+        rc = cmd_models_prepare(argparse.Namespace())
+    out = capsys.readouterr().out
+    assert rc == exit_codes.OK
+    assert 'embedder transfer owed' in out
+    assert 'org/embed' in out
+    assert '150 MiB to download' in out
+    assert 'classifier transfer owed' in out
+    assert '2 artifact(s)' in out
+    assert 'transfer total' in out
+    assert '230 MiB to download' in out
+    assert 'free on the model volume' in out
+
+
+def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
+    from daecore.cli.models_commands import cmd_models_prepare
+    plan = _plan(
+        [('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20)],
+        free=10 << 20,
+    )
+    with ExitStack() as stack:
+        embedder, reranker, classifier = _prepare_patches(stack, plan=plan)
+        rc = cmd_models_prepare(argparse.Namespace())
+    captured = capsys.readouterr()
+    assert rc == exit_codes.FAILED
+    assert 'not enough disk space' in captured.err
+    assert 'nothing was downloaded' in captured.err
+    embedder.assert_not_called()
+    reranker.assert_not_called()
+    classifier.assert_not_called()
+
+
+def test_prepare_reports_unknown_sizes_honestly_and_proceeds(capsys):
+    from daecore.cli.models_commands import cmd_models_prepare
+    plan = _plan(
+        [('embedder', 'org/embed', (), None, None)],
+        free=None,
+    )
+    with ExitStack() as stack:
+        embedder, _reranker, _classifier = _prepare_patches(stack, plan=plan)
+        rc = cmd_models_prepare(argparse.Namespace())
+    out = capsys.readouterr().out
+    assert rc == exit_codes.OK
+    assert 'download size unknown' in out
+    assert 'total download size unknown' in out
+    assert 'free disk space unknown' in out
+    # An unknown size cannot prove a shortfall, so the run proceeds.
+    embedder.assert_called_once()
+
+
+def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
+    # One size-unknown role must not erase the known gigabytes or turn off
+    # the disk guard: the known bytes are a lower bound, so they alone can
+    # prove the shortfall.
+    from daecore.cli.models_commands import cmd_models_prepare
+    plan = _plan(
+        [
+            ('embedder', 'org/embed', ('model.onnx',), 2 << 30, 2 << 30),
+            ('reranker', 'org/rerank', (), None, None),
+        ],
+        free=1 << 30,
+    )
+    with ExitStack() as stack:
+        embedder, reranker, classifier = _prepare_patches(stack, plan=plan)
+        rc = cmd_models_prepare(argparse.Namespace())
+    captured = capsys.readouterr()
+    assert rc == exit_codes.FAILED
+    assert '2.0 GiB to download plus an unknown remainder' in captured.out
+    assert 'not enough disk space' in captured.err
+    assert 'requires at least' in captured.err
+    embedder.assert_not_called()
+    reranker.assert_not_called()
+    classifier.assert_not_called()
+
+
+def test_prepare_mixed_unknown_size_with_room_proceeds(capsys):
+    # Known bytes fit; the unknown remainder cannot prove a shortfall.
+    from daecore.cli.models_commands import cmd_models_prepare
+    plan = _plan(
+        [
+            ('embedder', 'org/embed', ('model.onnx',), 150 << 20, 150 << 20),
+            ('reranker', 'org/rerank', (), None, None),
+        ],
+        free=1 << 40,
+    )
+    with ExitStack() as stack:
+        embedder, _reranker, _classifier = _prepare_patches(stack, plan=plan)
+        rc = cmd_models_prepare(argparse.Namespace())
+    out = capsys.readouterr().out
+    assert rc == exit_codes.OK
+    assert '150 MiB to download plus an unknown remainder' in out
+    embedder.assert_called_once()
+
+
+def test_prepare_shows_no_transfer_rows_when_everything_is_verified(capsys):
+    from daecore.cli.models_commands import cmd_models_prepare
+    with ExitStack() as stack:
+        _prepare_patches(stack)
+        rc = cmd_models_prepare(argparse.Namespace())
+    out = capsys.readouterr().out
+    assert rc == exit_codes.OK
+    assert 'transfer owed' not in out
+    assert 'not enough disk space' not in out

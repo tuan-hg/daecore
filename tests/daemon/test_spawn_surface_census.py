@@ -90,7 +90,6 @@ def test_process_spawn_site_census_is_exact() -> None:
         'src/daecore/cli/relocate_commands/move.py::restart_daemon',
         'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
         'src/daecore/eval/shadow_replay/fixture_store.py::RealDaemonFixtureStore.ensure_initialized',
-        'src/daecore/operations/host_align.py::_probe_daemon_restart',
         'src/daecore/scripts/mcp_launcher.py::_spawn_daemon_detached',
         'src/daecore/scripts/mcp_relay.py::_maybe_spawn_daemon',
     }
@@ -115,13 +114,6 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'daemon_spawn_refusal()',
         'subprocess.Popen',
     )
-    _assert_guard_precedes_action(
-        'src/daecore/operations/host_align.py',
-        '_probe_daemon_restart',
-        'daemon_spawn_refusal()',
-        'subprocess.Popen',
-    )
-
     serve = _function_source('src/daecore/cli/daemon_commands/serve.py', 'cmd_serve')
     assert 'acquire_lifecycle_lease' in serve
     assert 'LifecycleMode.STARTUP' in serve

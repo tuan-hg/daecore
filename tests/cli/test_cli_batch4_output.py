@@ -8,7 +8,6 @@ from pathlib import Path
 _OWNED_MODULES = (
     "daemon_commands",  # package: every module inside is owned
     "restart_commands.py",
-    "runtime_commands.py",
     "setup_commands.py",
     "update_commands.py",
     "drift_commands.py",

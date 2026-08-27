@@ -109,3 +109,44 @@ def _check_classifier_cache(config) -> ProbeFinding:
         'classifier not staged — facet stamping degraded to '
         'deterministic/observation; run `daecore models prepare` to activate it',
     )
+
+
+def _check_model_cache() -> ProbeFinding:
+    """Surface model-cache accounting: staging residue and collection blockers.
+
+    Read-only and hash-free (`inspect_model_cache` never streams payloads).
+    Blockers mean bounded cache collection is constrained — bytes that look
+    reclaimable are pinned by a runtime lease or an unreadable ledger — which
+    an operator otherwise discovers only as unexplained disk growth. That is
+    a documented safe steady state (an older installed runtime may predate
+    ownership records and stays protected until replaced), so blockers
+    surface as INFO evidence: they must not fail Doctor on a healthy install
+    or route into the model-preparation repair, which cannot release a
+    lease it does not own. An uninspectable cache stays WARN — accounting
+    that cannot be read at all is a real fault preparation can rebuild.
+    """
+    from daecore.inference.model.cache import inspect_model_cache
+
+    try:
+        cache = inspect_model_cache()
+    except Exception as exc:  # noqa: BLE001 — probes report, never crash
+        return ProbeFinding(
+            'model-cache', 'WARN',
+            f'model cache could not be inspected: {type(exc).__name__}: {exc}',
+        )
+    detail = (
+        f'{cache.managed_bundles} bundle(s), '
+        f'{cache.unique_bundle_bytes} unique payload byte(s)'
+    )
+    if cache.staging_bytes:
+        detail += f', {cache.staging_bytes} resumable staging byte(s)'
+    if cache.blockers:
+        shown = '; '.join(cache.blockers[:3])
+        more = len(cache.blockers) - 3
+        if more > 0:
+            shown += f' (+{more} more)'
+        return ProbeFinding(
+            'model-cache', 'INFO',
+            f'cache collection constrained — {shown} · {detail}',
+        )
+    return ProbeFinding('model-cache', 'OK', detail)

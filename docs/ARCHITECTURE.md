@@ -84,7 +84,7 @@ transaction. The staged candidate has a separate pending-provenance record;
 commit promotes it to the active update record, while restoration puts back
 the exact prior active and pending records. The update lock remains held until
 host-template and required data convergence finish. A committed update clears
-the operator rollback marker but keeps
+the transition's predecessor marker but keeps
 its immediate predecessor directory through one later successful commit so a
 just-exiting process is never deleted under POSIX rename semantics. Steady-state
 accelerator
@@ -155,6 +155,10 @@ operator      doctor ─→ assurance, backup, config, daemon, storage
                                         (standard reads bounded evidence;
                                         Deep creates a coherent proof session;
                                         feature probes stay lazy)
+              reconcile                (read-only package-data rule,
+                                        fingerprint, and planning authority;
+                                        execution stays with update and the
+                                        owner commands each rule names)
               cli ─→ doctor, assurance and the subsystems it fronts
               setup                     (host wiring and template ownership)
 
@@ -384,8 +388,6 @@ moved intact to a journal-bound preserved path before the source is restored.
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
-| `daecore models prepare` | Download, verify, and execute each distinct serving route of the release models; publish runtime ownership and safely collect stale unreferenced bundles. Successful live model loaders add the exact bundle they selected to the same ownership record. |
-| `daecore models status [--json]` | Read-only, offline per-role and cache report: identity, revision, realization, location, readiness, unique bytes, and hard-link reuse |
 | `daecore setup` | Connect or repair Daecore in supported agent hosts (Claude Code, Cursor, Codex CLI, GitHub Copilot CLI); user-scoped continuity rendering plus MCP registration |
 | `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |
 | `daecore refresh [--all [--cold]]` | Explicitly rebuild or repair an index generation; plain refresh automatically selects an all-workspace cold build for staged hard geometry, while explicit `--all --cold` forces clean-room recomputation |

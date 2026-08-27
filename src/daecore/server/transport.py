@@ -1526,14 +1526,6 @@ def _build_health_snapshot() -> dict:
     except Exception as exc:  # noqa: BLE001
         drain_block = {'state': 'unknown', 'error': str(exc)}
 
-    last_update: dict | None
-    try:
-        from daecore.daemon.update import read_update_history
-        history = read_update_history(limit=1)
-        last_update = history[0] if history else None
-    except Exception:  # noqa: BLE001
-        last_update = None
-
     # daecore_home exposes the daemon's resolved DAECORE_HOME so external
     # callers (notably the shadow-replay smoke harness) can defend against the
     # singleton-attach trap: when a launcher silently reuses a stale daemon
@@ -1644,7 +1636,6 @@ def _build_health_snapshot() -> dict:
         'attachments': attachments_block,
         'readiness': readiness_block,
         'drain': drain_block,
-        'last_update': last_update,
         'last_index_duration_ms': _read_last_index_duration_ms(
             served_generation=generation,
         ),

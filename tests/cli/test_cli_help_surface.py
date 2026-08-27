@@ -52,22 +52,14 @@ def test_default_help_hides_dev_only_commands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert {'install', 'setup', 'doctor', 'runtime'} <= commands
-    for hidden in ('restart', 'serve', 'verify', 'archon'):
+    assert {'install', 'setup', 'doctor', 'update'} <= commands
+    for hidden in ('restart', 'serve', 'verify', 'models', 'archon'):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
-    # Hidden is not retired: the sync, refresh, and runtime findings that print
+    # Hidden is not retired: the sync and refresh findings that print
     # `daecore restart` must still name a command that parses.
     from daecore.cli.parser import build_parser
     assert build_parser().parse_args(['restart']).cmd == 'restart'
-
-
-def test_runtime_help_lists_rollback_and_versions() -> None:
-    result = _run_cli('runtime', '--help')
-
-    assert result.returncode == 0
-    commands = _screen_commands(result.stdout)
-    assert {'rollback', 'versions'} <= commands
 
 
 def test_show_dev_reveals_dev_only_commands() -> None:

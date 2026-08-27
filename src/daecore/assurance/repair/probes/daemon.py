@@ -10,7 +10,6 @@ two different daemon moments or pay for duplicate TCP probes.
 from __future__ import annotations
 
 import json
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -159,35 +158,6 @@ def _daemon_pidfile_finding(snapshot: _DaemonSnapshot) -> ProbeFinding:
     return ProbeFinding('daemon', 'OK', f'daemon.pid present (pid={record.pid})')
 
 
-_HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
-# a manually-paced operator workflow without permanently silencing the
-# WARN.
-
-
-def _host_align_marker_fresh(current_fingerprint: str) -> bool:
-    """Return True when ``daecore runtime hosts --apply`` ran recently.
-
-    Used by the ``daemon`` composite to auto-clear its stale-fingerprint WARN
-    once the operator has aligned host configs. Stays conservative:
-    requires the marker's fingerprint to match the current runtime
-    fingerprint AND the marker to be within the TTL window.
-    """
-    try:
-        from daecore.operations.host_align import read_align_marker
-    except Exception:  # noqa: BLE001 - import errors degrade to "stale"
-        return False
-    marker = read_align_marker()
-    if not isinstance(marker, dict):
-        return False
-    if marker.get("fingerprint") != current_fingerprint:
-        return False
-    epoch = marker.get("epoch")
-    if not isinstance(epoch, int):
-        return False
-    age = int(time.time()) - epoch
-    return 0 <= age <= _HOST_ALIGN_MARKER_TTL_SEC
-
-
 def _daemon_http_health_finding(snapshot: _DaemonSnapshot) -> ProbeFinding:
     """Probe the daemon's localhost /health endpoint, not just TCP/pidfile."""
     if not snapshot.tcp_alive:
@@ -210,12 +180,6 @@ def _daemon_http_health_finding(snapshot: _DaemonSnapshot) -> ProbeFinding:
         current_fingerprint = snapshot.current_fingerprint
         daemon_fingerprint = payload.get('runtime_fingerprint')
         if daemon_fingerprint != current_fingerprint:
-            marker_note = ''
-            if _host_align_marker_fresh(current_fingerprint):
-                marker_note = (
-                    ' A current host-align marker is present, but the stale '
-                    'daemon is still listening and must be stopped.'
-                )
             # A running daemon serving the wrong runtime fingerprint is the
             # daemon's genuine APPLICABLE-but-DEGRADED case: the layer is live
             # but stale, so it must read loud (exit-1), not as a non-blocking
@@ -227,7 +191,7 @@ def _daemon_http_health_finding(snapshot: _DaemonSnapshot) -> ProbeFinding:
                 'ACTIVATION',
                 'daemon /health responsive but stale runtime fingerprint detected. '
                 'Run `daecore doctor --fix` or restart/reconnect the MCP host so '
-                f'the launcher can replace the old daemon.{marker_note}',
+                'the launcher can replace the old daemon.',
             )
         return ProbeFinding('daemon', 'OK', f"/health responsive (version={payload.get('version')})")
     return ProbeFinding(

@@ -178,7 +178,7 @@ def _under_managed_models(path: Path) -> bool:
     """True beneath a model bundle root the janitor must never plan against.
 
     ``models/managed`` is the current managed-bundle layout; ``models/staged``
-    is the retired predecessor retained for offline runtime rollback. The
+    is the retired predecessor layout retained for offline recovery. The
     janitor stays out of both so model bytes and resumable download scratch
     are never mistaken for crash orphans."""
     parts = path.parts

@@ -192,7 +192,7 @@ def test_a_registered_realization_without_a_manifest_reports_not_raises(
 ) -> None:
     # The RerankBundleSpec dataclass defaults artifacts to (); registering a
     # second spec that keeps the default must degrade to an honest record,
-    # never raise out of `models status` or `inspect_model_inventory`.
+    # never raise out of Doctor's exact model inventory.
     import dataclasses
 
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS

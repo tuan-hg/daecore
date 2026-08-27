@@ -8,11 +8,10 @@ venv-launched MCP relay is alive, for two independent reasons:
      venv ``python.exe`` / ``daecore-mcp.exe`` is therefore swept mid-update,
      and the host (Claude Code) does not auto-reconnect -- the operator must
      manually re-run ``/mcp``.
-  2. Even a non-venv launch is insufficient: the moment a relay imports ANY
-     ``daecore.*`` module, Python executes ``daecore/__init__.py`` which eagerly
-     imports ``MemoryStore`` -> ``SqlcipherBackend`` -> the native ``sqlcipher3``
-     / ``sqlite_vec`` ``.pyd`` files. The OS then file-locks those ``.pyd``s, so
-     ``pipx install --force`` fails to replace them.
+  2. Even a non-venv launch is insufficient if the relay imports managed
+     runtime modules: their transitive dependencies can load native
+     ``sqlcipher3`` / ``sqlite_vec`` / pydantic extensions from the venv. The
+     OS then file-locks those files, so replacing the runtime can fail.
 
 This module defeats BOTH locks. It is launched from a STABLE NON-VENV
 interpreter (rendered by ``setup/render.py``), so the ExecutablePath sweep
@@ -282,8 +281,9 @@ def _refuse_host_ack(out, state: _RelayState, frame: dict) -> bool:
 def _daecore_home() -> Path:
     """Resolve DAECORE_HOME (env wins, else ~/.daecore).
 
-    Stdlib-only duplicate of ``daecore.paths.home`` -- importing the real one
-    pulls ``daecore/__init__.py`` and re-locks the native backend.
+    Stdlib-only duplicate of ``daecore.paths.home``. Importing the real helper
+    would cross the relay's zero-Daecore-import boundary and let future
+    transitive imports bind this stable process to managed runtime files.
     """
     override = os.environ.get("DAECORE_HOME", "").strip()
     if override:

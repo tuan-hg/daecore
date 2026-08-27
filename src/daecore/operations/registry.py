@@ -45,8 +45,7 @@ _CLI_PATHS = (
     "reports stats", "reports audit", "reports monitoring",
     "reports ingestion", "reports telemetry",
     "reports inspect", "reports explain",
-    "runtime rollback", "runtime versions", "runtime hosts",
-    "models prepare", "models status",
+    "models prepare",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor",
     "sync", "refresh", "absorb",
@@ -190,12 +189,14 @@ _REPAIR_AUTHORITY: Mapping[str, tuple[AuthorityClaim, ...]] = {
         (Authority.CANONICAL_STORE, Effect.MUTATE),
         (Authority.CONTROL_PLANE, Effect.MUTATE),
     ),
+    # Stops the proven stale listener; demand-start owns the relaunch from
+    # `runtime/current`. Process replacement remains a RUNTIME effect even
+    # though this recipe does not move the runtime pointer. The
+    # CANONICAL_STORE mutation is the repair engine's ledger commit.
     "daemon.stale-runtime.replace": _claims(
         (Authority.CANONICAL_STORE, Effect.MUTATE),
         (Authority.CONTROL_PLANE, Effect.MUTATE),
-        (Authority.CONFIGURATION, Effect.MUTATE),
         (Authority.RUNTIME, Effect.REPLACE),
-        (Authority.HOST_INTEGRATION, Effect.MUTATE),
     ),
     "host.sentinel-orphans.repair": _claims(
         (Authority.CANONICAL_STORE, Effect.MUTATE),
@@ -234,7 +235,7 @@ _REPAIR_AUTHORITY: Mapping[str, tuple[AuthorityClaim, ...]] = {
 _REPAIR_RESOURCE_CLASS: Mapping[str, str] = {
     "runtime.current-pointer.repair": "light",
     "daemon.pidfile.recover": "light",
-    "daemon.stale-runtime.replace": "heavy-io",
+    "daemon.stale-runtime.replace": "light",
     "host.sentinel-orphans.repair": "heavy-io",
     "host.templates.refresh": "heavy-io",
     "models.prepare": "model-heavy",
@@ -281,20 +282,6 @@ _RUNTIME_REPLACE: _CliSpec = {
         (Authority.HOST_INTEGRATION, Effect.MUTATE),
     ),
     "recovery": RecoveryKind.RETRY_FROM_START,
-    "resource": "heavy-io",
-}
-# The rollback verb runs the same journaled pair transaction as an update:
-# its recovery truth is the transition journal, not a fresh retry — the
-# rollback marker is consumed at commit and cannot be retried from the start.
-_RUNTIME_ROLLBACK: _CliSpec = {
-    "claims": _claims(
-        (Authority.CONTROL_PLANE, Effect.MUTATE),
-        (Authority.CONFIGURATION, Effect.MUTATE),
-        (Authority.RUNTIME, Effect.REPLACE),
-        (Authority.HOST_INTEGRATION, Effect.MUTATE),
-    ),
-    "recovery": RecoveryKind.JOURNAL_LED,
-    "recovery_owner": "daemon.activation",
     "resource": "heavy-io",
 }
 _UPDATE_REPLACE: _CliSpec = {
@@ -428,7 +415,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "reports ingestion": _READ,
     "reports inspect": _READ,
     "reports explain": _READ,
-    "runtime versions": _READ,
     # Not read-only despite their reporting/runtime framing: backup seals a
     # recovery artifact and appends its assurance receipt, telemetry reset
     # truncates the durable local query log, and model preparation
@@ -451,7 +437,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.RUNTIME, Effect.MUTATE),
         ),
     },
-    "models status": _READ,
     "verify events": _READ,
     "verify chain": _READ,
     "verify inclusion": _READ,
@@ -541,7 +526,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # beyond the host wiring.
     "setup": _HOST_WRITE,
     "use": _HOST_WRITE,
-    "runtime hosts": _HOST_WRITE,
     "install": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.MUTATE),
@@ -552,7 +536,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Runtime replacement.
     "update": _UPDATE_REPLACE,
     "restart": _RUNTIME_REPLACE,
-    "runtime rollback": _RUNTIME_ROLLBACK,
     # Uninstall splits by blast radius: a dry run is read-only, a scoped run
     # unwires host integration on the live lane, and full-system removal is
     # an OFFLINE destructive operation that binds the exclusive admission
@@ -1111,7 +1094,6 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         # The view reads the query log; `--reset` truncates it, and truncating
         # it is exactly the evidence an operator may be preserving.
         "daecore.cli.reports.telemetry.view": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.models.status": WhileDisabledRule(_READ_PERMITTED),
     })
 )
 
@@ -1171,7 +1153,6 @@ def cli_entrypoint_path(args: Any) -> str:
     if cmd in {
         "store",
         "reports",
-        "runtime",
         "models",
         "maintenance",
         "verify",

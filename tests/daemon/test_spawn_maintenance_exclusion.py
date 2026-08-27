@@ -549,20 +549,6 @@ def test_relocate_restart_refuses_before_process_spawn(
     _assert_refusal(capsys.readouterr().err)
 
 
-def test_host_align_restart_refuses_before_process_spawn(
-    active_maintenance,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from daecore.operations import host_align
-
-    monkeypatch.setattr(host_align, '_tcp_alive', lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(host_align.subprocess, 'Popen', _popen_must_not_run)
-
-    assert host_align._probe_daemon_restart() is False
-    _assert_refusal(capsys.readouterr().err)
-
-
 @pytest.mark.parametrize('operation', ['uninstall', 'purge'])
 def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
     operation: str,

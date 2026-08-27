@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -1298,10 +1298,12 @@ def _seed_dist_version(venv: Path) -> str | None:
 def detect_seed_drift(environ: dict | None = None) -> SeedDrift | None:
     """Detect a pipx seed whose base version is NEWER than the running runtime.
 
-    Returns None when the process was not launched through the entry stub
-    (``DAECORE_SEED_VENV`` unset — direct venv runs, ``python -m daecore``,
-    tests), when the seed version cannot be read or ordered, or when the
-    seed is the same release or older. Older-or-equal is not drift: the
+    Returns None when the process was not redirected through the entry stub
+    (``DAECORE_SEED_VENV`` unset — direct venv runs, the private
+    ``python -m daecore.cli`` boundary, tests), when the seed version cannot
+    be read or ordered, or when the seed is the same release or older.
+    Public ``python -m daecore`` now uses the entry stub and carries the same
+    seed evidence as the console script. Older-or-equal is not drift: the
     managed updater advances the runtime and never the seed, so the seed
     trailing the runtime is the permanent steady state after the first
     update — only a NEWER seed means an external install landed code the
@@ -1327,74 +1329,6 @@ def detect_seed_drift(environ: dict | None = None) -> SeedDrift | None:
     if not seed_newer:
         return None
     return SeedDrift(seed_version=seed_version, active_version=active)
-
-
-def _iter_file_lines_newest_first(
-    path: Path,
-    *,
-    block_size: int = 64 * 1024,
-) -> Iterator[str]:
-    """Yield a log file newest-first without loading or parsing its prefix."""
-    with path.open('rb') as handle:
-        handle.seek(0, os.SEEK_END)
-        position = handle.tell()
-        suffix = b''
-        while position:
-            read_size = min(block_size, position)
-            position -= read_size
-            handle.seek(position)
-            parts = (handle.read(read_size) + suffix).split(b'\n')
-            suffix = parts[0]
-            for raw_line in reversed(parts[1:]):
-                yield raw_line.decode('utf-8', errors='replace')
-        if suffix:
-            yield suffix.decode('utf-8', errors='replace')
-
-
-def read_update_history(
-    *,
-    events_path: Path | None = None,
-    limit: int = 5,
-) -> list[dict]:
-    """Return the most recent update events (newest first).
-
-    Reads ``~/.daecore/daemon_events.jsonl`` (or the override path) and
-    returns up to ``limit`` records whose ``kind`` starts with ``update.``.
-    Malformed or unrelated lines are skipped so a corrupt event cannot crash
-    ``daecore version``. Retired event spellings are not a second contract.
-    """
-    if limit < 1:
-        raise ValueError(f'limit must be 1 or more, got {limit}')
-    if events_path is None:
-        from daecore.paths import home
-        events_path = home() / 'daemon_events.jsonl'
-    from daecore.observability.rotate import rotated_log_paths, serialized_path
-
-    records: list[dict] = []
-    if not rotated_log_paths(events_path):
-        return records
-    try:
-        with serialized_path(events_path):
-            for segment in rotated_log_paths(events_path, newest_first=True):
-                for raw_line in _iter_file_lines_newest_first(segment):
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not (
-                        isinstance(record, dict)
-                        and str(record.get('kind', '')).startswith('update.')
-                    ):
-                        continue
-                    records.append(record)
-                    if len(records) == limit:
-                        return records
-    except OSError:
-        return []
-    return records
 
 
 def _default_create_venv(target_dir: Path) -> None:
@@ -1452,7 +1386,6 @@ __all__ = [
     'poll_pypi_latest',
     'read_update_state',
     'read_pending_update_state',
-    'read_update_history',
     'refresh_release_notice',
     'refresh_stable_relay',
     'refresh_seed_launcher',

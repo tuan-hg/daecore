@@ -5,7 +5,6 @@ Coverage:
   - missing artifacts surface as None values (caller renders placeholders)
   - alive=True only when pidfile present AND heartbeat fresh
   - alive=False when heartbeat older than HEARTBEAT_FRESH_SEC
-  - last_update reads the newest update event from daemon_events.jsonl
   - /health enriches runtime fields when the daemon is reachable
   - mcp_connections.json contributes active/recent MCP client counts
   - recent warn/error event summaries are surfaced without dumping full logs
@@ -71,7 +70,7 @@ class SnapshotShapeTests:
         assert set(snap.keys()) >= {
             'version', 'pid', 'host', 'port', 'alive', 'started_at',
             'uptime_sec', 'last_seen', 'heartbeat_age_sec',
-            'last_update', 'daecore_home',
+            'daecore_home',
         }
         assert snap['alive'] is False
         assert snap['version'] is None
@@ -118,11 +117,6 @@ class SnapshotShapeTests:
                 'in_flight': 2,
                 'drain': {'state': 'draining'},
                 'last_index_duration_ms': 5432.1,
-                'last_update': {
-                    'kind': 'update.installed',
-                    'target_version': '0.1.1',
-                    'timestamp': 't-health',
-                },
             }
 
         monkeypatch.setattr(live_status, '_fetch_health', fake_fetch_health, raising=False)
@@ -135,7 +129,6 @@ class SnapshotShapeTests:
         assert snap['in_flight'] == 2
         assert snap['drain_state'] == 'draining'
         assert snap['last_index_duration_ms'] == pytest.approx(5432.1)
-        assert snap['last_update']['timestamp'] == 't-health'
 
     def test_foreign_or_mismatched_health_cannot_claim_the_pidfile_alive(
         self, monkeypatch, tmp_path,
@@ -266,7 +259,6 @@ class EventSummaryTests:
         ]
         assert snap['event_summary'][0]['source'] == 'mcp_events.jsonl'
         assert snap['event_summary'][0]['action_hint'] == 'restart MCP client'
-        assert snap['last_update']['kind'] == 'update.installed'
 
 
 class LivenessTests:
@@ -295,53 +287,6 @@ class LivenessTests:
         snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
         assert snap['alive'] is False
 
-
-class LastUpdateTests:
-    def test_reads_newest_update_event(self, tmp_path):
-        events = [
-            {'kind': 'update.installed', 'target_version': '0.1.0', 'timestamp': 't1'},
-            {'kind': 'something.else', 'foo': 'bar'},
-            {'kind': 'update.installed', 'target_version': '0.2.0', 'timestamp': 't2'},
-        ]
-        (tmp_path / 'daemon_events.jsonl').write_text(
-            '\n'.join(json.dumps(e) for e in events) + '\n',
-            encoding='utf-8',
-        )
-        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-        assert snap['last_update'] is not None
-        assert snap['last_update']['target_version'] == '0.2.0'
-
-    def test_reads_update_event_from_rotated_segment(self, tmp_path):
-        (tmp_path / 'daemon_events.jsonl.1').write_text(
-            json.dumps({
-                'kind': 'update.installed',
-                'target_version': '0.2.0',
-                'timestamp': 't1',
-            }) + '\n',
-            encoding='utf-8',
-        )
-        (tmp_path / 'daemon_events.jsonl').write_text(
-            json.dumps({'kind': 'operation.completed', 'timestamp': 't2'}) + '\n',
-            encoding='utf-8',
-        )
-
-        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-
-        assert snap['last_update'] is not None
-        assert snap['last_update']['target_version'] == '0.2.0'
-
-    def test_no_update_events_yields_none(self, tmp_path):
-        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-        assert snap['last_update'] is None
-
-    def test_corrupt_event_log_does_not_crash(self, tmp_path):
-        (tmp_path / 'daemon_events.jsonl').write_text(
-            '{not json\n{"kind":"update.installed","target_version":"0.2.0"}\n',
-            encoding='utf-8',
-        )
-        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-        assert snap['last_update'] is not None
-        assert snap['last_update']['target_version'] == '0.2.0'
 
 class RenderTests:
     def test_render_returns_table_for_empty_snapshot(self, tmp_path):

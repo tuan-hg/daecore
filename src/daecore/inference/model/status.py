@@ -1,10 +1,14 @@
 """Read-only status authority for the three managed model roles.
 
 One place answers "what model serves this role, where, and is it ready" for
-the embedder, reranker, and classifier. The CLI ``models status`` command,
-the assurance inventory provider, and Doctor's repair probes consume these
-records instead of re-deriving posture rules. ``reports stats`` deliberately
-uses its cheaper serving-identity view and does not hash every bundle.
+the embedder, reranker, and classifier, at two deliberate depths. The exact
+records (:func:`model_role_statuses`) hash present managed artifacts and are
+what the assurance inventory provider and Doctor's model checks consume. The
+bounded summary (:func:`serving_summary`) answers the one-shot ``status``
+question — ready, degraded, or unavailable — from sentinel and persisted
+verification stamps alone: it never hashes an artifact, loads a session,
+downloads, or starts the daemon. ``reports stats`` deliberately uses its
+cheaper serving-identity view and does not hash every bundle either.
 
 Everything here is offline and mutation-free. Every role is release-managed
 and verifies against its exact registered artifact manifest; there is no
@@ -17,6 +21,7 @@ from dataclasses import dataclass
 from daecore.inference.model.assets import (
     BundleStatus,
     ManagedBundle,
+    bundle_quick_state,
     expected_download_bytes,
     expected_installed_bytes,
     managed_bundle_status,
@@ -45,10 +50,11 @@ class RoleStatus:
     location: str | None = None
     expected_download_bytes: int | None = None
     expected_installed_bytes: int | None = None
-    # Download bytes for exactly the missing/corrupt artifacts — what a
-    # `models prepare` would actually transfer, as opposed to the whole
-    # manifest's totals above.
+    # Bytes for exactly the missing/corrupt artifacts — what a preparation
+    # would actually transfer and publish, as opposed to the whole manifest's
+    # totals above.
     missing_download_bytes: int | None = None
+    missing_installed_bytes: int | None = None
     missing: tuple[str, ...] = ()
     corrupt: tuple[str, ...] = ()
     detail: str = ""
@@ -76,13 +82,18 @@ def _managed_fields(bundle: ManagedBundle, status: BundleStatus) -> dict:
             for item in bundle.artifacts
             if item.local_path in needed
         ),
+        "missing_installed_bytes": sum(
+            item.local_bytes
+            for item in bundle.artifacts
+            if item.local_path in needed
+        ),
         "missing": status.missing,
         "corrupt": status.corrupt,
         "detail": detail,
     }
 
 
-def embedder_status(config) -> RoleStatus:
+def embedder_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatus:
     """Posture and readiness of the configured embedder."""
     from daecore.inference.model.registry import embed_bundle
 
@@ -96,7 +107,12 @@ def embedder_status(config) -> RoleStatus:
     return RoleStatus(
         role="embedder",
         model_id=model_id,
-        **_managed_fields(bundle, managed_bundle_status(bundle)),
+        **_managed_fields(
+            bundle,
+            managed_bundle_status(
+                bundle, trust_persisted_stamp=trust_persisted_stamp,
+            ),
+        ),
     )
 
 
@@ -157,7 +173,7 @@ def selected_reranker_realization(model_id: str):
         return None
 
 
-def reranker_status(config) -> RoleStatus:
+def reranker_status(config, *, trust_persisted_stamp: bool = False) -> RoleStatus:
     """Posture and readiness of the configured reranker."""
     from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
 
@@ -194,13 +210,18 @@ def reranker_status(config) -> RoleStatus:
             realization=realization.realization,
             detail=f"registered realization is unusable: {exc}",
         )
-    fields = _managed_fields(bundle, managed_bundle_status(bundle))
+    fields = _managed_fields(
+        bundle,
+        managed_bundle_status(
+            bundle, trust_persisted_stamp=trust_persisted_stamp,
+        ),
+    )
     fields["applicable"] = applicable
     fields["realization"] = realization.realization
     return RoleStatus(role="reranker", model_id=model_id, **fields)
 
 
-def classifier_status() -> RoleStatus:
+def classifier_status(*, trust_persisted_stamp: bool = False) -> RoleStatus:
     """Posture and readiness of the classifier bundle."""
     from daecore.inference.classifier import CLASSIFIER_BUNDLE
 
@@ -208,13 +229,175 @@ def classifier_status() -> RoleStatus:
     return RoleStatus(
         role="classifier",
         model_id=CLASSIFIER_BUNDLE.bundle_id,
-        **_managed_fields(bundle, managed_bundle_status(bundle)),
+        **_managed_fields(
+            bundle,
+            managed_bundle_status(
+                bundle, trust_persisted_stamp=trust_persisted_stamp,
+            ),
+        ),
     )
 
 
-def model_role_statuses(config) -> tuple[RoleStatus, RoleStatus, RoleStatus]:
-    """Exact per-role evidence for every configured role, in role order."""
-    return (embedder_status(config), reranker_status(config), classifier_status())
+def model_role_statuses(
+    config, *, trust_persisted_stamp: bool = False,
+) -> tuple[RoleStatus, RoleStatus, RoleStatus]:
+    """Exact per-role evidence for every configured role, in role order.
+
+    ``trust_persisted_stamp`` threads to :func:`managed_bundle_status` for
+    callers that need serving-gate trust rather than hash-exact evidence
+    (the preparation plan's pre-transfer disclosure). Doctor keeps the
+    hash-exact default.
+    """
+    kw = {"trust_persisted_stamp": trust_persisted_stamp}
+    return (
+        embedder_status(config, **kw),
+        reranker_status(config, **kw),
+        classifier_status(**kw),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RoleServingState:
+    """One role's bounded quick state for the serving summary.
+
+    ``state`` is ``ready`` | ``staging`` | ``unverified`` | ``missing`` |
+    ``not-applicable`` | ``unknown``. Quick states are stamp-trusted, never
+    hash-proven: ``unverified`` and ``unknown`` mean the cheap probe cannot
+    vouch, and Doctor owns the exact evidence.
+    """
+
+    role: str
+    state: str
+
+
+@dataclass(frozen=True, slots=True)
+class ServingSummary:
+    """The bounded ready/degraded/unavailable answer for one-shot status.
+
+    ``unavailable`` means the required embedder has nothing servable
+    published; ``degraded`` means serving continues in a reduced shape
+    (fusion-only reranking, deterministic classifier stamping) or a role's
+    state cannot be read at all; ``ready`` means every applicable role has
+    published verified bytes — stamp-trusted, or sentinel-published without
+    a fresh cheap re-proof (``unverified``, still named in ``detail``).
+    ``detail`` names every non-ready role state, or is empty when all roles
+    are stamp-trusted.
+    """
+
+    posture: str  # ready | degraded | unavailable
+    roles: tuple[RoleServingState, ...]
+    detail: str
+
+
+def _quick_role_state(role: str, resolve_bundle) -> RoleServingState:
+    try:
+        bundle = resolve_bundle()
+    except Exception:  # noqa: BLE001 — a quick probe reports, never raises
+        return RoleServingState(role, "unknown")
+    if bundle is None:
+        return RoleServingState(role, "missing")
+    try:
+        return RoleServingState(role, bundle_quick_state(bundle))
+    except Exception:  # noqa: BLE001 — a quick probe reports, never raises
+        return RoleServingState(role, "unknown")
+
+
+def _quick_reranker_state(model_id: str) -> RoleServingState:
+    """Read the persisted reranker placement without probing providers.
+
+    The execution profile is the serving authority. Re-running provider
+    discovery here would import accelerator runtimes and can preload native
+    libraries, which is incompatible with the bounded one-shot status path.
+    """
+    try:
+        from daecore.inference.lora_reranker import RERANK_BUNDLE_SPECS
+        from daecore.inference.profile.contracts import ModelRole
+        from daecore.inference.profile.state import active_profile
+
+        placement = active_profile().profile.placement(ModelRole.RERANKING)
+        if not placement.served:
+            return RoleServingState("reranker", "not-applicable")
+        if placement.model_id != model_id or placement.realization is None:
+            return RoleServingState("reranker", "unknown")
+        primary = RERANK_BUNDLE_SPECS.get(model_id)
+        if primary is None:
+            return RoleServingState("reranker", "unknown")
+        realization = next(
+            (
+                candidate
+                for candidate in (primary, *primary.serving_realizations)
+                if candidate.realization == placement.realization
+            ),
+            None,
+        )
+    except Exception:  # noqa: BLE001 — a quick probe reports, never raises
+        return RoleServingState("reranker", "unknown")
+    if realization is None:
+        # The persisted placement names no release-registered realization.
+        return RoleServingState("reranker", "unknown")
+    return _quick_role_state("reranker", realization.managed_bundle)
+
+
+def serving_summary(config=None) -> ServingSummary:
+    """The concise model serving posture from bounded on-disk evidence.
+
+    Never downloads, hashes an artifact, loads a model session, or starts
+    the daemon: every role resolves its registered bundle and reads only the
+    publication sentinel, persisted verification stamp, and staging lock.
+    The embedder is required, so nothing-servable-published there is
+    ``unavailable``; a missing, staging, or unreadable optional role is
+    ``degraded``; Doctor owns the exact per-artifact evidence and repair.
+    A published-but-cheaply-unvouched bundle (``unverified``) still counts
+    servable — it was verified at publication, status never re-hashes by
+    design, and treating it as degraded would mark healthy read-only or
+    restamped installations degraded forever. The detail line still names
+    it so the state stays visible.
+
+    ``config`` is optional because model identities are release-fixed, not
+    configuration inputs: a caller that deliberately loads no configuration
+    (one-shot ``status``) gets the same release identities from the schema
+    defaults.
+    """
+    if config is None:
+        from daecore.config.schema import (
+            DEFAULT_EMBED_MODEL,
+            DEFAULT_RERANKER_MODEL,
+        )
+
+        embedder_model = DEFAULT_EMBED_MODEL
+        reranker_model = DEFAULT_RERANKER_MODEL
+    else:
+        embedder_model = str(config.embedder_model)
+        reranker_model = str(config.reranker_model)
+
+    def _embed_bundle():
+        from daecore.inference.model.registry import embed_bundle
+
+        return embed_bundle(embedder_model)
+
+    def _classifier_bundle():
+        from daecore.inference.classifier import CLASSIFIER_BUNDLE
+
+        return CLASSIFIER_BUNDLE.managed_bundle()
+
+    embedder = _quick_role_state("embedder", _embed_bundle)
+    reranker = _quick_reranker_state(reranker_model)
+    classifier = _quick_role_state("classifier", _classifier_bundle)
+    roles = (embedder, reranker, classifier)
+
+    servable = ("ready", "unverified", "not-applicable")
+    if embedder.state in ("missing", "staging", "unknown"):
+        posture = "unavailable"
+    elif all(state.state in servable for state in roles):
+        posture = "ready"
+    else:
+        posture = "degraded"
+    detail = ", ".join(
+        f"{state.role} {state.state}"
+        for state in roles
+        if state.state not in ("ready", "not-applicable")
+    )
+    return ServingSummary(posture=posture, roles=roles, detail=detail)
 
 
 def models_staging_in_progress() -> bool:
@@ -252,7 +435,9 @@ def models_staging_in_progress() -> bool:
 
 __all__ = [
     "POSTURE_MANAGED",
+    "RoleServingState",
     "RoleStatus",
+    "ServingSummary",
     "classifier_status",
     "embedder_status",
     "model_role_statuses",
@@ -260,4 +445,5 @@ __all__ = [
     "reranker_applicable",
     "reranker_status",
     "selected_reranker_realization",
+    "serving_summary",
 ]

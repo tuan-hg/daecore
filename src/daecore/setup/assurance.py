@@ -30,7 +30,6 @@ def assurance_declarations() -> FeatureDeclarations:
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
             "cli:install",
-            "cli:runtime hosts",
             "cli:setup",
             "cli:uninstall",
         ),

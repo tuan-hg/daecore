@@ -205,7 +205,7 @@ def _wire_versioning_verbs(sub):
     restart, enable, status, doctor."""
     sub.add_parser(
         'version',
-        help='Print the installed version',
+        help='Print the active version',
     )
 
     update_p = sub.add_parser(
@@ -246,8 +246,9 @@ def _wire_versioning_verbs(sub):
         help='Skip preparing the new runtime\'s model bundles. Default '
              'prepares them so the first post-update workload does not ambush '
              'a cold download. This cannot be combined with a profile change '
-             'or profile-state repair; otherwise the classifier remains '
-             'unavailable until `models prepare` runs.',
+             'or profile-state repair; otherwise the classifier stays '
+             'unavailable until models are prepared (`daecore doctor` names '
+             'the exact recovery command).',
     )
     sub.add_parser(
         'restart',

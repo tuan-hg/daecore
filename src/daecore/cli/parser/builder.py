@@ -16,7 +16,6 @@ from daecore.cli.parser.groups import (
     _wire_memory,
     _wire_models,
     _wire_reports,
-    _wire_runtime,
     _wire_store,
     _wire_verify,
 )
@@ -76,7 +75,6 @@ def build_parser() -> argparse.ArgumentParser:
     (
         store_sub,
         reports_sub,
-        runtime_sub,
         models_sub,
         verify_sub,
     ) = _wire_group_parents(sub)
@@ -85,7 +83,6 @@ def build_parser() -> argparse.ArgumentParser:
     _wire_workspace_verbs(sub)
     _wire_store(store_sub)
     _wire_reports(reports_sub)
-    _wire_runtime(runtime_sub)
     _wire_models(models_sub)
     _wire_lifecycle_verbs(sub)
     _wire_versioning_verbs(sub)

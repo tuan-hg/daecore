@@ -78,8 +78,11 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'memory': VisibilityClass.OPERATOR,
     'store': VisibilityClass.OPERATOR,
     'reports': VisibilityClass.OPERATOR,
-    'runtime': VisibilityClass.OPERATOR,
-    'models': VisibilityClass.OPERATOR,
+    # Model custody is automatic: install and update prepare bundles, status
+    # summarizes serving readiness, and Doctor owns the evidence. The group
+    # survives only to carry the exact hidden recovery leaf, so it never
+    # appears in any help inventory.
+    'models': VisibilityClass.INTERNAL,
     # Recovery remains invocable by exact name from Doctor/refusal guidance,
     # but it is installation machinery rather than a command family users
     # should learn from the general or developer help inventory.
@@ -127,17 +130,10 @@ _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'telemetry': VisibilityClass.DEV_ONLY,
 }
 
-_RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'rollback': VisibilityClass.OPERATOR,
-    'versions': VisibilityClass.OPERATOR,
-    # DEV_ONLY escape hatch: `hosts` remains the targeted `--host-config`
-    # repair path doctor's remediation names.
-    'hosts': VisibilityClass.DEV_ONLY,
-}
-
 _MODELS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'status': VisibilityClass.OPERATOR,
-    'prepare': VisibilityClass.OPERATOR,
+    # Exact recovery: Doctor findings and readiness refusals print the full
+    # runnable spelling; no help mode, completion, or suggestion offers it.
+    'prepare': VisibilityClass.INTERNAL,
 }
 
 _MAINTENANCE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -175,7 +171,6 @@ _GROUP_VISIBILITY: Mapping[tuple[str, ...], Mapping[str, VisibilityClass]] = {
     ('store',): _STORE_COMMAND_VISIBILITY,
     ('store', 'import'): _STORE_IMPORT_COMMAND_VISIBILITY,
     ('reports',): _REPORTS_COMMAND_VISIBILITY,
-    ('runtime',): _RUNTIME_COMMAND_VISIBILITY,
     ('models',): _MODELS_COMMAND_VISIBILITY,
     ('maintenance',): _MAINTENANCE_COMMAND_VISIBILITY,
     ('verify',): _VERIFY_COMMAND_VISIBILITY,
@@ -259,11 +254,12 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         DiscoveryKind.DEVELOPER_HELP,
         'Listed by `daecore memory --help` when developer commands are shown.',
     ),
-    'runtime hosts': RecoveryDisclosure(
+    'models prepare': RecoveryDisclosure(
         DiscoveryKind.FINDING,
-        'The daemon host-config repair action names it as the manual step.',
-        owner='assurance/repair/actions/daemon.py',
-        evidence='daecore runtime hosts --apply',
+        'Doctor model findings and daemon readiness refusals print the '
+        'complete runnable command.',
+        owner='server/readiness.py',
+        evidence='daecore models prepare',
     ),
     'reports telemetry': RecoveryDisclosure(
         DiscoveryKind.FINDING,

@@ -60,6 +60,16 @@ def test_update_declares_the_data_it_now_converges() -> None:
     assert (Authority.HOST_INTEGRATION, Effect.MUTATE) in claims
 
 
+def test_stale_daemon_repair_declares_process_replacement() -> None:
+    from daecore.operations.registry import REPAIR_OPERATION_TYPES
+
+    operation_type = REPAIR_OPERATION_TYPES["daemon.stale-runtime.replace"]
+    descriptor = descriptor_for(operation_type)
+    assert descriptor is not None
+    claims = {(claim.authority, claim.effect) for claim in descriptor.authorities}
+    assert (Authority.RUNTIME, Effect.REPLACE) in claims
+
+
 def test_operation_lifecycle_events_reach_the_registered_daemon_log(
     isolated_control: Path,
     tmp_path: Path,
@@ -708,29 +718,6 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
     assert observed == [INTERNAL_OPERATION_TYPES["key-material-provision"]]
 
 
-def test_host_config_rewrite_requires_matching_operation_authority(
-    isolated_control: Path,
-    tmp_path: Path,
-) -> None:
-    from daecore.operations.host_align import _align_hosts_locked
-
-    config_path = tmp_path / ".mcp.json"
-    config_path.write_text(json.dumps({
-        "mcpServers": {"daecore": {"command": "old", "args": []}},
-    }), encoding="utf-8")
-    kwargs = {
-        "canonical_command": "daecore-mcp",
-        "canonical_args": [],
-        "apply": True,
-    }
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        _align_hosts_locked([config_path], **kwargs)
-
-    with operation_scope("daecore.cli.runtime.hosts", initiator=Initiator.CLI):
-        report = _align_hosts_locked([config_path], **kwargs)
-    assert report.changed == 1
-
-
 def test_setup_plan_application_requires_host_authority(
     isolated_control: Path,
 ) -> None:
@@ -902,7 +889,7 @@ def test_drift_control_state_write_requires_control_plane_authority(
     isolated_control: Path,
     tmp_path: Path,
 ) -> None:
-    from daecore.daemon.drift_state import DriftSnapshot, write_rule_failures, write_snapshot
+    from daecore.daemon.drift_state import DriftSnapshot, write_snapshot
 
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -916,8 +903,6 @@ def test_drift_control_state_write_requires_control_plane_authority(
     )
     with pytest.raises(OperationAuthorityError, match="admitted operation context"):
         write_snapshot(snapshot, state_dir / "drift-state.json")
-    with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-        write_rule_failures({}, state_dir / "reconcile-failures.json")
 
 
 def test_update_state_writer_uses_configuration_coordinator(

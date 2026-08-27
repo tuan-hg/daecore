@@ -395,23 +395,46 @@ def _host_sentinel_apply(invocation: RepairInvocation) -> None:
 
 
 def _models_finding(invocation: RepairInvocation):
-    """Composite per-role delivery finding across embedder, reranker, classifier."""
+    """Composite delivery finding: per-role bundles plus cache accounting.
+
+    The cache arm carries the staging and collection-blocker evidence the
+    verbose report owes alongside the per-role byte verdicts. A green cache
+    arm (OK, or the documented-normal INFO blocker state) is appended as
+    evidence rather than joined into the alarm ranking, so constrained
+    collection can neither fail Doctor on a healthy install nor route
+    ``--fix`` into a model download that cannot release another runtime's
+    lease; an uninspectable cache stays an actionable arm.
+    """
+    from daecore.assurance.repair.probes.findings import ProbeFinding
     from daecore.assurance.repair.probes.inference import (
         _check_classifier_cache,
         _check_embedder_cache,
+        _check_model_cache,
         _check_reranker_cache,
     )
 
     config = _repair_context(invocation, with_config=True).config
-    return _worst_finding(
-        (
-            _check_embedder_cache(config),
-            _check_reranker_cache(config),
-            _check_classifier_cache(config),
-        ),
+    cache = _check_model_cache()
+    members = [
+        _check_embedder_cache(config),
+        _check_reranker_cache(config),
+        _check_classifier_cache(config),
+    ]
+    if cache.status not in _GREEN_FINDING_STATES:
+        members.append(cache)
+    composite = _worst_finding(
+        tuple(members),
         ok_name="models",
         ok_detail="release model bundles verified",
     )
+    if cache.status in _GREEN_FINDING_STATES:
+        return ProbeFinding(
+            composite.name,
+            composite.status,
+            f"{composite.message} · model-cache: {cache.message}",
+            payload=composite.payload,
+        )
+    return composite
 
 
 def _models_prepare_apply(invocation: RepairInvocation) -> None:

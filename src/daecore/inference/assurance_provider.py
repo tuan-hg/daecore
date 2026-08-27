@@ -372,8 +372,8 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     """Inspect configured local model identities without staging or inference.
 
     Per-role readiness and locations come from the shared status authority
-    (`inference.model.status`) — the same records `daecore models status`
-    reports — so the assurance ledger and the operator command can never
+    (`inference.model.status`) — the same records Doctor's model checks
+    report — so the assurance ledger and the diagnosis surface can never
     disagree about what counts as ready."""
     from daecore import storage
     from daecore.inference.classifier import CLASSIFIER_BUNDLE, _resolve_model_dir

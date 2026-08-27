@@ -10,10 +10,10 @@ from unittest import mock
 
 from daecore import term
 from daecore.cli import (
-    align_commands,
     daemon_commands,
+    drift_commands,
+    maintenance_commands,
     prune_commands,
-    runtime_commands,
 )
 from daecore.cli.retrieval_commands import reports
 
@@ -81,33 +81,36 @@ def _render_data(stream: io.StringIO) -> str:
 
 
 def _render_machine(stream: io.StringIO) -> str:
-    report = SimpleNamespace(
-        to_dict=lambda: {"checked": 0, "drifted": 0, "changed": 0, "hosts": []},
-        changed=0,
-        drifted=0,
-    )
     with (
         mock.patch.object(sys, "stdout", stream),
-        mock.patch.object(align_commands, "default_host_config_paths", return_value=[]),
-        mock.patch.object(align_commands, "align_hosts", return_value=report),
+        mock.patch(
+            "daecore.reconcile.plan_current", return_value=(),
+        ),
+        mock.patch(
+            "daecore.cli.common._load_config", return_value=SimpleNamespace(),
+        ),
     ):
-        assert align_commands.cmd_hosts(
-            SimpleNamespace(host_configs=[], apply=False, format="json")
-        ) == 0
+        assert drift_commands.cmd_drift_plan(SimpleNamespace()) == 0
     return stream.getvalue()
 
 
-def _render_runtime_versions(stream: io.StringIO) -> str:
+def _render_maintenance_status(stream: io.StringIO) -> str:
+    status = SimpleNamespace(
+        active=False,
+        integrity="ok",
+        operation=None,
+        posture=None,
+        phase="idle",
+        recovery_required=False,
+        detail=None,
+    )
     with (
-        mock.patch.object(runtime_commands.sys, "stdout", stream),
+        mock.patch.object(maintenance_commands.sys, "stdout", stream),
         mock.patch.object(
-            runtime_commands, "_collect_runtime_targets", return_value=[],
-        ),
-        mock.patch.object(
-            runtime_commands, "read_update_history", return_value=[],
+            maintenance_commands, "read_maintenance_status", return_value=status,
         ),
     ):
-        assert runtime_commands.cmd_runtime_versions(
+        assert maintenance_commands.cmd_maintenance_status(
             SimpleNamespace(json=False)
         ) == 0
     return stream.getvalue()
@@ -126,16 +129,16 @@ def test_flat_real_handler_captured():
     assert rendered == "daecore 1.2.3\n"
 
 
-def test_runtime_versions_flat_tty_closes_with_timed_verdict():
-    rendered = term._ANSI_RE.sub("", _render_runtime_versions(_Utf8Tty()))
-    assert "Runtime versions" in rendered
-    assert "runtime inventory ready" in rendered
+def test_maintenance_status_flat_tty_closes_with_timed_verdict():
+    rendered = term._ANSI_RE.sub("", _render_maintenance_status(_Utf8Tty()))
+    assert "Maintenance status" in rendered
+    assert "maintenance status ready" in rendered
     assert "0.0s" in rendered
 
 
-def test_runtime_versions_flat_captured_closes_with_timed_verdict():
-    rendered = _render_runtime_versions(_Captured())
-    assert "runtime inventory ready" in rendered
+def test_maintenance_status_flat_captured_closes_with_timed_verdict():
+    rendered = _render_maintenance_status(_Captured())
+    assert "maintenance status ready" in rendered
     assert "0.0s" in rendered
     assert "\x1b[" not in rendered
 
@@ -169,16 +172,14 @@ def test_data_real_handler_captured():
 
 def test_machine_real_handler_tty():
     rendered = _render_machine(_Utf8Tty())
-    assert json.loads(rendered) == {
-        "checked": 0,
-        "drifted": 0,
-        "changed": 0,
-        "hosts": [],
-    }
+    payload = json.loads(rendered)
+    assert payload["ok"] is True
+    assert payload["drift"] is False
+    assert payload["planned"] == []
     assert "\x1b[" not in rendered
 
 
 def test_machine_real_handler_captured():
     rendered = _render_machine(_Captured())
-    assert json.loads(rendered)["hosts"] == []
+    assert json.loads(rendered)["planned"] == []
     assert "\x1b[" not in rendered

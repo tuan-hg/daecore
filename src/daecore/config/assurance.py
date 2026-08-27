@@ -32,8 +32,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:_drift-plan",
             "cli:disable",
             "cli:enable",
-            "cli:runtime rollback",
-            "cli:runtime versions",
             "cli:update",
             "cli:use",
             "cli:version",

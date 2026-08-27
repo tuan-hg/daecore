@@ -1,5 +1,5 @@
 """Execution-profile metadata fixtures shared by index read/write tests."""
-from daecore import paths, storage
+from daecore import storage
 from daecore.inference.profile import (
     ModelRole,
     active_profile,
@@ -46,26 +46,3 @@ def _stamp(connection, selected) -> None:
         ('query_embed_realization', query.realization),
     ):
         storage.set_meta(connection, key, value)
-
-
-def allow_cpu_rollback(monkeypatch, rollback_target) -> None:
-    """Satisfy the activation owner's rollback preflight for a CPU target.
-
-    The owner refuses a rollback unless a recorded marker names the target,
-    the active profile record is authoritative, and the target runtime
-    realizes the same corpus embedding as the active one. Establishes all
-    three against the caller's ``DAECORE_HOME``: a real ``current.rollback``
-    marker, a persisted CPU record, and a runtime identity probe that answers
-    CPU for the target's interpreter.
-    """
-    from daecore.inference import accelerator
-
-    rollback_target.mkdir(parents=True, exist_ok=True)
-    marker = paths.home() / 'runtime' / 'current.rollback'
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(f'{rollback_target}\n', encoding='utf-8')
-    monkeypatch.setattr(
-        accelerator, 'inspect_runtime_identity',
-        lambda _python: ('cpu', ONNX_RUNTIME_VERSION),
-    )
-    write_execution_profile('cpu')

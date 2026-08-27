@@ -839,13 +839,14 @@ def recorded_content_hash(
 ) -> str | None:
     """The `_daecore_setup_content_hash` value for `doc` under `patches`.
 
-    THE single derivation of that stamp. `plan()` writes what this returns,
-    and every surface that later asks "has the owned section been edited?"
-    — `operations.host_align`, doctor's mcp-surface arm — must recompute it
-    through this same function, passing the same host template's patches.
-    A second implementation cannot agree except by coincidence: the
-    projection is template-anchored, so a document alone does not determine
-    the answer.
+    THE single derivation of that stamp. `plan()` writes what this returns
+    and the engine's markerless-adoption proof re-reads it; setup's drift
+    scan and Doctor's host checks judge the owned section through `plan()`
+    itself, so no second surface derives the stamp today. Any future
+    edited-section check must call this function with the same host
+    template's patches rather than re-derive: the projection is
+    template-anchored, so a document alone does not determine the answer
+    and an independent implementation cannot agree except by coincidence.
 
     `None` when the template owns nothing in this document, which callers
     read as "no comparable stamp" rather than as a hash of emptiness.
@@ -907,11 +908,13 @@ def proven_markerless_key_values(
 def mcp_json_patches() -> list[dict[str, Any]]:
     """Load the ownership declarations for the bundled `.mcp.json` template.
 
-    The content hash is template-anchored, so Doctor and host alignment must
-    pass the same patch declarations that setup uses. The shared parser used
-    by ``plan`` validates the template. Unrendered values are normalized to
-    JSON null because key ownership uses only the operation, path, and
-    sentinel; a missing or malformed packaged template is a loud SetupError.
+    The parsing authority for the packaged template's ownership
+    declarations: the content hash is template-anchored, so anything that
+    reasons about the owned `.mcp.json` section must start from these exact
+    patch declarations. The shared parser used by ``plan`` validates the
+    template. Unrendered values are normalized to JSON null because key
+    ownership uses only the operation, path, and sentinel; a missing or
+    malformed packaged template is a loud SetupError.
     """
     from daecore.setup import template_root
 

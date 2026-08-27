@@ -206,6 +206,112 @@ def prepare_classifier() -> None:
         raise RuntimeError('classifier CPU write-path probe failed')
 
 
+@dataclass(frozen=True, slots=True)
+class PlannedTransfer:
+    """One role's owed delivery: which artifacts and how many bytes."""
+
+    role: str
+    identity: str
+    artifacts: tuple[str, ...]
+    download_bytes: int | None
+    installed_bytes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PreparePlan:
+    """What a preparation run would transfer, disclosed before any transfer.
+
+    Derived from the same status authority (`inference.model.status`) whose
+    role and bundle resolution :func:`prepare_models` executes against, so
+    the disclosed bundles and sizes cannot diverge from the work. Healthy
+    verified bytes never appear here — only missing or corrupt artifacts are
+    owed. Sizes sum over what is KNOWN and flag the rest: one role with an
+    unknown remote size must not erase the gigabytes that are known, and the
+    known lower bound still proves a shortfall on its own. Unknown remainders
+    are reported as unknown, never invented.
+    """
+
+    transfers: tuple[PlannedTransfer, ...]
+    free_disk_bytes: int | None
+
+    @property
+    def has_unknown_sizes(self) -> bool:
+        return any(
+            item.download_bytes is None or item.installed_bytes is None
+            for item in self.transfers
+        )
+
+    @property
+    def known_download_bytes(self) -> int:
+        """Lower bound: the download bytes of every size-known transfer."""
+        return sum(item.download_bytes or 0 for item in self.transfers)
+
+    @property
+    def known_required_disk_bytes(self) -> int:
+        """Lower bound on peak disk: staged download plus published bytes
+        may coexist, summed over the size-known transfers."""
+        return sum(
+            (item.download_bytes or 0) + (item.installed_bytes or 0)
+            for item in self.transfers
+        )
+
+    @property
+    def disk_sufficient(self) -> bool | None:
+        """False only on a provable shortfall — the KNOWN bytes alone exceed
+        free space, whatever the unknown remainder adds; ``True`` only when
+        every size is known and fits; ``None`` otherwise."""
+        if self.free_disk_bytes is None:
+            return None
+        if self.free_disk_bytes < self.known_required_disk_bytes:
+            return False
+        if self.has_unknown_sizes:
+            return None
+        return True
+
+
+def preparation_plan(config) -> PreparePlan:
+    """Resolve the owed transfers for `config` from exact on-disk evidence.
+
+    Reads through :func:`daecore.inference.model.status.model_role_statuses`
+    — the same registered-bundle resolution preparation stages — and probes
+    free space at the models home. Read-only: nothing is downloaded, staged,
+    or written. The plan trusts the persisted verification stamp exactly the
+    way the serving gate does, so disclosing "nothing owed" on a healthy
+    install never re-streams every bundle; the staging engine re-proves
+    under its lock before fetching anything.
+    """
+    import shutil
+
+    from daecore.inference.model.status import model_role_statuses
+    from daecore.paths import models_home
+
+    transfers: list[PlannedTransfer] = []
+    for record in model_role_statuses(config, trust_persisted_stamp=True):
+        if record.state in ('verified', 'not-applicable'):
+            continue
+        owed = (*record.missing, *record.corrupt)
+        transfers.append(PlannedTransfer(
+            role=record.role,
+            identity=(
+                f'{record.model_id} [{record.realization}]'
+                if record.realization else record.model_id
+            ),
+            artifacts=owed,
+            download_bytes=record.missing_download_bytes,
+            installed_bytes=record.missing_installed_bytes,
+        ))
+    # A fresh install has no models directory yet; the volume that matters is
+    # the one the nearest existing ancestor lives on.
+    probe = models_home()
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        free_disk = int(shutil.disk_usage(probe).free)
+    except OSError:
+        free_disk = None
+    return PreparePlan(transfers=tuple(transfers), free_disk_bytes=free_disk)
+
+
 @contextlib.contextmanager
 def _null_observe(role: str, detail: str):
     yield lambda outcome: None
@@ -365,8 +471,11 @@ __all__ = [
     "PREPARE_DEGRADED",
     "PREPARE_FAILED",
     "PREPARE_READY",
+    "PlannedTransfer",
+    "PreparePlan",
     "PrepareResult",
     "RolePrepareOutcome",
+    "preparation_plan",
     "prepare_classifier",
     "prepare_embedder",
     "prepare_models",

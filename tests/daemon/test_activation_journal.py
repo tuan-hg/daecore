@@ -233,6 +233,44 @@ def test_broken_pointer_recovery_uses_the_recorded_fallback_runtime_for_relay(
     assert relay_roots == [fallback.parent.parent.resolve()]
 
 
+def test_ambient_recovery_records_the_restoration_event(tmp_path, monkeypatch):
+    # A converged restoration is diagnostic evidence: ambient recovery
+    # appends one `update.rollback` record naming the restored predecessor
+    # and the abandoned candidate. Runtime pointers and the journal remain
+    # the recovery authorities; the event is a record, never an input.
+    import json
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    profile.invalidate_cache()
+    old = tmp_path / 'runtime' / 'daecore-0.9'
+    new = tmp_path / 'runtime' / 'daecore-1.0'
+    old.mkdir(parents=True)
+    new.mkdir()
+    previous = _record('cpu.v1', str(old))
+    profile.restore_record(previous, tmp_path)
+    _journal(tmp_path, old=old, new=new, previous=previous)
+    current = {'target': new}
+
+    outcome = activation.recover_incomplete_transition(
+        stop_serving_daemon=False,
+        runtime_current=lambda: current['target'],
+        runtime_restore=lambda target: current.__setitem__('target', target),
+    )
+
+    assert outcome == 'restored'
+    events = [
+        json.loads(line)
+        for line in (tmp_path / 'daemon_events.jsonl').read_text(
+            encoding='utf-8',
+        ).splitlines()
+        if line.strip()
+    ]
+    rollback = [e for e in events if e['kind'] == 'update.rollback']
+    assert len(rollback) == 1
+    assert rollback[0]['target_dir'] == str(old)
+    assert rollback[0]['prior_dir'] == str(new)
+
+
 @pytest.mark.parametrize(('mutate', 'message'), [
     (
         lambda tmp_path: {'new_index_target': str(tmp_path / 'index.db.backup')},

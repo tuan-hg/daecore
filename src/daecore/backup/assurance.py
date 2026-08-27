@@ -60,7 +60,7 @@ def assurance_declarations() -> FeatureDeclarations:
                 title="Canonical recovery",
                 purpose="Create and use governed checkpoints for canonical-state recovery.",
                 use_when="the operator explicitly needs a backup or recovery from damaged canonical state.",
-                avoid_when="the task is ordinary history lookup, correction, or runtime rollback.",
+                avoid_when="the task is ordinary history lookup or correction.",
             ),
         ),
     )

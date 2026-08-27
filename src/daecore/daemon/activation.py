@@ -1,8 +1,8 @@
 """Journaled runtime-activation transactions.
 
 One owner controls every transition that moves the runtime pointer and the
-persisted execution-profile record — an explicit update, the staged
-embedding-contract completion, and the recorded-predecessor rollback. The
+persisted execution-profile record — an explicit update and the staged
+embedding-contract completion. The
 complete sequence lives here: acquire the update and lifecycle authorities,
 capture and validate the exact current pair, stage and prove the candidate,
 write a durable transition journal before the first authoritative change,
@@ -414,22 +414,6 @@ def _paths_match(candidate: str | None, target: Path | None) -> bool:
         return False
 
 
-def _managed_runtime_target(target: Path) -> Path:
-    """Return an existing direct child of this installation's runtime root."""
-    runtime_root = (paths.home() / "runtime").resolve()
-    try:
-        resolved = Path(target).resolve()
-    except OSError as exc:
-        raise ActivationError(f"rollback target cannot be resolved: {target}") from exc
-    if resolved.parent != runtime_root:
-        raise ActivationError(
-            f"rollback target is outside the managed runtime root: {target}"
-        )
-    if not resolved.is_dir():
-        raise ActivationError(f"rollback target is unavailable: {target}")
-    return resolved
-
-
 def _mark_restoring(
     journal: TransitionJournal, home: Path | None,
 ) -> TransitionJournal:
@@ -643,6 +627,13 @@ def _recover_incomplete_transition_locked(
             home,
             enabled=recover_predecessor_service,
         )
+        if home is None:
+            # Explicit-home recovery operates on state the ambient event log
+            # does not describe, so only ambient recovery records the event.
+            _emit_rollback_event(
+                target_dir=journal.old_runtime_target,
+                prior_dir=journal.new_runtime_target,
+            )
         clear_transition_journal(home)
     return "restored-pair" if journal.phase == "pair-activation" else "restored"
 
@@ -1425,6 +1416,36 @@ def _emit_flip_event(
             "update.installed",
             "info",
             target_version=target_version,
+            target_dir=str(target_dir),
+            prior_dir=str(prior_dir) if prior_dir is not None else None,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _emit_rollback_event(
+    *,
+    target_dir: object,
+    prior_dir: object,
+) -> None:
+    """Record a verified predecessor restoration to daemon_events.jsonl.
+
+    Best-effort diagnostic evidence, like :func:`_emit_flip_event`: the
+    restored pointer is the durable artifact, and a failed write never
+    changes the restoration outcome. ``target_dir`` is the predecessor the
+    installation returned to; ``prior_dir`` is the abandoned candidate.
+    Nothing fires when no predecessor target is recorded (a first adoption
+    has nothing to return to).
+    """
+    if target_dir is None:
+        return
+    try:
+        from daecore.observability.event_log import append_daemon_event
+
+        append_daemon_event(
+            "update.rollback",
+            "info",
+            target_version=None,
             target_dir=str(target_dir),
             prior_dir=str(prior_dir) if prior_dir is not None else None,
         )
@@ -2698,6 +2719,10 @@ class _PairSwap:
                     ),
                     notes=tuple(notes),
                 )
+            _emit_rollback_event(
+                target_dir=self.journal.old_runtime_target,
+                prior_dir=self.journal.new_runtime_target,
+            )
             clear_transition_journal()
             return ActivationOutcome(
                 status="failed-restored",
@@ -3176,313 +3201,6 @@ class PairActivationSession:
         return result.status == "failed-restored"
 
 
-# === Operator rollback ========================================================
-
-
-def rollback_to_recorded_predecessor(
-    *,
-    notify: Callable[[str, str, str | None], None] | None = None,
-    seams: ActivationSeams | None = None,
-) -> ActivationOutcome:
-    """Return to the runtime named by the recorded rollback marker.
-
-    The same journaled transaction as a forward activation, aimed backward:
-    the marker target becomes the candidate, the profile record is re-adopted
-    from what that runtime actually realizes, and commit consumes the marker.
-    A crash or failed verification restores the pair being rolled back from.
-    """
-    notify = _guarded_notify(notify or _noop_notify)
-    resolved = _resolved_seams(seams)
-    from daecore.daemon import update as daemon_update
-
-    lock = daemon_update.acquire_update_lock(update_lock_path())
-    if lock is None:
-        return ActivationOutcome(
-            status="refused-busy",
-            detail=(
-                "another runtime transition is already in progress; retry "
-                "after it finishes"
-            ),
-        )
-    try:
-        return _rollback_to_recorded_predecessor_locked(
-            notify=notify,
-            resolved=resolved,
-        )
-    finally:
-        lock.release()
-
-
-def _rollback_to_recorded_predecessor_locked(*, notify, resolved) -> ActivationOutcome:
-    """Resolve and execute rollback while the update lock is already held."""
-    from daecore.daemon import runtime as runtime_mod
-    from daecore.daemon import update as daemon_update
-    from daecore.inference import profile as execution_profile
-
-    try:
-        journal = read_transition_journal()
-    except ActivationError as exc:
-        return ActivationOutcome(status="refused-state", detail=str(exc))
-    if journal is not None:
-        return ActivationOutcome(
-            status="refused-state",
-            detail=(
-                "a runtime transition is already journaled; run "
-                "`daecore update` to recover it first"
-            ),
-        )
-    health = runtime_mod.health()
-    rollback_target = health.rollback_target
-    if not health.has_rollback or rollback_target is None:
-        return ActivationOutcome(
-            status="refused-state",
-            detail="no rollback target is recorded; run `daecore update`",
-        )
-    try:
-        rollback_target = _managed_runtime_target(rollback_target)
-    except ActivationError as exc:
-        return ActivationOutcome(status="refused-state", detail=str(exc))
-    try:
-        active_update = daemon_update.read_update_state()
-    except (OSError, daemon_update.UpdateStateError, ValueError) as exc:
-        return ActivationOutcome(
-            status="refused-state",
-            detail=f"active runtime provenance is unreadable: {exc}",
-        )
-    if active_update is not None:
-        # The active receipt describes the runtime being rolled back FROM.
-        # Legacy markers carry no exact predecessor-source receipt. Moving
-        # anyway would leave a durable false provenance claim; new journaled
-        # commits consume their marker and never reach this branch.
-        return ActivationOutcome(
-            status="refused-state",
-            detail=(
-                "the recorded predecessor has no exact installation provenance; "
-                "run `daecore update` instead of rolling back"
-            ),
-        )
-    active = execution_profile.active_profile()
-    if active.provenance != "record":
-        return ActivationOutcome(
-            status="refused-state",
-            detail=(
-                "the active execution profile is not authoritative; run "
-                "`daecore update --accelerator auto` first"
-            ),
-        )
-    try:
-        from daecore.inference.accelerator import inspect_runtime_identity
-
-        restored_mode, restored_onnx_version = inspect_runtime_identity(
-            _candidate_exe(rollback_target, "python"),
-        )
-        restored_profile = execution_profile.profile_for_mode(restored_mode)
-    except RuntimeError as exc:
-        return ActivationOutcome(
-            status="refused-state",
-            detail=f"the rollback runtime could not be inspected: {exc}",
-        )
-    if not _embedding_pair_matches(active.profile, restored_profile):
-        return ActivationOutcome(
-            status="refused-state",
-            detail=(
-                "the rollback runtime uses a different corpus embedding "
-                "realization; use `daecore update --accelerator "
-                f"{restored_mode}` so Daecore rebuilds and switches the pair"
-            ),
-        )
-    previous_record = active.record
-    if previous_record is None:
-        return ActivationOutcome(
-            status="refused-state",
-            detail="the active execution-profile record is unavailable",
-        )
-    new_record = execution_profile.build_activation_record(
-        requested_mode=previous_record.requested_mode,
-        requested_source=previous_record.requested_source,
-        profile=restored_profile,
-        runtime_target=str(rollback_target),
-        onnx_runtime_version=restored_onnx_version,
-        selection_reason=(
-            f"adopted from the restored runtime ({restored_mode}) after an "
-            "operator rollback"
-        ),
-        verification_detail=(
-            "profile follows the restored runtime; re-run "
-            "`daecore update --accelerator auto` to re-accelerate"
-        ),
-    )
-
-    from daecore.daemon.lifecycle_gate import (
-        LifecycleGateError,
-        LifecycleMode,
-        acquire_lifecycle_lease,
-    )
-
-    try:
-        lifecycle_attempt = acquire_lifecycle_lease(
-            LifecycleMode.MAINTENANCE,
-            operation="runtime rollback",
-        )
-    except (LifecycleGateError, OSError) as exc:
-        return ActivationOutcome(
-            status="refused-maintenance",
-            detail=f"lifecycle control unavailable: {type(exc).__name__}: {exc}",
-            maintenance_payload={
-                "active": True,
-                "mode": None,
-                "operation": "runtime rollback",
-                "retryable": True,
-                "reason": (
-                    f"lifecycle control unavailable: {type(exc).__name__}: {exc}"
-                ),
-            },
-        )
-    if lifecycle_attempt.lease is None:
-        return ActivationOutcome(
-            status="refused-maintenance",
-            detail="lifecycle maintenance is active; the rollback was refused",
-            maintenance_payload=dict(lifecycle_attempt.decision.as_dict()),
-        )
-    release_lease = _release_once(lifecycle_attempt.lease)
-    try:
-        with _transition_authority():
-            return _rollback_under_authority(
-                notify=notify,
-                resolved=resolved,
-                release_lease=release_lease,
-                rollback_target=rollback_target,
-                restored_profile=restored_profile,
-                previous_record=previous_record,
-                new_record=new_record,
-            )
-    finally:
-        release_lease()
-
-
-def _rollback_under_authority(
-    *,
-    notify,
-    resolved: ActivationSeams,
-    release_lease,
-    rollback_target: Path,
-    restored_profile,
-    previous_record,
-    new_record,
-) -> ActivationOutcome:
-    from daecore.daemon import runtime as runtime_mod
-
-    current_rt = runtime_mod.current_target()
-    try:
-        daemon_was_running = resolved.snapshot_alive()
-    except Exception as exc:  # noqa: BLE001 - uncertainty must block a flip
-        return ActivationOutcome(
-            status="failed",
-            detail=f"daemon state could not be inspected: {exc}",
-        )
-    journal = TransitionJournal(
-        phase="runtime-flip",
-        status="activating",
-        owner_pid=os.getpid(),
-        daemon_was_running=bool(daemon_was_running),
-        old_runtime_target=str(current_rt) if current_rt is not None else None,
-        new_runtime_target=str(rollback_target),
-        new_record=new_record.payload(),
-        previous_record=previous_record.payload(),
-    )
-    try:
-        write_transition_journal(journal)
-    except Exception as exc:  # noqa: BLE001 - no authoritative move occurred
-        return ActivationOutcome(
-            status="failed",
-            detail=f"the rollback transition could not be journaled: {exc}",
-        )
-    swap = _PairSwap(
-        journal=journal,
-        notify=notify,
-        seams=resolved,
-        release_lease=release_lease,
-        predecessor_exe=None,
-        restart_requested=True,
-    )
-    try:
-        stopped = swap.stop_active_daemon(replacement_version=None)
-    except (RuntimeError, OSError) as exc:
-        return swap.restore_before_move(str(exc), status="failed")
-    if stopped:
-        journal = replace(journal, daemon_was_running=True)
-        swap.journal = journal
-        try:
-            write_transition_journal(journal)
-        except BaseException as exc:
-            result = swap.restore_before_move(
-                f"daemon shutdown could not be journaled: {exc}", status="failed",
-            )
-            if not isinstance(exc, Exception):
-                raise
-            return result
-
-    rolled_back_from = current_rt
-
-    def _move_pair() -> None:
-        from daecore.inference.profile import state as profile_state
-
-        swap.journal = _publish_candidate_relay(
-            swap.journal, resolved, rollback_target,
-        )
-        runtime_mod.flip_to(rollback_target)
-        profile_state.restore_record(new_record)
-
-    result = swap.move_verify_commit(
-        move=_move_pair,
-        candidate=rollback_target,
-        expected_profile=restored_profile.profile_id,
-        gc_root=paths.home() / "runtime",
-    )
-    if result.status == "committed":
-        try:
-            from daecore.observability.event_log import append_daemon_event
-
-            append_daemon_event(
-                "update.rollback",
-                "info",
-                target_version=None,
-                target_dir=str(rollback_target),
-                prior_dir=(
-                    str(rolled_back_from)
-                    if rolled_back_from is not None
-                    else None
-                ),
-            )
-        except Exception:  # noqa: BLE001 - the committed pair is authoritative
-            pass
-        result = replace(
-            result,
-            detail=(
-                f"active pointer restored to {rollback_target.name}"
-            ),
-            target_dir=rollback_target,
-        )
-    return result
-
-
-def _embedding_pair_matches(active_profile, restored_profile) -> bool:
-    """Prove a rollback keeps the served corpus realization unchanged."""
-    from daecore.inference.profile import ModelRole
-
-    current_corpus = active_profile.placement(ModelRole.CORPUS_EMBEDDING)
-    restored_corpus = restored_profile.placement(ModelRole.CORPUS_EMBEDDING)
-    current_query = active_profile.placement(ModelRole.QUERY_EMBEDDING)
-    restored_query = restored_profile.placement(ModelRole.QUERY_EMBEDDING)
-    return (
-        active_profile.embedding_compatibility.contract_id
-        == restored_profile.embedding_compatibility.contract_id
-        and current_corpus.provider == restored_corpus.provider
-        and current_corpus.realization == restored_corpus.realization
-        and current_query.realization == restored_query.realization
-    )
-
-
 def _durable_pending_target() -> Path | None:
     """The staged pending candidate's runtime dir, protected from collection.
 
@@ -3519,7 +3237,6 @@ __all__ = [
     "recover_incomplete_transition",
     "request_daemon_stop",
     "restart_runtime_daemon",
-    "rollback_to_recorded_predecessor",
     "run_update_transition",
     "update_lock_path",
     "verify_activated_daemon",

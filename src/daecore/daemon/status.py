@@ -3,7 +3,7 @@
 Reads the daemon's HTTP `/health` endpoint when it is reachable and
 falls back to on-disk artifacts the daemon maintains during its
 lifecycle — pidfile (`~/.daecore/daemon.pid`), heartbeat
-(`daemon.last_seen`), update/event logs, and MCP connection telemetry.
+(`daemon.last_seen`), event logs, and MCP connection telemetry.
 
 Three layers stay separate so each is unit-testable:
 
@@ -55,7 +55,6 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     now = now if now is not None else time.time()
     pid_data = _read_pidfile(home)
     last_seen = _read_last_seen(home)
-    last_update = _read_last_update(home)
     mcp_connections = _read_mcp_connections(home)
     event_summary = _read_event_summary(home)
     from daecore.daemon.maintenance.status import read_maintenance_status
@@ -144,8 +143,6 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         if isinstance(drain, dict):
             drain_state = drain.get('state')
         last_index_duration_ms = health.get('last_index_duration_ms')
-        if isinstance(health.get('last_update'), dict):
-            last_update = health['last_update']
         # Visibility fields — present in daemon builds that support them.
         _models_warm_raw = health.get('models_warm')
         if _models_warm_raw is not None:
@@ -207,7 +204,6 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'last_seen': last_seen,
         'heartbeat_age_sec': heartbeat_age_sec,
         'health_error': health_error,
-        'last_update': last_update,
         'mcp_connections': mcp_connections,
         'event_summary': event_summary,
         'daecore_home': str(home),
@@ -257,28 +253,6 @@ def _read_last_seen(home: Path) -> float | None:
         return float(text)
     except (TypeError, ValueError):
         return None
-
-
-def _read_last_update(home: Path) -> dict | None:
-    path = home / 'daemon_events.jsonl'
-    from daecore.observability.rotate import read_rotated_lines
-
-    try:
-        rows = read_rotated_lines(path)
-    except OSError:
-        return None
-    last: dict | None = None
-    for _segment, _line_number, raw in rows:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict) and str(record.get('kind', '')).startswith('update.'):
-            last = record
-    return last
 
 
 def _read_mcp_connections(home: Path) -> dict:
@@ -419,9 +393,6 @@ def render_snapshot(snapshot: dict) -> Any:
     if health_error:
         rows.append(('health', f'[yellow]{term.escape_markup(health_error)}[/yellow]'))
 
-    update = snapshot.get('last_update') or {}
-    rows.append(('last update', _fmt_update(update)))
-
     rows.append(('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections'))))
     rows.append(('recent events', _fmt_event_summary(snapshot.get('event_summary'))))
 
@@ -530,7 +501,7 @@ def _fmt_model_residency(mr: Any) -> str:
     return f'{len(warm)}/{total} ({", ".join(warm)})'
 
 
-def _fmt_execution_profile(profile: Any) -> str:
+def _fmt_execution_profile(profile: Any, *, markup: bool = True) -> str:
     """One-line profile summary: identity, then anything demanding attention.
 
     Healthy record: just the label and id. Floor provenances, a pending
@@ -567,10 +538,12 @@ def _fmt_execution_profile(profile: Any) -> str:
         )
         flags.append(f'degraded roles: {degraded}')
     if flags:
-        from daecore import term
+        detail = f"{line} — {'; '.join(flags)}"
+        if markup:
+            from daecore import term
 
-        detail = term.escape_markup(f"{line} — {'; '.join(flags)}")
-        return f"[yellow]{detail}[/yellow]"
+            return f"[yellow]{term.escape_markup(detail)}[/yellow]"
+        return detail
     return line
 
 
@@ -624,15 +597,6 @@ def _fmt_duration(seconds: Any) -> str:
 
 def _fmt_duration_ms(ms: Any) -> str:
     return format_duration_ms_with_seconds(ms, placeholder='—')
-
-
-def _fmt_update(update: dict) -> str:
-    if not update:
-        return '—'
-    kind = update.get('kind', 'update')
-    ver = update.get('target_version') or update.get('version') or '?'
-    ts = update.get('timestamp', '?')
-    return f'{kind} {ver} @ {ts}'
 
 
 def _fmt_mcp_connections(summary: Any) -> str:

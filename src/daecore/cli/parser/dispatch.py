@@ -39,10 +39,6 @@ def _cmd_memory(args) -> int:
     return args.memory_func(args)
 
 
-def _cmd_runtime(args) -> int:
-    return args.runtime_func(args)
-
-
 def _cmd_models(args) -> int:
     return args.models_func(args)
 
@@ -75,7 +71,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'memory': _cmd_memory,
         'store': _cmd_store,
         'reports': _cmd_reports,
-        'runtime': _cmd_runtime,
         'models': _cmd_models,
         'maintenance': _cmd_maintenance,
         # Host-internal, never advertised.

@@ -9,11 +9,12 @@ from daecore.cli import data, exit_codes, machine
 
 
 def cmd_version(args):
-    """Print the installed daecore version.
+    """Print the active daecore version.
 
-    The version string alone — update history lives in exactly one place,
-    `daecore runtime versions`, which pairs it with the side-by-side target
-    inventory the history describes.
+    The version string alone. Update and rollback events remain ordinary
+    diagnostic records in the daemon event log; they are not a product
+    surface, and runtime pointers plus transition journals — never event
+    scans — are the recovery authorities.
     """
     import daecore.cli.daemon_commands as _pkg
 
@@ -121,6 +122,7 @@ def cmd_status(args):
         _d_port = _snap.get('port') or 7424
         _d_accel = _snap.get('accelerator') or {}
         _d_accel_label = _d_accel.get('label') or 'CPU'
+        _d_execution_profile = _snap.get('execution_profile')
         _d_models_warm = _snap.get('models_warm')
         _d_models_str = (
             'ready'
@@ -164,6 +166,16 @@ def cmd_status(args):
         # must still report after a refresh with no daemon running — the same
         # shape as the durable residency-skip marker above.
         _generation, _last_flip = _read_served_generation()
+        # Bounded model serving posture from on-disk evidence: sentinel,
+        # persisted verification stamp, and staging lock only — no artifact
+        # hashing, no session load, no daemon start. Doctor owns the exact
+        # per-role evidence and the repair instruction.
+        try:
+            from daecore.inference.model.status import serving_summary
+
+            _models = serving_summary()
+        except Exception:  # noqa: BLE001 — status must report, not crash
+            _models = None
         return (
             report,
             project_root,
@@ -171,6 +183,7 @@ def cmd_status(args):
             _d_host,
             _d_port,
             _d_accel_label,
+            _d_execution_profile,
             _d_models_warm,
             _d_models_str,
             _d_attachments,
@@ -183,6 +196,7 @@ def cmd_status(args):
             _residency_skip,
             _generation,
             _last_flip,
+            _models,
         )
 
     gathered_ok, gathered = machine.guard_json_call(
@@ -200,6 +214,7 @@ def cmd_status(args):
         _d_host,
         _d_port,
         _d_accel_label,
+        _d_execution_profile,
         _d_models_warm,
         _d_models_str,
         _d_attachments,
@@ -212,6 +227,7 @@ def cmd_status(args):
         _residency_skip,
         _generation,
         _last_flip,
+        _models,
     ) = gathered
 
     # Compact residency-skip JSON: only the neutral note + timestamp cross the
@@ -256,6 +272,26 @@ def cmd_status(args):
                 'number': _generation,
                 'last_flip': _last_flip,
             },
+            # Bounded model serving posture. Top-level for the same reason as
+            # `residency`: the `daemon` object is pinned by exact-dict
+            # equality, so an additive field must not land inside it. Null
+            # only when the summary itself could not be produced.
+            'models': (
+                {
+                    'posture': _models.posture,
+                    'detail': _models.detail or None,
+                    'roles': [
+                        {'role': state.role, 'state': state.state}
+                        for state in _models.roles
+                    ],
+                }
+                if _models is not None
+                else None
+            ),
+            # Persisted execution-profile authority, available whether or not
+            # the daemon is running. The snapshot is bounded and content-free;
+            # Doctor owns the deeper provider and artifact proof.
+            'execution_profile': _d_execution_profile,
             # Readiness boundary. Top-level like `residency`: the `daemon`
             # object is pinned by exact-dict equality, so an additive field
             # must not land inside it. A terminal 'failed' phase here names
@@ -426,12 +462,28 @@ def cmd_status(args):
     # it is an on-disk property and must render whether or not a daemon is up.
     if _generation is not None:
         env_rows.append(('generation', _fmt_generation(_generation, _last_flip)))
+    if _d_execution_profile is not None:
+        from daecore.daemon.status import _fmt_execution_profile
+
+        env_rows.append((
+            'execution profile',
+            _fmt_execution_profile(_d_execution_profile, markup=False),
+        ))
+    # Model serving posture is likewise on-disk evidence: ready, degraded, or
+    # unavailable, with Doctor owning the exact per-role proof and repair.
+    if _models is not None:
+        models_cell = _models.posture
+        if _models.detail:
+            models_cell = f'{_models.posture} ({_models.detail})'
+        env_rows.append(('models', models_cell))
     project_disabled = report.project_disabled and report.project_sentinel is not None
     if report.project_sentinel is not None:
         env_rows.append(
             ('project scope', _scope_cell(report.project_sentinel_state)),
         )
     term.panel('environment', env_rows, stream=sys.stdout)
+    if _models is not None and _models.posture != 'ready':
+        term.fix_hint('daecore doctor --verbose', stream=sys.stdout)
     disabled_scopes = [name for name, off in (
         ('user', report.user_disabled), ('project', project_disabled)) if off]
     if disabled_scopes:

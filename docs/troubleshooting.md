@@ -69,10 +69,11 @@ daecore update --accelerator dml   # Windows DirectML
 daecore update --accelerator cuda  # NVIDIA CUDA
 ```
 
-Verify with `daecore doctor` or `daecore status`: the execution-profile line
-names the active profile, and the registered reranker is ready when its role
-reports a `cuda-fp16` or `dml-fp32` realization. The CPU profile preserves
-fused order without reranking and says so. DirectML uses the fixed FP32
+Verify with `daecore status` for the bounded serving posture and `daecore
+doctor --verbose` for the exact execution-profile evidence. Doctor names the
+active profile, and the registered reranker is ready when its role reports a
+`cuda-fp16` or `dml-fp32` realization. The CPU profile preserves fused order
+without reranking and says so. DirectML uses the fixed FP32
 graph and warns only after sustained slow full-window calls; it is not
 disabled by that warning. A later plain `onnxruntime` install that shadows
 the DirectML/CUDA distribution is a distinct Doctor finding
@@ -81,7 +82,7 @@ the replacement runtime in a fresh interpreter and prepares its models
 before activation; if anything fails, the previous runtime, its models, and
 the profile record remain active and untouched.
 
-### Status shows a pending profile transition, or dense results disappeared after an accelerator change
+### Doctor shows a pending profile transition, or dense results disappeared after an accelerator change
 
 **Cause:** a requested execution profile changes corpus embedding execution, so
 its candidate runtime was staged and verified but deliberately not
@@ -121,7 +122,7 @@ previous runtime and its bundles automatically. If that automatic restoration
 itself cannot finish, the update says so distinctly and preserves its
 transition journal — re-run `daecore update` to resume recovery.
 
-### `models status` says cache collection is constrained
+### Doctor says model cache collection is constrained
 
 **Cause:** collection cannot prove that an installed runtime has stopped using
 one or more bundles. Missing, unreadable, malformed, or manifest-inconsistent
@@ -133,7 +134,7 @@ model home. The command replaces an invalid lease with the exact bundles it can
 prove now. An older installed runtime may predate ownership records; in that
 case collection stays safely constrained until that runtime is replaced or
 collected. Do not delete a lease merely to recover disk space. The exact reason
-and path appear in `models status` and its JSON `collection_blockers`.
+and path appear in the `model-cache` finding of `daecore doctor --verbose`.
 
 When a previously leased runtime disappears, Daecore records that observation
 and keeps protecting its bundles. The lease is removed only if a later cleanup
@@ -287,8 +288,8 @@ processes first, back up the empty `index.db`, then copy the populated
 use, so the process can look idle while the model downloads.
 
 **Fix:** wait. If you want determinism, run `daecore models prepare` first
-(it pre-downloads and verifies). `daecore models status` shows what is
-already on disk. For repeated indexing of fastembed-native models without
+(it pre-downloads and verifies, and shows what is already on disk before
+transferring anything). For repeated indexing of fastembed-native models without
 re-download, `HF_HOME` or `HF_HUB_CACHE` should point at a
 persistent location; the managed default bundles live under
 `~/.daecore/models/managed/` regardless.
@@ -369,8 +370,8 @@ posture, not a degradation.
 **Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a
 supported host. `daecore models prepare` verifies the staged artifact with a
 real maximum-shape inference (a success also clears the breaker), and
-`daecore models status` reports the active profile and which realization is
-selected. Model identities come from the Daecore release and cannot be
+`daecore doctor --verbose` reports the active profile and which realization
+is selected. Model identities come from the Daecore release and cannot be
 overridden in `~/.daecore/daecore.toml`. No profile change or index rebuild
 happens automatically on a steady-state GPU failure.
 

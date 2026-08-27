@@ -7,7 +7,6 @@ listener and health states without real sockets.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import signal
 import subprocess
@@ -39,12 +38,7 @@ class _DaemonPidfilePlan:
 
 @dataclass(frozen=True)
 class _DaemonHealthPlan:
-    current_fingerprint: str | None
     stale_pid: int | None
-    config_paths: tuple[Any, ...]
-    preimages: tuple[tuple[Any, bool, str | None], ...]
-    canonical_command: str | None
-    canonical_args: tuple[str, ...]
     outcome: RemediationOutcome | None = None
 
 
@@ -186,110 +180,50 @@ def _terminate_pid(pid: int, timeout: float = 5.0) -> None:
 
 
 def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOutcome:
-    """Clear the daemon's stale-fingerprint arm by replacing the live process."""
-    if ctx.dry_run:
-        return RemediationOutcome(
-            status='fixed',
-            detail=(
-                'dry-run: would stop any stale daemon listener, run '
-                '`daecore runtime hosts --apply`, and refresh the fingerprint marker'
-            ),
-        )
+    """Clear the daemon's stale-fingerprint arm by replacing the live process.
+
+    Replacement is version-gated before the listener is stopped, so an older
+    Doctor cannot terminate a newer daemon and silently downgrade the next
+    demand start. Host-configuration drift is a different finding with a
+    different owner: `daecore setup` repairs it.
+    """
     return _apply_daemon_health_plan(ctx, _resolve_daemon_health_plan(ctx))
 
 
 def _resolve_daemon_health_plan(ctx: RemediationContext) -> _DaemonHealthPlan:
-    """Freeze the stale PID, canonical invocation, and every host preimage."""
-    try:
-        from daecore.daemon.identity import runtime_fingerprint
-        from daecore.operations.host_align import (
-            _canonical_mcp_invocation,
-            default_host_config_paths,
-            read_align_marker,
-        )
-    except Exception as exc:  # noqa: BLE001
-        return _DaemonHealthPlan(
-            None, None, (), (), None, (),
-            RemediationOutcome(
-                'error', f'host_align import failed: {type(exc).__name__}: {exc}',
-            ),
-        )
-    current_fp = runtime_fingerprint()
+    """Freeze the observed stale listener PID, or a terminal outcome."""
+    del ctx
     try:
         stale_pid = _current_stale_daemon_pid()
     except StaleDaemonPidUnavailable as exc:
         return _DaemonHealthPlan(
-            current_fp, None, (), (), None, (),
+            None,
             RemediationOutcome('prompt-required', str(exc)),
         )
     except Exception as exc:  # noqa: BLE001
         return _DaemonHealthPlan(
-            current_fp, None, (), (), None, (),
+            None,
             RemediationOutcome(
                 'error', f'stale daemon probe failed: {type(exc).__name__}: {exc}',
             ),
         )
-    marker = read_align_marker()
-    if stale_pid is None and isinstance(marker, dict) and marker.get('fingerprint') == current_fp:
+    if stale_pid is None:
         return _DaemonHealthPlan(
-            current_fp, None, (), (), None, (),
+            None,
             RemediationOutcome(
-                'noop', 'host-align marker already pinned to current fingerprint',
+                'noop', 'no stale daemon is listening; nothing to replace',
             ),
         )
-    paths = tuple(default_host_config_paths())
-    try:
-        command, args = _canonical_mcp_invocation()
-        preimages: list[tuple[Any, bool, str | None]] = []
-        for path in paths:
-            try:
-                payload = path.read_bytes()
-            except FileNotFoundError:
-                preimages.append((path, False, None))
-            else:
-                preimages.append((path, True, hashlib.sha256(payload).hexdigest()))
-    except Exception as exc:  # noqa: BLE001 - planning fails closed
-        return _DaemonHealthPlan(
-            current_fp, stale_pid, paths, (), None, (),
-            RemediationOutcome(
-                'error', f'host alignment planning failed: {type(exc).__name__}: {exc}',
-            ),
-        )
-    return _DaemonHealthPlan(
-        current_fp,
-        stale_pid,
-        paths,
-        tuple(preimages),
-        command,
-        tuple(args),
-    )
+    return _DaemonHealthPlan(stale_pid)
 
 
 def _apply_daemon_health_plan(
     ctx: RemediationContext,
     plan: _DaemonHealthPlan,
 ) -> RemediationOutcome:
-    """Validate and apply the frozen stale-daemon/host-alignment plan."""
+    """Validate and apply the frozen stale-daemon plan."""
     if plan.outcome is not None:
         return plan.outcome
-    for path, expected_exists, expected_hash in plan.preimages:
-        try:
-            payload = path.read_bytes()
-        except FileNotFoundError:
-            payload = None
-        except OSError as exc:
-            return RemediationOutcome(
-                'error', f'host config preimage validation failed: {path}: {exc}',
-            )
-        if (payload is not None) != expected_exists:
-            return RemediationOutcome(
-                'error', f'host config existence changed after planning: {path}',
-            )
-        actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
-        if actual_hash != expected_hash:
-            return RemediationOutcome(
-                'error', f'host config content changed after planning: {path}',
-            )
     try:
         observed_pid = _current_stale_daemon_pid()
     except StaleDaemonPidUnavailable as exc:
@@ -298,47 +232,73 @@ def _apply_daemon_health_plan(
         return RemediationOutcome(
             'error', f'stale daemon revalidation failed: {type(exc).__name__}: {exc}',
         )
-    if observed_pid not in {None, plan.stale_pid}:
+    if observed_pid is None:
+        return RemediationOutcome(
+            'noop', 'the stale daemon exited before the repair ran',
+        )
+    if observed_pid != plan.stale_pid:
         return RemediationOutcome(
             'error', 'stale daemon owner changed after remediation planning',
         )
-    stopped_pid: int | None = None
-    if observed_pid is not None:
-        try:
-            _terminate_pid(observed_pid)
-        except Exception as exc:  # noqa: BLE001
-            return RemediationOutcome(
-                'error',
-                f'failed to stop stale daemon PID {observed_pid}: '
-                f'{type(exc).__name__}: {exc}',
-            )
-        stopped_pid = observed_pid
-
-    try:
-        from daecore.operations.host_align import _write_align_marker, align_hosts
-
-        report = align_hosts(
-            list(plan.config_paths),
-            canonical_command=plan.canonical_command,
-            canonical_args=list(plan.canonical_args),
-            apply=True,
-            restart_daemon_fn=lambda: False,
-            write_marker_fn=lambda _changed, _fingerprint: None,
-        )
-        _write_align_marker(report.changed, plan.current_fingerprint)
-    except Exception as exc:  # noqa: BLE001 - alignment failure is explicit
+    if ctx.dry_run:
         return RemediationOutcome(
-            'error', f'host alignment failed: {type(exc).__name__}: {exc}',
+            'fixed',
+            f'[dry-run] would request version-gated replacement of stale '
+            f'daemon PID {observed_pid}; no process was terminated',
         )
-    if report.changed == 0:
-        detail = 'no host config changes were needed; marker refreshed for fingerprint pin'
-        if stopped_pid is not None:
-            detail = f'stopped stale daemon PID {stopped_pid}; {detail}'
-        return RemediationOutcome('fixed', detail)
-    detail = f'aligned {report.changed} host config(s); fingerprint marker refreshed'
-    if stopped_pid is not None:
-        detail = f'stopped stale daemon PID {stopped_pid}; {detail}'
-    return RemediationOutcome('fixed', detail)
+    try:
+        refusal = _request_versioned_daemon_replacement(
+            '127.0.0.1', _daemon_port(),
+        )
+        if refusal is not None:
+            return refusal
+        _terminate_pid(observed_pid)
+    except Exception as exc:  # noqa: BLE001
+        return RemediationOutcome(
+            'error',
+            f'failed to replace stale daemon PID {observed_pid}: '
+            f'{type(exc).__name__}: {exc}',
+        )
+    return RemediationOutcome(
+        'fixed',
+        f'stopped stale daemon PID {observed_pid}; the next demand start '
+        'launches the current runtime',
+    )
+
+
+def _request_versioned_daemon_replacement(
+    host: str,
+    port: int,
+) -> RemediationOutcome | None:
+    """Ask the daemon to drain only when this runtime is not older.
+
+    ``None`` means the request did not refuse replacement. The caller still
+    owns exact PID/generation validation and bounded termination because the
+    administrative request is deliberately best-effort when the proven
+    listener cannot answer it.
+    """
+    from daecore.scripts.mcp_launcher import (
+        _launcher_package_version,
+        _request_daemon_replace,
+    )
+
+    candidate_version = _launcher_package_version()
+    if candidate_version is None:
+        return RemediationOutcome(
+            'error',
+            'the active runtime version could not be verified; no process '
+            'was terminated. Run `daecore update`',
+        )
+    drain = _request_daemon_replace(
+        host, port, target_version=candidate_version,
+    )
+    if drain == 'refused':
+        return RemediationOutcome(
+            'error',
+            'the running daemon is newer than the active runtime; '
+            'replacement was refused. Run `daecore update` to converge them',
+        )
+    return None
 
 
 def _find_pid_owning_port(host: str, port: int) -> int | None:
@@ -510,33 +470,14 @@ def _apply_daemon_pidfile_plan(
             'demand would start a clean daemon and publish a complete pidfile',
         )
     try:
-        from daecore.scripts.mcp_launcher import (
-            _launcher_package_version,
-            _request_daemon_replace,
-        )
-
         # Graceful drain is best-effort; the PID/generation proofs above are
         # the authority for the bounded termination fallback. The replacement
         # the next MCP demand spawns is this runtime, so its version rides
         # the request; a refusal means the running daemon is newer than this
         # repair's own code, and terminating it would downgrade the service.
-        candidate_version = _launcher_package_version()
-        if candidate_version is None:
-            return RemediationOutcome(
-                'error',
-                'the active runtime version could not be verified; no process '
-                'was terminated. Run `daecore update`',
-            )
-        drain = _request_daemon_replace(
-            plan.host, plan.port, target_version=candidate_version,
-        )
-        if drain == 'refused':
-            return RemediationOutcome(
-                'error',
-                'the running daemon is newer than the active runtime; '
-                'replacement was refused. Run `daecore update` to converge '
-                'them',
-            )
+        refusal = _request_versioned_daemon_replacement(plan.host, plan.port)
+        if refusal is not None:
+            return refusal
         _terminate_pid(plan.owning_pid)
     except Exception as exc:  # noqa: BLE001 - surface the exact repair failure
         return RemediationOutcome(

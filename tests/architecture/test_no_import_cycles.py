@@ -33,7 +33,6 @@ BASELINE_COMPONENTS = (
     frozenset({
         'daecore.cli',
         'daecore.cli.absorb_commands',
-        'daecore.cli.align_commands',
         'daecore.cli.approval',
         'daecore.cli.backup_commands',
         'daecore.cli.daemon_commands',

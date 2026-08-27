@@ -71,18 +71,20 @@ class CommandSuggestionTests(unittest.TestCase):
         self.assertIn('daecore memory --help', out)
         self.assertNotIn('invalid choice', out)
 
-    def test_typo_for_runtime_verb_suggests_it(self):
-        code, out = self._err(['runtme'])
+    def test_retired_runtime_group_gets_no_suggestion(self):
+        # `runtime` no longer exists, and nothing may hint that it ever did.
+        code, out = self._err(['runtime'])
         self.assertEqual(code, 2)
-        self.assertIn("unknown command 'runtme'", out)
-        self.assertIn("did you mean 'runtime'", out)
+        self.assertIn("unknown command 'runtime'", out)
+        self.assertNotIn('did you mean', out)
 
-    def test_nested_typo_under_runtime_suggests_at_nested_level(self):
-        code, out = self._err(['runtime', 'rollbak'])
+    def test_hidden_models_leaf_never_surfaces_as_a_suggestion(self):
+        # `models prepare` is callable by exact spelling only; a near-miss
+        # must not advertise it.
+        code, out = self._err(['models', 'prepar'])
         self.assertEqual(code, 2)
-        self.assertIn("unknown command 'rollbak'", out)
-        self.assertIn("did you mean 'rollback'", out)
-        self.assertIn('daecore runtime --help', out)
+        self.assertIn("unknown command 'prepar'", out)
+        self.assertNotIn('did you mean', out)
 
 
 if __name__ == '__main__':  # pragma: no cover

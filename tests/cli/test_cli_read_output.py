@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import ast
 import json
 from pathlib import Path
@@ -8,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import align_commands, exit_codes
+from daecore.cli import exit_codes
 from daecore.cli import retrieval_commands as retrieval
 from daecore.cli.retrieval_commands import reports
 
@@ -507,6 +506,11 @@ def test_models_prepare_download_failure_keeps_detail_and_exact_retry(
     )
     monkeypatch.setattr("daecore.storage._check_model_allowed", lambda *_args: None)
     prep = "daecore.inference.model.prepare."
+    from daecore.inference.model.prepare import PreparePlan
+    monkeypatch.setattr(
+        prep + "preparation_plan",
+        lambda _config: PreparePlan(transfers=(), free_disk_bytes=None),
+    )
     monkeypatch.setattr(prep + "prepare_embedder", lambda _model: None)
     monkeypatch.setattr(
         prep + "prepare_reranker",
@@ -737,35 +741,12 @@ def test_routing_report_body_remains_plain_pipe_safe_data(monkeypatch, capsys):
     assert captured.err == ""
 
 
-def test_runtime_hosts_json_remains_plain_pipe_safe_data(monkeypatch, capsys):
-    report = SimpleNamespace(
-        to_dict=lambda: {"checked": 0, "hosts": []},
-        changed=0,
-        drifted=0,
-    )
-    monkeypatch.setattr(align_commands, "default_host_config_paths", lambda: [])
-    monkeypatch.setattr(
-        align_commands, "align_hosts", lambda _paths, apply: report
-    )
-
-    code = align_commands.cmd_hosts(
-        argparse.Namespace(host_configs=[], apply=False, format="json")
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert json.loads(captured.out) == {"checked": 0, "hosts": []}
-    assert "\x1b[" not in captured.out
-    assert captured.err == ""
-
-
 def test_batch_owned_modules_have_no_direct_output_calls():
     repo_root = Path(__file__).resolve().parents[2]
     owned = (
         "retrieval_commands",
         "explain_commands.py",
         "inspect_commands.py",
-        "align_commands.py",
         "use_commands.py",
     )
     offenders = []

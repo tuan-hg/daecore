@@ -93,8 +93,6 @@ def guard_json_call(
 
 CONTRACTED: frozenset[str] = frozenset({
     'status',
-    'runtime versions',
-    'models status',       # per-role model identity, location, and readiness
     'reports',             # bare form is the contracted stats view
     'reports stats',       # capability + index report (absorbed `report info`)
     'reports ingestion',
@@ -111,7 +109,6 @@ DIRECT_CONTRACTED: frozenset[str] = frozenset({
 UNSTABLE: frozenset[str] = frozenset({
     'store relocate',
     'reports inspect', 'reports explain',
-    'runtime hosts',
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',
     'maintenance status', 'maintenance recover',

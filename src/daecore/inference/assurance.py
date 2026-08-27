@@ -64,7 +64,7 @@ def assurance_declarations() -> FeatureDeclarations:
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_MODEL_PROVIDER,
-        entrypoint_refs=("cli:models prepare", "cli:models status"),
+        entrypoint_refs=("cli:models prepare",),
         persisted_authority_refs=(),
     )
     acceleration = CapabilityContract(

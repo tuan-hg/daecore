@@ -90,11 +90,7 @@ APPROVED_RETIREMENTS: frozenset[str] = frozenset({
     'store import archive',
     'store import list',
     'store import detach',
-    # Runtime, model, and maintenance internals leave the product surface
-    'runtime rollback',
-    'runtime hosts',
-    'runtime versions',
-    'models status',
+    # Maintenance internals leave the product surface
     'maintenance status',
     'maintenance recover',
     # Transparency-log governance stops being a user command family

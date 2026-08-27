@@ -6,6 +6,31 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: runtime selection, model repair, and update history consolidate
+  behind the lifecycle owners (2026-08-26).** The `runtime` group (`runtime
+  rollback`, `runtime hosts`, `runtime versions`) and `models status` are
+  removed without aliases. A failed activation restores its recorded
+  predecessor automatically inside the update transaction, which now also
+  records the restoration event; `daecore setup --check` owns read-only host
+  inspection and `daecore setup` owns reviewed host repair; `daecore version`
+  prints only the active version; update history and installed-runtime
+  inventory are no longer product surfaces (diagnostic events remain in the
+  event log). `daecore status` reports a quick bounded model-serving posture
+  — ready, degraded, or unavailable — without downloading, hashing, or
+  loading anything, while `daecore doctor --verbose` owns exact per-role,
+  bundle, staging, cache, and repair evidence. `daecore models prepare`
+  remains the one recovery command: absent from help and completion, printed
+  verbatim by Doctor and every readiness refusal, and it now shows missing
+  bundles, expected transfer size, and available disk before transferring —
+  refusing up front when disk is insufficient and never redownloading
+  verified bytes. `python -m daecore` now delegates through the same runtime
+  redirect as the `daecore` command, so both spellings select the same
+  installed runtime and behave identically. The dormant automatic data-
+  migration executor, its retry state, and the `update.auto_reconcile`
+  setting are removed: migrations are always explicit, and the daemon only
+  reports an owed `daecore refresh --all` or `daecore memory reclassify
+  --all`.
+
 - **Changed: connected agents learn Daecore capabilities from shipped
   authorities (2026-08-26).** Each shipped feature now owns one concise
   purpose, positive trigger, and negative boundary. Daecore compiles those

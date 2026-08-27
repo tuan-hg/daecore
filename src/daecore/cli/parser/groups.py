@@ -41,16 +41,9 @@ def _wire_group_parents(sub):
         reports_cmd='stats',
         reports_func=lazy('retrieval_commands.reports', 'cmd_stats'),
     )
-    runtime_p = sub.add_parser(
-        'runtime',
-        # `hosts` is DEV_ONLY, so the description names only the rows the
-        # default help renders.
-        help='Manage side-by-side runtime targets',
-    )
-    runtime_sub = runtime_p.add_subparsers(dest='runtime_cmd', required=True)
     models_p = sub.add_parser(
         'models',
-        help='Inspect and prepare the local model bundles',
+        help='Recover the local model bundles',
     )
     models_sub = models_p.add_subparsers(dest='models_cmd', required=True)
     maintenance_p = sub.add_parser(
@@ -96,7 +89,7 @@ def _wire_group_parents(sub):
              'checkpoint, anchor',
     )
     verify_sub = verify_p.add_subparsers(dest='verify_cmd', required=True)
-    return store_sub, reports_sub, runtime_sub, models_sub, verify_sub
+    return store_sub, reports_sub, models_sub, verify_sub
 
 
 def _wire_store(store_sub):
@@ -464,76 +457,18 @@ def _wire_reports(reports_sub):
 
 
 def _wire_models(models_sub):
-    """Models group, internal order: status, prepare."""
-    models_status_p = models_sub.add_parser(
-        'status',
-        help='Report each configured model role: identity, location, readiness',
-    )
-    models_status_p.add_argument(
-        '--json', action='store_true',
-        help='Emit the per-role model status as a versioned JSON object',
-    )
-    # `status` is contracted read-only (agents may poll `--json`), and
-    # `prepare` runs inside install/update flows through the new runtime —
-    # neither may carry the dispatch-time forget sweep's durable deletions or
-    # the drift-snapshot write as a side effect.
-    models_status_p.set_defaults(
-        models_func=lazy('models_commands', 'cmd_models_status'),
-        _skip_autonomous_housekeeping=True,
-    )
+    """Models group, single member: the exact `prepare` recovery route."""
     models_prepare_p = models_sub.add_parser(
         'prepare',
-        help='Download, verify, and probe the release model bundles',
+        help='Restore missing or corrupt release model bundles',
     )
+    # `prepare` runs inside install/update flows through the new runtime — it
+    # may not carry the dispatch-time forget sweep's durable deletions or the
+    # drift-snapshot write as a side effect.
     models_prepare_p.set_defaults(
         models_func=lazy('models_commands', 'cmd_models_prepare'),
         _skip_autonomous_housekeeping=True,
     )
-
-
-def _wire_runtime(runtime_sub):
-    """Runtime group, internal order: rollback, versions, diagnostics, hosts."""
-    runtime_rollback_p = runtime_sub.add_parser(
-        'rollback',
-        help='Flip the active runtime back to the previously-installed target',
-    )
-    runtime_rollback_p.set_defaults(
-        runtime_func=lazy('runtime_commands', 'cmd_runtime_rollback'),
-    )
-    runtime_versions_p = runtime_sub.add_parser(
-        'versions',
-        help='List installed side-by-side runtime targets and recent update history',
-    )
-    runtime_versions_p.add_argument(
-        '--json', action='store_true',
-        help='Emit the runtime target list and update history as a versioned '
-             'JSON object',
-    )
-    # Carried over from the retired `version --limit`: this verb inherited the
-    # update history, so it inherits the ability to ask for more of it.
-    runtime_versions_p.add_argument(
-        '--limit', type=int, default=None,
-        help='How many update-history entries to show (default: 5)',
-    )
-    runtime_versions_p.set_defaults(
-        runtime_func=lazy('runtime_commands', 'cmd_runtime_versions'),
-    )
-
-    hosts_p = runtime_sub.add_parser('hosts', help='Detect or repair Daecore MCP host config drift')
-    hosts_p.add_argument(
-        '--host-config', action='append', default=[], dest='host_configs',
-        help=(
-            'MCP host config file to check or align (.mcp.json, Codex '
-            'config.toml, ...); repeatable. This is a host-wiring path, not '
-            'the Daecore configuration authority.'
-        ),
-    )
-    hosts_p.add_argument('--apply', action='store_true', help='Rewrite supported drifted host configs')
-    hosts_p.add_argument(
-        '--format', choices=['text', 'json'], default='text',
-        help=_unstable_json_help(),
-    )
-    hosts_p.set_defaults(runtime_func=lazy('align_commands', 'cmd_hosts'))
 
 
 def _wire_verify(verify_sub):

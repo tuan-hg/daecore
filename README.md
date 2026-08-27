@@ -45,7 +45,7 @@ search box.
 - **Local query log** — MCP recall calls append local NDJSON to `~/.daecore/queries.jsonl` for operator diagnostics, maintenance, and evaluation. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear it with `daecore reports telemetry --reset` (hidden from default help) when needed.
 - **Agent continuity and capability discovery** — `daecore setup` installs one user-scoped, digest-identified Continuity Constitution into supported hosts (Claude Code, Cursor, Codex CLI, GitHub Copilot CLI). When MCP connects, server instructions add a stable digest-bound workflow policy and a compact capability map compiled from each shipped feature's own declaration; `daecore://capabilities` exposes the full content-free map, exact MCP delivery and effects, whether an operator-mediated path exists, and current explicit activation intent on demand. CLI spellings remain on the CLI/help boundary rather than becoming another model-facing command inventory. Adding or retiring a feature therefore changes the agent-facing map through the same capability and operation authorities that publish the product surface, not through another hand-written tool menu. Session start performs no retrieval, trivial self-contained tasks need no call, and the Constitution remains truthful without the daemon, MCP connection, or current host.
 - **Event semantic conventions** — `mcp_events.jsonl`, `daemon_events.jsonl`, `reindex_events.jsonl`, `queries.jsonl`, and the assurance audit log share a checked event-name registry and lightweight payload validation. Runtime writers drop unknown event names for known Daecore logs, and `daecore verify events --home ~/.daecore` (hidden from default help) lints existing logs for CI or operator checks.
-- **Operational repair helpers** — `daecore runtime hosts` (hidden from default help) detects MCP host config drift by default (`--apply` rewrites supported drifted configs), `daecore store relocate --to PATH` moves Daecore state off virtualized filesystems, and each host connector enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
+- **Operational repair helpers** — `daecore setup --check` reports MCP host config drift read-only and `daecore setup` repairs it under review, `daecore store relocate --to PATH` moves Daecore state off virtualized filesystems, and each host connector enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
 
 ## Why this exists
 
@@ -151,8 +151,8 @@ activation automatically if that immediate verification fails. A change to
 corpus embedding execution never activates over the existing index: the
 candidate stays pending until `daecore refresh` re-embeds the existing chunks
 and switches the runtime/index pair under one recovery journal. `daecore status`
-and `daecore models status` show the active profile,
-per-role placements, and any pending or degraded state.
+shows a bounded model-serving posture, and `daecore doctor --verbose` shows
+the active profile, per-role placements, and any pending or degraded state.
 
 </details>
 
@@ -270,8 +270,6 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | Command | Purpose |
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, models, host setup, workspace intake (`absorb`), refresh, and doctor; verifies daemon + MCP before reporting readiness |
-| `daecore models prepare` | Download, verify, and probe the release embedder, reranker, and classifier; identical files are reused and stale unreferenced bundles are collected safely |
-| `daecore models status [--json]` | Report each release model offline plus cache size, hard-link reuse, resumable staging, and exact readiness |
 | `daecore setup` | Connect or repair Daecore in selected AI agent hosts; all managed integration is user-scoped and no project files are written |
 | `daecore sync [--auto \| --off \| --status]` | Catch up every enabled corpus workspace and consented native-memory mirror, or control/inspect automatic synchronization |
 | `daecore refresh [--all [--cold]]` | Re-index the current workspace with compatible reuse; staged hard geometry automatically widens a plain refresh to an all-workspace cold build, while explicit `--all --cold` forces that clean-room path for repair |

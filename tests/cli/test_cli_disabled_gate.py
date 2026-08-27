@@ -38,7 +38,6 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.reports.inspect',
     'daecore.cli.reports.explain',
     'daecore.cli.reports.telemetry.view',
-    'daecore.cli.models.status',
 })
 _DRY_RUN_ONLY_OPERATIONS = frozenset({'daecore.cli.doctor.fix'})
 
@@ -64,7 +63,6 @@ _EXEMPT_ARGV = [
     ['daecore', 'reports', 'inspect', 'note-id'],
     ['daecore', 'reports', 'explain', 'a query'],
     ['daecore', 'reports', 'telemetry', '--routing'],
-    ['daecore', 'models', 'status'],
 ]
 
 
@@ -469,9 +467,9 @@ def test_format_json_leaf_also_gets_the_machine_channel(
     # `--format json` is the other machine spelling; a refusal must not emit
     # human chrome onto a stream a parser owns.
     code = _run(
-        ['daecore', 'runtime', 'hosts', '--format', 'json'],
+        ['daecore', 'store', 'import', 'list', '--format', 'json'],
         monkeypatch,
-        handlers=_exploding_handlers('runtime'),
+        handlers=_exploding_handlers('store'),
     )
 
     captured = capsys.readouterr()

@@ -52,5 +52,43 @@ def test_bare_reports_parses_as_stats() -> None:
     assert callable(args.reports_func)
 
 
-# `runtime warm` retirement (help + parsing + dev gating) is pinned in
-# tests/cli/test_runtime_warm_retired.py.
+def test_runtime_group_is_not_parseable() -> None:
+    # The whole group retired without aliases: rollback moved behind the
+    # activation transaction, hosts behind `daecore setup`, and the
+    # installed-target/history inventory left the product surface. The
+    # historical `warm` and `reranker-diagnostics` spellings stay gone too.
+    result = _run_cli('runtime', env={'DAECORE_SHOW_DEV': '1'})
+    assert result.returncode == 2
+    assert "unknown command 'runtime'" in result.stderr
+    for tail in (
+        ('runtime', 'rollback'),
+        ('runtime', 'versions'),
+        ('runtime', 'hosts'),
+        ('runtime', 'warm'),
+        ('runtime', 'reranker-diagnostics'),
+    ):
+        result = _run_cli(*tail, env={'DAECORE_SHOW_DEV': '1'})
+        assert result.returncode == 2, tail
+        assert "unknown command 'runtime'" in result.stderr, tail
+
+
+def test_models_status_is_not_parseable() -> None:
+    # `status` owns the concise serving posture and Doctor owns the model
+    # evidence; the separate command retired without an alias, while the
+    # exact `models prepare` recovery route still parses.
+    result = _run_cli('models', 'status', env={'DAECORE_SHOW_DEV': '1'})
+    assert result.returncode == 2
+    assert "unknown command 'status'" in result.stderr
+    assert build_parser().parse_args(['models', 'prepare']).models_cmd == 'prepare'
+
+
+def test_models_group_is_absent_from_every_help_mode() -> None:
+    # The group survives only to carry the exact hidden recovery leaf; no
+    # help inventory — normal or developer — may list it or its member.
+    for env in (None, {'DAECORE_SHOW_DEV': '1'}):
+        result = _run_cli('--help', env=env)
+        assert result.returncode == 0
+        assert 'models' not in _screen_commands(result.stdout)
+    group_help = _run_cli('models', '--help', env={'DAECORE_SHOW_DEV': '1'})
+    assert group_help.returncode == 0
+    assert 'prepare' not in _screen_commands(group_help.stdout)

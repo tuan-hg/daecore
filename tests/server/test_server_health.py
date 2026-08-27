@@ -31,7 +31,7 @@ class TestHealthSnapshot:
         snap = server._build_health_snapshot()
         assert set(snap.keys()) >= {
             'version', 'started_at', 'uptime_sec', 'in_flight',
-            'attachments', 'readiness', 'drain', 'last_update',
+            'attachments', 'readiness', 'drain',
         }
 
     def test_snapshot_exposes_live_update_coverage_queue_and_pause(
@@ -220,12 +220,14 @@ class TestHealthSnapshot:
         assert 'state' in snap['drain']
         assert snap['drain']['state'] in ('active', 'draining', 'drained', 'forced')
 
-    def test_last_update_is_none_when_log_empty(self, monkeypatch, tmp_path):
+    def test_update_history_is_no_longer_a_health_field(self, monkeypatch, tmp_path):
+        # Update history left the product surface: /health carries no
+        # last-update presentation, and events stay diagnostic-log-only.
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr(server, '_daemon_started_mono', None)
         monkeypatch.setattr(server, '_daemon_started_wall', None)
         snap = server._build_health_snapshot()
-        assert snap['last_update'] is None
+        assert 'last_update' not in snap
 
     def test_version_is_string(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

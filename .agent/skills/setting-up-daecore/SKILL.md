@@ -66,12 +66,15 @@ after intake; later edits do not configure Daecore.
 The component commands remain available when a specific stage must be rerun:
 
 ```bash
-daecore models prepare
 daecore setup
 daecore absorb
 daecore refresh
 daecore doctor
 ```
+
+Model preparation belongs to `daecore install` and `daecore update`. When a
+required model bundle is missing, `daecore doctor` and the daemon's readiness
+refusal print the exact recovery command to run.
 
 ## 3. Configure the single authority
 
@@ -130,8 +133,9 @@ non-trivial edit. Important policy details:
 Daecore's embedder, reranker, and classifier are fixed by the installed
 release. Do not add `[embedder]`, `[reranker]`, `lora_dir`, or
 model-selector settings; the authority rejects model substitution.
-Use `daecore models status` to inspect the pinned bundles and
-`daecore models prepare` to download or repair them.
+`daecore status` shows the bounded model-serving posture and
+`daecore doctor --verbose` shows exact per-bundle evidence with the
+applicable repair command.
 
 ## 4. Understand save behavior
 

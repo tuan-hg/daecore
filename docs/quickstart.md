@@ -134,23 +134,21 @@ complete parity, dry-run, and typed-purge contracts.
 you want to drive them individually:
 
 ```bash
-daecore models prepare  # 1. Download, verify, and probe the release model bundles.
-daecore setup           # 2. Connect the user-scoped agent hosts.
-daecore absorb          # 3. Register this workspace in the shared index.
-daecore refresh         # 4. Index your markdown corpus.
-daecore doctor          # 5. Findings-first health check; exits 1 on an issue.
-daecore sync --status   # 6. Confirm automatic corpus/native sync is active.
+daecore setup           # 1. Connect the user-scoped agent hosts.
+daecore absorb          # 2. Register this workspace in the shared index.
+daecore refresh         # 3. Index your markdown corpus.
+daecore doctor          # 4. Findings-first health check; exits 1 on an issue.
+daecore sync --status   # 5. Confirm automatic corpus/native sync is active.
 
 daecore search "how to handle webhook signatures"
 ```
 
-`daecore models prepare` exits `4` — not failure — when it completes with a
-documented degradation, for example under the CPU execution profile (no
-rerank realization; search serves fusion order) or when model ownership could
-not be recorded safely; treat `4` as success-with-fallback in scripts that
-chain these verbs. In the ownership case, cache collection is skipped until a
-later successful preparation repairs it. `daecore models status` shows the
-active execution profile beside each role's realization and readiness.
+Model preparation belongs to `daecore install` and `daecore update`, which
+download and verify the release bundles before any activation. If a required
+model is ever missing later, `daecore doctor` and the daemon's readiness
+refusal print the exact recovery command to run. `daecore status` reports a
+bounded model-serving posture; `daecore doctor --verbose` reports the active
+execution profile, each role's realization, and exact readiness evidence.
 
 Normal edits are synchronized automatically. Run bare `daecore sync` for a
 complete catch-up of every enabled registered workspace and consented native

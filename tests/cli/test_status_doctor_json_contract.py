@@ -165,25 +165,40 @@ def test_status_surfaces_live_update_coverage_queue_and_pause():
 
 
 def test_status_json_daemon_not_running_is_still_a_valid_success():
+    profile = {
+        'active_profile': 'dml.v1',
+        'label': 'DirectML',
+        'mode': 'dml',
+        'provenance': 'record',
+        'pending': None,
+        'suspect': None,
+        'acceleration_unfinished': None,
+        'live': None,
+    }
     snapshot = {
         'alive': False, 'host': None, 'port': None,
         'accelerator': None, 'models_warm': None,
         'locked': None,
+        'execution_profile': profile,
     }
     with mock.patch('daecore.sentinel.lifecycle.status', return_value=_status_report()), \
          mock.patch('daecore.daemon.status.build_snapshot', return_value=snapshot):
         code, obj = _run_json(dc.cmd_status, _status_args())
+        text_code, output = _run_text(dc.cmd_status, _status_args(json=False))
 
     # A cold daemon is a normal, common state -- not an error. Every daemon
     # field collapses to None (matching the pre-existing non-json fallback
     # logic), envelope stays ok:true, exit stays 0.
-    assert code == exit_codes.OK
+    assert code == text_code == exit_codes.OK
     assert obj['ok'] is True
     assert obj['daemon'] == {
         'alive': False, 'host': None, 'port': None,
         'accelerator': None, 'models_warm': None, 'attachments': None,
         'locked': None,
     }
+    assert obj['execution_profile'] == profile
+    assert 'execution profile' in output
+    assert 'DirectML (dml.v1)' in output
 
 
 def test_status_uses_authoritative_maintenance_fallback_for_partial_snapshot():

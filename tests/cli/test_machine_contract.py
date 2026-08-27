@@ -73,8 +73,7 @@ def test_manifest_has_no_stale_entries():
 
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
-        'status', 'models status',
-        'runtime versions', 'reports', 'reports stats', 'reports ingestion',
+        'status', 'reports', 'reports stats', 'reports ingestion',
     }
     assert machine.DIRECT_CONTRACTED == {'doctor', 'reports audit', 'reports monitoring'}
 

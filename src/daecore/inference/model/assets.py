@@ -519,6 +519,37 @@ def _bundle_hash_verified(bundle: ManagedBundle) -> bool:
     return _memo_hit(bundle, stamp) or _verify_bundle_now(bundle, stamp)
 
 
+def bundle_quick_state(bundle: ManagedBundle) -> str:
+    """Stat-bounded bundle classification that NEVER hashes an artifact.
+
+    The probe for surfaces that must stay quick (the one-shot status
+    summary). The publication sentinel dominates: it is written only after a
+    stage fully verified its bytes, and staging builds beside the published
+    bundle, so a current sentinel means servable bytes are published no
+    matter what else is in flight. ``ready`` when the sentinel is current and
+    a prior full hash's persisted stamp (or this process's memo) still
+    vouches for the exact file identities; ``unverified`` when the sentinel
+    is current but no cheap evidence re-vouches for today's bytes — for
+    example a read-only model home whose stamp can never be written, or a
+    bundle published by a runtime predating the stamp. ``unverified`` is not
+    "broken": the bundle was verified at publication, and the deeper owners
+    (Doctor's model checks, preparation, the load paths) establish the exact
+    byte evidence. Without a current sentinel nothing servable was ever
+    published here: ``staging`` while a stage is in progress, ``missing``
+    otherwise.
+    """
+    if _sentinel_state(bundle) != _SENTINEL_CURRENT:
+        if model_stage_in_progress(bundle.dir()):
+            return "staging"
+        return "missing"
+    stamp = _bundle_stamp(bundle)
+    if stamp is not None and (
+        _memo_hit(bundle, stamp) or _persisted_stamp_matches(bundle, stamp)
+    ):
+        return "ready"
+    return "unverified"
+
+
 def bundle_ready(bundle: ManagedBundle) -> bool:
     """True when the bundle's sentinel and every registered byte verify.
 
@@ -559,17 +590,33 @@ class BundleStatus:
         return self.state == "verified"
 
 
-def managed_bundle_status(bundle: ManagedBundle) -> BundleStatus:
+def managed_bundle_status(
+    bundle: ManagedBundle, *, trust_persisted_stamp: bool = False,
+) -> BundleStatus:
     """Exact offline status; downloads nothing.
 
     The first probe per process hashes every present artifact; later probes
     reuse the in-process verified memo behind the exact file-identity stamp —
     the same evidence discipline as :func:`bundle_ready`, so a monitoring
     caller does not re-stream gigabytes on every cycle. Any file change
-    invalidates the stamp and forces a full re-hash."""
+    invalidates the stamp and forces a full re-hash.
+
+    ``trust_persisted_stamp`` accepts a prior process's persisted
+    verification stamp exactly the way the serving gate (:func:`bundle_ready`)
+    does — the preparation PLAN reads through this so disclosing owed
+    transfers on a healthy install does not re-stream every bundle before a
+    single byte moves. Like the serving gate, a stamp-trusted answer is
+    never promoted into the in-process memo; the default keeps Doctor's
+    evidence path hash-exact."""
     root = bundle.dir()
     before = _bundle_stamp(bundle)
     if _memo_hit(bundle, before):
+        return BundleStatus("verified", (), ())
+    if (
+        trust_persisted_stamp
+        and before is not None
+        and _persisted_stamp_matches(bundle, before)
+    ):
         return BundleStatus("verified", (), ())
     missing, corrupt = missing_and_corrupt(root, bundle.artifacts)
     if not missing and not corrupt and _sentinel_state(bundle) == _SENTINEL_CURRENT:
@@ -904,7 +951,8 @@ def stage_managed_bundle(
     # bundle must not re-stream its full digest per invocation. Anything the
     # stamp cannot vouch for falls into the locked path below, whose
     # double-check re-proves the bytes by hash before deciding what to fetch;
-    # digest-exact evidence on demand stays with `models status`.
+    # digest-exact evidence on demand stays with the status authority
+    # (`inference.model.status`) that Doctor's model checks read.
     if _sentinel_state(bundle) == _SENTINEL_CURRENT and bundle_ready(bundle):
         # Current-format fast path, no lock and no cleanup side effect.
         return dest
@@ -1104,6 +1152,7 @@ __all__ = [
     "ModelStageBusy",
     "artifact_path",
     "artifact_verified",
+    "bundle_quick_state",
     "bundle_ready",
     "bundle_staging_bytes",
     "bundle_staging_dir",

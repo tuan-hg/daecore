@@ -254,6 +254,9 @@ _DAEMON_EVENTS = {
         'reason': STR,
         'rules': LIST,
     }),
+    # Historical-only vocabulary. The background auto-reconcile executor and
+    # its retry state are retired — every registered rule is operator-owned —
+    # but retained rotation rings may still contain these valid records.
     'reconcile.rule_failed': _schema({
         'rule': STR,
         'attempts': INT,
