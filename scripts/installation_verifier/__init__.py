@@ -15,7 +15,13 @@ Modules:
   ``daecore.installation-verification.v1`` evidence contract;
 * :mod:`~installation_verifier.equivalence` — exact source/wheel/source-archive/
   installed payload comparison;
-* :mod:`~installation_verifier.runner` — scenario execution and measurement.
+* :mod:`~installation_verifier.profiles` — closed quick, update, and release
+  obligation sets;
+* :mod:`~installation_verifier.tooling` — pinned verifier pipx, a bounded
+  digest-checked model transfer cache, and local failure diagnostics;
+* :mod:`~installation_verifier.runner` — installed command execution and
+  measurement; and
+* :mod:`~installation_verifier.scenarios` — profile-owned behavioral flows.
 
 This package builds nothing. ``scripts/build_release.py`` remains the only
 release builder, and every artifact this package consumes arrives with the

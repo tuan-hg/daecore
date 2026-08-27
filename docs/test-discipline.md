@@ -78,6 +78,64 @@ For an implementation change:
    be bounded;
 5. run `ruff check src tests tools scripts` and `git diff --check`.
 
+### Installed candidate profiles
+
+Source tests do not prove the wheel, pipx launcher, user-scoped host wiring,
+daemon startup, or persisted state. For a consequential installed boundary,
+first build one custody bundle with `python scripts/build_release.py`, then run
+the matching profile through `scripts/verify_installation.py`:
+
+- `--profile quick` is the normal development gate. It installs the exact
+  wheel into a disposable pipx home, converges an isolated Codex host, proves
+  the first MCP recall call succeeds once without a verifier retry, writes and
+  reads back synthetic memory, seals a bounded Deep Doctor campaign, and proves
+  shutdown. It deliberately skips model download and corpus construction.
+- `--profile update --baseline-manifest PATH` is required when an update,
+  setup, schema, storage, migration, or activation change depends on prior
+  installed state. The baseline is explicit; the verifier never guesses a tag
+  or treats the operator installation as its predecessor. A supported baseline
+  must expose both local-source update and the admission handoff needed by an
+  offline child migration; older baselines are refused before state is seeded.
+  Promotion uses the public `--no-restart` path, proves migration and an
+  identical no-op update with no daemon racing them, then requires a separate
+  public candidate restart.
+- `--profile release` retains the full cold lifecycle and measurement contract.
+  It bypasses the reusable model cache, refuses the weak encryption fallback,
+  and on Windows requires a read-back of the sandbox's DPAPI-sealed key. The
+  operator's OS keychain is disabled for every profile. Release is not a
+  routine local gate.
+
+The verifier automatically provisions a pinned pipx interpreter under its own
+sentinel-marked, user-scoped tooling root. Package download caches remain inside
+each disposable run. Update may reuse content-addressed model bytes from a
+12-GiB bounded cache, but the verifier hashes each blob on admission and reuse,
+never transfers Daecore's stamp-bound verification sidecars, and therefore makes
+the candidate perform its ordinary full verification. Every product home,
+store, port, host file, and model-serving path remains per-run. Teardown happens
+before the receipt seals so its result contributes to the verdict. Neither
+profile reads or mutates the operator's Daecore installation.
+
+On Windows the disposable product roots use a short `C:\dv<user-hash>` base so
+runtime overlays stay below legacy path limits. The verifier removes inherited
+access and grants that base only to the current user, SYSTEM, and Administrators
+before writing its sentinel or any run data. Persistent tooling remains under
+the user's LocalAppData state directory.
+
+An ordinary product failure still tears its sandbox down. An unexpected
+verifier exception marks the sandbox retained so the state needed to diagnose
+the harness itself is not destroyed. A forcibly killed run is
+reaped by a later verifier invocation only after one hour, after its OS-held run
+lease is free, its sentinel and canonical path match, and its daemon port is no
+longer listening. `--keep-sandbox` marks the run as retained and excludes it
+from that reaper.
+
+The receipt lists its closed required-step set and cannot pass when one is
+missing. Its default filename includes the run id; an explicitly reused path is
+locked for the run and a concurrent owner is refused. A failed child keeps a
+bounded local transcript under the tooling root, outside `dist/`; a clean run
+has no transcript. Harness defects and product defects discovered by this
+boundary are fixed and committed separately.
+
 When work is intentionally deferred, record the owning subsystem and the exact
 files or debt class. A deferral is not permission to leave a newly broken test
 behind.

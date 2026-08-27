@@ -1,0 +1,771 @@
+"""Profile, tooling, and first-call contracts for installed verification."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from installation_verifier import (
+    mcp_probe,
+    profiles,
+    runner,
+    sandbox,
+    scenarios,
+    tooling,
+)
+from installation_verifier.receipt import STATUS_FAILED, STATUS_PASSED, Receipt, Step
+
+
+@pytest.fixture
+def box(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "SANDBOX_BASE", tmp_path / "dt")
+    made = sandbox.create()
+    yield made
+    if made.root.exists():
+        sandbox.remove(made)
+
+
+def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> None:
+    assert profiles.names() == ("quick", "update", "release")
+    assert profiles.resolve("quick").use_model_blob_cache is False
+    assert profiles.resolve("quick").allow_weak_encryption is True
+    assert profiles.resolve("update").requires_baseline is True
+    assert profiles.resolve("release").use_model_blob_cache is False
+    assert profiles.resolve("release").allow_weak_encryption is False
+    assert profiles.resolve("quick").measurements == ()
+    assert "recall_warm" in profiles.resolve("release").measurements
+    with pytest.raises(ValueError, match="unknown installation-verifier profile"):
+        profiles.resolve("receipt-label-that-runs-whatever")
+
+
+def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
+    progress = mcp_probe._initial_result()
+    progress['initialized'] = True
+    progress['first_call_started'] = 1
+
+    failed = mcp_probe._failed_result(progress, TimeoutError('cold call'))
+
+    assert failed['initialized'] is True
+    assert failed['first_call_started'] == 1
+    assert failed['first_call_completed'] == 0
+    assert failed['error_type'] == 'TimeoutError'
+
+
+def test_update_profile_requires_an_explicit_baseline(verify_installation) -> None:
+    with pytest.raises(SystemExit) as caught:
+        verify_installation.main(["--profile", "update"])
+    assert caught.value.code == 2
+
+
+def test_non_update_profile_refuses_a_baseline_manifest(
+    verify_installation,
+    tmp_path,
+) -> None:
+    manifest = tmp_path / "baseline.json"
+    manifest.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        verify_installation.main([
+            "--profile", "quick", "--baseline-manifest", str(manifest),
+        ])
+    assert caught.value.code == 2
+
+
+def test_unexpected_harness_abort_retains_state_and_seals_the_receipt(
+    box,
+    tmp_path,
+    monkeypatch,
+    verify_installation,
+) -> None:
+    manifest = tmp_path / 'release-custody.json'
+    manifest.write_text('{}', encoding='utf-8')
+    wheel = tmp_path / 'candidate.whl'
+    sdist = tmp_path / 'candidate.tar.gz'
+    wheel.touch()
+    sdist.touch()
+    receipt_path = tmp_path / 'installation-verification.json'
+    monkeypatch.setattr(
+        verify_installation,
+        '_resolve_artifacts',
+        lambda _path: (wheel, sdist, {}),
+    )
+    monkeypatch.setattr(
+        verify_installation,
+        '_artifact_digests',
+        lambda *_args, **_kwargs: {},
+    )
+    monkeypatch.setattr(
+        verify_installation.sandbox,
+        'create',
+        lambda **_kwargs: box,
+    )
+    monkeypatch.setattr(
+        verify_installation.tooling,
+        'ensure_pipx',
+        lambda *_args, **_kwargs: tooling.PipxRuntime(
+            python=tmp_path / 'pipx-python',
+            version=tooling.PIPX_VERSION,
+            python_version='3.12',
+            managed=True,
+        ),
+    )
+    monkeypatch.setattr(
+        runner.Runner,
+        'install_exact_wheel',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError('unexpected harness boundary')
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match='unexpected harness boundary'):
+        verify_installation.main([
+            '--manifest', str(manifest),
+            '--tooling-root', str(tmp_path / 'tooling'),
+            '--receipt', str(receipt_path),
+        ])
+
+    sentinel = json.loads(
+        (box.root / sandbox.SENTINEL_NAME).read_text(encoding='utf-8')
+    )
+    payload = json.loads(receipt_path.read_text(encoding='utf-8'))
+    assert sentinel['retained'] is True
+    assert payload['finished_at'] is not None
+    assert payload['verdict'] == STATUS_FAILED
+
+
+def test_receipt_names_the_exact_profile_scenario_contract(tmp_path) -> None:
+    expected = profiles.resolve("quick").scenarios
+    book = Receipt(
+        path=tmp_path / "receipt.json",
+        profile="quick",
+        required_scenarios=expected,
+        run_id="run-1",
+        started_at="2026-08-27T00:00:00Z",
+        roles={},
+    )
+    assert book.payload["required_scenarios"] == list(expected)
+
+
+def test_release_measurement_contract_matches_every_implemented_driver(
+    verify_installation,
+) -> None:
+    driven = (
+        *verify_installation.BASELINE_MEASUREMENTS,
+        *verify_installation.INDEX_DERIVED_MEASUREMENTS,
+        *verify_installation.DAEMON_MEASUREMENTS,
+    )
+
+    assert profiles.resolve("release").measurements == driven
+
+
+def test_release_contract_can_seal_a_clean_receipt(tmp_path) -> None:
+    profile = profiles.resolve("release")
+    book = Receipt(
+        path=tmp_path / "release.json",
+        profile="release",
+        required_scenarios=profile.scenarios,
+        run_id="release-clean",
+        started_at="2026-08-27T00:00:00Z",
+        roles={},
+    )
+    for name in profile.scenarios:
+        book.step(Step(name=name, status=STATUS_PASSED))
+    for name in profile.measurements:
+        book.measure(
+            name=name,
+            unit="ms",
+            samples=[1.0],
+            threshold=None,
+            threshold_source="unjudged test distribution",
+            cost_class="test",
+        )
+
+    assert book.finish(finished_at="2026-08-27T00:01:00Z") == STATUS_PASSED
+    assert book.payload["scenario_coverage"]["complete"] is True
+    book.close()
+
+
+def test_missing_required_scenario_prevents_a_passing_receipt(tmp_path) -> None:
+    book = Receipt(
+        path=tmp_path / "receipt.json",
+        profile="quick",
+        required_scenarios=("install_exact_wheel:candidate", "first_mcp_recall"),
+        run_id="run-2",
+        started_at="2026-08-27T00:00:00Z",
+        roles={},
+    )
+    book.step(Step(name="install_exact_wheel:candidate", status=STATUS_PASSED))
+
+    assert book.finish(finished_at="2026-08-27T00:01:00Z") == "degraded"
+    assert book.payload["scenario_coverage"]["missing"] == ["first_mcp_recall"]
+
+
+def test_tooling_root_refuses_an_unowned_existing_directory(tmp_path) -> None:
+    root = tmp_path / "foreign"
+    root.mkdir()
+    (root / "operator.txt").write_text("keep", encoding="utf-8")
+
+    with pytest.raises(tooling.ToolingError, match="without its sentinel"):
+        tooling.ensure_root(root)
+
+    assert (root / "operator.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_tooling_root_is_idempotent_and_canonical(tmp_path) -> None:
+    root = tooling.ensure_root(tmp_path / "owned")
+    assert tooling.ensure_root(root) == root
+    payload = json.loads((root / tooling.SENTINEL_NAME).read_text(encoding="utf-8"))
+    assert payload["schema"] == tooling.SENTINEL_SCHEMA
+    assert Path(payload["canonical_path"]) == root.resolve()
+
+
+def test_unique_default_receipt_needs_no_lock_file(tmp_path) -> None:
+    path = tmp_path / "installation-verification-run.json"
+    book = Receipt(
+        path=path,
+        profile="quick",
+        run_id="unique-run",
+        started_at="2026-08-27T00:00:00Z",
+        roles={},
+        path_is_unique=True,
+    )
+
+    assert path.is_file()
+    assert not path.with_name(path.name + ".lock").exists()
+    book.close()
+
+
+def test_explicit_receipt_lock_lives_under_verifier_tooling(tmp_path) -> None:
+    root = tooling.ensure_root(tmp_path / "tooling")
+    path = tmp_path / "dist" / "installation-verification.json"
+    lock = tooling.receipt_lock_path(root, path)
+    book = Receipt(
+        path=path,
+        profile="quick",
+        run_id="explicit-run",
+        started_at="2026-08-27T00:00:00Z",
+        roles={},
+        lock_path=lock,
+    )
+
+    assert lock.is_file()
+    assert lock.is_relative_to(root)
+    assert not path.with_name(path.name + ".lock").exists()
+    book.close()
+
+
+def test_local_failure_diagnostics_keep_only_the_newest_twenty(tmp_path) -> None:
+    root = tooling.ensure_root(tmp_path / "tooling")
+    diagnostics = root / "diagnostics"
+    diagnostics.mkdir()
+    for index in range(25):
+        path = diagnostics / f"{index:012x}.transcript.txt"
+        path.write_text(str(index), encoding="utf-8")
+        stamp = 1_800_000_000_000_000_000 + index * 1_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+
+    current = tooling.diagnostic_path(root, "abcdef123456")
+    current.write_text("current", encoding="utf-8")
+
+    assert len(list(diagnostics.glob("*.transcript.txt"))) == 20
+    assert current.is_file()
+
+
+def test_explicit_pipx_interpreter_is_validated(tmp_path, monkeypatch) -> None:
+    python = tmp_path / "python.exe"
+    python.touch()
+    seen = []
+    monkeypatch.setattr(
+        tooling,
+        "_pipx_version",
+        lambda selected: seen.append(selected) or "9.8.7",
+    )
+    monkeypatch.setattr(tooling, "_python_version", lambda _selected: "3.12")
+
+    result = tooling.ensure_pipx(tmp_path / "unused", python)
+
+    assert result.python == python.resolve()
+    assert result.version == "9.8.7"
+    assert result.python_version == "3.12"
+    assert result.managed is False
+    assert seen == [python.resolve()]
+
+
+def test_managed_pipx_rebuilds_an_incomplete_owned_target(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    root = tooling.ensure_root(tmp_path / "tooling")
+    expected_python = f"{sys.version_info.major}.{sys.version_info.minor}"
+    target = root / "pipx" / f"python-{expected_python}" / tooling.PIPX_VERSION
+    target.mkdir(parents=True)
+    (target / "incomplete.txt").write_text("broken", encoding="utf-8")
+
+    def create(_builder, staged):
+        python = tooling._python_in(Path(staged))
+        python.parent.mkdir(parents=True)
+        python.touch()
+
+    monkeypatch.setattr(tooling.venv.EnvBuilder, "create", create)
+    install_call = {}
+
+    def install(*_args, **kwargs):
+        install_call.update(kwargs)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(tooling.subprocess, "run", install)
+    monkeypatch.setattr(tooling, "_pipx_version", lambda _python: tooling.PIPX_VERSION)
+    monkeypatch.setattr(tooling, "_python_version", lambda _python: expected_python)
+
+    result = tooling.ensure_pipx(root)
+
+    assert result.python == tooling._python_in(target)
+    assert result.managed is True
+    assert not (target / "incomplete.txt").exists()
+    assert install_call["env"]["PIP_NO_CACHE_DIR"] == "1"
+    assert "PIP_CACHE_DIR" not in install_call["env"]
+    assert Path(install_call["cwd"]).name.endswith(".staged")
+
+
+def test_managed_pipx_reaps_a_killed_provisioner_staging_tree(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    root = tooling.ensure_root(tmp_path / "tooling")
+    expected_python = f"{sys.version_info.major}.{sys.version_info.minor}"
+    parent = root / "pipx" / f"python-{expected_python}"
+    target = parent / tooling.PIPX_VERSION
+    python = tooling._python_in(target)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    orphan = parent / f".{tooling.PIPX_VERSION}-deadbeef.staged"
+    orphan.mkdir()
+    (orphan / "partial.txt").write_text("partial", encoding="utf-8")
+    monkeypatch.setattr(tooling, "_pipx_version", lambda _python: tooling.PIPX_VERSION)
+    monkeypatch.setattr(tooling, "_python_version", lambda _python: expected_python)
+
+    result = tooling.ensure_pipx(root)
+
+    assert result.python == python
+    assert not orphan.exists()
+
+
+def test_package_cache_is_disposable_with_each_run(box) -> None:
+    env = sandbox.child_env(box)
+
+    assert Path(env["PIP_CACHE_DIR"]).is_relative_to(box.root)
+    assert Path(env["UV_CACHE_DIR"]).is_relative_to(box.root)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows inbox PowerShell")
+def test_windows_job_broker_shell_is_on_the_curated_path(box) -> None:
+    env = sandbox.child_env(box)
+    resolved = shutil.which("powershell.exe", path=env["PATH"])
+
+    assert resolved is not None
+    assert Path(resolved).is_relative_to(Path(os.environ["SystemRoot"]))
+
+
+def test_model_blob_cache_round_trips_only_content_addressed_files(tmp_path) -> None:
+    root = tooling.ensure_root(tmp_path / "tooling")
+    first_models = tmp_path / "first-models"
+    content = b"verified-model-bytes"
+    digest = hashlib.sha256(content).hexdigest()
+    source = first_models / "blobs" / "sha256" / digest[:2] / digest
+    source.parent.mkdir(parents=True)
+    source.write_bytes(content)
+    source.with_name(source.name + ".verified.json").write_text(
+        '{"schema":"test"}', encoding="utf-8",
+    )
+    (source.parent / "ignore.tmp").write_text("not a blob", encoding="utf-8")
+
+    published = tooling.publish_model_blobs(root, first_models)
+    second_models = tmp_path / "second-models"
+    seeded = tooling.seed_model_blobs(root, second_models)
+    target = second_models / "blobs" / "sha256" / digest[:2] / digest
+
+    assert published.files == seeded.files == 1
+    assert published.bytes == seeded.bytes == len(content)
+    assert target.read_bytes() == content
+    assert not target.with_name(target.name + ".verified.json").exists()
+    assert not (
+        root / "model-blobs" / "sha256" / digest[:2] / "ignore.tmp"
+    ).exists()
+
+
+def test_model_blob_cache_rejects_filename_only_content_claims(tmp_path) -> None:
+    root = tooling.ensure_root(tmp_path / "tooling")
+    models = tmp_path / "models"
+    digest = "a" * 64
+    source = models / "blobs" / "sha256" / "aa" / digest
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"not-the-named-digest")
+    source.with_name(source.name + ".verified.json").write_text(
+        '{"schema":"forged"}', encoding="utf-8",
+    )
+
+    published = tooling.publish_model_blobs(root, models)
+
+    assert published.files == 0
+    assert published.rejected == 1
+    assert not (root / "model-blobs" / "sha256" / "aa" / digest).exists()
+
+
+def test_model_blob_cache_prunes_oldest_bytes_to_its_fixed_ceiling(tmp_path) -> None:
+    cache = tmp_path / "sha256"
+    old_content = b"old-model"
+    new_content = b"new-model"
+    paths = []
+    for index, content in enumerate((old_content, new_content)):
+        digest = hashlib.sha256(content).hexdigest()
+        path = cache / digest[:2] / digest
+        path.parent.mkdir(parents=True)
+        path.write_bytes(content)
+        stamp = 1_800_000_000_000_000_000 + index * 1_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+        paths.append(path)
+
+    removed = tooling._prune_model_blobs_locked(
+        cache, max_bytes=len(new_content),
+    )
+
+    assert removed == (1, len(old_content))
+    assert not paths[0].exists()
+    assert paths[1].read_bytes() == new_content
+
+
+def test_managed_runtime_probe_returns_only_a_real_candidate_python(
+    tmp_path,
+    box,
+    monkeypatch,
+) -> None:
+    active = tmp_path / "runtime" / "daecore-0.2.0"
+    python = active / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    drive = runner.Runner(
+        box,
+        Receipt(
+            path=tmp_path / "receipt.json",
+            profile="update",
+            run_id="run-active",
+            started_at="2026-08-27T00:00:00Z",
+            roles=box.roles(),
+        ),
+    )
+    monkeypatch.setattr(
+        drive,
+        "_launch",
+        lambda *_args, **_kwargs: runner.Outcome(
+            command=("python", "-c"),
+            returncode=0,
+            stdout=json.dumps({"target": str(active)}),
+            stderr="",
+            duration_ms=1.0,
+        ),
+    )
+
+    assert drive.active_runtime_python() == python
+
+
+def test_update_refuses_an_incapable_baseline_before_creating_state(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    calls = []
+
+    class Drive:
+        def run(self, *args, **_kwargs):
+            calls.append(args)
+            return runner.Outcome(
+                command=("daecore", *args),
+                returncode=0,
+                stdout="usage: daecore update",
+                stderr="",
+                duration_ms=1.0,
+            )
+
+        def record(self, *_args, **_kwargs):
+            return None
+
+        def probe_python(self, *_args, **_kwargs):
+            pytest.fail('handoff probe must not run without --source')
+
+    monkeypatch.setattr(
+        scenarios,
+        "_seed_update_baseline",
+        lambda *_args, **_kwargs: pytest.fail("baseline state must not be created"),
+    )
+
+    assert scenarios.exercise_update(
+        Drive(),
+        candidate_manifest=tmp_path / "candidate.json",
+        candidate_version="0.2.0",
+        candidate_source=tmp_path,
+    ) is False
+    assert calls == [("update", "--help")]
+
+
+def test_update_refuses_a_baseline_without_offline_child_handoff(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    calls = []
+
+    class Drive:
+        def run(self, *args, **_kwargs):
+            calls.append(args)
+            return runner.Outcome(
+                command=('daecore', *args),
+                returncode=0,
+                stdout='usage: daecore update --source PATH',
+                stderr='',
+                duration_ms=1.0,
+            )
+
+        def probe_python(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=('python', '-c', 'probe'),
+                returncode=1,
+                stdout='',
+                stderr='ImportError',
+                duration_ms=1.0,
+            )
+
+        def record(self, *_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(
+        scenarios,
+        '_seed_update_baseline',
+        lambda *_args, **_kwargs: pytest.fail('baseline state must not be created'),
+    )
+
+    assert scenarios.exercise_update(
+        Drive(),
+        candidate_manifest=tmp_path / 'candidate.json',
+        candidate_version='0.2.0',
+        candidate_source=tmp_path,
+    ) is False
+    assert calls == [('update', '--help')]
+
+
+def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    calls = []
+    rows = []
+
+    class Drive:
+        box = SimpleNamespace(workspace=tmp_path, port=61234)
+
+        def run(self, *args, **_kwargs):
+            calls.append(args)
+            output = 'promotaris' if args[:3] == ('memory', 'map', '--all') else ''
+            return runner.Outcome(
+                command=('daecore', *args),
+                returncode=0,
+                stdout=output,
+                stderr='',
+                duration_ms=1.0,
+            )
+
+        def step(self, *_args, **_kwargs):
+            return None
+
+        def assert_names(self, *_args, **_kwargs):
+            return SimpleNamespace(status=STATUS_PASSED)
+
+        def record(self, name, **fields):
+            rows.append((name, fields))
+
+    monkeypatch.setattr(runner, 'workspace_seed', lambda _path: None)
+    monkeypatch.setattr(
+        scenarios, '_record_host_setup', lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        scenarios, '_port_settles', lambda *_args, **_kwargs: False,
+    )
+
+    assert scenarios._seed_update_baseline(Drive(), token='promotaris') is True
+    assert calls[-2:] == [('disable',), ('enable',)]
+    assert rows[-1][0] == 'baseline_daemon_quiesced'
+    assert rows[-1][1]['status'] == STATUS_PASSED
+    assert rows[-1][1]['data']['port_free'] is True
+
+
+class _Receipt:
+    def __init__(self) -> None:
+        self.opened = []
+
+    def open_claim(self, **fields) -> None:
+        self.opened.append(fields)
+
+
+class _QuickDrive:
+    def __init__(self, tmp_path: Path, payload: dict[str, object]) -> None:
+        profile = tmp_path / "profile"
+        codex = profile / "codex"
+        codex.mkdir(parents=True)
+        home = tmp_path / "home"
+        relay = home / "relay" / "mcp_relay.py"
+        relay.parent.mkdir(parents=True)
+        relay.write_text("# relay", encoding="utf-8")
+        transport_python = tmp_path / "pythonw.exe"
+        transport_python.touch()
+        daecore_exe = tmp_path / "bin" / "daecore.exe"
+        daecore_exe.parent.mkdir()
+        daecore_exe.touch()
+        seed_daecore_exe = (
+            tmp_path / "pipx" / "venvs" / "daecore" / "Scripts" / "daecore.exe"
+        )
+        seed_daecore_exe.parent.mkdir(parents=True)
+        seed_daecore_exe.touch()
+        (codex / "config.toml").write_text(
+            "[mcp_servers.daecore]\n"
+            f"command = '{transport_python.as_posix()}'\n"
+            f"args = ['{relay.as_posix()}']\n"
+            "[mcp_servers.daecore.env]\n"
+            "DAECORE_DAEMON_PORT = '61234'\n"
+            f"DAECORE_CLI = '{seed_daecore_exe.as_posix()}'\n",
+            encoding="utf-8",
+        )
+        (codex / "AGENTS.md").write_text(
+            "Continuity constitution v1 · digest 0123456789abcdef\n",
+            encoding="utf-8",
+        )
+        self.box = SimpleNamespace(
+            port=61234,
+            workspace=tmp_path,
+            profile=profile,
+            home=home,
+            daecore_exe=daecore_exe,
+            seed_daecore_exe=seed_daecore_exe,
+        )
+        self.receipt = _Receipt()
+        self.payload = payload
+        self.records = []
+        self.probes = 0
+        self.diagnoses = []
+
+    def probe_mcp(self):
+        self.probes += 1
+        return (
+            runner.Outcome(
+                command=("python", "mcp_probe.py"),
+                returncode=0,
+                stdout=json.dumps(self.payload),
+                stderr="",
+                duration_ms=12.0,
+            ),
+            self.payload,
+        )
+
+    def run(self, *args, **_kwargs):
+        outputs = {
+            (
+                "install", "--yes", "--host", "codex",
+                "--skip", "models", "--skip", "absorb",
+                "--skip", "refresh", "--skip", "doctor",
+            ): "partial installation configured",
+            ("remember", "The quoralis marker proves durable installed-runtime readback."): "remembered",
+            ("memory", "map", "--all"): "quoralis",
+            ("doctor", "--deep", "--json", "--no-repair"): json.dumps({
+                "completed": True,
+                "evidence_persisted": True,
+                "scan": {"completeness": "complete", "providers": []},
+            }),
+        }
+        assert args in outputs
+        accepted = _kwargs.get("accept", (0,))
+        returncode = 4 if args[0] == "install" else (
+            1 if args[0] == "doctor" else 0
+        )
+        return runner.Outcome(
+            command=("daecore", *args),
+            returncode=returncode,
+            stdout=outputs[args],
+            stderr="",
+            duration_ms=4.0,
+            accept=accepted,
+        )
+
+    def record(self, name, **fields):
+        self.records.append((name, fields))
+
+    def step(self, name, outcome, **_fields):
+        self.records.append((
+            name,
+            {"status": STATUS_PASSED if outcome.accepted else STATUS_FAILED},
+        ))
+
+    def assert_names(self, name, outcome, expected, **_fields):
+        status = (
+            STATUS_PASSED
+            if expected.casefold() in (outcome.stdout + outcome.stderr).casefold()
+            else STATUS_FAILED
+        )
+        self.records.append((name, {"status": status}))
+
+    def retain_for_diagnosis(self, outcome):
+        self.diagnoses.append(outcome)
+
+
+def _passing_probe() -> dict[str, object]:
+    return {
+        "initialized": True,
+        "required_tools_present": True,
+        "first_call_started": 1,
+        "first_call_completed": 1,
+        "first_call_ok": True,
+        "health_ok": True,
+    }
+
+
+def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    drive = _QuickDrive(tmp_path, _passing_probe())
+    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+
+    assert scenarios.exercise_quick(drive) is True
+    assert drive.probes == 1
+    assert drive.diagnoses == []
+    first = dict(drive.records)["first_mcp_recall"]
+    assert first["status"] == STATUS_PASSED
+    assert first["data"]["first_call_started"] == 1
+    assert first["data"]["first_call_completed"] == 1
+
+
+def test_quick_profile_does_not_claim_cold_start_while_a_daemon_is_resident(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    drive = _QuickDrive(tmp_path, _passing_probe())
+    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: True)
+
+    assert scenarios.exercise_quick(drive) is False
+    assert drive.probes == 0
+    row = dict(drive.records)["daemon_absent_before_first_mcp_call"]
+    assert row["status"] == STATUS_FAILED
+
+
+def test_quick_profile_refuses_a_wrong_port_in_the_generated_host(tmp_path) -> None:
+    drive = _QuickDrive(tmp_path, _passing_probe())
+    config = drive.box.profile / "codex" / "config.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("61234", "61235"),
+        encoding="utf-8",
+    )
+
+    assert scenarios.exercise_quick(drive) is False
+    assert drive.probes == 0
+    host = dict(drive.records)["host_setup"]
+    assert host["status"] == STATUS_FAILED
+    assert host["data"]["daemon_port_matches"] is False

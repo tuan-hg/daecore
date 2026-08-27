@@ -6,6 +6,33 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: installed-candidate verification is now a routine isolated
+  development gate (2026-08-27).** `scripts/verify_installation.py` has closed
+  `quick`, `update`, and `release` profiles instead of accepting an arbitrary
+  receipt label. The quick profile installs the custody-bound wheel into a
+  disposable pipx home, exercises the real Windows daemon/MCP boundary with one
+  non-retried first recall call, performs memory readback and a terminal Deep
+  Doctor scan, and proves shutdown without downloading models. The update
+  profile requires an explicit baseline manifest and refuses a baseline that
+  lacks the updater's offline-child admission handoff. It converges the update
+  without a resident daemon, proves an identical no-op, then restarts and
+  verifies the candidate separately. The release profile remains cold and
+  comprehensive. A user-scoped, sentinel-owned tooling root provisions
+  pinned pipx once and may keep a bounded model-blob transfer cache. Windows run
+  roots use a short per-user system-drive path with inherited access removed,
+  avoiding both shared-directory tampering and legacy path overflow. Every blob
+  is hashed on cache admission and again on reuse; stamp-bound product receipts
+  never cross runs, so the installed candidate performs its normal verification.
+  Package caches, Daecore homes, host files, daemons, stores, and serving paths
+  stay isolated per run. Receipts use unique run-id paths by default, refuse
+  concurrent ownership of an explicit path, and fail closed when a required
+  scenario is absent. Ordinary product failures clean up; unexpected verifier
+  exceptions retain their diagnostic state, and hard-killed runs are reaped
+  only after an OS-lease, sentinel, age, and port-safety check. An explicit
+  `--keep-sandbox` is preserved. The release profile blocks the
+  operator keychain and on Windows requires a read-back of the sandbox's
+  DPAPI-sealed key.
+
 - **Changed: every local checkout is its own workspace, and corpus scope comes
   from the request (2026-08-27).** A workspace identity is now minted once when
   a root is registered and never recomputed. Two clones of one repository, and

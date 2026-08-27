@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +37,15 @@ from installation_verifier.receipt import (
     Step,
 )
 
+_MCP_PROBE = Path(__file__).with_name("mcp_probe.py")
+_ARTIFACT_ROLES = frozenset({'baseline', 'candidate'})
+
+
+def _artifact_step(name: str, role: str) -> str:
+    if role not in _ARTIFACT_ROLES:
+        raise ValueError(f'unknown installed artifact role: {role!r}')
+    return f'{name}:{role}'
+
 # Approved in advance, and only these. Everything else this run measures has no
 # approved limit, and inventing one after seeing the numbers would convert an
 # observation into a gate that cannot fail. Each entry states its own
@@ -44,10 +55,6 @@ APPROVED_THRESHOLDS_MS = {
     'recall_warm': (
         3000.0,
         'canonical recall p95 ceiling, project evaluation reference target',
-    ),
-    'composed_operation': (
-        5000.0,
-        'composed-operation budget, operator-set 2026-07-28, provisional',
     ),
 }
 
@@ -79,7 +86,11 @@ class Outcome:
         """
         return self.returncode in self.accept
 
-    def receipt_evidence(self) -> dict[str, object]:
+    def receipt_evidence(
+        self,
+        *,
+        operation: str | None = None,
+    ) -> dict[str, object]:
         """Content-free command and output evidence for the receipt."""
         arguments = self.command[1:]
         encoded_argv = json.dumps(
@@ -91,7 +102,9 @@ class Outcome:
             'utf-8', errors='replace'
         )
         return {
-            'operation': arguments[0] if arguments else '',
+            'operation': operation if operation is not None else (
+                arguments[0] if arguments else ''
+            ),
             'argument_count': max(0, len(arguments) - 1),
             'argv_sha256': hashlib.sha256(encoded_argv).hexdigest(),
             'returncode': self.returncode,
@@ -110,9 +123,16 @@ class Outcome:
 class Runner:
     """Drive one installed Daecore and record what it proved."""
 
-    def __init__(self, box: sandbox.Sandbox, receipt: Receipt) -> None:
+    def __init__(
+        self,
+        box: sandbox.Sandbox,
+        receipt: Receipt,
+        *,
+        allow_weak_encryption: bool = True,
+    ) -> None:
         self.box = box
         self.receipt = receipt
+        self.allow_weak_encryption = allow_weak_encryption
         # Every child that did not exit zero, kept whole. The receipt records
         # a failure as a digest because it is meant to be publishable, which
         # leaves an operator holding proof that something broke and no way to
@@ -143,7 +163,10 @@ class Runner:
         exists to keep legible.
         """
         started = time.perf_counter()
-        env = sandbox.child_env(self.box)
+        env = sandbox.child_env(
+            self.box,
+            allow_weak_encryption=self.allow_weak_encryption,
+        )
         if crash_at is not None:
             # The installed package's own fault-injection seam. Killing the
             # child at a named boundary is the only way to observe an
@@ -203,6 +226,69 @@ class Runner:
             accept=accept,
         )
 
+    def probe_python(self, script: str, *, timeout: float = 120.0) -> Outcome:
+        """Run a content-free capability probe in the installed baseline."""
+        return self._launch(
+            (str(self.box.venv_python), '-c', script),
+            timeout=timeout,
+            cwd=self.box.workspace,
+        )
+
+    def probe_mcp(self) -> tuple[Outcome, dict[str, object] | None]:
+        """Exercise the installed launcher with one non-retried first call.
+
+        The child runs under the candidate's own interpreter so the official
+        MCP client version is the one resolved by the wheel installation.  The
+        returned payload contains booleans and counts only; response content
+        remains in the local child process and never enters the receipt.
+        """
+        probe = self.box.root / "mcp-probe.py"
+        probe.write_bytes(_MCP_PROBE.read_bytes())
+        command = [
+            str(self.box.venv_python),
+            str(probe),
+            "--server",
+            str(self.box.mcp_exe),
+            "--cwd",
+            str(self.box.workspace),
+        ]
+        outcome = self._launch(
+            tuple(command),
+            timeout=300.0,
+            cwd=self.box.workspace,
+        )
+        payload: dict[str, object] | None = None
+        try:
+            candidate = json.loads(outcome.stdout.strip().splitlines()[-1])
+            if isinstance(candidate, dict):
+                payload = candidate
+        except (IndexError, TypeError, ValueError):
+            payload = None
+        return outcome, payload
+
+    def probe_key_storage(self) -> tuple[Outcome, dict[str, object] | None]:
+        """Read the provisioned backend without minting new key material."""
+        probe = (
+            'import json; '
+            'from daecore.security.sqlcipher_keystore import resolve_key; '
+            'verdict=resolve_key(create=False); '
+            'print(json.dumps({"backend":verdict.backend.value,'
+            '"key_present":verdict.key is not None}))'
+        )
+        outcome = self._launch(
+            (str(self.box.venv_python), '-c', probe),
+            timeout=120.0,
+            cwd=self.box.workspace,
+        )
+        payload = None
+        try:
+            candidate = json.loads(outcome.stdout.strip().splitlines()[-1])
+            if isinstance(candidate, dict):
+                payload = candidate
+        except (IndexError, TypeError, ValueError):
+            pass
+        return outcome, payload
+
     def step(
         self,
         name: str,
@@ -252,7 +338,9 @@ class Runner:
 
     # -- installation ------------------------------------------------------
 
-    def install_exact_wheel(self, wheel: Path, pipx_python: Path) -> Step:
+    def install_exact_wheel(
+        self, wheel: Path, pipx_python: Path, *, artifact_role: str,
+    ) -> Step:
         """Install the exact wheel into the sandbox's own pipx home.
 
         A verifier-owned pipx rather than the operator's: pipx normally lives in
@@ -271,7 +359,7 @@ class Runner:
         # against nothing.
         landed = outcome.ok and self.box.daecore_exe.exists()
         return self.record(
-            'install_exact_wheel',
+            _artifact_step('install_exact_wheel', artifact_role),
             status=STATUS_PASSED if landed else STATUS_FAILED,
             detail=(
                 'exact wheel installed into an isolated pipx home'
@@ -282,18 +370,28 @@ class Runner:
             data={'wheel': wheel.name},
         )
 
-    def prove_not_shadowed(self) -> Step:
+    def prove_not_shadowed(
+        self, *, artifact_role: str, python: Path | None = None,
+    ) -> Step:
         """The exact sandbox venv, not another installation, must import."""
+        selected_python = Path(python or self.box.venv_python)
         try:
-            report = sandbox.interpreter_report(self.box)
+            report = (
+                sandbox.interpreter_report(self.box)
+                if python is None
+                else sandbox.interpreter_report(self.box, python=selected_python)
+            )
         except sandbox.SandboxError as exc:
             return self.record(
-                'installed_import_root',
+                _artifact_step('installed_import_root', artifact_role),
                 status=STATUS_FAILED,
-                detail=str(exc),
+                detail=(
+                    f'interpreter probe failed ({type(exc).__name__}); '
+                    f'message_sha256={hashlib.sha256(str(exc).encode()).hexdigest()}'
+                ),
             )
         root = str(report['package_root'])
-        expected_venv = self.box.venv_python.parent.parent
+        expected_venv = selected_python.parent.parent
         try:
             Path(root).resolve().relative_to(expected_venv.resolve())
             package_in_venv = True
@@ -301,7 +399,7 @@ class Runner:
             package_in_venv = False
         executable_matches = (
             Path(str(report.get('executable', ''))).resolve()
-            == self.box.venv_python.resolve()
+            == selected_python.resolve()
         )
         clean = sandbox.shadow_free(root) and package_in_venv and executable_matches
         checkout_on_path = any(
@@ -309,7 +407,7 @@ class Runner:
             for entry in report.get('sys_path', [])
         )
         return self.record(
-            'installed_import_root',
+            _artifact_step('installed_import_root', artifact_role),
             status=STATUS_PASSED if clean and not checkout_on_path else STATUS_FAILED,
             detail=(
                 'daecore resolves inside the isolated pipx venv'
@@ -325,15 +423,22 @@ class Runner:
             },
         )
 
-    def verify_installed_distribution(self, *, expected_version: str) -> list[Step]:
+    def verify_installed_distribution(
+        self,
+        *,
+        artifact_role: str,
+        expected_version: str,
+        python: Path | None = None,
+    ) -> list[Step]:
         """Run dependency validation and inventory the exact installed venv."""
+        selected_python = Path(python or self.box.venv_python)
         dependency = self._launch(
-            (str(self.box.venv_python), '-m', 'pip', 'check'),
+            (str(selected_python), '-m', 'pip', 'check'),
             timeout=300.0,
             cwd=self.box.workspace,
         )
         steps = [self.step(
-            'installed_dependency_check',
+            _artifact_step('installed_dependency_check', artifact_role),
             dependency,
             proof='pip reports no broken installed requirements',
         )]
@@ -351,7 +456,7 @@ class Runner:
             '"entry_points":{name:entries[name].value for name in sorted(entries)}}))'
         )
         inspected = self._launch(
-            (str(self.box.venv_python), '-c', probe),
+            (str(selected_python), '-c', probe),
             timeout=300.0,
             cwd=self.box.workspace,
         )
@@ -390,7 +495,7 @@ class Runner:
                 },
             })
         steps.append(self.record(
-            'installed_distribution_inventory',
+            _artifact_step('installed_distribution_inventory', artifact_role),
             status=STATUS_PASSED if valid else STATUS_FAILED,
             detail=(
                 'installed version, dependencies, and both entry points agree'
@@ -404,37 +509,55 @@ class Runner:
 
     # -- equivalence -------------------------------------------------------
 
-    def prove_payload_equivalence(self, manifest: Path) -> list[Step]:
+    def prove_payload_equivalence(
+        self,
+        manifest: Path,
+        *,
+        artifact_role: str,
+        python: Path | None = None,
+        compare_source: bool = True,
+        source_root: Path | None = None,
+    ) -> list[Step]:
         """Source, wheel, source archive, and installed bytes are one payload."""
         steps: list[Step] = []
-        repo = sandbox.repository_root()
-        source = equivalence.source_payload(repo)
+        if compare_source and source_root is None:
+            raise ValueError('source_root is required when source comparison is enabled')
+        source = (
+            equivalence.source_payload(Path(source_root).resolve())
+            if compare_source
+            else {}
+        )
         try:
             wheel_members = equivalence.manifest_payload(manifest, 'wheel')
             sdist_members = equivalence.manifest_payload(manifest, 'sdist')
         except (KeyError, OSError, ValueError) as exc:
             steps.append(
                 self.record(
-                    'payload_equivalence_manifest',
+                    _artifact_step('payload_equivalence_manifest', artifact_role),
                     status=STATUS_FAILED,
                     detail=f'custody manifest inventory unreadable: {exc}',
                 )
             )
             return steps
 
-        for name, right in (
-            ('source_vs_wheel', wheel_members),
-            ('source_vs_sdist', sdist_members),
-        ):
-            comparison = equivalence.compare('source', source, name, right)
+        comparisons = (
+            (
+                ('source', source, 'source_vs_wheel', wheel_members),
+                ('source', source, 'source_vs_sdist', sdist_members),
+            )
+            if compare_source
+            else (('wheel', wheel_members, 'wheel_vs_sdist', sdist_members),)
+        )
+        for left_name, left, name, right in comparisons:
+            comparison = equivalence.compare(left_name, left, name, right)
             steps.append(
                 self.record(
-                    f'payload_equivalence:{name}',
+                    _artifact_step(f'payload_equivalence:{name}', artifact_role),
                     status=(
                         STATUS_PASSED if comparison.identical else STATUS_FAILED
                     ),
                     detail=(
-                        f'{len(source)} runtime members identical'
+                        f'{len(left)} runtime members identical'
                         if comparison.identical
                         else 'runtime payload differs'
                     ),
@@ -443,12 +566,14 @@ class Runner:
             )
 
         try:
-            site = equivalence.site_packages_of(self.box.venv_python)
+            site = equivalence.site_packages_of(Path(python or self.box.venv_python))
             installed = equivalence.installed_payload(site)
         except (FileNotFoundError, OSError) as exc:
             steps.append(
                 self.record(
-                    'payload_equivalence:wheel_vs_installed',
+                    _artifact_step(
+                        'payload_equivalence:wheel_vs_installed', artifact_role,
+                    ),
                     status=STATUS_NOT_RUN,
                     detail=f'installed distribution not readable: {exc}',
                 )
@@ -460,7 +585,9 @@ class Runner:
         )
         steps.append(
             self.record(
-                'payload_equivalence:wheel_vs_installed',
+                _artifact_step(
+                    'payload_equivalence:wheel_vs_installed', artifact_role,
+                ),
                 status=STATUS_PASSED if comparison.identical else STATUS_FAILED,
                 detail=(
                     f'{len(installed)} installed members match the wheel manifest'
@@ -471,6 +598,32 @@ class Runner:
             )
         )
         return steps
+
+    def active_runtime_python(self) -> Path | None:
+        """Read the managed-runtime target through the installed topology owner."""
+        probe = (
+            'import json; from daecore.daemon.runtime import current_target; '
+            'p=current_target(); print(json.dumps({"target":str(p) if p else None}))'
+        )
+        outcome = self._launch(
+            (str(self.box.venv_python), '-c', probe),
+            timeout=120.0,
+            cwd=self.box.workspace,
+        )
+        if not outcome.ok:
+            return None
+        try:
+            target = json.loads(outcome.stdout.strip().splitlines()[-1]).get('target')
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return None
+        if not target:
+            return None
+        root = Path(str(target))
+        if os.name == 'nt':
+            python = root / 'Scripts' / 'python.exe'
+        else:
+            python = root / 'bin' / 'python'
+        return python if python.is_file() else None
 
     # -- reads that establish completion ------------------------------------
 
@@ -589,7 +742,7 @@ class Runner:
         self,
         name: str,
         *,
-        args: tuple[str, ...],
+        args: tuple[str, ...] | Callable[[int], tuple[str, ...]],
         repeats: int,
         cost_class: str,
         notes: str = '',
@@ -605,8 +758,13 @@ class Runner:
         samples: list[float] = []
         failures = 0
         last: Outcome | None = None
-        for _ in range(repeats):
-            last = self.run(*args)
+        commands: list[tuple[str, ...]] = []
+        for index in range(repeats):
+            command = args(index) if callable(args) else args
+            if not command or not all(isinstance(part, str) for part in command):
+                raise ValueError("measurement command must be non-empty strings")
+            commands.append(command)
+            last = self.run(*command)
             if last.ok:
                 samples.append(last.duration_ms)
             else:
@@ -623,11 +781,11 @@ class Runner:
             cost_class=cost_class,
             notes=notes,
             extra={
-                'operation': args[0] if args else '',
-                'argument_count': max(0, len(args) - 1),
+                'operation': commands[0][0],
+                'argument_count': max(0, len(commands[0]) - 1),
                 'argv_sha256': hashlib.sha256(
                     json.dumps(
-                        args,
+                        commands[0],
                         ensure_ascii=True,
                         separators=(',', ':'),
                     ).encode('ascii')
@@ -653,6 +811,38 @@ class Runner:
                     f'{failures}/{repeats} samples failed; last output '
                     f'{row["extra"]["last_failure_output_sha256"]}'
                 ),
+            )
+        return row
+
+    def measure_outcome(
+        self,
+        name: str,
+        outcome: Outcome,
+        *,
+        valid: bool,
+        cost_class: str,
+        notes: str = '',
+    ) -> dict:
+        """Bank one already-observed call, including its correctness verdict."""
+        threshold, source = APPROVED_THRESHOLDS_MS.get(
+            name, (None, 'no approved limit; measurement is open')
+        )
+        samples = [outcome.duration_ms] if outcome.ok and valid else []
+        row = self.receipt.measure(
+            name=name,
+            unit='ms',
+            samples=samples,
+            threshold=threshold,
+            threshold_source=source,
+            cost_class=cost_class,
+            notes=notes,
+            extra={**outcome.receipt_evidence(), 'attempted': 1},
+        )
+        if not samples:
+            self.record(
+                f'measurement:{name}',
+                status=STATUS_FAILED,
+                detail='the observed call failed or did not pass its readback',
             )
         return row
 

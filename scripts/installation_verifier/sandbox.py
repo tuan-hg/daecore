@@ -3,9 +3,10 @@
 "Hermetic" here means isolated from the operator's state, not isolated from the
 network: a verifier run may download a model, but it may not read, write or
 adopt anything the operator owns. That distinction is the whole design. Every
-writable path a scenario touches belongs to one run root, every child process
-environment is built from an allow-list rather than inherited, and cleanup
-refuses any target that does not carry this run's sentinel.
+writable path a scenario touches belongs to one run root or to the separately
+sentinel-owned verifier transfer cache selected by its profile, every child
+process environment is built from an allow-list rather than inherited, and
+cleanup refuses any target that does not carry this run's sentinel.
 
 The allow-list is not defensive decoration. An ordinary operator shell may
 export Daecore controls; inheriting them would silently change what the run
@@ -25,25 +26,66 @@ run that set it could not tell its own daemon from someone else's.
 """
 from __future__ import annotations
 
+import contextlib
+import csv
+import hashlib
 import json
 import os
 import platform
 import shutil
 import socket
 import subprocess
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
+from urllib.request import Request, urlopen
 
 SENTINEL_NAME = '.daecore-verifier-sentinel.json'
 SENTINEL_SCHEMA = 'daecore.installation-verifier-sandbox.v1'
+BASE_SENTINEL_NAME = '.daecore-verifier-runs.json'
+BASE_SENTINEL_SCHEMA = 'daecore.installation-verifier-runs.v1'
+RUN_LOCK_NAME = '.daecore-verifier-run.lock'
+ORPHAN_REAP_AGE_SEC = 60 * 60
+_RUN_LOCKS: dict[str, IO[bytes]] = {}
 
-# Short because managed-runtime paths nest deeply and Windows still enforces
-# MAX_PATH for many APIs; a sandbox under the default temp root overflows it.
-# One name for both platforms so a test can redirect it and actually be
-# redirected — patching only the Windows spelling left POSIX runs building
-# sandboxes under a hardcoded `/tmp/dt`.
-SANDBOX_BASE = Path('C:/dt') if os.name == 'nt' else Path('/tmp/dt')
+
+def _default_state_root() -> Path:
+    """User-owned verifier state, outside Daecore's operator installation."""
+    if os.name == 'nt':
+        base = Path(
+            os.environ.get('LOCALAPPDATA')
+            or (Path.home() / 'AppData' / 'Local')
+        )
+    else:
+        base = Path(
+            os.environ.get('XDG_STATE_HOME')
+            or (Path.home() / '.local' / 'state')
+        )
+    return base / 'Daecore' / 'installation-verifier'
+
+
+# User-scoped rather than a shared drive root. The short ``runs`` child keeps
+# managed-runtime paths within Windows MAX_PATH without granting every local
+# account write access to the verifier's persistent inputs.
+VERIFIER_STATE_ROOT = _default_state_root()
+
+
+def _default_run_base() -> Path:
+    """Short per-user product root; tooling stays under LocalAppData/XDG."""
+    if os.name != 'nt':
+        return VERIFIER_STATE_ROOT / 'runs'
+    identity = '\\'.join((
+        os.environ.get('USERDOMAIN', ''),
+        os.environ.get('USERNAME', ''),
+    )).casefold()
+    suffix = hashlib.sha256(identity.encode('utf-8')).hexdigest()[:8]
+    drive = os.environ.get('SystemDrive', 'C:')
+    return Path(f'{drive}\\dv{suffix}')
+
+
+SANDBOX_BASE = _default_run_base()
 
 # The only ambient variables a child inherits. Everything else — including every
 # DAECORE_*, PYTHONPATH, package-index override, model token and host-home
@@ -69,6 +111,7 @@ class Sandbox:
     """One run's owned filesystem, environment, and process identities."""
 
     run_id: str
+    directory_id: str
     root: Path
     home: Path
     control: Path
@@ -89,6 +132,12 @@ class Sandbox:
     def mcp_exe(self) -> Path:
         suffix = '.exe' if os.name == 'nt' else ''
         return self.bin_dir / f'daecore-mcp{suffix}'
+
+    @property
+    def seed_daecore_exe(self) -> Path:
+        """Stable pipx seed command rendered into generated host configs."""
+        suffix = '.exe' if os.name == 'nt' else ''
+        return self.venv_python.parent / f'daecore{suffix}'
 
     @property
     def venv_python(self) -> Path:
@@ -133,11 +182,60 @@ def port_in_use(port: int) -> bool:
         return probe.connect_ex(('127.0.0.1', port)) == 0
 
 
-def _discard_incomplete_root(root: Path, run_id: str) -> None:
+def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
+    """Return content-free identity evidence only for this sandbox daemon."""
+    pidfile = sandbox.home / 'daemon.pid'
+    try:
+        record = json.loads(pidfile.read_text(encoding='utf-8'))
+        pid = record.get('pid')
+        port = record.get('port')
+        python = Path(str(record.get('python_executable') or '')).resolve()
+        python.relative_to(sandbox.root.resolve())
+        if (
+            record.get('schema') != 2
+            or record.get('state') != 'running'
+            or isinstance(pid, bool)
+            or not isinstance(pid, int)
+            or pid <= 0
+            or port != sandbox.port
+            or not record.get('attach_token')
+        ):
+            return None
+        request = Request(
+            f'http://127.0.0.1:{sandbox.port}/health', method='GET',
+        )
+        with urlopen(request, timeout=2.0) as response:  # noqa: S310 - loopback
+            payload = json.loads(response.read().decode('utf-8'))
+        if not isinstance(payload, dict) or payload.get('pid') != pid:
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return {
+        'pidfile_schema': record['schema'],
+        'pid_matches_health': True,
+        'port_matches_sandbox': True,
+        'python_inside_sandbox': True,
+    }
+
+
+def wait_for_owned_daemon(
+    sandbox: Sandbox,
+    *,
+    timeout: float = 15.0,
+) -> dict[str, object] | None:
+    deadline = time.monotonic() + timeout
+    while True:
+        evidence = owned_daemon_health(sandbox)
+        if evidence is not None or time.monotonic() >= deadline:
+            return evidence
+        time.sleep(0.25)
+
+
+def _discard_incomplete_root(root: Path, directory_id: str) -> None:
     """Remove only the unique child this failed create call just allocated."""
     resolved = root.resolve(strict=False)
     base = SANDBOX_BASE.resolve(strict=False)
-    if resolved.parent != base or resolved.name != run_id:
+    if resolved.parent != base or resolved.name != directory_id:
         raise SandboxError(
             f'refusing to clean an incomplete root outside the sandbox base: {resolved}'
         )
@@ -147,12 +245,252 @@ def _discard_incomplete_root(root: Path, run_id: str) -> None:
         raise SandboxError(f'incomplete sandbox could not be removed: {resolved}')
 
 
-def create() -> Sandbox:
+def _windows_user_sid() -> str:
+    system_root = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+    whoami = system_root / 'System32' / 'whoami.exe'
+    try:
+        done = subprocess.run(
+            [str(whoami), '/user', '/fo', 'csv', '/nh'],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=30,
+            check=False,
+        )
+        row = next(csv.reader([done.stdout.strip()]))
+        sid = row[1].strip()
+    except (OSError, subprocess.SubprocessError, IndexError, StopIteration) as exc:
+        raise SandboxError('cannot resolve the Windows verifier owner SID') from exc
+    if done.returncode != 0 or not sid.startswith('S-1-'):
+        raise SandboxError('cannot resolve the Windows verifier owner SID')
+    return sid
+
+
+def _restrict_windows_base(base: Path, user_sid: str) -> None:
+    """Remove inherited shared-drive rights before any run data is written."""
+    system_root = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+    icacls = system_root / 'System32' / 'icacls.exe'
+    done = subprocess.run(
+        [
+            str(icacls), str(base), '/inheritance:r',
+            '/grant:r', f'*{user_sid}:(OI)(CI)F',
+            '*S-1-5-18:(OI)(CI)F',
+            '*S-1-5-32-544:(OI)(CI)F',
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=30,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise SandboxError('cannot restrict the Windows verifier run root')
+
+
+def _validate_existing_base(base: Path, user_sid: str | None) -> Path:
+    """Read-only ownership proof for an already-created run parent."""
+    sentinel = base / BASE_SENTINEL_NAME
+    if not base.is_dir() or not sentinel.is_file():
+        raise SandboxError(
+            f'refusing an existing verifier runs root without its sentinel: {base}'
+        )
+    try:
+        payload = json.loads(sentinel.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise SandboxError(f'verifier runs sentinel is unreadable: {base}') from exc
+    if (
+        payload.get('schema') != BASE_SENTINEL_SCHEMA
+        or Path(str(payload.get('canonical_path', ''))) != base
+        or payload.get('user_sid') != user_sid
+    ):
+        raise SandboxError(f'verifier runs sentinel does not own {base}')
+    return base
+
+
+def _ensure_base() -> Path:
+    """Create or validate the user-scoped parent before allocating a run."""
+    base = SANDBOX_BASE.resolve(strict=False)
+    sentinel = base / BASE_SENTINEL_NAME
+    user_sid = _windows_user_sid() if os.name == 'nt' else None
+    created = False
+    try:
+        base.mkdir(parents=True, exist_ok=False)
+        created = True
+    except FileExistsError:
+        pass
+    if created:
+        try:
+            if user_sid is not None:
+                _restrict_windows_base(base, user_sid)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                base.rmdir()
+            raise
+        staged = base / f'.{BASE_SENTINEL_NAME}.{uuid.uuid4().hex}.staged'
+        staged.write_text(
+            json.dumps({
+                'schema': BASE_SENTINEL_SCHEMA,
+                'canonical_path': str(base),
+                'created_by_pid': os.getpid(),
+                'created_at_unix': time.time(),
+                'user_sid': user_sid,
+            }, indent=2, sort_keys=True) + '\n',
+            encoding='utf-8',
+        )
+        os.replace(staged, sentinel)
+    elif base.is_dir() and not sentinel.is_file():
+        # A concurrent creator may have made the directory but not yet landed
+        # the sentinel. A pre-existing foreign directory never becomes owned.
+        deadline = time.monotonic() + 2.0
+        while not sentinel.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    _validate_existing_base(base, user_sid)
+    if user_sid is not None:
+        _restrict_windows_base(base, user_sid)
+    return base
+
+
+def _lock_run(root: Path, run_id: str) -> None:
+    """Hold one OS-released lease for the verifier process lifetime."""
+    path = root / RUN_LOCK_NAME
+    handle = path.open('a+b')
+    handle.seek(0)
+    if handle.read(1) == b'':
+        handle.seek(0)
+        handle.write(b'0')
+        handle.flush()
+    try:
+        if os.name == 'nt':
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        raise SandboxError(f'cannot lease new sandbox root: {root}') from exc
+    _RUN_LOCKS[run_id] = handle
+
+
+def _release_run_lock(run_id: str) -> None:
+    handle = _RUN_LOCKS.pop(run_id, None)
+    if handle is None:
+        return
+    try:
+        if os.name == 'nt':
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def _orphan_lock_available(path: Path) -> IO[bytes] | None:
+    """Acquire an abandoned run lock, or return None for a live owner."""
+    handle = None
+    try:
+        handle = path.open('a+b')
+        if os.name == 'nt':
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if handle is not None:
+            handle.close()
+        return None
+    return handle
+
+
+def _close_orphan_lock(handle: IO[bytes]) -> None:
+    try:
+        if os.name == 'nt':
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def _reap_abandoned(
+    base: Path,
+    *,
+    now: float | None = None,
+    min_age_sec: float = ORPHAN_REAP_AGE_SEC,
+) -> tuple[str, ...]:
+    """Remove old, unlocked, non-retained run roots with no live listener."""
+    current = time.time() if now is None else now
+    removed = []
+    for root in sorted(base.iterdir()):
+        if not root.is_dir() or len(root.name) != 8:
+            continue
+        try:
+            int(root.name, 16)
+        except ValueError:
+            continue
+        resolved = root.resolve(strict=False)
+        if resolved.parent != base:
+            continue
+        sentinel = resolved / SENTINEL_NAME
+        try:
+            payload = json.loads(sentinel.read_text(encoding='utf-8'))
+            created_at = float(payload['created_at_unix'])
+            port = int(payload['port'])
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        if (
+            payload.get('schema') != SENTINEL_SCHEMA
+            or payload.get('directory_id') != root.name
+            or Path(str(payload.get('canonical_path', ''))) != resolved
+            or payload.get('retained') is True
+            or current - created_at < min_age_sec
+            or not 1 <= port <= 65535
+            or port_in_use(port)
+        ):
+            continue
+        handle = _orphan_lock_available(resolved / RUN_LOCK_NAME)
+        if handle is None:
+            continue
+        _close_orphan_lock(handle)
+        shutil.rmtree(resolved, ignore_errors=True)
+        if not resolved.exists():
+                removed.append(str(payload['run_id']))
+    return tuple(removed)
+
+
+def create(*, retained: bool = False) -> Sandbox:
     """Create one sentinel-marked run root and its owned subtrees."""
-    run_id = uuid.uuid4().hex[:12]
-    root = SANDBOX_BASE / run_id
-    if root.exists():
-        raise SandboxError(f'sandbox root already exists: {root}')
+    base = _ensure_base()
+    _reap_abandoned(base)
+    for _attempt in range(16):
+        run_id = uuid.uuid4().hex[:12]
+        directory_id = run_id[:8]
+        root = base / directory_id
+        if not root.exists():
+            break
+    else:
+        raise SandboxError('could not allocate a unique sandbox root')
 
     home = root / 'home'
     # Sibling, never a child: lifecycle-lock validation refuses control state
@@ -160,6 +498,7 @@ def create() -> Sandbox:
     control = root / 'control'
     sandbox = Sandbox(
         run_id=run_id,
+        directory_id=directory_id,
         root=root,
         home=home,
         control=control,
@@ -184,13 +523,18 @@ def create() -> Sandbox:
     owned_paths.append(sandbox.models_home)
     try:
         root.mkdir(parents=True, exist_ok=False)
+        _lock_run(root, run_id)
         (root / SENTINEL_NAME).write_text(
             json.dumps(
                 {
                     'schema': SENTINEL_SCHEMA,
                     'run_id': run_id,
+                    'directory_id': directory_id,
                     'canonical_path': str(root.resolve()),
                     'created_by_pid': os.getpid(),
+                    'created_at_unix': time.time(),
+                    'port': sandbox.port,
+                    'retained': retained,
                     'platform': platform.platform(),
                 },
                 indent=2,
@@ -202,7 +546,8 @@ def create() -> Sandbox:
             path.mkdir(parents=True, exist_ok=True)
     except BaseException as exc:
         try:
-            _discard_incomplete_root(root, run_id)
+            _release_run_lock(run_id)
+            _discard_incomplete_root(root, directory_id)
         except (OSError, SandboxError) as cleanup_exc:
             raise SandboxError(
                 'could not create sandbox and could not reclaim its partial root: '
@@ -212,7 +557,11 @@ def create() -> Sandbox:
     return sandbox
 
 
-def child_env(sandbox: Sandbox) -> dict[str, str]:
+def child_env(
+    sandbox: Sandbox,
+    *,
+    allow_weak_encryption: bool = True,
+) -> dict[str, str]:
     """Build a child environment from the allow-list, never by inheritance."""
     env = {
         name: os.environ[name]
@@ -229,6 +578,11 @@ def child_env(sandbox: Sandbox) -> dict[str, str]:
             system_root + r'\System32',
             system_root,
             system_root + r'\System32\Wbem',
+            # The Windows job-breakaway broker uses the inbox
+            # ``powershell.exe`` + CIM boundary.  This is an operating-system
+            # dependency, not an operator executable, so the curated PATH must
+            # include its system directory explicitly.
+            system_root + r'\System32\WindowsPowerShell\v1.0',
         ]
     else:
         path_parts += ['/usr/bin', '/bin']
@@ -237,12 +591,12 @@ def child_env(sandbox: Sandbox) -> dict[str, str]:
     env.update({
         'DAECORE_HOME': str(sandbox.home),
         'DAECORE_MODELS_HOME': str(sandbox.models_home),
-        # Mandatory encryption with the machine-derived tier explicitly
-        # authorized. The alternative reaches the operator's OS keychain, which
-        # no environment variable can redirect — so this run records
-        # integration-only key-storage evidence and never claims the DPAPI
-        # proof a release profile requires.
-        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': '1',
+        # Never let a disposable verifier home mint into the operator's real OS
+        # keychain. Windows DPAPI is the earlier sealed-file tier and remains
+        # available under the redirected DAECORE_HOME; other platforms fail
+        # closed in the release profile until their isolated strong-backend
+        # runner exists.
+        'PYTHON_KEYRING_BACKEND': 'keyring.backends.null.Keyring',
         'DAECORE_DAEMON_PORT': str(sandbox.port),
         'PIPX_HOME': str(sandbox.pipx_home),
         'PIPX_BIN_DIR': str(sandbox.bin_dir),
@@ -252,10 +606,9 @@ def child_env(sandbox: Sandbox) -> dict[str, str]:
         'TEMP': str(sandbox.temp),
         'TMP': str(sandbox.temp),
         'TMPDIR': str(sandbox.temp),
-        # Package caches, pinned inside the run root. Left unset, an installer
-        # resolves its own default and a measured run wrote a `pip/` cache tree
-        # into the repository root. Both families are named because the updater
-        # prefers uv when it is available, and clearing only one is insufficient.
+        # Package caches stay disposable with the run. Sharing mutable pip/uv
+        # state made concurrent verifier runs affect each other and gave the
+        # persistent tooling root unbounded dependency growth.
         'PIP_CACHE_DIR': str(sandbox.root / 'cache' / 'pip'),
         'UV_CACHE_DIR': str(sandbox.root / 'cache' / 'uv'),
         # Model caches: fastembed and huggingface-hub both consult their own
@@ -273,13 +626,16 @@ def child_env(sandbox: Sandbox) -> dict[str, str]:
         'CODEX_HOME': str(sandbox.profile / 'codex'),
         'COPILOT_HOME': str(sandbox.profile / 'copilot'),
     })
+    if allow_weak_encryption:
+        env['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     if os.name == 'nt':
+        home_drive, home_path = os.path.splitdrive(str(sandbox.profile))
         env.update({
             'USERPROFILE': str(sandbox.profile),
             'LOCALAPPDATA': str(sandbox.profile / 'Local'),
             'APPDATA': str(sandbox.profile / 'Roaming'),
-            'HOMEDRIVE': 'C:',
-            'HOMEPATH': str(sandbox.profile)[2:],
+            'HOMEDRIVE': home_drive,
+            'HOMEPATH': home_path,
         })
     else:
         env.update({
@@ -314,17 +670,36 @@ def assert_no_ambient_leak() -> list[str]:
     return sorted(name for name in os.environ if name.startswith('DAECORE_'))
 
 
+def write_product_authority(sandbox: Sandbox) -> Path:
+    """Persist the run's non-default port through setup's real authority."""
+    path = sandbox.home / 'daecore.toml'
+    if path.exists():
+        raise SandboxError(f'sandbox authority already exists: {path}')
+    path.write_text(
+        'schema_version = 2\n\n'
+        '[setup.daemon]\n'
+        f'port = {sandbox.port}\n'
+        'bind_host = "127.0.0.1"\n',
+        encoding='utf-8',
+    )
+    return path
+
+
 def _trusted_root(sandbox: Sandbox) -> Path:
     """Re-read and validate this run's sentinel before any removal."""
     resolved = sandbox.root.resolve(strict=False)
     base = SANDBOX_BASE.resolve(strict=False)
+    _validate_existing_base(
+        base,
+        _windows_user_sid() if os.name == 'nt' else None,
+    )
     try:
         relative = resolved.relative_to(base)
     except ValueError as exc:
         raise SandboxError(
             f'refusing to remove a root outside the sandbox base: {resolved}'
         ) from exc
-    if len(relative.parts) != 1 or relative.name != sandbox.run_id:
+    if len(relative.parts) != 1 or relative.name != sandbox.directory_id:
         raise SandboxError(
             f'refusing to remove a root not owned by this sandbox base: {resolved}'
         )
@@ -339,12 +714,31 @@ def _trusted_root(sandbox: Sandbox) -> Path:
         raise SandboxError(f'sandbox sentinel schema is foreign: {resolved}')
     if payload.get('run_id') != sandbox.run_id:
         raise SandboxError(f'sandbox sentinel run id is foreign: {resolved}')
+    if payload.get('directory_id') != sandbox.directory_id:
+        raise SandboxError(f'sandbox sentinel directory id is foreign: {resolved}')
     if Path(payload.get('canonical_path', '')) != resolved:
         raise SandboxError(
             'sandbox sentinel names a different canonical path; refusing to '
             f'remove {resolved}'
         )
     return resolved
+
+
+def retain(sandbox: Sandbox) -> None:
+    """Mark one proven run root as operator-retained after an unexpected abort."""
+    root = _trusted_root(sandbox)
+    sentinel = root / SENTINEL_NAME
+    try:
+        payload = json.loads(sentinel.read_text(encoding='utf-8'))
+        payload['retained'] = True
+        staged = root / f'.{SENTINEL_NAME}.{uuid.uuid4().hex}.staged'
+        staged.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + '\n',
+            encoding='utf-8',
+        )
+        os.replace(staged, sentinel)
+    except (OSError, ValueError) as exc:
+        raise SandboxError(f'could not retain sandbox for diagnosis: {root}') from exc
 
 
 def remove(sandbox: Sandbox) -> None:
@@ -356,6 +750,7 @@ def remove(sandbox: Sandbox) -> None:
     is holding it — unreported on the operator's machine.
     """
     root = _trusted_root(sandbox)
+    _release_run_lock(sandbox.run_id)
     shutil.rmtree(root, ignore_errors=True)
     if root.exists():
         survivors = sorted(str(p.relative_to(root)) for p in root.rglob('*'))
@@ -366,7 +761,11 @@ def remove(sandbox: Sandbox) -> None:
         )
 
 
-def interpreter_report(sandbox: Sandbox) -> dict[str, object]:
+def interpreter_report(
+    sandbox: Sandbox,
+    *,
+    python: Path | None = None,
+) -> dict[str, object]:
     """Prove the installed package, not the checkout, is what imports."""
     probe = (
         'import json, sys, daecore, importlib.metadata as md; '
@@ -377,7 +776,7 @@ def interpreter_report(sandbox: Sandbox) -> dict[str, object]:
         '"executable": sys.executable}))'
     )
     done = subprocess.run(
-        [str(sandbox.venv_python), '-c', probe],
+        [str(Path(python or sandbox.venv_python)), '-c', probe],
         env=child_env(sandbox),
         cwd=str(sandbox.workspace),
         capture_output=True,
@@ -407,12 +806,16 @@ def shadow_free(package_root: str) -> bool:
 __all__ = [
     'Sandbox',
     'SandboxError',
+    'VERIFIER_STATE_ROOT',
     'assert_no_ambient_leak',
     'child_env',
     'create',
     'interpreter_report',
+    'owned_daemon_health',
     'port_in_use',
     'remove',
     'repository_root',
     'shadow_free',
+    'wait_for_owned_daemon',
+    'write_product_authority',
 ]

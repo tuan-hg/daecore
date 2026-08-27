@@ -15,13 +15,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import equivalence, receipt, runner, sandbox
+from installation_verifier import equivalence, receipt, runner, sandbox, tooling
 
 
 @pytest.fixture
@@ -37,325 +36,6 @@ def box(tmp_path, monkeypatch):
             sandbox.remove(made)
     except sandbox.SandboxError:
         pass
-
-
-# --- environment containment ------------------------------------------------
-
-def test_operator_daecore_variables_never_reach_a_child(box, monkeypatch) -> None:
-    """The measured leak: an ordinary shell already exports these.
-
-    Inheriting `DAECORE_HOME` would point a scenario at the operator's real
-    installation; inheriting a tuning variable would silently change what the
-    run proves while still reporting a pass.
-    """
-    monkeypatch.setenv('DAECORE_HOME', str(Path.home() / '.daecore'))
-    monkeypatch.setenv('DAECORE_BANNER', '0')
-    monkeypatch.setenv('DAECORE_DISABLE_RERANKER', '1')
-
-    env = sandbox.child_env(box)
-
-    assert env['DAECORE_HOME'] == str(box.home)
-    assert 'DAECORE_BANNER' not in env
-    assert 'DAECORE_DISABLE_RERANKER' not in env
-    assert sandbox.assert_no_ambient_leak(), (
-        'the fixture set operator variables; the leak report must see them'
-    )
-
-
-def test_pythonpath_never_reaches_a_child(box, monkeypatch) -> None:
-    """A PYTHONPATH entry is exactly how the checkout would shadow the wheel."""
-    monkeypatch.setenv('PYTHONPATH', str(sandbox.repository_root() / 'src'))
-
-    assert 'PYTHONPATH' not in sandbox.child_env(box)
-
-
-def test_a_daemon_url_on_the_allow_list_is_refused_outright(
-    box, monkeypatch
-) -> None:
-    """`DAECORE_DAEMON_URL` bypasses daemon ownership checks.
-
-    A run that carried it could not distinguish its own daemon from the
-    operator's, which is the one mistake that could send an administrative call
-    to a real installation. The regression this guards is a name being added to
-    the allow-list, so that is the path exercised rather than an argument no
-    caller supplies.
-    """
-    monkeypatch.setattr(
-        sandbox, '_ALLOWED_AMBIENT', (*sandbox._ALLOWED_AMBIENT, 'DAECORE_DAEMON_URL')
-    )
-    monkeypatch.setenv('DAECORE_DAEMON_URL', 'http://127.0.0.1:1')
-
-    with pytest.raises(sandbox.SandboxError, match='forbidden variable'):
-        sandbox.child_env(box)
-
-
-def test_the_child_path_is_the_sandbox_bin_plus_the_operating_system(box) -> None:
-    """Nothing resolvable on PATH may belong to the operator.
-
-    Asserted as a positive property rather than as an absence of known-bad
-    substrings: a negative check over an allow-listed PATH passes vacuously,
-    and would keep passing if an operator entry point were later added under a
-    name nobody thought to exclude.
-    """
-    separator = ';' if sys.platform == 'win32' else ':'
-    entries = sandbox.child_env(box)['PATH'].split(separator)
-
-    assert entries[0] == str(box.bin_dir)
-    system_roots = (
-        [os.environ.get('SystemRoot', r'C:\Windows')]
-        if sys.platform == 'win32'
-        else ['/usr/bin', '/bin']
-    )
-    stray = [
-        entry for entry in entries[1:]
-        if not any(entry.startswith(root) for root in system_roots)
-    ]
-    assert not stray, stray
-
-
-def test_package_caches_are_pinned_inside_the_run_root(box) -> None:
-    """The one containment rule that actually escaped.
-
-    Left unset, an installer resolves its own cache location: a measured run
-    wrote a 1.8 MB `pip/` tree into the repository root. Receipt redaction
-    could not have caught it, because a filesystem escape leaves no trace in
-    the receipt body — which is why this is asserted here rather than trusted
-    to the leak scan.
-    """
-    env = sandbox.child_env(box)
-
-    # Every cache and temp root a child consults, including the POSIX spelling:
-    # a child that finds no TMPDIR falls back to `/tmp`.
-    for name in (
-        'PIP_CACHE_DIR',
-        'UV_CACHE_DIR',
-        'TEMP',
-        'TMP',
-        'TMPDIR',
-        'HF_HOME',
-        'HF_HUB_CACHE',
-        'FASTEMBED_CACHE_PATH',
-    ):
-        assert name in env, f'{name} is unset; the child would pick its own'
-        assert Path(env[name]).is_relative_to(box.root) or Path(
-            env[name]
-        ).is_relative_to(box.models_home), (
-            f'{name}={env[name]} resolves outside the run root'
-        )
-
-
-def test_model_cache_is_owned_by_this_run(box) -> None:
-    assert box.models_home.is_relative_to(box.root)
-
-
-def test_partial_sandbox_creation_is_reclaimed(tmp_path, monkeypatch) -> None:
-    base = tmp_path / 'dt'
-    monkeypatch.setattr(sandbox, 'SANDBOX_BASE', base)
-    original = Path.mkdir
-
-    def fail_midway(path, *args, **kwargs):
-        if path.name == 'Roaming':
-            raise OSError('injected directory failure')
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, 'mkdir', fail_midway)
-
-    with pytest.raises(sandbox.SandboxError, match='create sandbox'):
-        sandbox.create()
-
-    assert not base.exists() or list(base.iterdir()) == []
-
-
-def test_host_roots_are_redirected_into_the_sandbox(box) -> None:
-    """A measured run with only USERPROFILE redirected still found `~/.codex`."""
-    env = sandbox.child_env(box)
-
-    assert env['CODEX_HOME'].startswith(str(box.profile))
-    if sys.platform == 'win32':
-        assert env['USERPROFILE'] == str(box.profile)
-        assert env['APPDATA'].startswith(str(box.profile))
-        assert env['LOCALAPPDATA'].startswith(str(box.profile))
-
-
-def test_the_control_root_is_a_sibling_of_the_data_home(box) -> None:
-    """Lifecycle-lock validation refuses control state inside the data home."""
-    assert box.control.parent == box.home.parent
-    assert box.control not in box.home.parents
-
-
-def test_the_pipx_home_keeps_the_shape_the_updater_recognises(box) -> None:
-    """The updater uses `pipx/venvs/<package>` to detect a first migration."""
-    assert box.pipx_home.name == 'pipx'
-    assert box.venv_python.parent.parent.parent.name == 'venvs'
-
-
-# --- cleanup containment ----------------------------------------------------
-
-def test_cleanup_refuses_a_root_without_this_run_s_sentinel(box, tmp_path) -> None:
-    foreign = box.root.parent / 'not-ours'
-    foreign.mkdir()
-    (foreign / 'precious.txt').write_text('operator data', encoding='utf-8')
-    impostor = sandbox.Sandbox(
-        **{**box.__dict__, 'run_id': foreign.name, 'root': foreign}
-    )
-
-    with pytest.raises(sandbox.SandboxError, match='unsentinelled'):
-        sandbox.remove(impostor)
-
-    assert (foreign / 'precious.txt').exists()
-
-
-def test_cleanup_refuses_a_sentinel_that_names_another_path(box) -> None:
-    """A copied sandbox tree carries a sentinel for the path it came from."""
-    sentinel = box.root / sandbox.SENTINEL_NAME
-    payload = json.loads(sentinel.read_text(encoding='utf-8'))
-    payload['canonical_path'] = str(box.root.parent / 'somewhere-else')
-    sentinel.write_text(json.dumps(payload), encoding='utf-8')
-
-    with pytest.raises(sandbox.SandboxError, match='different canonical path'):
-        sandbox.remove(box)
-
-    assert box.root.exists()
-
-
-def test_cleanup_refuses_a_forged_sentinel_outside_the_sandbox_base(
-    box,
-    tmp_path,
-) -> None:
-    foreign = tmp_path / 'foreign-root'
-    foreign.mkdir()
-    precious = foreign / 'precious.txt'
-    precious.write_text('operator data', encoding='utf-8')
-    (foreign / sandbox.SENTINEL_NAME).write_text(
-        json.dumps({
-            'schema': sandbox.SENTINEL_SCHEMA,
-            'run_id': box.run_id,
-            'canonical_path': str(foreign.resolve()),
-            'created_by_pid': os.getpid(),
-            'platform': 'test',
-        }),
-        encoding='utf-8',
-    )
-    impostor = sandbox.Sandbox(**{**box.__dict__, 'root': foreign})
-
-    with pytest.raises(sandbox.SandboxError, match='sandbox base'):
-        sandbox.remove(impostor)
-
-    assert precious.read_text(encoding='utf-8') == 'operator data'
-
-
-# --- shadow detection -------------------------------------------------------
-
-def test_a_checkout_package_root_is_reported_as_shadowed() -> None:
-    repo = sandbox.repository_root()
-
-    assert not sandbox.shadow_free(str(repo / 'src' / 'daecore' / '__init__.py'))
-    assert sandbox.shadow_free(r'C:\somewhere\site-packages\daecore\__init__.py')
-
-
-def test_import_proof_requires_this_sandbox_venv(box, tmp_path, monkeypatch) -> None:
-    """A foreign global install is not the exact wheel this run installed."""
-    book = _receipt(tmp_path, roles=box.roles())
-    drive = runner.Runner(box, book)
-    foreign = tmp_path / 'foreign' / 'site-packages' / 'daecore' / '__init__.py'
-    monkeypatch.setattr(
-        sandbox,
-        'interpreter_report',
-        lambda _box: {
-            'package_root': str(foreign),
-            'version': '0.2.0',
-            'sys_path': [str(foreign.parent.parent)],
-            'executable': str(tmp_path / 'foreign' / 'python'),
-        },
-    )
-
-    step = drive.prove_not_shadowed()
-
-    assert step.status == receipt.STATUS_FAILED
-    assert 'exact sandbox venv' in step.detail
-
-
-def test_installed_distribution_records_pip_check_inventory_and_entry_points(
-    box,
-    tmp_path,
-    monkeypatch,
-) -> None:
-    book = _receipt(tmp_path, roles=box.roles())
-    drive = runner.Runner(box, book)
-    box.daecore_exe.touch()
-    box.mcp_exe.touch()
-    outcomes = iter((
-        runner.Outcome(
-            command=(str(box.venv_python), '-m', 'pip', 'check'),
-            returncode=0,
-            stdout='No broken requirements found.\n',
-            stderr='',
-            duration_ms=10.0,
-        ),
-        runner.Outcome(
-            command=(str(box.venv_python), '-c', 'probe'),
-            returncode=0,
-            stdout=json.dumps({
-                'distributions': [
-                    {'name': 'daecore', 'version': '0.2.0'},
-                    {'name': 'mcp', 'version': '1.0.0'},
-                ],
-                'entry_points': {
-                    'daecore': '_daecore_entry:main',
-                    'daecore-mcp': 'daecore.scripts.mcp_launcher:main',
-                },
-            }) + '\n',
-            stderr='',
-            duration_ms=20.0,
-        ),
-    ))
-    monkeypatch.setattr(drive, '_launch', lambda *_args, **_kwargs: next(outcomes))
-
-    steps = drive.verify_installed_distribution(expected_version='0.2.0')
-
-    assert [step.status for step in steps] == [
-        receipt.STATUS_PASSED,
-        receipt.STATUS_PASSED,
-    ]
-    inventory = steps[1].data['distributions']
-    assert inventory[0] == {'name': 'daecore', 'version': '0.2.0'}
-    assert steps[1].data['entry_points'] == {
-        'daecore': '_daecore_entry:main',
-        'daecore-mcp': 'daecore.scripts.mcp_launcher:main',
-    }
-
-
-def test_installed_distribution_rejects_wrong_version_or_missing_entry_point(
-    box,
-    tmp_path,
-    monkeypatch,
-) -> None:
-    book = _receipt(tmp_path, roles=box.roles())
-    drive = runner.Runner(box, book)
-    outcomes = iter((
-        runner.Outcome(
-            command=(str(box.venv_python), '-m', 'pip', 'check'),
-            returncode=0,
-            stdout='',
-            stderr='',
-            duration_ms=1.0,
-        ),
-        runner.Outcome(
-            command=(str(box.venv_python), '-c', 'probe'),
-            returncode=0,
-            stdout=json.dumps({
-                'distributions': [{'name': 'daecore', 'version': '9.9.9'}],
-                'entry_points': {'daecore': '_daecore_entry:main'},
-            }) + '\n',
-            stderr='',
-            duration_ms=1.0,
-        ),
-    ))
-    monkeypatch.setattr(drive, '_launch', lambda *_args, **_kwargs: next(outcomes))
-
-    steps = drive.verify_installed_distribution(expected_version='0.2.0')
-
-    assert steps[1].status == receipt.STATUS_FAILED
 
 
 # --- payload comparison -----------------------------------------------------
@@ -576,6 +256,99 @@ def test_a_role_pointed_at_the_operator_cannot_hide_a_leak(tmp_path) -> None:
     assert book.operator_path_leaks() == [str(Path.home())]
 
 
+def test_a_verified_run_root_under_an_operator_parent_is_not_a_false_leak(
+    tmp_path,
+) -> None:
+    operator_parent = tmp_path / 'operator-profile'
+    run_root = operator_parent / 'verifier' / 'runs' / 'abc123'
+    run_root.mkdir(parents=True)
+    book = receipt.Receipt(
+        path=tmp_path / 'receipt.json',
+        profile='quick',
+        run_id='abc123',
+        started_at='2026-08-27T00:00:00Z',
+        roles={str(run_root): 'sandbox_root'},
+        operator_roots=(str(operator_parent),),
+        trusted_roots=(str(run_root),),
+    )
+    book.step(receipt.Step(
+        name='sandbox', status='passed', detail=str(run_root / 'home'),
+    ))
+
+    assert book.operator_path_leaks() == []
+    assert book.payload['steps'][0]['detail'] == '<sandbox_root>\\home'
+    book.close()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows path comparison')
+def test_operator_path_detection_is_case_insensitive(tmp_path) -> None:
+    operator_root = tmp_path / 'Mixed Case Root'
+    operator_root.mkdir()
+    book = receipt.Receipt(
+        path=tmp_path / 'receipt.json',
+        profile='quick',
+        run_id='case1',
+        started_at='2026-08-27T00:00:00Z',
+        roles={},
+        operator_roots=(str(operator_root),),
+    )
+    book.step(receipt.Step(
+        name='case-leak', status='passed', detail=str(operator_root).swapcase(),
+    ))
+
+    assert str(operator_root.resolve()) in book.operator_path_leaks()
+    book.close()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows short paths')
+def test_operator_path_detection_recognises_short_names(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    operator_root = Path(r'C:\Users\Long Profile Name')
+    short = r'C:\Users\LONGPR~1'
+    monkeypatch.setattr(
+        receipt,
+        '_windows_path_aliases',
+        lambda path: {str(path), short} if path == operator_root else {str(path)},
+    )
+    book = receipt.Receipt(
+        path=tmp_path / 'receipt.json',
+        profile='quick',
+        run_id='short1',
+        started_at='2026-08-27T00:00:00Z',
+        roles={},
+        operator_roots=(str(operator_root),),
+    )
+    book.step(receipt.Step(
+        name='short-leak', status='passed', detail=str(Path(short) / 'private'),
+    ))
+
+    assert str(operator_root) in book.operator_path_leaks()
+    book.close()
+
+
+def test_path_redaction_keeps_the_literal_spelling_of_a_resolved_root(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    literal = tmp_path / 'public-link'
+    target = tmp_path / 'private-target'
+    original_resolve = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        if path == literal:
+            return target
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+
+    spellings = receipt._path_spellings(literal)
+
+    assert str(literal) in spellings
+    assert str(target) in spellings
+
+
 def test_a_path_inside_the_checkout_is_reported_as_a_leak(tmp_path) -> None:
     """The escape this scan was added for wrote into the working tree.
 
@@ -661,6 +434,52 @@ def test_an_undriven_required_obligation_prevents_a_clean_verdict(tmp_path) -> N
     )
 
     assert book.finish(finished_at='2026-08-19T00:01:00Z') == receipt.STATUS_DEGRADED
+
+
+def test_a_later_duplicate_cannot_overwrite_a_failed_required_scenario(
+    tmp_path,
+) -> None:
+    book = receipt.Receipt(
+        path=tmp_path / 'receipt.json',
+        profile='release',
+        required_scenarios=('required-boundary',),
+        run_id='duplicate',
+        started_at='2026-08-27T00:00:00Z',
+        roles={},
+    )
+    book.step(receipt.Step(
+        name='required-boundary', status=receipt.STATUS_FAILED,
+    ))
+    book.step(receipt.Step(
+        name='required-boundary', status=receipt.STATUS_PASSED,
+    ))
+
+    assert book.finish(finished_at='2026-08-27T00:01:00Z') == receipt.STATUS_FAILED
+    assert book.payload['scenario_coverage']['unsatisfied'] == ['required-boundary']
+    book.close()
+
+
+def test_two_runs_cannot_own_the_same_explicit_receipt_path(tmp_path) -> None:
+    path = tmp_path / 'receipt.json'
+    first = receipt.Receipt(
+        path=path,
+        profile='quick',
+        run_id='first',
+        started_at='2026-08-27T00:00:00Z',
+        roles={},
+    )
+    try:
+        with pytest.raises(receipt.ReceiptError, match='another verifier run'):
+            receipt.Receipt(
+                path=path,
+                profile='quick',
+                run_id='second',
+                started_at='2026-08-27T00:00:01Z',
+                roles={},
+            )
+        assert json.loads(path.read_text(encoding='utf-8'))['run_id'] == 'first'
+    finally:
+        first.close()
 
 
 def test_an_unapproved_measurement_stays_open_rather_than_passing(tmp_path) -> None:
@@ -792,6 +611,7 @@ def test_receipt_construction_failure_reclaims_the_new_sandbox(
         verify_installation.main([
             '--manifest', str(manifest),
             '--pipx-python', str(tmp_path / 'python'),
+            '--tooling-root', str(tmp_path / 'tooling'),
         ])
 
     assert removed == [box.root]
@@ -817,6 +637,63 @@ def test_measurement_repeats_must_be_positive(value, verify_installation) -> Non
 
 def test_positive_measurement_repeats_are_accepted(verify_installation) -> None:
     assert verify_installation._positive_int('3') == 3
+
+
+def test_measurement_identity_does_not_change_with_sample_count(
+    box,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    def measure(repeats: int, name: str) -> str:
+        book = receipt.Receipt(
+            path=tmp_path / f'{name}.json',
+            profile='release',
+            run_id=name,
+            started_at='2026-08-27T00:00:00Z',
+            roles=box.roles(),
+        )
+        drive = runner.Runner(box, book)
+        monkeypatch.setattr(
+            drive,
+            'run',
+            lambda *command: runner.Outcome(command, 0, '', '', 1.0),
+        )
+        row = drive.measure(
+            'memory_write_ack',
+            args=lambda sample: ('remember', f'distinct sample {sample}'),
+            repeats=repeats,
+            cost_class='warm',
+        )
+        book.close()
+        return row['extra']['argv_sha256']
+
+    assert measure(1, 'one-sample') == measure(5, 'five-samples')
+
+
+def test_payload_equivalence_reads_the_selected_candidate_source(
+    box,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    selected = tmp_path / 'alternate-source'
+    selected.mkdir()
+    observed = []
+    book = _receipt(tmp_path, roles=box.roles())
+    drive = runner.Runner(box, book)
+    monkeypatch.setattr(
+        equivalence,
+        'source_payload',
+        lambda root: observed.append(root) or {},
+    )
+
+    drive.prove_payload_equivalence(
+        tmp_path / 'missing-manifest.json',
+        artifact_role='candidate',
+        source_root=selected,
+    )
+
+    assert observed == [selected.resolve()]
+    book.close()
 
 
 def test_a_clean_run_writes_no_failure_transcript(box, tmp_path) -> None:
@@ -954,6 +831,72 @@ def test_finish_stops_daemon_and_records_sandbox_disposition(
         assert events.index(('remove',)) < events.index(cleanup_event)
 
 
+def test_diagnostic_failure_is_recorded_and_receipt_still_seals(
+    box,
+    tmp_path,
+    monkeypatch,
+    verify_installation,
+) -> None:
+    sealed = []
+
+    class FakeReceipt:
+        payload = {'measurements': [], 'open_claims': [], 'steps': []}
+
+        def open_claim(self, **fields):
+            self.payload['open_claims'].append(fields)
+
+        def finish(self, *, finished_at):
+            sealed.append(finished_at)
+            return receipt.STATUS_FAILED
+
+    class FakeDrive:
+        receipt = FakeReceipt()
+        failures = ()
+        attachments = ()
+
+        def record(self, name, **fields):
+            self.receipt.payload['steps'].append({
+                'name': name,
+                'status': fields['status'],
+                'detail': fields.get('detail', ''),
+            })
+
+        def write_failure_transcript(self, _path):
+            raise AssertionError('diagnostic write should not be reached')
+
+    monkeypatch.setattr(
+        verify_installation.sandbox, 'port_in_use', lambda _port: False,
+    )
+    monkeypatch.setattr(verify_installation.sandbox, 'remove', lambda _box: None)
+    monkeypatch.setattr(
+        verify_installation.tooling,
+        'diagnostic_path',
+        lambda *_args: (_ for _ in ()).throw(
+            tooling.ToolingError('diagnostic lock unavailable')
+        ),
+    )
+    tooling_root = tooling.ensure_root(tmp_path / 'tooling')
+
+    rc = verify_installation._finish(
+        FakeReceipt(),
+        FakeDrive(),
+        box,
+        SimpleNamespace(
+            keep_sandbox=False,
+            receipt=tmp_path / 'receipt.json',
+            measurement_obligations=(),
+        ),
+        tooling_root=tooling_root,
+    )
+
+    assert rc == 1
+    assert len(sealed) == 1
+    row = FakeDrive.receipt.payload['steps'][-1]
+    assert row['name'] == 'failure_transcript'
+    assert row['status'] == receipt.STATUS_FAILED
+    assert 'diagnostic lock unavailable' not in row['detail']
+
+
 def test_low_free_memory_does_not_replace_the_product_residency_gate(
     tmp_path,
     monkeypatch,
@@ -1048,6 +991,7 @@ def test_a_failing_run_writes_and_names_its_transcript(
         daecore_exe=tmp_path / 'missing.exe',
         port=61999,
         root=tmp_path / 'box',
+        run_id='fa11fa11fa11',
     )
 
     class FakeReceipt:
@@ -1084,14 +1028,16 @@ def test_a_failing_run_writes_and_names_its_transcript(
     monkeypatch.setattr(verify_installation, '_say', said.append)
 
     receipt_path = tmp_path / 'out' / 'installation-verification.json'
+    tooling_root = tooling.ensure_root(tmp_path / 'tooling')
     rc = verify_installation._finish(
         FakeReceipt(),
         FakeDrive(),
         box,
         SimpleNamespace(keep_sandbox=False, receipt=receipt_path),
+        tooling_root=tooling_root,
     )
 
-    transcript = receipt_path.with_suffix('.transcript.txt')
+    transcript = tooling.diagnostic_path(tooling_root, box.run_id)
     assert rc == 1
     assert transcript.is_file()
     assert 'doctor' in transcript.read_text(encoding='utf-8')
@@ -1118,6 +1064,7 @@ def test_a_clean_run_removes_the_previous_runs_transcript(
         daecore_exe=tmp_path / 'missing.exe',
         port=61999,
         root=tmp_path / 'box',
+        run_id='c1eac1eac1ea',
     )
 
     class FakeReceipt:
@@ -1152,8 +1099,9 @@ def test_a_clean_run_removes_the_previous_runs_transcript(
     monkeypatch.setattr(verify_installation, '_say', lambda _line: None)
 
     receipt_path = tmp_path / 'out' / 'installation-verification.json'
-    stale = receipt_path.with_suffix('.transcript.txt')
-    stale.parent.mkdir(parents=True)
+    tooling_root = tooling.ensure_root(tmp_path / 'tooling')
+    stale = tooling.diagnostic_path(tooling_root, box.run_id)
+    stale.parent.mkdir(parents=True, exist_ok=True)
     stale.write_text('failures from an earlier run', encoding='utf-8')
 
     verify_installation._finish(
@@ -1161,8 +1109,90 @@ def test_a_clean_run_removes_the_previous_runs_transcript(
         FakeDrive(),
         box,
         SimpleNamespace(keep_sandbox=False, receipt=receipt_path),
+        tooling_root=tooling_root,
     )
 
     assert not stale.exists()
     recorded = {row['name'] for row in FakeDrive.receipt.payload['steps']}
     assert 'failure_transcript' not in recorded
+
+
+def test_model_cache_publication_happens_only_after_daemon_shutdown(
+    tmp_path,
+    monkeypatch,
+    verify_installation,
+) -> None:
+    from installation_verifier import receipt as receipt_mod
+
+    events = []
+    daecore_exe = tmp_path / 'daecore.exe'
+    daecore_exe.touch()
+    box = SimpleNamespace(
+        daecore_exe=daecore_exe,
+        models_home=tmp_path / 'models',
+        port=61999,
+        root=tmp_path / 'box',
+        run_id='ca11ca11ca11',
+    )
+
+    class FakeReceipt:
+        payload = {'measurements': [], 'open_claims': [], 'steps': []}
+
+        def open_claim(self, **fields):
+            self.payload['open_claims'].append(fields)
+
+        def finish(self, *, finished_at):
+            del finished_at
+            return receipt_mod.STATUS_DEGRADED
+
+    class FakeDrive:
+        receipt = FakeReceipt()
+        failures = []
+        attachments = []
+
+        def run(self, *args, **_kwargs):
+            events.append(('run', args))
+            return runner.Outcome(tuple(args), 0, '', '', 1.0)
+
+        def step(self, name, *_args, **_kwargs):
+            events.append(('step', name))
+
+        def record(self, name, **_fields):
+            events.append(('record', name))
+
+        def write_failure_transcript(self, _path):
+            return None
+
+    tooling_root = tooling.ensure_root(tmp_path / 'tooling')
+    monkeypatch.setattr(
+        verify_installation,
+        '_port_settles',
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        verify_installation.tooling,
+        'publish_model_blobs',
+        lambda *_args, **_kwargs: (
+            events.append(('publish',))
+            or tooling.BlobTransfer(files=1, bytes=3)
+        ),
+    )
+    monkeypatch.setattr(verify_installation, '_say', lambda _line: None)
+
+    verify_installation._finish(
+        FakeReceipt(),
+        FakeDrive(),
+        box,
+        SimpleNamespace(
+            keep_sandbox=True,
+            receipt=tmp_path / 'receipt.json',
+            measurement_obligations=(),
+        ),
+        tooling_root=tooling_root,
+        publish_model_cache=True,
+    )
+
+    assert events.index(('run', ('disable',))) < events.index(('publish',))
+    assert events.index(('record', 'no_daemon_left_listening')) < events.index(
+        ('publish',)
+    )

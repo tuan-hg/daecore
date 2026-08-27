@@ -2,12 +2,10 @@
 import json
 from types import SimpleNamespace
 
-from installation_verifier import runner
+from installation_verifier import runner, scenarios
 
 
-def test_only_a_positive_contracted_index_count_proves_publication(
-    verify_installation,
-) -> None:
+def test_only_a_positive_contracted_index_count_proves_publication() -> None:
     def outcome(payload, *, returncode=0):
         return runner.Outcome(
             ('daecore', 'reports', 'stats', '--json'),
@@ -17,19 +15,19 @@ def test_only_a_positive_contracted_index_count_proves_publication(
             3.0,
         )
 
-    assert verify_installation._published_index_chunks(outcome({
+    assert scenarios.published_index_chunks(outcome({
         'schema_version': 1, 'ok': True, 'index': {'chunks': 2},
     })) == 2
-    assert verify_installation._published_index_chunks(outcome({
+    assert scenarios.published_index_chunks(outcome({
         'schema_version': 1, 'ok': True, 'index': {'chunks': 0},
     })) is None
-    assert verify_installation._published_index_chunks(outcome({
+    assert scenarios.published_index_chunks(outcome({
         'schema_version': 1, 'ok': True, 'index': None,
     })) is None
-    assert verify_installation._published_index_chunks(outcome({
+    assert scenarios.published_index_chunks(outcome({
         'schema_version': 1, 'ok': False, 'index': {'chunks': 2},
     }, returncode=1)) is None
-    assert verify_installation._published_index_chunks(outcome({
+    assert scenarios.published_index_chunks(outcome({
         'schema_version': 2, 'ok': True, 'index': {'chunks': 2},
     })) is None
 
@@ -74,6 +72,46 @@ def test_only_the_exact_update_provenance_refusal_allows_later_claims(
     malformed = Drive(outcome(1, 'update failed after starting'))
     assert verify_installation._exercise_update_provenance(malformed) is False
     assert malformed.retained == [malformed.outcome]
+
+
+def test_release_key_storage_requires_a_readable_strong_backend(
+    tmp_path,
+    verify_installation,
+) -> None:
+    home = tmp_path / 'home'
+    if verify_installation.sys.platform == 'win32':
+        sealed = home / '.keystore' / 'tpm-windows.sealed'
+        sealed.parent.mkdir(parents=True)
+        sealed.write_bytes(b'sealed-not-key-bytes')
+
+    class Drive:
+        box = SimpleNamespace(home=home)
+
+        def __init__(self, backend):
+            self.backend = backend
+            self.rows = []
+            self.retained = []
+
+        def probe_key_storage(self):
+            return (
+                runner.Outcome(('python', '-c'), 0, '{}', '', 1.0),
+                {'backend': self.backend, 'key_present': True},
+            )
+
+        def retain_for_diagnosis(self, outcome):
+            self.retained.append(outcome)
+
+        def record(self, name, **fields):
+            self.rows.append((name, fields))
+
+    strong = Drive('tpm')
+    weak = Drive('machine_derived')
+
+    assert verify_installation._exercise_platform_key_storage(strong) is True
+    assert verify_installation._exercise_platform_key_storage(weak) is False
+    assert dict(strong.rows)['platform_key_storage']['status'] == 'passed'
+    assert dict(weak.rows)['platform_key_storage']['status'] == 'failed'
+    assert len(weak.retained) == 1
 
 
 def test_provisioned_doctor_runs_after_the_daemon_is_ready(
@@ -193,18 +231,83 @@ def test_an_unchanged_tree_is_measured_as_a_cache_aware_rebuild(
             measured.append(name)
             self.receipt.payload['measurements'].append({'name': name})
 
+        def measure_outcome(self, name, *_args, **_kwargs):
+            measured.append(name)
+            self.receipt.payload['measurements'].append({'name': name})
+
         def run(self, *args):
             return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
 
         def assert_names(self, *_args, **_kwargs):
+            return SimpleNamespace(status='passed')
+
+        def record(self, *_args, **_kwargs):
             return None
 
     verify_installation._measure_envelope(
-        Drive(), SimpleNamespace(repeats=1), index_published=True,
+        Drive(),
+        SimpleNamespace(
+            repeats=1,
+            measurement_obligations=(
+                'status_warm',
+                'memory_write_ack',
+                'version_probe',
+                'recall_first',
+                'recall_warm',
+                'refresh_warm_rebuild',
+            ),
+        ),
+        index_published=True,
     )
 
     assert 'refresh_warm_rebuild' in measured
     assert 'refresh_noop' not in measured
     assert 'delta_refresh' not in measured
+    assert 'recall_first' in measured
     opened = {row['name'] for row in Drive.receipt.payload['open_claims']}
-    assert 'measurement:delta_refresh' in opened
+    assert 'measurement:delta_refresh' not in opened
+
+
+def test_memory_write_measurements_use_distinct_records(
+    verify_installation,
+) -> None:
+    commands = []
+
+    class Receipt:
+        payload = {'measurements': [], 'open_claims': []}
+
+        def open_claim(self, **fields):
+            self.payload['open_claims'].append(fields)
+
+    class Drive:
+        receipt = Receipt()
+
+        def measure(self, name, *, args, repeats, **_kwargs):
+            if name == 'memory_write_ack':
+                commands.extend(args(index) for index in range(repeats))
+            self.receipt.payload['measurements'].append({'name': name})
+
+        def run(self, *args):
+            return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
+
+        def assert_names(self, *_args, **_kwargs):
+            return SimpleNamespace(status='passed')
+
+        def measure_outcome(self, name, *_args, **_kwargs):
+            self.receipt.payload['measurements'].append({'name': name})
+
+        def record(self, *_args, **_kwargs):
+            return None
+
+    obligations = (
+        'status_warm', 'memory_write_ack', 'version_probe', 'recall_first',
+        'recall_warm', 'refresh_warm_rebuild',
+    )
+    verify_installation._measure_envelope(
+        Drive(),
+        SimpleNamespace(repeats=3, measurement_obligations=obligations),
+        index_published=True,
+    )
+
+    assert len(commands) == 3
+    assert len(set(commands)) == 3

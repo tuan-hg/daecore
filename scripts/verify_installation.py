@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Verify a built Daecore artifact as an installed system.
 
-    python scripts/verify_installation.py --pipx-python C:/verifier-pipx/Scripts/python.exe
-    python scripts/verify_installation.py --pipx-python /opt/verifier/bin/python --keep-sandbox
+    python scripts/verify_installation.py --profile quick
+    python scripts/verify_installation.py --profile update --baseline-manifest PATH
+    python scripts/verify_installation.py --profile release --keep-sandbox
 
 The run installs the exact wheel named by a custody manifest into an isolated
 pipx home, proves the installed package is what imports, compares the source
@@ -19,15 +20,16 @@ reads exactly like one that passed it.
 The run never touches the operator's Daecore home, daemon, model cache, host
 configuration, or keychain. Its child environments are built from an allow-list
 rather than inherited, its state lives under one sentinel-marked root, and it
-uses the machine-derived key tier so that no keychain entry is ever written —
-which also means it records integration-only key-storage evidence and cannot
-satisfy a release profile's platform key-storage requirement.
+blocks the operator's OS keychain. Quick and update may use the explicit weak
+development fallback; release does not, and on Windows must read the redirected
+DPAPI-sealed backend back successfully.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -35,7 +37,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_release as release_custody  # noqa: E402
-from installation_verifier import runner, sandbox  # noqa: E402
+from installation_verifier import (  # noqa: E402
+    profiles,
+    runner,
+    sandbox,
+    scenarios,
+    tooling,
+)
 from installation_verifier.receipt import (  # noqa: E402
     STATUS_DEGRADED,
     STATUS_FAILED,
@@ -51,18 +59,13 @@ from installation_verifier.receipt import (  # noqa: E402
 # exactly like one that was never an obligation.
 BASELINE_MEASUREMENTS = ('status_warm', 'memory_write_ack', 'version_probe')
 INDEX_DERIVED_MEASUREMENTS = (
-    'recall_cold',
+    'recall_first',
     'recall_warm',
-    'composed_operation',
     'refresh_warm_rebuild',
-    'delta_refresh',
-    'full_refresh',
 )
 DAEMON_MEASUREMENTS = ('daemon_restart',)
 MEASUREMENT_OBLIGATIONS = (
-    *BASELINE_MEASUREMENTS,
-    *INDEX_DERIVED_MEASUREMENTS,
-    *DAEMON_MEASUREMENTS,
+    *profiles.resolve(profiles.RELEASE).measurements,
 )
 
 
@@ -188,24 +191,6 @@ def _json_object(outcome: runner.Outcome) -> dict[str, object] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _published_index_chunks(outcome: runner.Outcome) -> int | None:
-    """Return a positive published chunk count from the contracted stats view."""
-    if not outcome.accepted:
-        return None
-    payload = _json_object(outcome)
-    index = payload.get('index') if payload else None
-    chunks = index.get('chunks') if isinstance(index, dict) else None
-    if (
-        payload
-        and payload.get('schema_version') == 1
-        and payload.get('ok') is True
-        and type(chunks) is int
-        and chunks > 0
-    ):
-        return chunks
-    return None
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -217,21 +202,40 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         '--pipx-python',
         type=Path,
-        required=True,
-        help='Interpreter that owns a pipx installation. Must not be the '
-             'operator user-site pipx: the sandbox redirects APPDATA, which '
-             'moves the user-site root out from under it.',
+        help='Optional interpreter that owns pipx. By default the verifier '
+             'provisions and reuses its own pinned pipx environment.',
+    )
+    parser.add_argument(
+        '--tooling-root',
+        type=Path,
+        default=tooling.DEFAULT_ROOT,
+        help='Persistent sentinel-owned root for pinned pipx and verified '
+             'model blobs (default: %(default)s).',
+    )
+    parser.add_argument(
+        '--baseline-manifest',
+        type=Path,
+        help='Explicit supported-baseline custody manifest. Required only '
+             'for the update profile.',
+    )
+    parser.add_argument(
+        '--candidate-source',
+        type=Path,
+        default=sandbox.repository_root(),
+        help='Exact source tree the update profile promotes (default: the '
+             'current repository).',
     )
     parser.add_argument(
         '--receipt',
         type=Path,
-        default=Path('dist/installation-verification.json'),
-        help='Where to write the receipt.',
+        help='Where to write the receipt. The default is a unique run-id path '
+             'under dist/.',
     )
     parser.add_argument(
         '--profile',
-        default='local-windows-integration',
-        help='Receipt profile label.',
+        choices=profiles.names(),
+        default=profiles.QUICK,
+        help='Closed verification contract (default: %(default)s).',
     )
     parser.add_argument(
         '--keep-sandbox',
@@ -245,46 +249,152 @@ def main(argv: list[str] | None = None) -> int:
         help='Samples per warm measurement.',
     )
     args = parser.parse_args(argv)
+    explicit_receipt = args.receipt is not None
+    profile = profiles.resolve(args.profile)
+    args.measurement_obligations = profile.measurements
+    if profile.requires_baseline and args.baseline_manifest is None:
+        parser.error('--profile update requires --baseline-manifest')
+    if not profile.requires_baseline and args.baseline_manifest is not None:
+        parser.error('--baseline-manifest is accepted only by --profile update')
 
     manifest = args.manifest.resolve()
     if not manifest.is_file():
         raise SystemExit(f'no custody manifest at {manifest}')
     wheel, sdist, payload = _resolve_artifacts(manifest)
+    baseline: tuple[Path, Path, dict] | None = None
+    if args.baseline_manifest is not None:
+        baseline_manifest = args.baseline_manifest.resolve()
+        if not baseline_manifest.is_file():
+            raise SystemExit(f'no baseline custody manifest at {baseline_manifest}')
+        baseline = _resolve_artifacts(baseline_manifest)
 
-    box = sandbox.create()
+    try:
+        tooling_root = tooling.ensure_root(args.tooling_root)
+    except tooling.ToolingError as exc:
+        raise SystemExit(str(exc)) from exc
+    box = sandbox.create(retained=args.keep_sandbox)
+    sandbox.write_product_authority(box)
+    if args.receipt is None:
+        args.receipt = Path('dist') / (
+            f'installation-verification-{profile.name}-{box.run_id}.json'
+        )
+    operator_roots = [
+        str(Path(sys.prefix).resolve()),
+        str(manifest.parent),
+        str(args.candidate_source.resolve()),
+    ]
+    if args.baseline_manifest is not None:
+        operator_roots.append(str(args.baseline_manifest.resolve().parent))
+    ambient_launcher = shutil.which('daecore')
+    if ambient_launcher:
+        launcher_path = Path(ambient_launcher).resolve()
+        operator_roots.append(str(launcher_path.parent.parent))
+    if args.pipx_python is not None:
+        operator_roots.append(str(args.pipx_python.resolve().parent.parent))
     try:
         receipt = Receipt(
             path=args.receipt.resolve(),
             profile=args.profile,
+            required_scenarios=profile.scenarios,
             run_id=box.run_id,
             started_at=runner.utc_stamp(),
-            roles=box.roles(),
+            roles={
+                **box.roles(),
+                str(tooling_root): 'verifier_tooling',
+            },
+            operator_roots=tuple(operator_roots),
+            trusted_roots=(str(tooling_root), str(box.root)),
+            lock_path=(
+                tooling.receipt_lock_path(tooling_root, args.receipt.resolve())
+                if explicit_receipt
+                else None
+            ),
+            path_is_unique=not explicit_receipt,
         )
     except BaseException:
         sandbox.remove(box)
         raise
-    leaked = sandbox.assert_no_ambient_leak()
-    receipt.environment_policy(
-        ambient_daecore_variables_dropped=leaked,
-        key_storage='machine-derived tier; integration-only evidence',
-        model_cache='cold sandbox-owned',
-        daemon_port=box.port,
-        control_root_is_home_sibling=box.control.parent == box.home.parent,
-        pipx_shape_preserved=box.pipx_home.name == 'pipx',
-    )
     receipt.artifact(
-        manifest=str(manifest.name),
-        wheel=wheel.name,
-        sdist=sdist.name,
-        **_artifact_digests(payload, manifest_path=manifest),
+        candidate_manifest=str(manifest.name),
+        candidate_wheel=wheel.name,
+        candidate_sdist=sdist.name,
+        **{
+            f'candidate_{key}': value
+            for key, value in _artifact_digests(
+                payload, manifest_path=manifest,
+            ).items()
+        },
     )
+    if baseline is not None:
+        baseline_wheel, baseline_sdist, baseline_payload = baseline
+        baseline_digests = _artifact_digests(
+            baseline_payload,
+            manifest_path=args.baseline_manifest.resolve(),
+        )
+        receipt.artifact(
+            baseline_manifest=args.baseline_manifest.resolve().name,
+            baseline_wheel=baseline_wheel.name,
+            baseline_sdist=baseline_sdist.name,
+            baseline_version=str(baseline_payload['package']['version']),
+            **{
+                f'baseline_{key}': value
+                for key, value in baseline_digests.items()
+            },
+        )
 
-    drive = runner.Runner(box, receipt)
+    drive = runner.Runner(
+        box,
+        receipt,
+        allow_weak_encryption=profile.allow_weak_encryption,
+    )
     _say(f'sandbox: {box.root}')
     _say(f'receipt: {args.receipt}')
 
+    cacheable = False
     try:
-        installed = drive.install_exact_wheel(wheel, args.pipx_python.resolve())
+        pipx_runtime = tooling.ensure_pipx(tooling_root, args.pipx_python)
+        leaked = sandbox.assert_no_ambient_leak()
+        receipt.environment_policy(
+            ambient_daecore_variables_dropped=leaked,
+            key_storage=(
+                'strong backend required; operator keychain blocked'
+                if not profile.allow_weak_encryption
+                else 'weak fallback allowed; operator keychain blocked'
+            ),
+            model_cache=(
+                'verifier-owned content-addressed warm cache'
+                if profile.use_model_blob_cache
+                else 'cold sandbox-owned'
+            ),
+            package_cache='cold sandbox-owned and removed with the run',
+            pipx_version=pipx_runtime.version,
+            pipx_python=pipx_runtime.python_version,
+            pipx_managed=pipx_runtime.managed,
+            daemon_port=box.port,
+            control_root_is_home_sibling=box.control.parent == box.home.parent,
+            pipx_shape_preserved=box.pipx_home.name == 'pipx',
+        )
+        if profile.use_model_blob_cache:
+            seeded = tooling.seed_model_blobs(tooling_root, box.models_home)
+            drive.record(
+                'model_blob_cache_seeded',
+                status=(
+                    STATUS_PASSED if seeded.rejected == 0 else STATUS_FAILED
+                ),
+                detail=(
+                    f'{seeded.files} digest-checked model blobs transferred; '
+                    'the candidate must hash them and mint fresh receipts'
+                ),
+                data=seeded.as_dict(),
+            )
+        install_wheel = baseline[0] if baseline is not None else wheel
+        install_payload = baseline[2] if baseline is not None else payload
+        installed_role = 'baseline' if baseline is not None else 'candidate'
+        installed = drive.install_exact_wheel(
+            install_wheel,
+            pipx_runtime.python,
+            artifact_role=installed_role,
+        )
         if installed.status != STATUS_PASSED:
             # Everything downstream needs the installed console script, so the
             # remaining obligations are declared open rather than attempted and
@@ -296,28 +406,112 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             drive.verify_installed_distribution(
-                expected_version=str(payload['package']['version'])
+                artifact_role=installed_role,
+                expected_version=str(install_payload['package']['version'])
             )
-            drive.prove_not_shadowed()
-            drive.prove_payload_equivalence(manifest)
-            index_published = _exercise_lifecycle(drive, args)
-            _measure_envelope(drive, args, index_published=index_published)
+            drive.prove_not_shadowed(artifact_role=installed_role)
+            if profile.name != profiles.UPDATE:
+                drive.prove_payload_equivalence(
+                    manifest,
+                    artifact_role='candidate',
+                    source_root=args.candidate_source,
+                )
+            else:
+                drive.prove_payload_equivalence(
+                    args.baseline_manifest.resolve(),
+                    artifact_role='baseline',
+                    compare_source=False,
+                )
+            if profile.name == profiles.QUICK:
+                cacheable = _exercise_quick(drive)
+            elif profile.name == profiles.UPDATE:
+                if baseline is None:
+                    raise RuntimeError(
+                        'update profile reached execution without its baseline'
+                    )
+                cacheable = _exercise_update(
+                    drive,
+                    args,
+                    candidate_manifest=manifest,
+                    candidate_payload=payload,
+                )
+            else:
+                index_published = _exercise_lifecycle(drive, args)
+                _measure_envelope(drive, args, index_published=index_published)
+                cacheable = False
     except BaseException as exc:
         # The traceback goes to a console nobody keeps. Without this the
         # receipt — the only durable record — would seal whatever verdict the
         # steps completed so far implied, which for an early abort is `passed`.
+        try:
+            sandbox.retain(box)
+            args.keep_sandbox = True
+        except sandbox.SandboxError as retain_exc:
+            drive.record(
+                'sandbox_auto_retain_failed',
+                status=STATUS_FAILED,
+                detail=_exception_summary(retain_exc),
+            )
         drive.record(
             'run_aborted',
             status=STATUS_FAILED,
             detail=_exception_summary(exc),
         )
-        args.keep_sandbox = True
         raise
     finally:
         # One finish, always: a run killed part-way still leaves a receipt whose
         # last recorded step names the boundary it reached.
-        verdict = _finish(receipt, drive, box, args)
+        try:
+            verdict = _finish(
+                receipt,
+                drive,
+                box,
+                args,
+                tooling_root=tooling_root,
+                publish_model_cache=(profile.use_model_blob_cache and cacheable),
+            )
+        except BaseException as exc:
+            # Finalization itself is evidence. Preserve the original failure
+            # class, seal whatever was recorded, and retain any run root that
+            # still exists instead of losing the state needed to diagnose it.
+            if box.root.exists():
+                try:
+                    sandbox.retain(box)
+                    args.keep_sandbox = True
+                except sandbox.SandboxError:
+                    pass
+            try:
+                drive.record(
+                    'finalization_aborted',
+                    status=STATUS_FAILED,
+                    detail=_exception_summary(exc),
+                )
+            finally:
+                if receipt.payload.get('finished_at') is None:
+                    receipt.finish(finished_at=runner.utc_stamp())
+            raise
+        finally:
+            receipt.close()
     return verdict
+
+
+def _exercise_quick(drive: runner.Runner) -> bool:
+    return scenarios.exercise_quick(drive)
+
+
+def _exercise_update(
+    drive: runner.Runner,
+    args: argparse.Namespace,
+    *,
+    candidate_manifest: Path,
+    candidate_payload: dict,
+) -> bool:
+    return scenarios.exercise_update(
+        drive,
+        candidate_manifest=candidate_manifest,
+        candidate_version=str(candidate_payload['package']['version']),
+        candidate_source=args.candidate_source,
+    )
 
 
 def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
@@ -331,7 +525,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
 
     version = drive.run('--version')
     drive.step(
-        'version', version, proof=version.stdout.strip() or 'reported a version'
+        'version', version, proof='the installed runtime reported its version'
     )
 
     # Bootstrap. Recorded as degraded rather than fatal because a failure here
@@ -382,6 +576,8 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         'zarvintel',
         why='the memory just written is not in what the listing returned',
     )
+    if getattr(args, 'profile', None) == profiles.RELEASE:
+        _exercise_platform_key_storage(drive)
 
     # Before intake: what Doctor says about a home that has been created but
     # holds no index yet. The provisioned reading is taken further down, once
@@ -455,7 +651,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     refresh = drive.run('refresh', timeout=3600)
     drive.step('refresh', refresh, required=False, proof='index published')
     published = drive.run('reports', 'stats', '--json')
-    published_chunks = _published_index_chunks(published)
+    published_chunks = scenarios.published_index_chunks(published)
     if published_chunks is None:
         drive.retain_for_diagnosis(published)
     drive.record(
@@ -530,6 +726,41 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     return index_published
 
 
+def _exercise_platform_key_storage(drive: runner.Runner) -> bool:
+    """Read a strong backend back without creating or exposing key bytes."""
+    outcome, payload = drive.probe_key_storage()
+    backend = payload.get('backend') if isinstance(payload, dict) else None
+    key_present = (
+        payload.get('key_present') is True if isinstance(payload, dict) else False
+    )
+    sealed = drive.box.home / '.keystore' / 'tpm-windows.sealed'
+    platform_proof = (
+        backend == 'tpm' and sealed.is_file()
+        if sys.platform == 'win32'
+        else backend in {'tpm', 'os_keychain'}
+    )
+    passed = bool(outcome.ok and key_present and platform_proof)
+    if not passed:
+        drive.retain_for_diagnosis(outcome)
+    drive.record(
+        'platform_key_storage',
+        status=STATUS_PASSED if passed else STATUS_FAILED,
+        detail=(
+            'the existing store key resolves from the isolated strong backend'
+            if passed
+            else 'no isolated strong backend could read the existing store key'
+        ),
+        data={
+            **outcome.receipt_evidence(operation='key_storage_probe'),
+            'backend': backend,
+            'key_present': key_present,
+            'sealed_file_present': sealed.is_file() if sys.platform == 'win32' else None,
+        },
+        duration_ms=outcome.duration_ms,
+    )
+    return passed
+
+
 def _exercise_update_provenance(drive: runner.Runner) -> bool:
     """A wheel installation must not resolve itself to a registry release.
 
@@ -593,14 +824,15 @@ def _port_settles(port: int, *, expected: bool, timeout: float = 15.0) -> bool:
 def _exercise_daemon_lifecycle(
     drive: runner.Runner, args: argparse.Namespace
 ) -> tuple[bool, bool]:
-    """Start, restart, and stop the daemon, reading the socket back each time.
+    """Start, restart, and stop the daemon, reading each transition back.
 
     The exit status of a lifecycle verb says the command ran, not that a
-    listener exists — so every transition is confirmed against the port rather
-    than the command's own account of itself. Driven whatever the index state
-    is: whether a daemon can serve an installation that has not published one
-    is a question about the product, and answering it from the harness would
-    put a claim in the receipt that this run never observed.
+    listener exists. A running transition therefore requires a matching
+    sandbox pidfile and /health identity; a stopped transition requires the
+    port to become free. Driven whatever the index state is: whether a daemon
+    can serve an installation that has not published one is a question about
+    the product, and answering it from the harness would put a claim in the
+    receipt that this run never observed.
 
     Returns ``(operations_unfenced, daemon_ready)``. The verbs after this one do
     not need the daemon but the kill switch would refuse them all; Doctor needs
@@ -610,17 +842,31 @@ def _exercise_daemon_lifecycle(
     box = drive.box
 
     def listening(name: str, *, expected: bool) -> bool:
-        observed = _port_settles(box.port, expected=expected)
+        identity = (
+            sandbox.wait_for_owned_daemon(box, timeout=15.0)
+            if expected
+            else None
+        )
+        observed = bool(identity) if expected else _port_settles(
+            box.port, expected=False,
+        )
+        if expected:
+            detail = (
+                'the sandbox pidfile and /health identify the same daemon'
+                if observed
+                else 'no daemon matching the sandbox pidfile answered /health'
+            )
+        else:
+            detail = (
+                f'run port {box.port} is free as required'
+                if not observed
+                else f'run port {box.port} is still in use'
+            )
         drive.record(
             name,
             status=STATUS_PASSED if observed == expected else STATUS_FAILED,
-            detail=(
-                f'run port {box.port} is '
-                f'{"in use" if observed else "free"} as required'
-                if observed == expected
-                else f'run port {box.port} is '
-                     f'{"in use" if observed else "free"}, expected the opposite'
-            ),
+            detail=detail,
+            data=identity or {},
         )
         return observed == expected
 
@@ -658,7 +904,7 @@ def _exercise_daemon_lifecycle(
     # operator pays interactively, and `restart` verifies the replacement
     # answers /health before returning, so each sample is a whole cycle.
     drive.measure(
-        'daemon_restart',
+        DAEMON_MEASUREMENTS[0],
         args=('restart',),
         repeats=min(args.repeats, 3),
         cost_class='cold',
@@ -792,14 +1038,6 @@ def _exercise_forget(drive: runner.Runner) -> None:
         drive.run('store', 'forget', '--status'),
         'no pending forget operations',
         why='a refused forget left an operation pending',
-    )
-    drive.receipt.open_claim(
-        name='forget_execution_and_cancellation',
-        status=STATUS_NOT_RUN,
-        reason=(
-            'scheduling requires an interactive typed confirmation, which this '
-            'unattended profile cannot supply and must not bypass'
-        ),
     )
 
 
@@ -1158,6 +1396,19 @@ def _close_all_remaining(drive: runner.Runner) -> None:
     )
 
 
+def _close_profile_measurements(drive: runner.Runner, args) -> None:
+    """Name only the measurement obligations owned by the selected profile."""
+    obligations = tuple(
+        getattr(args, 'measurement_obligations', MEASUREMENT_OBLIGATIONS)
+    )
+    _close_measurements(
+        drive,
+        obligations,
+        'this profile defines no scenario that drives it',
+        status=STATUS_UNDRIVEN,
+    )
+
+
 def _measure_envelope(
     drive: runner.Runner, args: argparse.Namespace, *, index_published: bool
 ) -> None:
@@ -1168,25 +1419,28 @@ def _measure_envelope(
     two phases disagree: memory dipping between them would leave a published
     index with its recall obligations recorded as never run.
     """
+    status_warm, memory_write_ack, version_probe = BASELINE_MEASUREMENTS
+    recall_first, recall_warm, refresh_warm_rebuild = INDEX_DERIVED_MEASUREMENTS
     drive.measure(
-        'status_warm',
+        status_warm,
         args=('status',),
         repeats=args.repeats,
         cost_class='warm',
         notes='steady-state read of installation and workspace state',
     )
     drive.measure(
-        'memory_write_ack',
-        args=(
+        memory_write_ack,
+        args=lambda sample: (
             'remember',
-            'The marbeck coefficient measures retrieval spread across shards.',
+            'The marbeck acknowledgement sample '
+            f'{sample + 1} records a distinct installed write.',
         ),
         repeats=args.repeats,
         cost_class='warm',
         notes='public memory-write acknowledgement, model-free',
     )
     drive.measure(
-        'version_probe',
+        version_probe,
         args=('--version',),
         repeats=args.repeats,
         cost_class='cold',
@@ -1203,31 +1457,32 @@ def _measure_envelope(
         _close_all_remaining(drive)
         return
 
-    # Before any recall is timed, prove recall returns the seeded document at
-    # all: a search that finds nothing exits zero, and its timings would bank
-    # as a clean distribution over an empty result.
-    drive.assert_names(
+    # One call owns both the first-call timing and its correctness readback. A
+    # separate assertion call would warm the exact operation then mislabel the
+    # second call as cold.
+    first_recall = drive.run('search', 'zarvintel handshake quorum drift')
+    first_recall_readback = drive.assert_names(
         'recall_returns_the_seeded_document',
-        drive.run('search', 'zarvintel handshake quorum drift'),
+        first_recall,
         'zarvintel',
         why='recall exited zero without returning the seeded document',
     )
-    drive.measure(
-        'recall_cold',
-        args=('search', 'zarvintel handshake quorum drift'),
-        repeats=1,
-        cost_class='cold',
-        notes='first recall against fresh state; includes model load',
+    drive.measure_outcome(
+        recall_first,
+        first_recall,
+        valid=first_recall_readback.status == STATUS_PASSED,
+        cost_class='first-call',
+        notes='first measured recall; the same call must return the seeded document',
     )
     drive.measure(
-        'recall_warm',
+        recall_warm,
         args=('search', 'zarvintel handshake quorum drift'),
         repeats=args.repeats,
         cost_class='warm',
         notes='steady-state recall after the model is resident',
     )
     drive.measure(
-        'refresh_warm_rebuild',
+        refresh_warm_rebuild,
         args=('refresh',),
         repeats=1,
         cost_class='warm',
@@ -1236,14 +1491,35 @@ def _measure_envelope(
             'retained, but the operation still requires build residency'
         ),
     )
-    _close_all_remaining(drive)
+    measured = {
+        row.get('name') for row in drive.receipt.payload.get('measurements', [])
+    }
+    missing = sorted(set(args.measurement_obligations) - measured)
+    drive.record(
+        'measurement_driver_coverage',
+        status=STATUS_PASSED if not missing else STATUS_FAILED,
+        detail=(
+            'every release measurement obligation was driven'
+            if not missing
+            else f'measurement drivers missing for {missing}'
+        ),
+        data={'missing_count': len(missing)},
+    )
 
 
-def _finish(receipt: Receipt, drive: runner.Runner, box: sandbox.Sandbox, args) -> int:
+def _finish(
+    receipt: Receipt,
+    drive: runner.Runner,
+    box: sandbox.Sandbox,
+    args,
+    *,
+    tooling_root: Path | None = None,
+    publish_model_cache: bool = False,
+) -> int:
     # Closed here rather than at the end of the measurement phase, because the
     # phase is skipped entirely when the install fails or a step raises — the
     # two runs whose obligations most need naming.
-    _close_all_remaining(drive)
+    _close_profile_measurements(drive, args)
     # `install` readiness can start a daemon. Stop it through the installed
     # public lifecycle command, whose sandboxed home/control roots identify the
     # owned process. Never infer process ownership from the port and kill it.
@@ -1269,6 +1545,41 @@ def _finish(receipt: Receipt, drive: runner.Runner, box: sandbox.Sandbox, args) 
                  'stop it before reusing this host'
         ),
     )
+    if publish_model_cache:
+        if listening or tooling_root is None:
+            drive.record(
+                'model_blob_cache_published',
+                status=STATUS_FAILED,
+                detail=(
+                    'model cache publication refused because daemon shutdown '
+                    'or tooling ownership was not proven'
+                ),
+            )
+        else:
+            try:
+                published = tooling.publish_model_blobs(
+                    tooling_root, box.models_home,
+                )
+            except tooling.ToolingError as exc:
+                drive.record(
+                    'model_blob_cache_published',
+                    status=STATUS_FAILED,
+                    detail=_exception_summary(exc),
+                )
+            else:
+                drive.record(
+                    'model_blob_cache_published',
+                    status=(
+                        STATUS_PASSED
+                        if published.rejected == 0
+                        else STATUS_FAILED
+                    ),
+                    detail=(
+                        f'{published.files} digest-verified model blobs '
+                        'published after daemon shutdown'
+                    ),
+                    data=published.as_dict(),
+                )
     if args.keep_sandbox:
         _say(f'sandbox retained at {box.root}')
         drive.record(
@@ -1295,30 +1606,39 @@ def _finish(receipt: Receipt, drive: runner.Runner, box: sandbox.Sandbox, args) 
 
     # Written before the seal so the receipt can name it, and after teardown so
     # a shutdown or cleanup failure is in it too.
-    transcript = args.receipt.resolve().with_suffix('.transcript.txt')
-    digest = drive.write_failure_transcript(transcript)
-    if digest is not None:
-        drive.record(
-            'failure_transcript',
-            status=STATUS_PASSED,
-            detail=f'{len(drive.failures)} failing child command(s) recorded',
-            data={'file': transcript.name, 'sha256': digest},
+    transcript: Path | None = None
+    digest: str | None = None
+    try:
+        transcript = (
+            tooling.diagnostic_path(tooling_root, box.run_id)
+            if tooling_root is not None
+            else args.receipt.resolve().parent
+            / '.installation-verifier-diagnostics'
+            / f'{box.run_id}.transcript.txt'
         )
-    else:
-        # A clean run must not leave a previous run's failures sitting
-        # beside its receipt under this run's name.
-        try:
-            transcript.unlink(missing_ok=True)
-        except OSError as exc:
+        digest = drive.write_failure_transcript(transcript)
+        if digest is not None:
             drive.record(
                 'failure_transcript',
-                status=STATUS_FAILED,
-                detail=(
-                    'a stale transcript from a previous run could not '
-                    f'be removed: {exc}'
-                ),
-                data={'file': transcript.name},
+                status=STATUS_PASSED,
+                detail=f'{len(drive.failures)} failing child command(s) recorded',
+                data={'file': transcript.name, 'sha256': digest},
             )
+        else:
+            # A clean run must not leave a previous run's failures sitting
+            # under this run's name.
+            transcript.unlink(missing_ok=True)
+    except BaseException as exc:
+        # A local troubleshooting aid may fail, but it must never prevent the
+        # durable receipt from sealing. The failed diagnostic is itself part
+        # of the verdict.
+        drive.record(
+            'failure_transcript',
+            status=STATUS_FAILED,
+            detail=_exception_summary(exc),
+        )
+        transcript = None
+        digest = None
 
     # Sealed last, so teardown — the phase that can strand a live daemon or
     # leave debris on the operator's machine — is inside the verdict rather
@@ -1335,7 +1655,7 @@ def _finish(receipt: Receipt, drive: runner.Runner, box: sandbox.Sandbox, args) 
     for row in receipt.payload['steps']:
         if row['status'] in {STATUS_FAILED, STATUS_DEGRADED}:
             _say(f"  {row['status']}: {row['name']} -- {row.get('detail', '')[:160]}")
-    if digest is not None:
+    if digest is not None and transcript is not None:
         _say(f'what failed, in full: {transcript}')
     for claim in receipt.payload['open_claims']:
         _say(f"  open: {claim['name']} -- {claim['reason'][:160]}")

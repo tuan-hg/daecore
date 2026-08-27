@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,7 +50,54 @@ STATUS_NOT_RUN = 'not_run'
 STATUS_UNDRIVEN = 'undriven'
 
 
-def _operator_surfaces() -> tuple[str, ...]:
+class ReceiptError(RuntimeError):
+    """A durable receipt path cannot be owned safely by this run."""
+
+
+def _windows_path_aliases(path: Path) -> set[str]:
+    aliases = {str(path)}
+    if os.name != 'nt':
+        return aliases
+    try:
+        import ctypes
+
+        for api_name in ('GetLongPathNameW', 'GetShortPathNameW'):
+            api = getattr(ctypes.windll.kernel32, api_name)
+            buffer = ctypes.create_unicode_buffer(32768)
+            length = api(str(path), buffer, len(buffer))
+            if 0 < length < len(buffer):
+                aliases.add(buffer.value)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return aliases
+
+
+def _path_spellings(path: str | Path) -> tuple[str, ...]:
+    # Keep the spelling the caller supplied as well as the resolved target.
+    # On POSIX, common roots such as /tmp and /home may be symlinks; retaining
+    # only the target would let child output containing the public spelling
+    # pass both redaction and leak detection.
+    literal = Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
+    candidates = {literal, literal.resolve(strict=False)}
+    spellings: set[str] = set()
+    for candidate in candidates:
+        for alias in _windows_path_aliases(candidate):
+            variants = {alias, alias.replace('\\', '/')}
+            spellings |= variants
+            spellings |= {json.dumps(item)[1:-1] for item in variants}
+    return tuple(sorted(spellings, key=len, reverse=True))
+
+
+def _replace_path(text: str, path: str | Path, replacement: str) -> str:
+    flags = re.IGNORECASE if os.name == 'nt' else 0
+    for spelling in _path_spellings(path):
+        text = re.sub(
+            re.escape(spelling), lambda _match: replacement, text, flags=flags,
+        )
+    return text
+
+
+def _operator_surfaces(extra: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Roots a verification run must never name in its evidence.
 
     The repository is included alongside the profile: on a host where the
@@ -58,37 +106,63 @@ def _operator_surfaces() -> tuple[str, ...]:
     """
     from installation_verifier.sandbox import repository_root  # noqa: PLC0415
 
-    return (str(Path.home()), str(repository_root()))
+    roots = (str(Path.home()), str(repository_root()), *extra)
+    unique: dict[str, str] = {}
+    for root in roots:
+        if not root:
+            continue
+        literal = os.path.abspath(os.path.expanduser(root))
+        key = os.path.normcase(literal)
+        unique.setdefault(key, literal)
+    return tuple(unique.values())
 
 
-def _operator_paths_in(text: str) -> set[str]:
+def _operator_paths_in(
+    text: str,
+    *,
+    roots: tuple[str, ...] | None = None,
+    trusted_roots: tuple[str, ...] = (),
+) -> set[str]:
     """Every operator root the given text names, in any spelling.
 
     Both separators and both escapings: a Windows path arrives in JSON with its
     backslashes doubled, so matching only the raw form would report a clean
     receipt for a leaking one.
     """
+    searchable = text
+    for trusted in trusted_roots:
+        searchable = _replace_path(searchable, trusted, '<trusted_verifier_root>')
     found = set()
-    for root in _operator_surfaces():
+    for root in roots or _operator_surfaces():
         if not root:
             continue
-        spellings = {root, root.replace('\\', '/')}
-        spellings |= {json.dumps(item)[1:-1] for item in tuple(spellings)}
-        if any(spelling in text for spelling in spellings):
+        flags = re.IGNORECASE if os.name == 'nt' else 0
+        if any(
+            re.search(re.escape(spelling), searchable, flags=flags)
+            for spelling in _path_spellings(root)
+        ):
             found.add(root)
     return found
 
 
-def _redact_operator_paths(text: str) -> str:
+def _redact_operator_paths(
+    text: str,
+    *,
+    roots: tuple[str, ...] | None = None,
+) -> str:
+    surfaces = roots or _operator_surfaces()
     replacements = {
-        str(Path.home()): '<operator_home>',
-        _operator_surfaces()[1]: '<repository_root>',
+        root: (
+            '<operator_home>' if index == 0
+            else '<repository_root>' if index == 1
+            else f'<operator_surface_{index - 1}>'
+        )
+        for index, root in enumerate(surfaces)
     }
     for absolute, role in sorted(
         replacements.items(), key=lambda item: -len(item[0])
     ):
-        text = text.replace(absolute, role)
-        text = text.replace(absolute.replace('\\', '/'), role)
+        text = _replace_path(text, absolute, role)
     return text
 
 
@@ -124,12 +198,29 @@ class Receipt:
         *,
         path: Path,
         profile: str,
+        required_scenarios: tuple[str, ...] = (),
         run_id: str,
         started_at: str,
         roles: dict[str, str],
+        operator_roots: tuple[str, ...] = (),
+        trusted_roots: tuple[str, ...] = (),
+        lock_path: Path | None = None,
+        path_is_unique: bool = False,
     ) -> None:
         self._path = Path(path)
         self._roles = dict(roles)
+        self._operator_roots = _operator_surfaces(operator_roots)
+        self._trusted_roots = tuple(
+            os.path.abspath(os.path.expanduser(root)) for root in trusted_roots
+        )
+        self._lock_path = (
+            None
+            if path_is_unique
+            else Path(lock_path) if lock_path is not None
+            else self._path.with_name(self._path.name + '.lock')
+        )
+        self._lock_handle = None
+        self._run_id = run_id
         # Leaks are detected on the raw text at record time, never on the
         # sealed payload: redaction runs first, and one of the roles it
         # rewrites (`sandbox_models`) is operator-supplied — pointing it into
@@ -139,6 +230,7 @@ class Receipt:
         self._payload: dict[str, Any] = {
             'schema': SCHEMA,
             'profile': self.redact(profile),
+            'required_scenarios': list(required_scenarios),
             'run_id': run_id,
             'started_at': started_at,
             'finished_at': None,
@@ -157,7 +249,65 @@ class Receipt:
             'measurements': [],
             'open_claims': [],
         }
-        self.flush()
+        self._acquire_path_lock()
+        try:
+            self.flush()
+        except BaseException:
+            self.close()
+            raise
+
+    def _acquire_path_lock(self) -> None:
+        """Claim one explicit receipt path for this process lifetime."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self._lock_path
+        if lock_path is None:
+            return
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = lock_path.open('a+b')
+        try:
+            handle.seek(0)
+            if handle.read(1) == b'':
+                handle.seek(0)
+                handle.write(b'0')
+                handle.flush()
+        except OSError as exc:
+            handle.close()
+            raise ReceiptError(
+                f'another verifier run owns receipt path {self._path}'
+            ) from exc
+        try:
+            if os.name == 'nt':
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            handle.close()
+            raise ReceiptError(
+                f'another verifier run owns receipt path {self._path}'
+            ) from exc
+        self._lock_handle = handle
+
+    def close(self) -> None:
+        handle, self._lock_handle = self._lock_handle, None
+        if handle is None:
+            return
+        try:
+            if os.name == 'nt':
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
     # -- redaction ---------------------------------------------------------
 
@@ -169,13 +319,16 @@ class Receipt:
         """
         if isinstance(value, str):
             text = value
-            self._leaks |= _operator_paths_in(text)
+            self._leaks |= _operator_paths_in(
+                text,
+                roots=self._operator_roots,
+                trusted_roots=self._trusted_roots,
+            )
             for absolute, role in sorted(
                 self._roles.items(), key=lambda item: -len(item[0])
             ):
-                text = text.replace(absolute, f'<{role}>')
-                text = text.replace(absolute.replace('\\', '/'), f'<{role}>')
-            return _redact_operator_paths(text)
+                text = _replace_path(text, absolute, f'<{role}>')
+            return _redact_operator_paths(text, roots=self._operator_roots)
         if isinstance(value, dict):
             return {key: self.redact(item) for key, item in value.items()}
         if isinstance(value, list):
@@ -273,10 +426,35 @@ class Receipt:
         self._payload['finished_at'] = finished_at
         leaks = self.operator_path_leaks()
         self._payload['leaked_operator_paths'] = [
-            _redact_operator_paths(path) for path in leaks
+            _redact_operator_paths(path, roots=self._operator_roots)
+            for path in leaks
         ]
 
         statuses = {row['status'] for row in self._payload['steps']}
+        required = tuple(self._payload.get('required_scenarios') or ())
+        latest_steps = {}
+        for row in self._payload['steps']:
+            if isinstance(row, dict) and row.get('name'):
+                latest_steps.setdefault(row['name'], row)
+        missing = [name for name in required if name not in latest_steps]
+        unsatisfied = [
+            name for name in required
+            if name in latest_steps
+            and latest_steps[name].get('status') != STATUS_PASSED
+        ]
+        satisfied = [
+            name for name in required
+            if name in latest_steps
+            and latest_steps[name].get('status') == STATUS_PASSED
+        ]
+        self._payload['scenario_coverage'] = {
+            'complete': not missing and not unsatisfied,
+            'satisfied': satisfied,
+            'missing': missing,
+            'unsatisfied': unsatisfied,
+        }
+        if missing or unsatisfied:
+            statuses.add(STATUS_NOT_RUN)
         # `open` is not a status: an unjudged measurement carries no verdict
         # into the run's own, which is the point of leaving it open. `not_run`
         # does carry — an obligation that produced no data is a gap in the
@@ -312,7 +490,9 @@ class Receipt:
     def flush(self) -> None:
         """Write the receipt atomically so a killed run still leaves one."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        staged = self._path.with_name(self._path.name + '.staged')
+        staged = self._path.with_name(
+            f'.{self._path.name}.{self._run_id}.staged'
+        )
         staged.write_text(
             json.dumps(self._payload, indent=2, sort_keys=True) + '\n',
             encoding='utf-8',
@@ -348,6 +528,7 @@ def distribution(samples: list[float]) -> dict[str, Any]:
 
 __all__ = [
     'Receipt',
+    'ReceiptError',
     'SCHEMA',
     'STATUS_DEGRADED',
     'STATUS_FAILED',
