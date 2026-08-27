@@ -39,6 +39,7 @@ class OperationContext:
     _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     _lease: OperationAdmissionLease | None = field(default=None, repr=False)
     _active: bool = field(default=True, repr=False)
+    _admission_suspended: bool = field(default=False, repr=False)
     _offline_ready: bool = field(default=False, repr=False)
     _offline_phase: str | None = field(default=None, repr=False)
     _mint_token: object | None = field(default=None, repr=False)
@@ -54,9 +55,14 @@ class OperationContext:
 
     @property
     def active(self) -> bool:
-        return self._active and (
+        return self._active and not self._admission_suspended and (
             self._lease is None or self._lease.active
         )
+
+    @property
+    def admission_suspended(self) -> bool:
+        """Whether this context yielded its shared lease to a child operation."""
+        return self._active and self._admission_suspended
 
     @property
     def offline_ready(self) -> bool:
@@ -73,6 +79,7 @@ class OperationContext:
         if posture is Posture.LIVE and lease.exclusive:
             raise OperationAuthorityError("live operation cannot bind an exclusive lease")
         self._lease = lease
+        self._admission_suspended = False
         self._offline_ready = posture is Posture.OFFLINE and lease.exclusive
         if self._offline_ready:
             self._offline_phase = "entering"
@@ -84,6 +91,27 @@ class OperationContext:
         self._offline_phase = None
         if lease is not None:
             lease.release()
+
+    def suspend_admission_lease(self) -> None:
+        """Yield one live shared lease and make this context unusable.
+
+        A coordinator uses this only while a separately admitted child process
+        needs a stronger posture.  Re-entry must go through central admission;
+        merely binding another lock would skip the durable maintenance checks.
+        """
+        if not self.active or self._lease is None:
+            raise OperationAuthorityError(
+                "operation context has no active admission lease to suspend"
+            )
+        if self._lease.exclusive:
+            raise OperationAuthorityError(
+                "exclusive operation admission cannot be delegated"
+            )
+        lease, self._lease = self._lease, None
+        self._admission_suspended = True
+        self._offline_ready = False
+        self._offline_phase = None
+        lease.release()
 
     def _set_offline_phase(self, phase: str) -> None:
         """Bind mutation authority to the durable maintenance phase.

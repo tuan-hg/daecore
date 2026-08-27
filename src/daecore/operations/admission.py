@@ -131,6 +131,73 @@ def _uninstall_transaction_refusal(
     )
 
 
+def _current_barrier_refusal(
+    operation_type: str,
+    *,
+    initiator: Initiator,
+    trace: bool,
+):
+    refusal = _maintenance_refusal(
+        operation_type,
+        initiator=initiator,
+        trace=trace,
+    )
+    if refusal is None:
+        refusal = _uninstall_transaction_refusal(
+            operation_type,
+            initiator=initiator,
+            trace=trace,
+        )
+    return refusal
+
+
+def _acquire_registered_lease(
+    *,
+    operation_type: str,
+    initiator: Initiator,
+    posture: Posture,
+    timeout_sec: float | None,
+    on_wait: Callable[[], None] | None,
+    trace_expected_refusals: bool,
+):
+    exclusive = posture is Posture.RESTRICTED_READ
+    lease_timeout = (
+        _RESTRICTED_READ_ADMISSION_TIMEOUT_SEC
+        if exclusive and timeout_sec is None
+        else 0.0
+        if timeout_sec is None
+        else timeout_sec
+    )
+    lease = acquire_operation_admission_lease(
+        exclusive=exclusive,
+        timeout_sec=lease_timeout,
+        on_wait=on_wait,
+    )
+    if lease is None:
+        raise _refuse(
+            "operation.admission_busy",
+            operation_type,
+            initiator=initiator,
+            reason=(
+                "another Daecore task remained active until the wait ended"
+                if exclusive
+                else "installation maintenance is still active"
+            ),
+            blocked_by=(
+                "another active Daecore task"
+                if exclusive
+                else "installation maintenance"
+            ),
+            posture=(Posture.RESTRICTED_READ if exclusive else Posture.OFFLINE),
+            retryable=True,
+            retry_after_class=(
+                "after-active-operation" if exclusive else "after-maintenance"
+            ),
+            trace=trace_expected_refusals,
+        )
+    return lease
+
+
 def admit_operation(
     operation_type: str,
     *,
@@ -174,17 +241,10 @@ def admit_operation(
         raise ValueError("operation admission timeout must be non-negative")
 
     if not descriptor.safe_during_maintenance:
-        refusal = _maintenance_refusal(
-            operation_type,
-            initiator=initiator,
+        refusal = _current_barrier_refusal(
+            operation_type, initiator=initiator,
             trace=trace_expected_refusals,
         )
-        if refusal is None:
-            refusal = _uninstall_transaction_refusal(
-                operation_type,
-                initiator=initiator,
-                trace=trace_expected_refusals,
-            )
         if refusal is not None:
             raise refusal
 
@@ -208,45 +268,24 @@ def admit_operation(
     if descriptor.safe_during_maintenance or descriptor.minimum_posture is Posture.OFFLINE:
         return context
 
-    exclusive = descriptor.minimum_posture is Posture.RESTRICTED_READ
-    lease_timeout = (
-        _RESTRICTED_READ_ADMISSION_TIMEOUT_SEC
-        if exclusive and timeout_sec is None
-        else 0.0
-        if timeout_sec is None
-        else timeout_sec
-    )
-    lease = acquire_operation_admission_lease(
-        exclusive=exclusive,
-        timeout_sec=lease_timeout,
-        on_wait=on_wait,
-    )
-    if lease is None:
-        context.close()
-        raise _refuse(
-            "operation.admission_busy",
-            operation_type,
+    try:
+        lease = _acquire_registered_lease(
+            operation_type=operation_type,
             initiator=initiator,
-            reason=(
-                "another Daecore task remained active until the wait ended"
-                if exclusive
-                else "installation maintenance is still active"
-            ),
-            blocked_by=(
-                "another active Daecore task"
-                if exclusive
-                else "installation maintenance"
-            ),
-            posture=(
-                Posture.RESTRICTED_READ if exclusive else Posture.OFFLINE
-            ),
-            retryable=True,
-            retry_after_class=(
-                "after-active-operation" if exclusive else "after-maintenance"
-            ),
-            trace=trace_expected_refusals,
+            posture=descriptor.minimum_posture,
+            timeout_sec=timeout_sec,
+            on_wait=on_wait,
+            trace_expected_refusals=trace_expected_refusals,
         )
-    context.bind_admission_lease(lease)
+    except BaseException:
+        context.close()
+        raise
+    try:
+        context.bind_admission_lease(lease)
+    except BaseException:
+        lease.release()
+        context.close()
+        raise
 
     # The maintenance coordinator publishes intent before waiting for shared
     # holders. Rechecking under the shared lease closes check-to-lock races:
@@ -264,6 +303,48 @@ def admit_operation(
         context.close()
         raise refusal
     return context
+
+
+def resume_operation_admission(
+    context: OperationContext,
+    *,
+    timeout_sec: float | None = None,
+    trace_expected_refusals: bool = True,
+) -> None:
+    """Re-admit a suspended live coordinator through the normal barriers."""
+    if not context.admission_suspended:
+        raise ValueError("operation context is not awaiting admission resumption")
+    descriptor = context.descriptor
+    if descriptor.safe_during_maintenance or descriptor.minimum_posture is not Posture.LIVE:
+        raise ValueError("only an admitted live operation can resume a delegated lease")
+    refusal = _current_barrier_refusal(
+        descriptor.operation_type,
+        initiator=context.initiator,
+        trace=trace_expected_refusals,
+    )
+    if refusal is not None:
+        raise refusal
+    lease = _acquire_registered_lease(
+        operation_type=descriptor.operation_type,
+        initiator=context.initiator,
+        posture=descriptor.minimum_posture,
+        timeout_sec=timeout_sec,
+        on_wait=None,
+        trace_expected_refusals=trace_expected_refusals,
+    )
+    try:
+        context.bind_admission_lease(lease)
+    except BaseException:
+        lease.release()
+        raise
+    refusal = _maintenance_refusal(
+        descriptor.operation_type,
+        initiator=context.initiator,
+        trace=trace_expected_refusals,
+    )
+    if refusal is not None:
+        context.suspend_admission_lease()
+        raise refusal
 
 
 def admit_recovery_operation(
@@ -329,4 +410,8 @@ def admit_recovery_operation(
     )
 
 
-__all__ = ["admit_operation", "admit_recovery_operation"]
+__all__ = [
+    "admit_operation",
+    "admit_recovery_operation",
+    "resume_operation_admission",
+]

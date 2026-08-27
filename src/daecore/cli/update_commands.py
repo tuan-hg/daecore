@@ -503,14 +503,17 @@ def _converge_data_migrations(
         return False, 'the new runtime could not inspect required data migrations'
     if not rules:
         return True, None
+    from daecore.operations.runtime import yield_operation_admission
+
     for command in _migration_commands(new_exe, rules):
-        rc = _run(
-            command,
-            check=False,
-            quiet=True,
-            isolated_python=True,
-            cwd=cwd,
-        )
+        with yield_operation_admission():
+            rc = _run(
+                command,
+                check=False,
+                quiet=True,
+                isolated_python=True,
+                cwd=cwd,
+            )
         if rc != 0:
             rendered = ' '.join(command[1:])
             return False, f'`daecore {rendered}` failed with exit {rc}'

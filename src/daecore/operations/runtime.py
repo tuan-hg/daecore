@@ -7,7 +7,11 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from daecore.operations.admission import admit_operation, admit_recovery_operation
+from daecore.operations.admission import (
+    admit_operation,
+    admit_recovery_operation,
+    resume_operation_admission,
+)
 from daecore.operations.context import (
     OperationContext,
     activate_operation_context,
@@ -152,6 +156,52 @@ def domain_operation_scope(operation_type: str) -> Iterator[OperationContext]:
 
 
 @contextmanager
+def yield_operation_admission(
+    *,
+    resume_timeout_sec: float = 30.0,
+) -> Iterator[None]:
+    """Let a child process acquire its own stronger registered posture.
+
+    Direct domain calls have no active CLI context and need no handoff.  Under
+    dispatch, the parent context is unusable for the entire child window and
+    must pass the ordinary durable barriers before it resumes.
+    """
+    current = current_operation_context()
+    if current is None:
+        yield
+        return
+    current.suspend_admission_lease()
+    try:
+        yield
+    except BaseException as child_exc:
+        try:
+            resume_operation_admission(
+                current,
+                timeout_sec=resume_timeout_sec,
+            )
+        except BaseException as resume_exc:
+            # A coordinator that could not regain admission must never remain
+            # usable through a suspended context. Preserve both failures: the
+            # child explains what happened, and the resumption failure explains
+            # why the parent was invalidated.
+            current.close()
+            raise BaseExceptionGroup(
+                'child operation failed and parent admission could not resume',
+                [child_exc, resume_exc],
+            ) from None
+        raise
+    else:
+        try:
+            resume_operation_admission(
+                current,
+                timeout_sec=resume_timeout_sec,
+            )
+        except BaseException:
+            current.close()
+            raise
+
+
+@contextmanager
 def domain_authority_scope(
     *,
     internal_operation_type: str,
@@ -197,4 +247,5 @@ __all__ = [
     "domain_authority_scope",
     "operation_scope",
     "recovery_operation_scope",
+    "yield_operation_admission",
 ]

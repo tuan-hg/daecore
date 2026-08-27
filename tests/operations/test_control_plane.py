@@ -609,6 +609,88 @@ def test_runtime_pointer_replace_requires_matching_operation_authority(
     assert runtime.current_target() == target
 
 
+def test_live_coordinator_is_inactive_while_child_owns_admission(
+    isolated_control: Path,
+) -> None:
+    from daecore.operations.runtime import yield_operation_admission
+
+    with operation_scope(
+        "daecore.cli.update", initiator=Initiator.CLI,
+    ) as parent:
+        assert parent.active is True
+        with yield_operation_admission():
+            assert parent.active is False
+            exclusive = acquire_operation_admission_lease(exclusive=True)
+            assert exclusive is not None
+            exclusive.release()
+        assert parent.active is True
+
+
+def test_failed_child_and_failed_readmission_preserve_both_failures(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daecore.operations import runtime
+
+    class ChildFailure(RuntimeError):
+        pass
+
+    class ResumeFailure(RuntimeError):
+        pass
+
+    parent = None
+    monkeypatch.setattr(
+        runtime,
+        'resume_operation_admission',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ResumeFailure('readmission failed')
+        ),
+    )
+
+    with pytest.raises(BaseExceptionGroup) as caught:
+        with operation_scope(
+            'daecore.cli.update', initiator=Initiator.CLI,
+        ) as parent:
+            with runtime.yield_operation_admission():
+                raise ChildFailure('child failed')
+
+    assert parent is not None
+    assert parent.active is False
+    assert {type(exc) for exc in caught.value.exceptions} == {
+        ChildFailure,
+        ResumeFailure,
+    }
+
+
+def test_successful_child_cannot_leave_a_failed_parent_suspended(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daecore.operations import runtime
+
+    class ResumeFailure(RuntimeError):
+        pass
+
+    parent = None
+    monkeypatch.setattr(
+        runtime,
+        'resume_operation_admission',
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ResumeFailure('readmission failed')
+        ),
+    )
+
+    with pytest.raises(ResumeFailure):
+        with operation_scope(
+            'daecore.cli.update', initiator=Initiator.CLI,
+        ) as parent:
+            with runtime.yield_operation_admission():
+                pass
+
+    assert parent is not None
+    assert parent.active is False
+
+
 def test_key_material_creation_requires_matching_operation_authority(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,

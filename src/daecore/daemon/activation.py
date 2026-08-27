@@ -2292,14 +2292,31 @@ def _ensure_provider(runtime_plan, candidate_python: str, seams, *, ensure) -> N
         env = {**os.environ}
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONHOME", None)
-        rc = subprocess.run(
-            [candidate_python, "-m", "pip", "install", requirement],
-            capture_output=True,
-            env=env,
-            check=False,
-        ).returncode
-        seams.lock_touch()
-        return rc
+        try:
+            completed = subprocess.run(
+                [candidate_python, "-m", "pip", "install", requirement],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=900.0,
+                env=env,
+                check=False,
+            )
+        finally:
+            seams.lock_touch()
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout).strip()[-1000:]
+            raise RuntimeError(
+                f"{requirement} install failed"
+                + (
+                    f": {detail}"
+                    if detail
+                    else f" (exit {completed.returncode})"
+                )
+            )
+        return 0
 
     ensure_runtime_provider(
         runtime_plan,

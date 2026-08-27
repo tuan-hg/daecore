@@ -125,3 +125,36 @@ def test_degraded_model_preparation_keeps_the_transition_going(tmp_path, monkeyp
     from daecore.inference import profile
 
     assert profile.load_state().record.pending['profile'] == 'cpu.v1'
+
+
+def test_provider_install_failure_keeps_the_actionable_pip_detail(
+    monkeypatch,
+) -> None:
+    from daecore.inference import accelerator
+
+    touched = []
+
+    def invoke_install(_plan, *, python_executable, install):
+        assert python_executable == 'candidate-python'
+        install('onnxruntime-directml==1.24.4')
+
+    monkeypatch.setattr(accelerator, 'ensure_runtime_provider', invoke_install)
+    monkeypatch.setattr(
+        activation.subprocess,
+        'run',
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=1,
+            stdout='',
+            stderr='No matching distribution found for this interpreter',
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match='No matching distribution found'):
+        activation._ensure_provider(
+            SimpleNamespace(),
+            'candidate-python',
+            SimpleNamespace(lock_touch=lambda: touched.append(True)),
+            ensure=None,
+        )
+
+    assert touched == [True]

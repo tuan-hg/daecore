@@ -18,7 +18,11 @@ from pathlib import Path
 
 import pytest
 
+from daecore.cli import update_commands
 from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.operations.contract import Initiator
+from daecore.operations.lease import acquire_operation_admission_lease
+from daecore.operations.runtime import operation_scope
 
 _SRC = str(Path(__file__).resolve().parents[2] / 'src')
 
@@ -103,3 +107,46 @@ def test_durable_maintenance_intent_refuses_real_children(
     combined = result.stdout + result.stderr
     assert 'CHILDREN_ADMITTED' not in combined
     assert 'maintenance' in combined.lower()
+
+
+def test_update_yields_shared_admission_to_its_offline_migration(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child refresh must not wait on its parent update's shared lease."""
+    child_entered_exclusive = False
+
+    def _offline_child(_command, **_kwargs):
+        nonlocal child_entered_exclusive
+        lease = acquire_operation_admission_lease(
+            exclusive=True,
+            timeout_sec=0.1,
+        )
+        if lease is None:
+            return 1
+        child_entered_exclusive = True
+        lease.release()
+        return 0
+
+    monkeypatch.setattr(update_commands, '_run', _offline_child)
+    monkeypatch.setattr(
+        update_commands, '_remaining_reconcile_rules',
+        lambda *_args, **_kwargs: [],
+    )
+    action = update_commands._ReconcileAction(
+        'schema', ('refresh', '--all'),
+    )
+
+    with operation_scope(
+        'daecore.cli.update', initiator=Initiator.CLI,
+    ):
+        ok, error = update_commands._converge_data_migrations(
+            'C:/runtime/daecore.exe',
+            'C:/workspace',
+            [action],
+            expected_version='0.2.0',
+        )
+
+    assert ok is True
+    assert error is None
+    assert child_entered_exclusive is True
