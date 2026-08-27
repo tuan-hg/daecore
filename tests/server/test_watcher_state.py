@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import pytest
 
 from daecore import storage
 
@@ -225,6 +228,40 @@ def test_overflow_recovery_continues_after_one_bad_file(tmp_path):
     ]
 
 
+def test_overflow_recovery_yields_to_deep_observation_between_paths(tmp_path):
+    """A foreground observer must run between independently committed paths."""
+    from daecore.server import watcher
+    from daecore.server.change_queue import QueueOutcome
+
+    config = SimpleNamespace()
+    paths = [tmp_path / 'first.md', tmp_path / 'second.md']
+    admissions = iter((True, False, True, True))
+
+    @contextmanager
+    def checkpoint(_name, **_kwargs):
+        yield next(admissions)
+
+    with (
+        patch.object(watcher, '_workspace_inventory_paths', return_value=paths),
+        patch.object(watcher, '_apply_delta_event', return_value=True) as apply,
+        patch(
+            'daecore.server.watcher_state.read_corpus_pause', return_value=None,
+        ),
+        patch(
+            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+            side_effect=checkpoint,
+        ),
+    ):
+        first = watcher._recover_corpus_scope('ws-a', config)
+        second = watcher._recover_corpus_scope('ws-a', config)
+
+    assert first is QueueOutcome.DEFER
+    assert second is QueueOutcome.APPLIED
+    assert [call.args[0] for call in apply.call_args_list] == [
+        paths[0], paths[0], paths[1],
+    ]
+
+
 def test_native_overflow_recovery_is_scoped_and_never_claims_failed_sync(tmp_path):
     from daecore.server import watcher
     from daecore.server.change_queue import QueueOutcome
@@ -245,6 +282,53 @@ def test_native_overflow_recovery_is_scoped_and_never_claims_failed_sync(tmp_pat
     assert outcome is QueueOutcome.RETRY
     sync.assert_called_once_with(Path(tmp_path), source)
     assert not any(event['kind'] == 'native_watcher_recovered' for event in events)
+
+
+def test_native_import_checkpoint_resumes_after_foreground_observation():
+    """A refused file checkpoint waits, then resumes instead of dropping work."""
+    from daecore.server import watcher
+
+    admissions = iter((False, True))
+
+    @contextmanager
+    def checkpoint(_name, **_kwargs):
+        yield next(admissions)
+
+    with (
+        patch(
+            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+            side_effect=checkpoint,
+        ) as admission,
+        patch('daecore.sentinel.lifecycle.sentinel_state', return_value='enabled'),
+        patch.object(
+            watcher._state._lifecycle_stopping, 'wait', return_value=False,
+        ) as wait,
+    ):
+        with watcher._native_import_mutation_scope(object(), object()):
+            pass
+
+    assert admission.call_count == 2
+    wait.assert_called_once_with(0.5)
+
+
+def test_native_import_checkpoint_stops_when_the_installation_is_disabled():
+    """Lifecycle shutdown must cancel a deferred sync instead of polling forever."""
+    from daecore.server import watcher
+
+    @contextmanager
+    def refused(_name, **_kwargs):
+        yield False
+
+    with (
+        patch(
+            'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+            side_effect=refused,
+        ),
+        patch('daecore.sentinel.lifecycle.sentinel_state', return_value='disabled'),
+        pytest.raises(RuntimeError, match='stopped by lifecycle state'),
+    ):
+        with watcher._native_import_mutation_scope(object(), object()):
+            pass
 
 
 def test_deliberate_disable_drops_buffered_change_instead_of_retrying(monkeypatch):

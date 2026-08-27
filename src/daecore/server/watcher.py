@@ -22,6 +22,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1355,23 +1356,26 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
         paths = _workspace_inventory_paths(config)
         inventory_count = len(paths)
 
-    with background_mutation_unit('live-reindex-watcher') as admitted:
-        if not admitted:
-            return _refused_queue_outcome()
-        failed: list[Path] = []
-        for path in paths:
+    failed: list[Path] = []
+    for path in paths:
+        with background_mutation_unit(
+            'live-reindex-watcher',
+            trace_routine_lifecycle=False,
+        ) as admitted:
+            if not admitted:
+                return _refused_queue_outcome()
             if not _apply_delta_event(path, config):
                 failed.append(path)
-            pause = read_corpus_pause(scope=scope)
-            if pause is not None:
-                # A config pause that lands during the pass retains the whole
-                # dirty scope. A hard-refresh pause consumes it because its
-                # required authoritative inventory covers every path.
-                return (
-                    QueueOutcome.DEFER
-                    if _pause_retains_corpus_work(pause)
-                    else QueueOutcome.DROP
-                )
+        pause = read_corpus_pause(scope=scope)
+        if pause is not None:
+            # A config pause that lands during the pass retains the whole
+            # dirty scope. A hard-refresh pause consumes it because its
+            # required authoritative inventory covers every path.
+            return (
+                QueueOutcome.DEFER
+                if _pause_retains_corpus_work(pause)
+                else QueueOutcome.DROP
+            )
     if failed:
         # Paths that failed in TWO consecutive authoritative passes are
         # persistently failing. Give up on exactly THOSE, loudly — one
@@ -1961,6 +1965,26 @@ def _startup_changed_paths(config: Config) -> list[Path]:
     return sorted(modified.values(), key=lambda path: os.path.normcase(str(path)))
 
 
+@contextmanager
+def _native_import_mutation_scope(_source, _item):
+    """Wait cooperatively for one file-sized native import mutation unit."""
+    from daecore.daemon.maintenance.quiescence import background_mutation_unit
+    from daecore.sentinel.lifecycle import sentinel_state
+
+    while not _state._lifecycle_stopping.is_set():
+        with background_mutation_unit(
+            "native-memory-sync",
+            trace_routine_lifecycle=False,
+        ) as admitted:
+            if admitted:
+                yield
+                return
+        if sentinel_state(scope='user') != 'enabled':
+            raise RuntimeError('native memory synchronization stopped by lifecycle state')
+        _state._lifecycle_stopping.wait(0.5)
+    raise RuntimeError('native memory synchronization stopped with the daemon')
+
+
 def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
     sources = _consented_native_memory_sources(config)
     if not sources:
@@ -1971,7 +1995,10 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
         from daecore.server import _get_memory_store
         with _state._rebuild_lock:
             report = import_native_memory_sources(
-                config, sources, store=_get_memory_store(),
+                config,
+                sources,
+                store=_get_memory_store(),
+                mutation_scope=_native_import_mutation_scope,
             )
     except Exception as e:  # noqa: BLE001
         print(f"daecore: native memory startup sync skipped ({e})", file=sys.stderr)
@@ -2000,15 +2027,10 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
 
 
 def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> None:
-    """Synchronize native memory as one maintenance-visible mutation unit."""
+    """Synchronize native memory through file-sized admission checkpoints."""
     if not _automatic_sync_enabled():
         return
-    from daecore.daemon.maintenance.quiescence import background_mutation_unit
-
-    with background_mutation_unit("native-memory-sync") as admitted:
-        if not admitted:
-            return
-        _sync_native_memory_owned(config, startup=startup)
+    _sync_native_memory_owned(config, startup=startup)
 
 
 def _start_periodic_native_memory_sync(config: Config) -> None:

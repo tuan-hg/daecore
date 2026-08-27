@@ -27,6 +27,8 @@ patch the owning module to intercept them.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -471,6 +473,13 @@ def import_native_memory_sources(
     touch_unchanged: bool = True,
     store: Any = None,
     reconciliation: NativeReconciliation | None = None,
+    mutation_scope: (
+        Callable[
+            [NativeMemorySource, NativeMemoryFile | None],
+            AbstractContextManager[None],
+        ]
+        | None
+    ) = None,
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
@@ -493,6 +502,11 @@ def import_native_memory_sources(
     routing facets come from the classifier, not the declared `memory_type`.
     Pass an explicit instance (seam tests inject a deterministic one) or ``None``
     to force the observation-residual degraded path.
+
+    ``mutation_scope`` lets a daemon caller admit each source file as one
+    externally coordinated mutation unit. It is entered once per file and
+    once more with ``item=None`` for that source's reconciliation and receipt.
+    The default keeps direct import behavior unchanged.
     """
     cfg = _memory_store_config(config_or_root)
     owned_store = store is None
@@ -519,30 +533,42 @@ def import_native_memory_sources(
             seen_record_ids: set[str] = set()
             reconciliation_readable = source.readable
             for item in source.files:
-                try:
-                    imported = _import_file(store, source, item, report, classifier)
-                    if imported is None:
+                unit = (
+                    mutation_scope(source, item)
+                    if mutation_scope is not None
+                    else nullcontext()
+                )
+                with unit:
+                    try:
+                        imported = _import_file(store, source, item, report, classifier)
+                        if imported is None:
+                            reconciliation_readable = False
+                        else:
+                            seen_record_ids.update(imported)
+                    except Exception as exc:  # noqa: BLE001 - fail-open import surface
+                        report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
                         reconciliation_readable = False
-                    else:
-                        seen_record_ids.update(imported)
-                except Exception as exc:  # noqa: BLE001 - fail-open import surface
-                    report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
-                    reconciliation_readable = False
-            _reconcile_native_records(
-                store,
-                source,
-                seen_record_ids,
-                report,
-                reconciliation=reconciliation,
-                readable=reconciliation_readable,
+            final_unit = (
+                mutation_scope(source, None)
+                if mutation_scope is not None
+                else nullcontext()
             )
-            prior_receipt = consent_before.get(source.consent_key, {})
-            if (
-                touch_unchanged
-                or report.changed_records > changed_before
-                or not prior_receipt.get('last_indexed_at')
-            ):
-                record_import_complete(source)
+            with final_unit:
+                _reconcile_native_records(
+                    store,
+                    source,
+                    seen_record_ids,
+                    report,
+                    reconciliation=reconciliation,
+                    readable=reconciliation_readable,
+                )
+                prior_receipt = consent_before.get(source.consent_key, {})
+                if (
+                    touch_unchanged
+                    or report.changed_records > changed_before
+                    or not prior_receipt.get('last_indexed_at')
+                ):
+                    record_import_complete(source)
         return report
     finally:
         if owned_store:

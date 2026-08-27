@@ -192,6 +192,24 @@ def _import_chunk(
     except ValueError:
         report.skipped_oversize += 1
         return
+    record_id = _native_record_id(source, item, chunk)
+    existing = store.get(record_id)
+    prior = existing
+    # Identity and source bytes are sufficient to prove that this mirrored
+    # record is unchanged. Check them before model inference: a periodic sync
+    # of stable native memories must be cheap and must not exercise an
+    # accelerator merely to discard the result below.
+    if (
+        existing
+        and existing.is_current
+        and existing.metadata.get('_daecore_content_hash') == content_hash
+        and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
+        and existing.workspace_id == source.workspace_id
+        and existing.content == stored_content
+    ):
+        report.skipped_unchanged += 1
+        return
+
     routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
         chunk.content, classifier,
     )
@@ -220,24 +238,6 @@ def _import_chunk(
         metadata['_daecore_parser_date'] = chunk.date
     if chunk.parser_type:
         metadata['_daecore_parser_type'] = chunk.parser_type
-    record_id = _native_record_id(source, item, chunk)
-    existing = store.get(record_id)
-    prior = existing
-    # Mirrored imports carry no Daecore lifecycle at all — the external source
-    # owns their liveness — so an unchanged chunk is genuinely unchanged and
-    # the sync can skip it on identity alone. The former dormancy guard here
-    # existed only to clear an attention state imports no longer have.
-    if (
-        existing
-        and existing.is_current
-        and existing.metadata.get('_daecore_content_hash') == content_hash
-        and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
-        and existing.workspace_id == source.workspace_id
-        and existing.content == stored_content
-    ):
-        report.skipped_unchanged += 1
-        return
-
     # Preserve operator-authored signal across a re-sync, bound to what each
     # signal actually describes. The authorship chain binds to the record
     # identity (who acted on this record), so it always carries forward.
