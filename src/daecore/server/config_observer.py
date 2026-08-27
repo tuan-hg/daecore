@@ -69,6 +69,7 @@ _REQUIRED_ACTION_REBUILD_FAILED = (
     'run `daecore sync` to retry the cache-aware build; use '
     '`daecore refresh` if repair is required'
 )
+_CORPUS_REBUILD_UNIT = 'live-reindex-watcher'
 
 
 class ConfigObserver:
@@ -640,11 +641,26 @@ class ConfigObserver:
                     self._pending_scopes.clear()
                 else:
                     scope = self._pending_scopes.pop()
-            if self._run_one(scope):
+            outcome = self._run_one(scope)
+            if outcome is True:
                 with self._dispatch_lock:
                     self._retry_attempts = 0
                     self._retry_after = 0.0
                 continue
+            if outcome is None:
+                # Maintenance, lifecycle disable, or another admitted
+                # operation can close background admission without making the
+                # rebuild itself faulty. Preserve the work and retry later;
+                # an expected fence must never consume the three-attempt
+                # failure budget or latch a manual-repair pause.
+                with self._dispatch_lock:
+                    if scope == '*':
+                        self._pending_scopes = {'*'}
+                    elif '*' not in self._pending_scopes:
+                        self._pending_scopes.add(scope)
+                    self._retry_after = self._clock() + self._retry_base_seconds
+                    self._worker = None
+                return
             with self._dispatch_lock:
                 if scope == '*':
                     self._pending_scopes = {'*'}
@@ -668,12 +684,20 @@ class ConfigObserver:
                 self._worker = None
             return
 
-    def _run_one(self, scope: str) -> bool:
+    def _run_one(self, scope: str) -> bool | None:
+        from daecore.daemon.maintenance.quiescence import background_mutation_unit
+
         try:
-            if scope == '*':
-                applied = self._rebuild_all()
-            else:
-                applied = self._rebuild_workspace(scope)
+            with background_mutation_unit(
+                _CORPUS_REBUILD_UNIT,
+                trace_routine_lifecycle=False,
+            ) as admitted:
+                if not admitted:
+                    return None
+                if scope == '*':
+                    applied = self._rebuild_all()
+                else:
+                    applied = self._rebuild_workspace(scope)
             if applied:
                 return True
             print(

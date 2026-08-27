@@ -21,13 +21,33 @@ from daecore.time_utils import utc_now
 class RetrievalInspection:
     present: bool
     generation: int | None = None
-    chunk_count: int = 0
-    source_count: int = 0
-    consistency_faults: int = 0
-    report_count: int = 0
-    source_coverage_faults: int = 0
-    functional_probe_faults: int = 0
-    publication_faults: int = 0
+    chunk_count: int | None = None
+    source_count: int | None = None
+    config_hash_faults: int = 0
+    fts_faults: int | None = None
+    authority_hash_faults: int = 0
+    report_faults: int | None = None
+    report_count: int | None = None
+    source_coverage_faults: int | None = None
+    functional_probe_faults: int | None = None
+    publication_faults: int | None = None
+
+    @property
+    def consistency_faults(self) -> int:
+        """One total derived from the named generation invariants."""
+        return sum(
+            value
+            for value in (
+                self.config_hash_faults,
+                self.fts_faults,
+                self.authority_hash_faults,
+                self.report_faults,
+                self.source_coverage_faults,
+                self.functional_probe_faults,
+                self.publication_faults,
+            )
+            if value is not None
+        )
 
 
 def _read_meta(connection: Any, key: str) -> str | None:
@@ -41,20 +61,16 @@ def _read_meta(connection: Any, key: str) -> str | None:
 def inspect_retrieval_generation(
     config: Any,
     master_key: bytes,
-    *,
-    workspace_count: int,
 ) -> RetrievalInspection:
     """Validate one stable served generation without query-side telemetry."""
     from daecore import storage
     from daecore.security.keys import derive_index_key
-    from daecore.sqlite_identity import require_database_integrity
     from daecore.storage.index_generations import capture_generation_snapshot
 
     snapshot = capture_generation_snapshot(config.index_path)
     if not snapshot.path.is_file():
         return RetrievalInspection(
             present=False,
-            consistency_faults=int(workspace_count > 0),
         )
     connection = storage.open_db_readonly(
         snapshot.path,
@@ -62,44 +78,33 @@ def inspect_retrieval_generation(
         allow_wal=True,
     )
     try:
-        require_database_integrity(connection)
         storage.verify_schema(
             connection,
             embed_dim=storage.infer_embed_dim(config.embedder_model),
             embedder_model=config.embedder_model,
-        )
-        chunk_count = int(
-            connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-        )
-        source_count = int(
-            connection.execute(
-                "SELECT COUNT(DISTINCT source) FROM chunks"
-            ).fetchone()[0]
-        )
-        fts_count = int(
-            connection.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0]
         )
         expected_hash = (
             config.registry_signature
             if bool(getattr(config, "is_global", False))
             else config.index_signature()
         )
-        faults = int(_read_meta(connection, "config_hash") != expected_hash)
-        faults += int(fts_count != chunk_count)
+        config_hash_faults = int(
+            _read_meta(connection, "config_hash") != expected_hash
+        )
         authority_hash = getattr(config, "authority_geometry_hash", None)
+        authority_hash_faults = 0
         if authority_hash:
             from daecore.config.application import AUTHORITY_GEOMETRY_HASH_META
 
-            faults += int(
+            authority_hash_faults = int(
                 _read_meta(connection, AUTHORITY_GEOMETRY_HASH_META)
                 != authority_hash
             )
         return RetrievalInspection(
             present=True,
             generation=snapshot.generation,
-            chunk_count=chunk_count,
-            source_count=source_count,
-            consistency_faults=faults,
+            config_hash_faults=config_hash_faults,
+            authority_hash_faults=authority_hash_faults,
         )
     finally:
         connection.close()
@@ -195,8 +200,6 @@ def _functional_retrieval_probe(connection: Any) -> tuple[int, int]:
 def inspect_retrieval_generation_deep(
     config: Any,
     master_key: bytes,
-    *,
-    workspace_count: int,
 ) -> RetrievalInspection:
     """Seal publication, source coverage, and both retrieval execution lanes."""
     from daecore import storage
@@ -214,7 +217,6 @@ def inspect_retrieval_generation_deep(
     if not snapshot.path.is_file():
         return RetrievalInspection(
             present=False,
-            consistency_faults=int(workspace_count > 0),
         )
     connection = storage.open_db_readonly(
         snapshot.path,
@@ -240,16 +242,18 @@ def inspect_retrieval_generation_deep(
             if bool(getattr(config, "is_global", False))
             else config.index_signature()
         )
-        base_faults = int(_read_meta(connection, "config_hash") != expected_hash)
-        base_faults += int(fts_count != chunk_count)
+        config_hash_faults = int(
+            _read_meta(connection, "config_hash") != expected_hash
+        )
+        fts_faults = int(fts_count != chunk_count)
         authority_hash = getattr(config, "authority_geometry_hash", None)
+        authority_hash_faults = 0
         if authority_hash:
             from daecore.config.application import AUTHORITY_GEOMETRY_HASH_META
 
-            base_faults += int(
+            authority_hash_faults = int(
                 _read_meta(connection, AUTHORITY_GEOMETRY_HASH_META) != authority_hash
             )
-
         report_faults = 0
         try:
             reports = read_ingestion_report_summaries(connection, verify=True)
@@ -283,13 +287,10 @@ def inspect_retrieval_generation_deep(
             generation=snapshot.generation,
             chunk_count=chunk_count,
             source_count=source_count,
-            consistency_faults=(
-                base_faults
-                + report_faults
-                + source_faults
-                + functional_faults
-                + publication_faults
-            ),
+            config_hash_faults=config_hash_faults,
+            fts_faults=fts_faults,
+            authority_hash_faults=authority_hash_faults,
+            report_faults=report_faults,
             report_count=len(reports),
             source_coverage_faults=source_faults,
             functional_probe_faults=functional_faults,
@@ -320,14 +321,12 @@ class RetrievalProvider:
             lambda: inspect_retrieval_generation(
                 self._config,
                 self._master_key,
-                workspace_count=self._workspace_count,
             )
         )
         self._deep_inspector = deep_inspector or (
             lambda: inspect_retrieval_generation_deep(
                 self._config,
                 self._master_key,
-                workspace_count=self._workspace_count,
             )
         )
         self._clock = clock
@@ -341,16 +340,29 @@ class RetrievalProvider:
         return self._result_for(self._deep_inspector())
 
     def _result_for(self, inspection: RetrievalInspection) -> ProviderResult:
-        counts = {
-            "chunks": inspection.chunk_count,
+        counts: dict[str, int] = {
             "consistency_faults": inspection.consistency_faults,
+            "workspaces": self._workspace_count,
+        }
+        optional_counts = {
+            "chunks": inspection.chunk_count,
+            "config_hash_faults": inspection.config_hash_faults,
+            "fts_faults": inspection.fts_faults,
+            "authority_hash_faults": inspection.authority_hash_faults,
+            "report_faults": inspection.report_faults,
             "functional_probe_faults": inspection.functional_probe_faults,
             "publication_faults": inspection.publication_faults,
             "reports": inspection.report_count,
             "sources": inspection.source_count,
             "source_coverage_faults": inspection.source_coverage_faults,
-            "workspaces": self._workspace_count,
         }
+        counts.update(
+            (name, value)
+            for name, value in optional_counts.items()
+            if value is not None
+        )
+        if inspection.generation is not None:
+            counts["generation"] = inspection.generation
         if not inspection.present:
             verdict = (
                 ObservationVerdict.FAIL

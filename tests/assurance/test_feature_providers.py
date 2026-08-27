@@ -256,6 +256,111 @@ def test_retrieval_provider_requires_generation_when_workspaces_exist() -> None:
     assert result.reason_code == "retrieval_generation_missing"
 
 
+def test_retrieval_provider_names_generation_consistency_faults() -> None:
+    from daecore.retrieval.assurance_provider import (
+        RetrievalInspection,
+        RetrievalProvider,
+    )
+
+    provider = RetrievalProvider(
+        object(),
+        b"r" * 32,
+        workspace_count=1,
+        inspector=lambda: RetrievalInspection(
+            present=True,
+            generation=29,
+            chunk_count=17_441,
+            source_count=304,
+            config_hash_faults=1,
+            fts_faults=1,
+            authority_hash_faults=1,
+        ),
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    assert result.reason_code == "retrieval_generation_inconsistent"
+    assert result.counts["config_hash_faults"] == 1
+    assert result.counts["fts_faults"] == 1
+    assert result.counts["authority_hash_faults"] == 1
+    assert result.counts["generation"] == 29
+
+
+def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
+    tmp_path, monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from daecore import storage
+    from daecore.retrieval.assurance_provider import inspect_retrieval_generation
+    from daecore.security import keys
+    from daecore.storage import index_generations
+
+    generation_path = tmp_path / 'index.db.gen-0028'
+    generation_path.touch()
+
+    class _Cursor:
+        def __init__(self, row):
+            self._row = row
+
+        def fetchone(self):
+            return self._row
+
+    class _Connection:
+        def execute(self, sql, params=()):
+            if 'FROM daecore_meta' in sql:
+                assert params == ('config_hash',)
+                return _Cursor(('stale-configuration',))
+            if 'COUNT(DISTINCT source)' in sql:
+                return _Cursor((304,))
+            if 'FROM chunks_fts' in sql:
+                return _Cursor((17_441,))
+            if 'FROM chunks' in sql:
+                return _Cursor((17_441,))
+            raise AssertionError(f'unexpected inspection query: {sql}')
+
+        @staticmethod
+        def close():
+            return None
+
+    monkeypatch.setattr(
+        index_generations,
+        'capture_generation_snapshot',
+        lambda _base: SimpleNamespace(path=generation_path, generation=28),
+    )
+    monkeypatch.setattr(
+        storage,
+        'open_db_readonly',
+        lambda *_args, **_kwargs: _Connection(),
+    )
+    monkeypatch.setattr(storage, 'verify_schema', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(storage, 'infer_embed_dim', lambda _model: 768)
+    monkeypatch.setattr(keys, 'derive_index_key', lambda _key: b'index-key')
+    monkeypatch.setattr(
+        'daecore.sqlite_identity.require_database_integrity',
+        lambda _connection: None,
+    )
+    config = SimpleNamespace(
+        index_path=tmp_path / 'index.db',
+        embedder_model='embedder',
+        registry_signature='current-configuration',
+        is_global=True,
+        authority_geometry_hash=None,
+    )
+
+    inspection = inspect_retrieval_generation(
+        config,
+        b'm' * 32,
+    )
+
+    assert inspection.consistency_faults == 1
+    assert inspection.config_hash_faults == 1
+    assert inspection.fts_faults is None
+    assert inspection.authority_hash_faults == 0
+    assert inspection.chunk_count is None
+    assert inspection.source_count is None
+
+
 def test_host_provider_keeps_customization_visible_as_attention() -> None:
     from daecore.setup.assurance_provider import (
         HostInspection,

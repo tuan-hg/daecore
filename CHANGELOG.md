@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: automatic configuration rebuilds and Doctor agree with the served
+  index generation (2026-08-27).** Configuration-triggered corpus rebuilds now
+  enter through the registered `live-reindex-watcher` operation scope, so the
+  protected generation commit has the authority it requires. Expected
+  maintenance or lifecycle refusals defer without consuming the three-attempt
+  failure budget. Standard Doctor rechecks the bounded active-generation proof
+  live instead of replaying a failed receipt after a newer generation has
+  published, and non-green output now distinguishes configuration, full-text,
+  authority, report, source-coverage, functional-probe, and publication faults.
+
 - **Changed: installed-candidate verification is now a routine isolated
   development gate (2026-08-27).** `scripts/verify_installation.py` has closed
   `quick`, `update`, and `release` profiles instead of accepting an arbitrary

@@ -53,9 +53,13 @@ def assurance_declarations() -> FeatureDeclarations:
         public_name="Index and retrieval",
         area=AssuranceArea.INDEX_RETRIEVAL,
         provider_id=_PROVIDER_ID,
-        standard_evidence=StandardEvidencePolicy.PERSISTED,
+        # A new immutable generation can repair a failed configuration-hash
+        # check between monitor ticks. The standard inspector is bounded to
+        # that one served generation, so Doctor rechecks it live instead of
+        # replaying a failure that the pointer has already left behind.
+        standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,
         deep_requirement=DeepRequirement.REQUIRED,
-        monitor_policy=MonitorPolicy(120.0, ("generation.published", "source.changed")),
+        monitor_policy=MonitorPolicy(120.0),
         freshness=FreshnessPolicy(300.0, 180.0, 120.0),
         finding_policy=FindingPolicy("index.retrieval"),
         repair_recipe_ids=(),

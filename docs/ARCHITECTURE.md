@@ -194,8 +194,9 @@ Placement rules:
   introduced or materially changed; mirror the boundary in its tests, and do
   not perform unrelated mechanical moves.
 - New health checks are feature-owned assurance providers. Standard Doctor
-  reads their persisted bounded evidence; Deep Doctor invokes explicit proof
-  providers. New CLI verbs live in their own `cli/<name>_commands.py` module.
+  follows each feature's declared bounded-live or persisted evidence policy;
+  Deep Doctor invokes explicit proof providers. New CLI verbs live in their
+  own `cli/<name>_commands.py` module.
 - A new module-level edge between packages is an **architecture change**:
   update the `ALLOWED` table and this section in the same commit,
   deliberately.

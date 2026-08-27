@@ -216,6 +216,81 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
     assert queued[-1]['trigger'] == 'daemon-start'
 
 
+def test_daemon_config_rebuild_owns_registered_watcher_authority(
+    _home, monkeypatch,
+) -> None:
+    from daecore.config import application
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.server import watcher
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    monkeypatch.setattr(application, 'hard_refresh_required', lambda _cfg: False)
+    monkeypatch.setattr(
+        ConfigObserver,
+        '_corpus_revision_is_applied',
+        lambda _self, _doc, _registry: False,
+    )
+    admitted: list[str] = []
+
+    def _rebuild_all() -> bool:
+        context = require_operation_authority(
+            Authority.INDEX_GENERATION,
+            Effect.REPLACE,
+        )
+        admitted.append(context.descriptor.operation_type)
+        return True
+
+    monkeypatch.setattr(
+        watcher,
+        '_rebuild_workspace_for_policy_change',
+        lambda _scope: pytest.fail('boot drift must use one global build'),
+    )
+    monkeypatch.setattr(watcher, '_rebuild_all_for_config_change', _rebuild_all)
+
+    observer = start_config_observer()
+    assert observer is not None
+    observer.wait_idle()
+
+    assert admitted == [
+        BACKGROUND_ENTRYPOINT_OPERATION_TYPES['live-reindex-watcher'],
+    ]
+    assert read_corpus_pause(scope='*') is None
+
+
+def test_expected_rebuild_admission_refusal_defers_without_latching(
+    _home, monkeypatch,
+) -> None:
+    from contextlib import contextmanager
+
+    from daecore.daemon.maintenance import quiescence
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    calls: list[str] = []
+
+    @contextmanager
+    def _refused(_name, **_kwargs):
+        yield False
+
+    monkeypatch.setattr(quiescence, 'background_mutation_unit', _refused)
+    observer = ConfigObserver(
+        baseline_doc=load_authority_document(),
+        rebuild_workspace=lambda scope: calls.append(scope) or True,
+        rebuild_all=lambda: calls.append('*') or True,
+        synchronous=True,
+    )
+
+    observer.dispatch_scope('*')
+
+    assert calls == []
+    assert observer._pending_scopes == {'*'}
+    assert observer._retry_attempts == 0
+    assert read_corpus_pause(scope='*') is None
+
+
 def test_daemon_start_custodies_the_exact_valid_offline_edit(
     _home, monkeypatch,
 ):

@@ -296,6 +296,29 @@ def test_host_drift_counts_stay_compact_enough_for_one_detail_row() -> None:
     assert len(detail) <= 76
 
 
+def test_retrieval_failure_detail_names_the_broken_invariant() -> None:
+    from daecore.doctor.rendering import detail_for_counts
+
+    detail = detail_for_counts(
+        "retrieval_generation_inconsistent",
+        {
+            "config_hash_faults": 1,
+            "fts_faults": 0,
+            "authority_hash_faults": 0,
+            "report_faults": 0,
+            "source_coverage_faults": 0,
+            "functional_probe_faults": 0,
+            "publication_faults": 0,
+            "chunks": 17_435,
+            "sources": 303,
+        },
+    )
+
+    assert detail == (
+        "1 configuration mismatch · 17,435 indexed chunks · 303 sources"
+    )
+
+
 def test_narrow_area_truncation_uses_spaced_dots(monkeypatch) -> None:
     from daecore.doctor.rendering import area_line
     from daecore.doctor.standard.contracts import DoctorVerdict

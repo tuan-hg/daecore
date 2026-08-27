@@ -74,6 +74,55 @@ def test_standard_runner_executes_only_live_bounded_providers_then_routes_repair
     assert len(result.areas) == 9
 
 
+def test_standard_runner_rechecks_index_instead_of_reusing_a_failed_receipt() -> None:
+    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.doctor.standard.runner import StandardDoctorRunner
+
+    catalog = build_builtin_catalog()
+    index_health_id = 'index.retrieval.health'
+    calls: list[tuple[str, str]] = []
+
+    class Monitor:
+        def run_health(self, health_id, *, admit_repairs):
+            assert admit_repairs is False
+            calls.append(('live', health_id))
+            health = catalog.health_contracts[health_id]
+            return _snapshot(health_id, health.provider_id, ObservationVerdict.PASS)
+
+        def reconcile_freshness(self, health_id, *, admit_repairs):
+            assert admit_repairs is False
+            calls.append(('persisted', health_id))
+            health = catalog.health_contracts[health_id]
+            verdict = (
+                ObservationVerdict.FAIL
+                if health_id == index_health_id
+                else ObservationVerdict.PASS
+            )
+            return _snapshot(health_id, health.provider_id, verdict)
+
+        @staticmethod
+        def admit_automatic_repairs(_snapshot):
+            return None
+
+    class Ledger:
+        @staticmethod
+        def active_finding(_issue_key, _scope_ref):
+            return None
+
+    result = StandardDoctorRunner(catalog, Monitor(), Ledger()).run()
+
+    index_check = next(
+        check
+        for area in result.areas
+        for check in area.checks
+        if check.check_id == index_health_id
+    )
+    assert ('live', index_health_id) in calls
+    assert index_check.verdict.value == 'pass'
+    assert result.verdict.value == 'pass'
+
+
 def test_standard_runner_maps_unproven_evidence_to_failed() -> None:
     from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.providers import ObservationVerdict

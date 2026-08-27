@@ -217,7 +217,6 @@ def _retrieval_inspection(cfg):
     return inspect_retrieval_generation_deep(
         cfg,
         verdict.key,
-        workspace_count=1,
     )
 
 
