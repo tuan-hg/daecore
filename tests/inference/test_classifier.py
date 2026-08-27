@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -262,6 +263,70 @@ class BackendSelectionTests(unittest.TestCase):
     def test_unknown_backend_rejected(self):
         with self.assertRaises(ValueError):
             FacetClassifier('C:/nonexistent', backend='tensorflow')
+
+
+class OnnxConstructionBoundaryTests(unittest.TestCase):
+    def test_directml_classifier_uses_the_isolated_session_constructor(self):
+        captured = {}
+
+        class _Tokenizer:
+            @classmethod
+            def from_file(cls, _path):
+                return cls()
+
+            def enable_truncation(self, *_args, **_kwargs):
+                pass
+
+            def enable_padding(self, **_kwargs):
+                pass
+
+        class _Session:
+            @staticmethod
+            def get_providers():
+                return ['DmlExecutionProvider', 'CPUExecutionProvider']
+
+        def create(path, **kwargs):
+            captured['path'] = path
+            captured.update(kwargs)
+            return _Session()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = Path(tmp)
+            (model_dir / 'config.json').write_text(
+                json.dumps({'label2id': {'entailment': 0}}),
+                encoding='utf-8',
+            )
+            (model_dir / 'tokenizer.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'model.onnx').write_bytes(b'graph')
+            classifier = object.__new__(FacetClassifier)
+            classifier.model_dir = model_dir
+            classifier._architecture = cc.ARCHITECTURE_NLI_PAIR
+            classifier._max_length = cc.MAX_LEN
+            classifier._providers = [
+                'DmlExecutionProvider',
+                'CPUExecutionProvider',
+            ]
+            classifier._session = None
+            classifier._tok = None
+            classifier._entail_idx = None
+            with (
+                mock.patch.dict(sys.modules, {
+                    'tokenizers': mock.Mock(Tokenizer=_Tokenizer),
+                }),
+                mock.patch.object(
+                    cc,
+                    'create_resident_session',
+                    side_effect=create,
+                ),
+            ):
+                classifier._load_onnx()
+
+        self.assertEqual(captured['path'], model_dir / 'model.onnx')
+        self.assertEqual(captured['providers'], [
+            'DmlExecutionProvider',
+            'CPUExecutionProvider',
+        ])
+        self.assertEqual(captured['log_severity_level'], 3)
 
 
 class ArtifactMetadataContractTests(unittest.TestCase):

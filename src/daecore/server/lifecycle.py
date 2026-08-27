@@ -267,9 +267,10 @@ def _project_record_into_index(record) -> None:
     # index_exists resolves the pointer: the generational layout retires the
     # bare index.db, so a raw Path(db_path).exists() gate would always be False
     # once a build has gone generational.
-    # parallel=None → embed in-process on the drainer thread, reusing the
-    # daemon's already-loaded model. parallel=1 spawned a fastembed worker
-    # PER record (subprocess + ONNX reload each time) and — fatally for custom
+    # parallel=None reuses the daemon-owned model route (the persistent
+    # DirectML worker or the in-process CPU session). parallel=1 would spawn a
+    # new fastembed worker PER record (subprocess + ONNX reload each time) and,
+    # fatally for custom
     # encoders like gte — the worker can't see the runtime add_custom_model
     # registration, so every remember() under gte would raise "not supported".
     embedding = _get_model().embed([record.content], batch_size=1, parallel=None)

@@ -284,8 +284,9 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_DML_EMBED_BATCH': EnvVar(
         'DAECORE_DML_EMBED_BATCH', int, 0,
         'Max embed batch on DirectML, where the gte-modernbert seq-512 attention '
-        '(batch x seq x seq) OOMs a small GPU with no recovery — a DML OOM kills '
-        'the session, so this caps to AVOID the OOM, never retries it. 0 (default) '
+        '(batch x seq x seq) can terminate the isolated native worker on a small '
+        'GPU; replaying the same unsafe batch would fail again, so this cap avoids '
+        'the OOM rather than relying on crash recovery. 0 (default) '
         '= auto: derive the cap from detected VRAM (8GB-class -> 16, the '
         'measured-safe max where batch 24 already spills ~7x slower; larger GPUs '
         'scale up conservatively). >0 = pin the cap explicitly (per-machine '

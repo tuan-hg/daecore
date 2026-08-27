@@ -59,15 +59,10 @@ from daecore.memory.zone import derive_zone as _derive_zone
 # InferenceSession on the same instance concurrently. The embedder avoids this
 # via its own singleton lock plus a startup warmup; this mirrors that proven path.
 #
-# The classifier is pinned to the CPU execution provider. DirectML is ~4x
-# faster per classify, but this is a process-wide SINGLETON run from multiple
-# threads — the startup warmup builds it on the daecore-warmup thread, the WAL
-# drainer runs it, and the public store.remember() API runs it from caller
-# threads. DML sessions are thread-affine + device-serialized, so a singleton
-# built on one thread and run on another crashes the GPU (0xc0000374), and a
-# lock cannot fix cross-thread affinity. CPU has neither constraint, the write
-# path is async (its latency never reaches the caller), and CPU keeps the GPU
-# free for the heavy index-build batch work. Output is bit-identical CPU vs DML.
+# The write classifier is pinned to CPU. The write path is asynchronous, its
+# latency never reaches the caller, and keeping these small calls on CPU leaves
+# the DirectML worker available for corpus batches and reranking. Output is
+# bit-identical across the registered CPU and DirectML realizations.
 _write_classifier = None
 _write_classifier_loaded = False
 _write_classifier_lock = threading.Lock()

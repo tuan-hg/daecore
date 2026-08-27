@@ -43,21 +43,22 @@ def test_accelerated_classifier_also_probes_the_cpu_write_path(
 
 
 def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
-    from fastembed import TextEmbedding
-
+    from daecore.inference import directml_worker
     from daecore.inference.model import registry
 
     calls = []
 
     class _Embedder:
-        def __init__(self, model_id, *, providers, specific_model_path):
-            calls.append((model_id, tuple(providers), specific_model_path))
-
         def embed(self, texts):
             calls.append(tuple(texts))
             return iter(([0.25, -0.5],))
 
-    monkeypatch.setattr(TextEmbedding, '__new__', lambda cls, *a, **k: _Embedder(*a, **k))
+    def create(model_id, *, providers, threads, specific_model_path):
+        assert threads > 0
+        calls.append((model_id, tuple(providers), specific_model_path))
+        return _Embedder()
+
+    monkeypatch.setattr(directml_worker, 'create_embedder', create)
     monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
     monkeypatch.setattr(
         registry, 'get_embed_spec',
@@ -73,21 +74,22 @@ def test_prepare_embedder_probes_cpu_floor(model_home, monkeypatch):
 def test_prepare_embedder_probes_both_contract_realizations(
     model_home, monkeypatch,
 ):
-    from fastembed import TextEmbedding
-
-    from daecore.inference import providers
+    from daecore.inference import directml_worker, providers
     from daecore.inference.model import registry
 
     constructed = []
 
     class _Embedder:
-        def __init__(self, _model_id, *, providers, specific_model_path):
-            constructed.append(tuple(providers))
-
         def embed(self, _texts):
             return iter(([0.25, -0.5],))
 
-    monkeypatch.setattr(TextEmbedding, '__new__', lambda cls, *a, **k: _Embedder(*a, **k))
+    def create(_model_id, *, providers, threads, specific_model_path):
+        assert threads > 0
+        assert specific_model_path == 'managed'
+        constructed.append(tuple(providers))
+        return _Embedder()
+
+    monkeypatch.setattr(directml_worker, 'create_embedder', create)
     monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
     monkeypatch.setattr(
         registry, 'get_embed_spec',
@@ -110,18 +112,20 @@ def test_prepare_embedder_probes_both_contract_realizations(
 
 
 def test_prepare_embedder_rejects_a_wrong_dimension(model_home, monkeypatch):
-    from fastembed import TextEmbedding
-
+    from daecore.inference import directml_worker
     from daecore.inference.model import registry
 
     class _Embedder:
-        def __init__(self, _model_id, *, providers, specific_model_path):
-            assert specific_model_path == 'managed'
-
         def embed(self, _texts):
             return iter(([0.25],))
 
-    monkeypatch.setattr(TextEmbedding, '__new__', lambda cls, *a, **k: _Embedder(*a, **k))
+    def create(_model_id, *, providers, threads, specific_model_path):
+        assert providers == ['CPUExecutionProvider']
+        assert threads > 0
+        assert specific_model_path == 'managed'
+        return _Embedder()
+
+    monkeypatch.setattr(directml_worker, 'create_embedder', create)
     monkeypatch.setattr(registry, 'register_embed_model', lambda _model: 'managed')
     monkeypatch.setattr(
         registry, 'get_embed_spec',

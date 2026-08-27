@@ -57,22 +57,7 @@ class ResidentSessionOptionsTests(unittest.TestCase):
         self.assertNotEqual(resident_session_options().log_severity_level, 3)
 
 class SessionSitesUseResidentOptionsTests(unittest.TestCase):
-    """Every resident InferenceSession construction site passes the shared
-    options. Source-level pin: cheaper than booting real sessions, and it
-    fails loudly when a new call site forgets the seam."""
-
-    def _source(self, rel: str) -> str:
-        return (SRC / rel).read_text(encoding='utf-8')
-
-    def test_classifier_uses_helper(self) -> None:
-        src = self._source('daecore/inference/classifier.py')
-        self.assertIn('resident_session_options(log_severity_level=3)', src)
-
-    def test_managed_reranker_passes_session_options(self) -> None:
-        self.assertIn(
-            'session_options = resident_session_options()',
-            self._source('daecore/inference/lora_reranker.py'),
-        )
+    """Resident embedder construction keeps bounded execution options."""
 
     def test_fastembed_gets_thread_cap(self) -> None:
         from daecore.retrieval import indexer
@@ -115,6 +100,52 @@ class SessionSitesUseResidentOptionsTests(unittest.TestCase):
 
         self.assertIs(result, sentinel)
         self.assertEqual(captured['threads'], 3)
+        self.assertEqual(captured['specific_model_path'], 'managed-bundle')
+
+    def test_fastembed_directml_uses_the_isolated_constructor(self) -> None:
+        from daecore.inference import directml_worker
+        from daecore.retrieval import indexer
+
+        captured = {}
+        sentinel = object()
+
+        def create(model_id, **kwargs):
+            captured['model_id'] = model_id
+            captured.update(kwargs)
+            return sentinel
+
+        with (
+            mock.patch(
+                'daecore.inference.model.registry.register_embed_model',
+                return_value='managed-bundle',
+            ),
+            mock.patch.object(
+                directml_worker,
+                'create_embedder',
+                side_effect=create,
+            ),
+            mock.patch.object(indexer.storage, '_check_model_allowed'),
+            mock.patch.object(
+                indexer,
+                '_maybe_cap_dml_batch',
+                side_effect=lambda value, *_args, **_kwargs: value,
+            ),
+            mock.patch.object(
+                indexer,
+                '_maybe_cap_cpu_batch',
+                side_effect=lambda value, *_args, **_kwargs: value,
+            ),
+        ):
+            result = indexer.make_embedder(
+                providers=['DmlExecutionProvider', 'CPUExecutionProvider'],
+                model_id='Alibaba-NLP/gte-modernbert-base',
+            )
+
+        self.assertIs(result, sentinel)
+        self.assertEqual(captured['providers'], [
+            'DmlExecutionProvider',
+            'CPUExecutionProvider',
+        ])
         self.assertEqual(captured['specific_model_path'], 'managed-bundle')
 
     def test_no_bare_session_options_remain_in_inference(self) -> None:

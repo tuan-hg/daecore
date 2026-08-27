@@ -4,9 +4,10 @@ from unittest import mock
 
 import pytest
 
+from daecore.inference.directml_worker import DirectMLWorkerCrashed
 from daecore.inference.lora_reranker import RerankerProviderUnavailable
 from daecore.inference.profile import circuit
-from daecore.inference.profile.registry import CUDA_V1
+from daecore.inference.profile.registry import CUDA_V1, DML_V1
 from tests.retrieval.test_searcher import searcher
 
 
@@ -57,3 +58,21 @@ def test_fusion_only_profile_is_designed_posture_not_degradation():
     assert 'not served by the active execution profile' in stderr.getvalue()
     assert instance.rerank_degradation is None
     assert circuit.snapshot_all() == {}
+
+
+def test_directml_worker_crash_keeps_recall_on_fusion_order():
+    instance = _empty_searcher()
+    with mock.patch(
+        'daecore.inference.profile.placement', DML_V1.placement,
+    ), mock.patch(
+        'daecore.inference.lora_reranker.make_reranker',
+        side_effect=DirectMLWorkerCrashed(
+            exit_code=-1073741819,
+            operation='create_session',
+        ),
+    ), mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
+        instance._init_reranker()
+
+    assert instance._reranker is None
+    assert 'fusion-only' in stderr.getvalue()
+    assert instance.rerank_degradation.code == 'rerank-failed'

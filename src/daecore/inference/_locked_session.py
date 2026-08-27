@@ -1,21 +1,18 @@
 """Serialize onnxruntime ``InferenceSession.run()`` for execution providers that
 are not safe under concurrent calls on the same device.
 
-The DirectML execution provider is NOT thread-safe for concurrent ``Run()`` —
-and the hazard is DEVICE-level, not session-level. Two DML ``Run()`` calls that
-overlap corrupt the native heap (Windows access violation / 0xc0000374) even
-when they are on DIFFERENT ``InferenceSession`` objects, because the DML EP
-shares device/allocator state across sessions in one process. daecore runs the
-embedder, the classifier, AND the reranker on DML from several
-threads at once (the WAL drainer embeds + classifies, recall worker threads
-rerank, a background rebuild bulk-embeds), so any two of those overlapping on
-the GPU is a crash.
+The DirectML execution provider is not safe for concurrent ``Run()`` calls on
+one device. Production DirectML sessions now live behind the isolated worker,
+whose request loop is the native fault and serialization boundary. This guard
+retains the same bounded-batch scheduling contract for its proxies and protects
+any direct diagnostic or evaluation session that still lives in the caller.
 
 Therefore all non-concurrency-safe (DirectML / unknown-EP) sessions share ONE
 process-wide lock — ``_NONCONCURRENT_RUN_LOCK`` — so no two DML ``Run()`` calls
 ever overlap, regardless of which session each is on. A per-session lock is
-insufficient (it would let two different DML sessions run concurrently and
-crash). On a single GPU this costs almost no throughput: DML already serializes
+insufficient for a direct in-process provider (it would let two different DML
+sessions run concurrently). On a single GPU this costs almost no throughput:
+DML already serializes
 each session to one D3D12 command queue, and cross-session interleaving is not
 true parallelism on one device.
 

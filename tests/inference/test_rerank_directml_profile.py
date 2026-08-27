@@ -94,27 +94,11 @@ def test_registered_session_creation_failure_is_optional_degradation(
         def enable_padding(self, **_kwargs):
             pass
 
-    class _Options:
-        def __init__(self):
-            self.enable_mem_pattern = True
-            self.execution_mode = None
-
-        def add_session_config_entry(self, _name, _value):
-            pass
-
     def _refuse_session(*_args, **_kwargs):
         raise RuntimeError("provider-only session refused the graph")
 
-    runtime = SimpleNamespace(
-        ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
-        InferenceSession=_refuse_session,
-    )
-    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=_Tokenizer))
-    monkeypatch.setattr(
-        "daecore.inference.providers.resident_session_options",
-        _Options,
-    )
+    monkeypatch.setattr(reranker, "create_resident_session", _refuse_session)
 
     with pytest.raises(
         reranker.RerankerProviderUnavailable,
@@ -147,15 +131,6 @@ def test_registered_directml_session_uses_explicit_control_node_cpu_fallback(
         def enable_padding(self, **_kwargs):
             pass
 
-    class _Options:
-        def __init__(self):
-            self.entries = {}
-            self.enable_mem_pattern = True
-            self.execution_mode = None
-
-        def add_session_config_entry(self, name, value):
-            self.entries[name] = value
-
     class _Session:
         def get_providers(self):
             return ["DmlExecutionProvider"]
@@ -167,16 +142,8 @@ def test_registered_directml_session_uses_explicit_control_node_cpu_fallback(
         captured.update(kwargs)
         return _Session()
 
-    runtime = SimpleNamespace(
-        ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
-        InferenceSession=_session,
-    )
-    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=_Tokenizer))
-    monkeypatch.setattr(
-        "daecore.inference.providers.resident_session_options",
-        _Options,
-    )
+    monkeypatch.setattr(reranker, "create_resident_session", _session)
 
     reranker.LoraOnnxReranker(
         onnx_dir=tmp_path,
@@ -190,10 +157,7 @@ def test_registered_directml_session_uses_explicit_control_node_cpu_fallback(
         "DmlExecutionProvider",
         "CPUExecutionProvider",
     ]
-    options = captured["sess_options"]
-    assert "session.disable_cpu_ep_fallback" not in options.entries
-    assert options.enable_mem_pattern is False
-    assert options.execution_mode == "sequential"
+    assert captured["disable_cpu_fallback"] is False
 
 
 def test_registered_constructor_passes_the_directml_provider_chain_policy(
@@ -253,13 +217,6 @@ def test_registered_cuda_session_remains_provider_only(
         def enable_padding(self, **_kwargs):
             pass
 
-    class _Options:
-        def __init__(self):
-            self.entries = {}
-
-        def add_session_config_entry(self, name, value):
-            self.entries[name] = value
-
     class _Session:
         def get_providers(self):
             return ["CUDAExecutionProvider"]
@@ -271,13 +228,8 @@ def test_registered_cuda_session_remains_provider_only(
         captured.update(kwargs)
         return _Session()
 
-    runtime = SimpleNamespace(InferenceSession=_session)
-    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=_Tokenizer))
-    monkeypatch.setattr(
-        "daecore.inference.providers.resident_session_options",
-        _Options,
-    )
+    monkeypatch.setattr(reranker, "create_resident_session", _session)
 
     reranker.LoraOnnxReranker(
         onnx_dir=tmp_path,
@@ -287,7 +239,7 @@ def test_registered_cuda_session_remains_provider_only(
     )
 
     assert captured["providers"] == ["CUDAExecutionProvider"]
-    assert captured["sess_options"].entries["session.disable_cpu_ep_fallback"] == "1"
+    assert captured["disable_cpu_fallback"] is True
 
 
 def test_sustained_slow_directml_warns_once_during_normal_calls(

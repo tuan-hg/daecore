@@ -925,32 +925,12 @@ def _quantize_embedder_padding(inner) -> bool:
     the tokenizer attribute path is embedder-internal (fastembed's
     OnnxTextModel exposes `model.tokenizer`), so any unexpected shape returns
     False and the caller falls back to the fixed cap."""
-    for path in ('model.tokenizer', 'tokenizer', 'model.model.tokenizer'):
-        obj = inner
-        try:
-            for attr in path.split('.'):
-                obj = getattr(obj, attr)
-        except AttributeError:
-            continue
-        try:
-            params = dict(obj.padding or {})
-            if not params or params.get('length') is not None:
-                # Fixed-length padding: every batch is already seq_max, so
-                # length-grouping cannot shrink shapes — and sizing groups by
-                # content length would OVERSHOOT (the pad, not the content,
-                # sets the attention cost). Stay on the fixed worst-case cap.
-                return False
-            obj.enable_padding(
-                direction=str(params.get('direction') or 'right'),
-                pad_id=int(params.get('pad_id') or 0),
-                pad_type_id=int(params.get('pad_type_id') or 0),
-                pad_token=str(params.get('pad_token') or '[PAD]'),
-                pad_to_multiple_of=64,
-            )
-            return True
-        except Exception:  # noqa: BLE001 — perf-only; the fixed cap is the safe fallback
-            return False
-    return False
+    remote = getattr(inner, '_daecore_quantize_padding', None)
+    if callable(remote):
+        return bool(remote())
+    from daecore.inference.directml_worker import quantize_embedder_padding
+
+    return quantize_embedder_padding(inner)
 
 
 def _maybe_cap_dml_batch(result, providers, model_id=None):
@@ -1190,7 +1170,7 @@ def make_embedder(
         f"model={effective} providers={providers}"
     )
     t = time.perf_counter()
-    from fastembed import TextEmbedding
+    from daecore.inference.directml_worker import create_embedder
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
     # Register + stage non-native ONNX encoders (e.g. gte-modernbert-base);
     # returns the exact local directory the release manifest stages.
@@ -1211,7 +1191,7 @@ def make_embedder(
         raise ValueError("intra-op thread count must be positive")
 
     def _load_fastembed():
-        return TextEmbedding(
+        return create_embedder(
             effective,
             providers=providers,
             threads=threads,
@@ -2530,9 +2510,9 @@ def _embed_delta_texts(texts, *, document_embedder, model_id):
     ``EMBED_BATCH_SIZE`` and, when the corpus placement's provider requires
     device serialization (DirectML), the shared device lock is held per batch
     and released between batches so interactive reranking on the same device
-    is never parked behind a long file update. ``parallel=None`` → in-process;
-    fastembed's spawn workers can't see a runtime-registered custom encoder
-    (gte) and one worker gives no parallelism.
+    is never parked behind a long file update. ``parallel=None`` reuses the
+    Daecore-owned session route; fastembed's own spawn workers cannot see a
+    runtime-registered custom encoder (gte) and one worker gives no parallelism.
 
     Resident-session outcomes feed the shared circuit breaker: a failure
     retires the residency (the daemon getter refuses to hand the session out
@@ -3834,7 +3814,8 @@ def _reembed_core(
     *,
     embedding_fingerprint: str | None = None,
 ) -> dict:
-    """Re-vector body: read every chunk's content, re-embed in-process, and
+    """Re-vector body: read every chunk's content, re-embed through the owned
+    model route, and
     atomically swap ``vec_chunks`` + embedder meta. Caller (``reembed_index``)
     owns the snapshot/restore wrapper."""
     conn = storage.open_db(db_path)
@@ -3857,7 +3838,8 @@ def _reembed_core(
             _t.stop(detail=effective_embedder)
         vectors: list[bytes] = []
         with Progress('Re-embedding index', len(texts)) as progress:
-            # parallel=None → in-process, matching the full-build vector stage.
+            # parallel=None reuses the owned model route, matching the full-build
+            # vector stage without spawning fastembed workers.
             for k, emb in enumerate(
                 model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
             ):

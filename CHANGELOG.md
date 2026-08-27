@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a DirectML native crash no longer tears down the daemon or fails
+  the first recall (2026-08-27).** DirectML reranking, corpus embedding, and
+  bulk classification now execute in one serialized child process. An ONNX
+  Runtime access violation closes the private worker pipe instead of the MCP
+  connection; the daemon recreates the pure-inference request once, then uses
+  the existing visible role degradation if the retry also fails. CPU and CUDA
+  remain in-process. The worker opens only already-published model bundles and
+  cannot download, stage, or own model files during startup.
+
 - **Fixed: the DirectML placement proof accepts bounded shape arithmetic
   (2026-08-26).** Classifier graphs may execute scalar or tiny-vector integer
   `Add`, `Div`, and `Mul` nodes on CPU while all model-tensor work remains on

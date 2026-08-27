@@ -63,6 +63,14 @@ stay on CPU: neither graph has a qualified CUDA realization in this release.
 The write classifier is CPU under every profile, and no CPU rerank
 realization exists — the CPU profile serves fusion order and reports it.
 
+DirectML's native sessions run in one serialized child process owned by the
+calling daemon or CLI. The child is a fault boundary, not another service: it
+has no durable authority or listener, opens only published model bundles, and
+exits with its parent. If ONNX Runtime terminates that process, the caller sees
+a typed failure, recreates the pure-inference operation once, and then follows
+the existing visible role-degradation path if the retry also fails. CPU and
+CUDA sessions remain in-process.
+
 Profile transitions separate staging from activation: the candidate runtime
 is built side-by-side, provider-verified with a real execution check, and
 its models prepared and probed before any pointer moves; one activation

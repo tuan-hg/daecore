@@ -38,6 +38,7 @@ from daecore.inference.accelerator import (
     CUDA_RUNTIME_REQUIREMENT,
     DML_RUNTIME_REQUIREMENT,
 )
+from daecore.inference.directml_worker import create_resident_session
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
@@ -133,7 +134,6 @@ class LoraOnnxReranker:
             raise ValueError('reranker batch size must be positive')
 
         t = _time.perf_counter()
-        import onnxruntime as ort
         from tokenizers import Tokenizer
         _emit_init('lora.imports', (_time.perf_counter() - t) * 1000)
 
@@ -206,8 +206,6 @@ class LoraOnnxReranker:
             weights_path = int8_path if int8_path.exists() else fp32_path
         self.weights_path = str(weights_path)
         t = _time.perf_counter()
-        from daecore.inference.providers import resident_session_options
-        session_options = resident_session_options()
         if required_provider is not None:
             requested_providers = [required_provider]
             if include_cpu_control_provider:
@@ -216,18 +214,14 @@ class LoraOnnxReranker:
                         'the registered provider chain requires CPUExecutionProvider'
                     )
                 requested_providers.append('CPUExecutionProvider')
-            else:
-                session_options.add_session_config_entry(
-                    'session.disable_cpu_ep_fallback', '1',
-                )
-        if required_provider == 'DmlExecutionProvider':
-            session_options.enable_mem_pattern = False
-            session_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         try:
-            session = ort.InferenceSession(
+            session = create_resident_session(
                 self.weights_path,
-                sess_options=session_options,
                 providers=requested_providers,
+                disable_cpu_fallback=(
+                    required_provider is not None
+                    and not include_cpu_control_provider
+                ),
             )
         except Exception as exc:
             if required_provider is None:

@@ -106,25 +106,36 @@ def prepare_embedder(model_id: str) -> None:
     machine before the installation reports ready.
     """
     quiet_hub_download()
-    from fastembed import TextEmbedding
-
+    from daecore.inference.directml_worker import create_embedder
     from daecore.inference.model.registry import (
         filter_embed_providers,
         get_embed_spec,
         register_embed_model,
     )
-    from daecore.inference.providers import _embedder_providers
+    from daecore.inference.providers import (
+        _embedder_providers,
+        resident_intra_op_threads,
+    )
+
+    def construct_and_probe_embedder(providers, specific_path, *, expected_dim):
+        return _probe_embedder(
+            create_embedder(
+                model_id,
+                providers=providers,
+                threads=resident_intra_op_threads(),
+                specific_model_path=specific_path,
+            ),
+            expected_dim=expected_dim,
+        )
+
     specific_path = register_embed_model(model_id)
     spec = get_embed_spec(model_id)
     if spec is None:  # defense in depth; register_embed_model already refuses
         raise ValueError(f'unregistered Daecore embedder: {model_id!r}')
     corpus_providers = filter_embed_providers(model_id, _embedder_providers())
-    _probe_embedder(
-        TextEmbedding(
-            model_id,
-            providers=corpus_providers,
-            specific_model_path=specific_path,
-        ),
+    construct_and_probe_embedder(
+        corpus_providers,
+        specific_path,
         expected_dim=spec.dim,
     )
     if corpus_providers[0] == 'DmlExecutionProvider':
@@ -138,12 +149,9 @@ def prepare_embedder(model_id: str) -> None:
                 'embedder DirectML placement probe found substantive CPU work'
             )
     if corpus_providers != ['CPUExecutionProvider']:
-        _probe_embedder(
-            TextEmbedding(
-                model_id,
-                providers=['CPUExecutionProvider'],
-                specific_model_path=specific_path,
-            ),
+        construct_and_probe_embedder(
+            ['CPUExecutionProvider'],
+            specific_path,
             expected_dim=spec.dim,
         )
 

@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore.inference._locked_session import LockedSession
+from daecore.inference.directml_worker import create_resident_session
 from daecore.inference.model.assets import (
     ArtifactFile,
     ManagedBundle,
@@ -999,11 +1000,9 @@ class FacetClassifier:
         # over one bundle); None auto-detects at first load.
         self._backend: str | None = backend
         # Explicit ONNX execution providers, or None for the active profile's
-        # bulk-classification placement. The shared write-path classifier pins CPU:
-        # are thread-affine + device-serialized, so a singleton constructed on
-        # one thread (the daemon warmup) and run on another (the WAL drainer /
-        # a test main thread) crashes the GPU (0xc0000374). CPU has neither
-        # constraint, and the write path is async so its latency is invisible.
+        # bulk-classification placement. The shared write-path classifier pins
+        # CPU because its small asynchronous calls do not justify contending
+        # with corpus embedding and reranking in the DirectML worker.
         self._providers = providers
         self._model = None
         self._tokenizer = None
@@ -1070,13 +1069,9 @@ class FacetClassifier:
         gc.collect()
 
     def _load_onnx(self) -> None:
-        import onnxruntime as ort
         from tokenizers import Tokenizer
 
-        from daecore.inference.providers import (
-            bulk_classifier_providers,
-            resident_session_options,
-        )
+        from daecore.inference.providers import bulk_classifier_providers
 
         config = json.loads(
             (self.model_dir / 'config.json').read_text(encoding='utf-8'),
@@ -1123,12 +1118,12 @@ class FacetClassifier:
         )
         self._tok = tok
         # Explicit `providers` (the write path pins CPU) wins; otherwise the
-        # active profile's bulk-classification placement — corpus ingest
-        # batches like the embedder, constructed+run on the same build thread
-        # (no cross-thread DML hazard). Either way the chain is filtered to
+        # active profile's bulk-classification placement. Either way the
+        # chain is filtered to
         # the providers registered for this exact classifier artifact; an
         # unqualified provider never reaches session construction.
-        # LockedSession serializes run() for non-concurrency-safe EPs.
+        # DirectML construction and execution live in the crash-contained
+        # worker; LockedSession still serializes any local unknown provider.
         # The log floor stays at ERROR: the previous DeBERTa-v3 bundle emitted
         # ~70 benign constant-folding WARNINGs per session build, and quieting
         # remains harmless for any bundle. Scoped to this session only; the
@@ -1137,13 +1132,13 @@ class FacetClassifier:
         # life (write-classifier singleton, ingest classifier) — capped thread
         # pools + spinning disabled, or an idle daemon's native pool can hold
         # whole cores (see providers.resident_session_options).
-        so = resident_session_options(log_severity_level=3)
-        session = ort.InferenceSession(
-            str(self.model_dir / 'model.onnx'),
-            sess_options=so,
-            providers=filter_classifier_providers(
-                self._providers or bulk_classifier_providers(),
-            ),
+        provider_chain = filter_classifier_providers(
+            self._providers or bulk_classifier_providers(),
+        )
+        session = create_resident_session(
+            self.model_dir / 'model.onnx',
+            providers=provider_chain,
+            log_severity_level=3,
         )
         if self._architecture in {
             ARCHITECTURE_DIRECT_MULTILABEL,
