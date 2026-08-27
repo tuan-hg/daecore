@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: runtime activation verifies the daemon without depending on public
+  status fields (2026-08-26).** Activation now reads the candidate runtime's
+  internal daemon snapshot, so the intentionally compact `status --json`
+  contract can change without making every healthy update roll back. The
+  schema-4 activation journal now uses `runtime-activation.json` rather than
+  the retired `profile-transition.json` name, preventing an older predecessor
+  from trying to parse the new journal during automatic restoration.
+
 - **Changed: runtime selection, model repair, and update history consolidate
   behind the lifecycle owners (2026-08-26).** The `runtime` group (`runtime
   rollback`, `runtime hosts`, `runtime versions`) and `models status` are

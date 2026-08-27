@@ -49,7 +49,7 @@ from packaging.version import InvalidVersion, Version
 from daecore import paths
 from daecore._atomic_file import _fsync_parent, atomic_write_bytes
 
-JOURNAL_FILENAME = "profile-transition.json"
+JOURNAL_FILENAME = "runtime-activation.json"
 _JOURNAL_SCHEMA = 4
 _PHASES = ("runtime-flip", "pair-activation")
 _STATUSES = ("activating", "restoring")
@@ -1301,13 +1301,19 @@ def _current_runtime_version(seams: ActivationSeams, target: Path) -> str | None
 def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
     """Prove a freshly started daemon serves the activated pair.
 
-    Bounded to a few status polls — the restart command already verified
-    liveness; this confirms the REALIZED state: the reported execution
-    profile matches what was activated and the health snapshot (which carries
-    generation and per-role state) is being served. The window is generous
-    relative to a normal boot (five polls over ~12s of sleep, each probe
-    itself bounded at 30s) because a false negative here triggers a full
-    automatic restoration of a runtime that installed successfully.
+    Bounded to a few internal-snapshot polls — the restart command already
+    verified liveness; this confirms the REALIZED state: the reported
+    execution profile matches what was activated and the health snapshot
+    (which carries generation and per-role state) is being served. The public
+    ``status --json`` contract deliberately omits runtime fingerprints and
+    drain internals, so activation must never depend on that product surface.
+    The snapshot is produced through the candidate interpreter, preserving
+    the installed-runtime boundary without publishing activation internals.
+
+    The window is generous relative to a normal boot (five polls over ~12s of
+    sleep, each probe itself bounded at 30s) because a false negative here
+    triggers a full automatic restoration of a runtime that installed
+    successfully.
     ``expected_profile=None`` accepts any served profile — used when the
     restored predecessor never recorded one.
     """
@@ -1321,15 +1327,27 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
     expected_fingerprint = runtime_fingerprint_for_install(candidate_root)
     if expected_fingerprint is None:
         return False
+    candidate_python = _candidate_exe(candidate_root, "python")
+    probe_code = (
+        "import json\n"
+        "from daecore.daemon.status import build_snapshot\n"
+        "print(json.dumps(build_snapshot(), sort_keys=True))\n"
+    )
+    env = {**os.environ}
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
 
     for attempt in range(5):
         if attempt:
             time.sleep(3.0)
         try:
             probe = subprocess.run(
-                [exe, "status", "--json"],
+                [candidate_python, "-c", probe_code],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
                 timeout=30.0,
                 check=False,
                 **no_window_kwargs(),

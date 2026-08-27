@@ -207,6 +207,41 @@ def test_daemon_verification_requires_the_candidate_runtime_fingerprint(
     assert activation.verify_activated_daemon(str(exe), 'cpu.v1') is False
 
 
+def test_daemon_verification_reads_the_candidate_internal_snapshot(
+    tmp_path, monkeypatch,
+):
+    candidate = tmp_path / 'runtime' / 'daecore-1.2.3'
+    exe = candidate / 'Scripts' / 'daecore.exe'
+    monkeypatch.setenv('PYTHONPATH', 'C:/wrong/source')
+    monkeypatch.setenv('PYTHONHOME', 'C:/wrong/python')
+    monkeypatch.setattr(
+        'daecore.daemon.identity.runtime_fingerprint_for_install',
+        lambda root: 'candidate-fingerprint',
+    )
+    run = mock.Mock(return_value=SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({
+            'alive': True,
+            'health_error': None,
+            'drain_state': 'active',
+            'runtime_fingerprint': 'candidate-fingerprint',
+            'execution_profile': {'active_profile': 'cpu.v1'},
+        }),
+    ))
+    monkeypatch.setattr(activation.subprocess, 'run', run)
+
+    assert activation.verify_activated_daemon(str(exe), 'cpu.v1') is True
+
+    command = run.call_args.args[0]
+    assert command[0] == str(candidate / 'Scripts' / 'python.exe')
+    assert command[1] == '-c'
+    assert 'build_snapshot' in command[2]
+    assert 'status --json' not in command[2]
+    child_env = run.call_args.kwargs['env']
+    assert 'PYTHONPATH' not in child_env
+    assert 'PYTHONHOME' not in child_env
+
+
 def test_offline_transition_refuses_an_older_candidate_before_staging(
     tmp_path, monkeypatch,
 ):

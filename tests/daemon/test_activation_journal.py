@@ -132,6 +132,27 @@ def _point_runtime_at(tmp_path, target):
 # === Journal contract ========================================================
 
 
+def test_runtime_journal_does_not_reuse_the_retired_profile_filename(tmp_path):
+    """An older predecessor must not try to parse the new journal schema."""
+    legacy = tmp_path / 'profile-transition.json'
+    legacy.write_text('legacy-profile-journal', encoding='utf-8')
+    old, new = _runtime_pair(tmp_path)
+
+    _journal(
+        tmp_path, old=old, new=new,
+        previous=_seed_predecessor(tmp_path, old),
+    )
+
+    assert activation.JOURNAL_FILENAME == 'runtime-activation.json'
+    assert activation.journal_path(tmp_path) != legacy
+    assert activation.journal_path(tmp_path).is_file()
+    assert legacy.read_text(encoding='utf-8') == 'legacy-profile-journal'
+
+    activation.clear_transition_journal(tmp_path)
+    assert not activation.journal_path(tmp_path).exists()
+    assert legacy.read_text(encoding='utf-8') == 'legacy-profile-journal'
+
+
 def test_journal_round_trips_with_its_schema_and_activating_status(
     tmp_path, monkeypatch,
 ):
