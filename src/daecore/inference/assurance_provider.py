@@ -35,7 +35,14 @@ _DML_CPU_CONTROL_OPS = frozenset({
 # also uses them to assemble dynamic shapes.  Admit only the latter: small
 # integer/bool scalars and vectors.  An operator-name allowlist alone would
 # let a real CPU embedding lookup pass the placement proof.
-_DML_CPU_SHAPE_VALUE_OPS = frozenset({'Equal', 'Gather', 'Where'})
+_DML_CPU_SHAPE_VALUE_OPS = frozenset({
+    'Add',
+    'Div',
+    'Equal',
+    'Gather',
+    'Mul',
+    'Where',
+})
 _DML_SHAPE_VALUE_DTYPES = frozenset({'bool', 'int32', 'int64'})
 _DML_SHAPE_VALUE_MAX_ELEMENTS = 16
 

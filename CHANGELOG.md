@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: the DirectML placement proof accepts bounded shape arithmetic
+  (2026-08-26).** Classifier graphs may execute scalar or tiny-vector integer
+  `Add`, `Div`, and `Mul` nodes on CPU while all model-tensor work remains on
+  DirectML. The proof now admits those shape-only nodes under the existing
+  dtype and element-count ceiling while continuing to reject floating-point
+  or large-tensor CPU computation.
+
 - **Fixed: Windows MCP hosts no longer kill the demand-lived daemon when the
   relay exits (2026-08-26).** A relay contained by a host-owned Job Object now
   asks `Win32_Process.Create` to run a short native-free broker outside that
