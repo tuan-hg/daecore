@@ -155,10 +155,10 @@ def _search_corpus(
     letting them surface here would double-count them against the memory
     channel and mislabel them as canonical corpus.
 
-    ``cwd`` (the per-request relay-stamped launch directory) is threaded into
-    the active-workspace resolution so the local boost tracks the request's
-    workspace; None preserves the persisted-pointer behavior for the ctx-less
-    callers (timeline merge).
+    ``cwd`` (the per-request relay-stamped launch directory) is the request's
+    workspace evidence: it scopes the corpus rows and the local boost. None
+    resolves no workspace, so a ctx-less call gets an unresolved, empty
+    source channel rather than a wider one.
     """
     import daecore.server as _s
     import daecore.server.search as _pkg

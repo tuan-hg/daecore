@@ -338,7 +338,7 @@ def test_project_scope_sentinel_gates_commands_inside_that_project(
 def test_the_workspace_refusal_names_the_registered_workspace_safely(
     tmp_path, monkeypatch, capsys,
 ):
-    """The exact command uses a shell-safe stable id and displays the name."""
+    """The exact command uses the shell-safe human workspace name."""
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     home = tmp_path / 'home'
@@ -361,7 +361,7 @@ def test_the_workspace_refusal_names_the_registered_workspace_safely(
     assert code == exit_codes.DISABLED
     envelope = json.loads(capsys.readouterr().out)
     assert envelope['code'] == 'workspace-disabled'
-    assert envelope['enable_command'] == 'daecore enable ws-aaa'
+    assert envelope['enable_command'] == 'daecore enable "repo a"'
     assert 'repo a' in envelope['scope']
 
 

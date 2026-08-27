@@ -33,10 +33,8 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:disable",
             "cli:enable",
             "cli:update",
-            "cli:use",
             "cli:version",
             "mcp:health",
-            "mcp:set_active_workspace",
         ),
         persisted_authority_refs=(),
     )
@@ -64,10 +62,10 @@ def assurance_declarations() -> FeatureDeclarations:
             AgentCapabilityDeclaration(
                 family_id="workspace.runtime",
                 capability_id=_CAPABILITY_ID,
-                title="Workspace and runtime control",
-                purpose="Inspect or change the active workspace and installation runtime posture.",
-                use_when="workspace scope or runtime configuration is ambiguous, unhealthy, or must change explicitly.",
-                avoid_when="scope is already resolved and the task needs no runtime diagnosis or control.",
+                title="Runtime control",
+                purpose="Inspect the installation runtime posture and change it explicitly.",
+                use_when="runtime configuration is ambiguous, unhealthy, or must change explicitly.",
+                avoid_when="the task needs no runtime diagnosis or control.",
             ),
         ),
     )

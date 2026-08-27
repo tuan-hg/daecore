@@ -866,13 +866,7 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
 
     # Pasted verbatim from server/tools/recall.py — a typed, greppable
     # contract string that must stay byte-identical across every surface.
-    _NOTICE = (
-        "\n\ncorpus_workspace_unresolved: no request workspace or "
-        "active workspace could be resolved, or the resolved "
-        "workspace is disabled (`daecore enable <workspace>` "
-        "restores it); the source channel was empty and the "
-        "global memory channel remained enabled."
-    )
+    _CODE = 'corpus_workspace_unresolved'
 
     def setUp(self):
         import os
@@ -894,17 +888,27 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
             return self._server.recall('q', **kwargs)
 
     def test_unresolved_workspace_surfaces_the_notice(self):
-        self.assertIn(self._NOTICE, self._recall())
+        from daecore.workspace.scope import unresolved_notice
 
-    def test_resolved_workspace_omits_the_notice(self):
-        from daecore.workspace.registry import write_active_workspace
+        # A recall with no stamped directory: the workspace is registered, but
+        # this request carried no evidence about which one it belongs to.
+        body = self._recall()
+        self.assertIn(self._CODE, body)
+        self.assertIn(unresolved_notice('no_request_root'), body)
+
+    def test_request_inside_the_workspace_omits_the_notice(self):
+        import types
+
+        from daecore.workspace.registry import load_registry
 
         # The server fixture already registered ws-test and authored its
-        # matching authority stanza. Use that valid pair; inventing a second
-        # registry-only workspace violates the authority/registry bijection.
-        write_active_workspace('ws-test')
-
-        self.assertNotIn('corpus_workspace_unresolved', self._recall())
+        # matching authority stanza. Scope comes from the request's own
+        # directory, which is that workspace's root.
+        root = load_registry().get('ws-test').root_path
+        ctx = types.SimpleNamespace(
+            request_context=types.SimpleNamespace(meta={'cwd': root}),
+        )
+        self.assertNotIn(self._CODE, self._recall(ctx=ctx))
 
 
 class AttributionExtractionTests(unittest.TestCase):

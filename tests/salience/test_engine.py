@@ -46,7 +46,7 @@ class _FakeBackend:
     def load_record(self, memory_id):
         return self._records.get(memory_id)
 
-    def corpus_hits(self, query, *, limit):
+    def corpus_hits(self, query, *, limit, cwd=None):
         return self._corpus[:limit]
 
 
@@ -56,7 +56,7 @@ class _UnresolvedCorpusBackend(_FakeBackend):
     duck-typed, DaemonRetrievalBackend-only capability, absent on the base
     `_FakeBackend` used everywhere else in this file)."""
 
-    def corpus_workspace_unresolved(self) -> bool:
+    def corpus_workspace_unresolved(self, cwd=None) -> bool:
         return True
 
 
@@ -69,7 +69,7 @@ class _SequenceBackend(_FakeBackend):
         super().__init__()
         self._n = 0
 
-    def corpus_hits(self, query, *, limit):
+    def corpus_hits(self, query, *, limit, cwd=None):
         self._n += 1
         return [_corpus_hit(f'c{self._n}', f'distinct guidance number {self._n} for the ledger')]
 
@@ -466,7 +466,7 @@ class EngineMonitorTests:
 class EngineCorpusChannelTests:
     """`corpus_workspace_unresolved` — the audit signal that the corpus
     channel `infer_candidates` retrieved from this turn was fail-closed to
-    empty (no request/active workspace resolved), distinct from "no relevant
+    empty (the request's cwd resolved no workspace), distinct from "no relevant
     hits". Must survive on every decision outcome (fire/nudge/skip), since the
     condition is orthogonal to what the gate decides."""
 
@@ -517,10 +517,33 @@ class EngineCorpusChannelTests:
 
     def test_backend_explicitly_resolved_reports_false(self) -> None:
         class _ResolvedBackend(_FakeBackend):
-            def corpus_workspace_unresolved(self) -> bool:
+            def corpus_workspace_unresolved(self, cwd=None) -> bool:
                 return False
 
         backend = _ResolvedBackend(corpus=[_corpus_hit('m1', 'canonical inferred guidance for the ledger')])
         res = _engine(backend).evaluate(_situation())
         assert res.decision == 'fire'
         assert res.corpus_workspace_unresolved is False
+
+    def test_the_probe_receives_the_situations_cwd(self) -> None:
+        # The audit probe evaluates with the SAME request cwd the corpus
+        # channel scoped by, so the flag describes this turn's resolution.
+        seen = {}
+
+        class _ProbeBackend(_FakeBackend):
+            def corpus_workspace_unresolved(self, cwd=None) -> bool:
+                seen['cwd'] = cwd
+                return False
+
+        backend = _ProbeBackend(
+            corpus=[_corpus_hit('m1', 'canonical inferred guidance for the ledger')],
+        )
+        situation = SituationVector(
+            zone='ledger',
+            prompt='harden the ledger posting',
+            recent_edit_paths=('ledger/x.py',),
+            session_id='s1',
+            cwd='C:/work/repo',
+        )
+        _engine(backend).evaluate(situation)
+        assert seen['cwd'] == 'C:/work/repo'

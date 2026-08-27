@@ -650,7 +650,7 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def _register_workspaces(self):
-        from daecore.workspace.identity import identify_workspace
+        from daecore.workspace import identity as ident
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
         from tests._authority_fixtures import (
             docs_source_stanza,
@@ -658,15 +658,15 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
         )
         ids = {}
         for repo in (self.repo_a, self.repo_b):
-            ident = identify_workspace(repo)
+            resolved = ident.normalize_root(repo)
+            workspace_id = ident.mint_workspace_id(ids.values())
             register_workspace(WorkspaceEntry(
-                workspace_id=ident.workspace_id,
-                display_name=ident.display_name,
-                root_path=ident.root_path,
-                git_remote=ident.git_remote,
+                workspace_id=workspace_id,
+                display_name=ident.default_display_name(resolved),
+                root_path=str(resolved),
                 added_at='2026-06-20T00:00:00Z',
             ))
-            ids[repo] = ident.workspace_id
+            ids[repo] = workspace_id
         # Each workspace's declared docs source lives in its authority
         # stanza (the repo daecore.toml written above is inert).
         sync_authority_with_registry(

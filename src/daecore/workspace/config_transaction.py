@@ -77,34 +77,64 @@ def _record_sha256(record: dict) -> str:
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 
-def _write_record(record: dict) -> None:
+def _write_journal_record(
+    path: Path,
+    record: dict,
+    *,
+    schema_version: int,
+    label: str,
+) -> None:
+    """Durably write one integrity-stamped workspace transaction record."""
     from daecore._atomic_file import atomic_write_bytes
 
     record = dict(record)
+    if record.get('schema_version') != schema_version:
+        raise ValueError(f'{label} journal has the wrong schema version')
     record['record_sha256'] = _record_sha256(record)
     payload = json.dumps(
         record, sort_keys=True, separators=(',', ':')
     ).encode('utf-8')
-    path = config_transaction_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     if not atomic_write_bytes(path, payload):
-        raise OSError(f'could not persist the intake journal at {path}')
+        raise OSError(f'could not persist the {label} journal at {path}')
 
 
-def _read_record() -> dict | None:
-    path = config_transaction_path()
+def _read_journal_record(
+    path: Path,
+    *,
+    schema_version: int,
+    label: str,
+) -> dict | None:
+    """Read and authenticate one workspace transaction record."""
     try:
         payload = path.read_bytes()
     except FileNotFoundError:
         return None
     record = json.loads(payload.decode('utf-8'))
     if not isinstance(record, dict):
-        raise ValueError(f'{path}: intake journal is not a record')
-    if record.get('schema_version') != SCHEMA_VERSION:
-        raise ValueError(f'{path}: unsupported intake journal schema')
+        raise ValueError(f'{path}: {label} journal is not a record')
+    if record.get('schema_version') != schema_version:
+        raise ValueError(f'{path}: unsupported {label} journal schema')
     if record.get('record_sha256') != _record_sha256(record):
-        raise ValueError(f'{path}: intake journal integrity check failed')
+        raise ValueError(f'{path}: {label} journal integrity check failed')
     return record
+
+
+def _write_record(record: dict) -> None:
+    _write_journal_record(
+        config_transaction_path(),
+        record,
+        schema_version=SCHEMA_VERSION,
+        label='intake',
+    )
+
+
+def _read_record() -> dict | None:
+    return _read_journal_record(
+        config_transaction_path(),
+        schema_version=SCHEMA_VERSION,
+        label='intake',
+    )
 
 
 def _entry_payload(entry) -> dict:

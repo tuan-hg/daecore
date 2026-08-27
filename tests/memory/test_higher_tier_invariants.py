@@ -323,12 +323,12 @@ class ForgetSelectorContractTests(unittest.TestCase):
         from daecore.memory.forget import ForgetSelector, _selector_to_dict
         from daecore.workspace.registry import WorkspaceEntry, register_workspace
         register_workspace(WorkspaceEntry(
-            workspace_id='ws-my-project', display_name='my-project',
+            workspace_id='ws-myproject', display_name='my-project',
             root_path='C:/tmp/my-project',
         ))
-        d = _selector_to_dict(ForgetSelector(workspace='ws-my-project'))
+        d = _selector_to_dict(ForgetSelector(workspace='ws-myproject'))
         self.assertEqual(d['type'], 'workspace')
-        self.assertEqual(d['workspace_id'], 'ws-my-project')
+        self.assertEqual(d['workspace_id'], 'ws-myproject')
 
     def test_before_selector_produces_correct_type(self) -> None:
         from daecore.memory.forget import ForgetSelector, _selector_to_dict

@@ -183,27 +183,22 @@ def _append_audit_event(
 
 
 def _resolve_workspace_selector(token: str) -> str:
-    """Resolve a `--workspace` token (ws-id or unique display name) to a ws-id.
+    """Resolve the shared id/name/qualified-name selector to a workspace id.
 
     Fails loud on an unknown token — a forget selector must never silently
     widen or match nothing because of a typo.
     """
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import WorkspaceSelectorError, resolve_selector
 
     try:
         registry = load_registry()
     except ValueError as exc:
         raise ForgetError(f'workspace registry is not loadable: {exc}') from exc
-    if registry.get(token) is not None:
-        return token
-    named = [e for e in registry.workspaces if e.display_name == token]
-    if len(named) == 1:
-        return named[0].workspace_id
-    if len(named) > 1:
-        raise ForgetError(
-            f'workspace name {token!r} is ambiguous; use its workspace_id'
-        )
-    raise ForgetError(f'unknown workspace: {token!r} (not a registered id or name)')
+    try:
+        return resolve_selector(registry, token).workspace_id
+    except WorkspaceSelectorError as exc:
+        raise ForgetError(str(exc)) from exc
 
 
 def _selector_to_dict(selector: ForgetSelector) -> dict[str, Any]:

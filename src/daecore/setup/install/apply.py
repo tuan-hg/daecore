@@ -455,19 +455,29 @@ def _apply_refresh_install_plan_inner(
             'fail', 'runtime config is stale', detail=config_stale, stream=sys.stderr,
         )
         return 1
-    from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import workspace_at_root
 
-    current = identify_workspace(plan.root)
-    if current.workspace_id != plan.workspace_id:
+    if plan.workspace_id is None:
+        term.step(
+            'skip',
+            'approved workspace is not registered',
+            detail='absorb declined or found no indexable content; skipping refresh',
+            stream=sys.stdout,
+        )
+        return 0
+    registry = load_registry()
+    # Identity is not re-derived; what must still hold is that the approved
+    # workspace is the one registered at this root.
+    owner = workspace_at_root(registry, plan.root)
+    if owner is not None and owner.workspace_id != plan.workspace_id:
         term.step(
             'fail',
-            'workspace identity changed after install approval',
-            detail=f'approved={plan.workspace_id}; current={current.workspace_id}',
+            'another workspace was registered at this root after install approval',
+            detail=f'approved={plan.workspace_id}; registered={owner.workspace_id}',
             stream=sys.stderr,
         )
         return 1
-    registry = load_registry()
     if registry is None or registry.get(plan.workspace_id) is None:
         if plan.action == 'skip-current':
             term.step(
@@ -578,20 +588,37 @@ def _run_refresh(
 ) -> int:
     """Index only the install plan's approved workspace."""
     import daecore.setup.install as _install
-    from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import workspace_at_root
 
-    identity = identify_workspace(opts.project_root)
-    if expected_workspace_id is not None and identity.workspace_id != expected_workspace_id:
+    if expected_workspace_id is None:
+        term.step(
+            'skip',
+            'approved workspace is not registered',
+            detail=(
+                'absorb declined or skipped; skipping refresh; run '
+                '`daecore absorb` to index this workspace'
+            ),
+            stream=sys.stdout,
+        )
+        return 0
+    registry = load_registry()
+    registered = workspace_at_root(registry, opts.project_root)
+    if (
+        registered is not None
+        and registered.workspace_id != expected_workspace_id
+    ):
         term.step(
             'fail',
-            'workspace identity changed after install approval',
-            detail=f'approved={expected_workspace_id}; current={identity.workspace_id}',
+            'another workspace was registered at this root after install approval',
+            detail=(
+                f'approved={expected_workspace_id}; '
+                f'registered={registered.workspace_id}'
+            ),
             stream=sys.stderr,
         )
         return 1
-    registry = load_registry()
-    if registry is None or registry.get(identity.workspace_id) is None:
+    if registered is None:
         term.step(
             'skip',
             'approved workspace is not registered',

@@ -18,7 +18,6 @@ from daecore.memory.backend_errors import (
 )
 from daecore.memory.engine import (
     _PRODUCER_HISTORY_CAP,
-    _WORKSPACE_UNSET,
     DEFAULT_OVERLOAD_THRESHOLD,
     DEFAULT_OVERLOAD_WINDOW_HOURS,
     Engine,
@@ -514,7 +513,7 @@ class MemoryStore:
         classifier_version: str | None = None,
         tau_version: str | None = None,
         declared_types: list[str] | None = None,
-        workspace_id=_WORKSPACE_UNSET,
+        workspace_id: str | None = None,
         _defer_visibility: bool = False,
         _return_result: bool = False,
     ):

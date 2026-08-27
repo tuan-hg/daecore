@@ -100,13 +100,11 @@ def _remember_output(
         )
     return record
 
-# Sentinel distinguishing "caller supplied no workspace origin" (resolve it from
-# the active-workspace pointer for direct callers) from "caller supplied an explicit origin, possibly
-# None" (the WAL drain threading a per-request-resolved workspace_id, where None
-# means 'no active workspace', not 'unknown'). Without this, a None from the
-# drain would fall back to the pointer and re-introduce the async-drain
-# cross-repo write-provenance contamination the per-request cwd resolution fixes.
-_WORKSPACE_UNSET = object()
+# Sentinel distinguishing "the caller had no workspace evidence" from "the
+# caller supplied an origin, which may legitimately be None". Both store the
+# record unattributed; keeping them distinct is what lets the WAL drain thread
+# a per-request-resolved workspace through without a later stage re-deriving
+# one and contaminating write provenance across checkouts.
 
 
 def _get_write_classifier():
@@ -394,7 +392,7 @@ class Engine:
         created_at,
         exact_duplicate: bool,
         alternate_phrasing: str | None = None,
-        workspace_id=_WORKSPACE_UNSET,
+        workspace_id: str | None = None,
     ) -> MemoryRecord:
         """Reinforce an already-stored record instead of inserting a twin.
 
@@ -425,16 +423,12 @@ class Engine:
         # it does NOT touch facet confidence and nothing reads it for
         # ranking. This is the canonical live-write attribution rule, so
         # duplicate detection and new-record creation count origins identically.
-        # Origin = the per-request workspace threaded from the write request
-        # (resolved from the relay cwd at request time), so a re-remember from
-        # repo B is attributed to B even while the daemon pointer rests on repo
-        # A -- the SAME resolution the create path uses. Falls back to the live
-        # pointer only for direct callers (sentinel unset).
-        if workspace_id is _WORKSPACE_UNSET:
-            from daecore.workspace.registry import resolve_active_workspace
-            incoming_origin = resolve_active_workspace()
-        else:
-            incoming_origin = workspace_id
+        # Origin = the workspace the writing request resolved to, threaded in
+        # from that request, so a re-remember from repo B is attributed to B
+        # while a concurrent write from repo A is attributed to A. A caller
+        # with no workspace evidence leaves the origin unattributed rather than
+        # inheriting one from elsewhere.
+        incoming_origin = workspace_id
         if incoming_origin is not None:
             seen_origins = list(
                 target.metadata.get('corroboration_origins') or []
@@ -581,10 +575,11 @@ class Engine:
         classifier_version: str | None = None,
         tau_version: str | None = None,
         declared_types: list[str] | None = None,
-        # Per-request origin workspace, resolved at request-handling time from the
-        # relay-stamped cwd and threaded through the WAL (see the remember MCP
-        # tool). Unset for direct callers -> resolve from the pointer below.
-        workspace_id=_WORKSPACE_UNSET,
+        # Origin workspace, resolved at request-handling time from the working
+        # directory the request carried and threaded through the WAL (see the
+        # remember MCP tool and the CLI verb). None means the caller had no
+        # workspace evidence: the record is stored unattributed.
+        workspace_id: str | None = None,
         _defer_visibility: bool = False,
         _return_result: bool = False,
     ) -> MemoryRecord | RememberWriteResult:
@@ -740,16 +735,12 @@ class Engine:
             if resolved_code_anchors and resolved_zone == 'unanchored':
                 anchors = [_CodeAnchor.from_dict(a) for a in resolved_code_anchors]
                 resolved_zone = _derive_zone(anchors)
-            # Stamp the origin workspace at creation. NULL in single-repo /
-            # no-active-workspace modes. Memory stays all-visible across
-            # workspaces; this only tags the origin. A request-threaded value is
-            # honored verbatim, including explicit None; only a truly-unset call
-            # (direct callers) falls back to the live pointer.
-            if workspace_id is _WORKSPACE_UNSET:
-                from daecore.workspace.registry import resolve_active_workspace
-                origin_workspace_id = resolve_active_workspace()
-            else:
-                origin_workspace_id = workspace_id
+            # Stamp the origin workspace at creation from the writing
+            # request's own evidence. NULL when that request resolved to no
+            # workspace -- an unattributed memory is honest, an invented one is
+            # not. Memory stays all-visible across workspaces either way; this
+            # only tags the origin.
+            origin_workspace_id = workspace_id
             created_event = MemoryEvent(
                 record_id=record_id,
                 event_type=MemoryEventType.CREATED,

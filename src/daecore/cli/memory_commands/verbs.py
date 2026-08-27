@@ -142,12 +142,19 @@ def cmd_remember(args):
     import daecore.cli.memory_commands as _pkg
     from daecore.memory.store import MemoryStoreLockTimeout
 
+    # A CLI write carries its own workspace evidence: the directory the command
+    # ran in. Outside every registered root the record is stored unattributed
+    # rather than under a workspace this process never established.
+    from daecore.workspace.scope import current_process_scope
+
+    scope = current_process_scope()
     try:
         store = _pkg._memory_store(args)
         record = store.remember(
             args.content,
             producer_kind='agent_write',
             producer_id=args.source,
+            workspace_id=scope.workspace_id if scope.resolved else None,
         )
     except KeyboardInterrupt:
         term.aborted(
@@ -176,6 +183,14 @@ def cmd_remember(args):
             f"{record.tier_mode.value if record.tier_mode else 'none'}] "
             f"{attention.value if attention else ''}".strip(),
             stream=sys.stdout,
+        )
+        attribution = (
+            scope.explain()
+            if scope.resolved
+            else f'unattributed — {scope.explain()}'
+        )
+        term.summary(
+            f'workspace attribution: {attribution}', stream=sys.stdout,
         )
     return exit_codes.OK
 

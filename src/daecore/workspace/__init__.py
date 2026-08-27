@@ -1,48 +1,87 @@
-"""Multi-workspace support: stable workspace identity + the global registry.
+"""Multi-workspace support: stable per-root identity, registry, request scope.
 
-A *workspace* is one absorbed workspace. `identity` derives a content-stable
-`ws-<base32>` handle for a workspace root; `registry` records every
-absorbed workspace in `~/.daecore/config.toml` and flips daecore into
-global-index mode (one `~/.daecore/index.db` tagged by `workspace_id`).
+A *workspace* is one registered local root — a checkout, a linked worktree, or
+a plain directory. `identity` mints its immutable `ws-<base32>` handle once and
+collects Git facts as provenance; `registry` records every registered workspace
+in `~/.daecore/config.toml`; `scope` answers which workspace a single request
+belongs to. One `~/.daecore/index.db` holds every workspace's corpus, tagged by
+`workspace_id`.
+
+Nothing here remembers a "current" workspace between requests. Scope is a
+property of the request that asked, not of the installation.
 """
 from __future__ import annotations
 
 from daecore.workspace.identity import (
+    RootProvenance,
     WorkspaceIdentity,
     default_display_name,
-    derive_workspace_id,
-    identify_workspace,
+    describe_root,
+    is_workspace_id,
+    mint_workspace_id,
+    normalize_root,
+    qualified_name,
+    root_key,
+    short_suffix,
 )
 from daecore.workspace.registry import (
     Registry,
     WorkspaceEntry,
-    active_workspace_path,
-    clear_active_workspace,
     load_registry,
-    read_active_workspace,
     register_workspace,
     registry_exists,
     registry_path,
     save_registry,
     set_workspace_disabled,
-    write_active_workspace,
+)
+from daecore.workspace.scope import (
+    AmbiguousWorkspaceError,
+    WorkspaceScope,
+    WorkspaceSelectorError,
+    WorkspaceSuffixCollision,
+    ambiguity_rows,
+    command_argument,
+    current_process_scope,
+    display_label,
+    resolve_request_scope,
+    resolve_selector,
+    selector_argument,
+    workspace_at_root,
+    workspace_owning_path,
+    workspaces_under_root,
 )
 
 __all__ = [
+    "AmbiguousWorkspaceError",
+    "Registry",
+    "RootProvenance",
     "WorkspaceEntry",
     "WorkspaceIdentity",
-    "Registry",
+    "WorkspaceScope",
+    "WorkspaceSelectorError",
+    "WorkspaceSuffixCollision",
+    "ambiguity_rows",
+    "command_argument",
+    "current_process_scope",
     "default_display_name",
-    "derive_workspace_id",
-    "identify_workspace",
+    "describe_root",
+    "display_label",
+    "is_workspace_id",
     "load_registry",
+    "mint_workspace_id",
+    "normalize_root",
+    "qualified_name",
     "register_workspace",
     "registry_exists",
     "registry_path",
+    "resolve_request_scope",
+    "resolve_selector",
+    "selector_argument",
+    "root_key",
     "save_registry",
     "set_workspace_disabled",
-    "active_workspace_path",
-    "read_active_workspace",
-    "write_active_workspace",
-    "clear_active_workspace",
+    "short_suffix",
+    "workspace_at_root",
+    "workspace_owning_path",
+    "workspaces_under_root",
 ]

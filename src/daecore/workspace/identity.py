@@ -1,55 +1,100 @@
-"""Stable workspace-identity derivation for the multi-workspace corpus.
+"""Workspace identity: minted once per root, then persisted forever.
 
-A `workspace_id` is a content-stable handle for one absorbed workspace,
-derived (in priority order) from:
+A ``workspace_id`` is an opaque ``ws-<base32>`` handle minted when a root is
+registered and never derived again. Nothing about the workspace recomputes it:
+not the Git remote, not the first commit, not the display name, and not the
+current path. That is the whole point. Two checkouts of one repository — two
+clones, a clone and its linked worktree, the same commit in two folders — are
+two source boundaries, two permission boundaries, and therefore two
+workspaces. Deriving identity from shared repository facts collapsed them into
+one, which is the behavior this module exists to make impossible.
 
-  1. the git remote URL (normalized) — stable across clones at different
-     paths whenever a shared remote exists,
-  2. the git first-commit hash — stable for a local repo with no remote,
-  3. the normalized absolute root path — last-resort identity for a
-     non-git directory.
+Git facts are still worth knowing, so they are collected as *provenance*: they
+explain a workspace to a person reading a plan or a report. They never select
+one, never repair a missing registration, and never authorize a move.
 
-The id is `ws-<base32>` where the base32 is the lowercased, unpadded
-encoding of the first 16 bytes of a SHA-256 over the chosen material.
-Git is invoked fail-soft: a missing `git`, a non-repo directory, or any
-subprocess error simply falls through to the next derivation tier.
+Root normalization follows the platform's default filesystem. Windows and
+macOS fold case because their default volumes do; other POSIX systems do not,
+because ``/srv/Repo`` and ``/srv/repo`` are genuinely different directories
+there.
 """
 from __future__ import annotations
 
 import base64
-import hashlib
+import os
+import re
+import secrets
 import subprocess
+import sys
+from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.subprocesses import no_window_kwargs
 
 _PREFIX = "ws-"
+# 16 bytes of minted entropy, base32 without padding: 26 lowercase characters
+# after the prefix. Collision at any realistic installation scale is not a risk
+# worth a second thought, and the registry still checks.
+_ID_BYTES = 16
+# The qualified-name suffix a person can type. Eight base32 characters carry 40
+# bits of the identity — far more separation than the tens-to-hundreds of
+# workspaces one installation holds — and it stays fixed width so two rows
+# printed side by side line up.
+_SUFFIX_LENGTH = 8
+_MINT_ATTEMPTS = 16
+
+# Case folding is a filesystem property, not a formatting preference. Folding
+# everywhere is what made two distinct POSIX roots compare equal; folding
+# nowhere would register one macOS directory twice under two spellings. The
+# platform's DEFAULT volume decides: NTFS and APFS are case-insensitive as
+# shipped, so both fold. The minority configurations lose the same way on
+# each side — a case-sensitive APFS volume folds like a case-sensitive NTFS
+# directory does on Windows.
+_FOLD_ROOT_CASE = os.name == "nt" or sys.platform == "darwin"
+
+
+@dataclass(frozen=True)
+class RootProvenance:
+    """Explanatory Git facts about a root. Never identity, never selection."""
+
+    git_remote: str | None = None
+    is_linked_worktree: bool = False
+
+    def describe(self) -> str:
+        """One short human clause, or '' when the root carries no Git facts."""
+        parts: list[str] = []
+        if self.git_remote:
+            parts.append(self.git_remote)
+        if self.is_linked_worktree:
+            parts.append("linked worktree")
+        return " · ".join(parts)
 
 
 @dataclass(frozen=True)
 class WorkspaceIdentity:
-    """Resolved identity for a workspace root.
-
-    `derivation` records which tier produced the id (`git_remote`,
-    `git_first_commit`, or `path`) so the registry + confirm UI can show
-    the operator how the workspace was identified.
-    """
+    """A minted identity bound to the root it was minted for."""
 
     workspace_id: str
-    derivation: str
-    git_remote: str | None
     display_name: str
     root_path: str
+    provenance: RootProvenance = RootProvenance()
+
+    @property
+    def git_remote(self) -> str | None:
+        """Provenance passthrough for registry entry construction."""
+        return self.provenance.git_remote
 
 
 def _run_git(root: Path, *args: str) -> str | None:
-    """Run `git -C <root> <args>` fail-soft; return stripped stdout or None."""
+    """Run ``git -C <root> <args>`` fail-soft; stripped stdout or None."""
     try:
         out = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
             **no_window_kwargs(),
@@ -58,31 +103,36 @@ def _run_git(root: Path, *args: str) -> str | None:
         return None
     if out.returncode != 0:
         return None
-    val = out.stdout.strip()
-    return val or None
+    stdout = out.stdout
+    return stdout.strip() or None if isinstance(stdout, str) else None
 
 
 def _normalize_remote(url: str) -> str:
-    """Canonicalize a remote URL so clone-form differences hash identically.
+    """Canonicalize a remote URL so clone-form differences read the same.
 
-    `git@github.com:org/repo.git`, `https://github.com/org/repo.git`, and
-    `https://github.com/org/repo/` should all map to one workspace. Strip the
-    trailing slash + `.git`, lowercase, and fold the scp-style `host:path`
-    into `host/path`.
+    Purely cosmetic now: two roots sharing a remote are still two workspaces.
+    A stable rendering keeps `daecore absorb` plans and reports from showing
+    the same upstream three different ways.
     """
+    from urllib.parse import urlsplit
+
     u = url.strip()
-    # scp-style: git@host:org/repo  ->  host/org/repo
-    if "://" not in u and "@" in u and ":" in u:
-        after_at = u.split("@", 1)[1]
-        host, _, path = after_at.partition(":")
-        u = f"{host}/{path}"
+    # SCP-style Git remotes have one precise shape. Treating every string with
+    # both ``@`` and ``:`` as SCP syntax corrupted ordinary local paths such as
+    # ``C:\\repos\\my@repo`` and made provenance comparisons unreliable.
+    scp = re.fullmatch(r"[^/@:\\\s]+@([^/:\\\s]+):(.+)", u)
+    if scp is not None:
+        u = f"{scp.group(1)}/{scp.group(2)}"
+    elif "://" in u:
+        parsed = urlsplit(u)
+        host = parsed.hostname or ""
+        if parsed.port is not None:
+            host = f"{host}:{parsed.port}"
+        u = f"{host}{parsed.path}"
     else:
-        # Drop a scheme so https/ssh/git forms of the same repo agree.
-        if "://" in u:
-            u = u.split("://", 1)[1]
-        # Drop user@ prefix on ssh URLs.
-        if "@" in u:
-            u = u.split("@", 1)[1]
+        # A filesystem remote is provenance too. Preserve the complete path;
+        # only normalize separators for stable display.
+        u = u.replace("\\", "/")
     u = u.rstrip("/")
     if u.endswith(".git"):
         u = u[:-4]
@@ -90,7 +140,6 @@ def _normalize_remote(url: str) -> str:
 
 
 def _git_remote_url(root: Path) -> str | None:
-    """Normalized URL of `origin`, else the first configured remote, else None."""
     url = _run_git(root, "remote", "get-url", "origin")
     if url:
         return _normalize_remote(url)
@@ -104,69 +153,107 @@ def _git_remote_url(root: Path) -> str | None:
     return None
 
 
-def _git_first_commit(root: Path) -> str | None:
-    """Root commit hash (smallest, if the history has multiple roots)."""
-    out = _run_git(root, "rev-list", "--max-parents=0", "HEAD")
-    if not out:
-        return None
-    return sorted(out.split())[0]
+def normalize_root(root: str | Path) -> Path:
+    """The canonical absolute form of a workspace root.
+
+    Resolution follows symlinks and Windows short names so the same directory
+    reached two ways compares equal. Case is left alone here — comparison, not
+    storage, is where the platform's folding belongs (:func:`root_key`).
+    """
+    candidate = Path(root).expanduser()
+    try:
+        return candidate.resolve()
+    except OSError:
+        return Path(os.path.abspath(str(candidate)))
 
 
-def _encode(material: str) -> str:
-    digest = hashlib.sha256(material.encode("utf-8")).digest()[:16]
-    b32 = base64.b32encode(digest).decode("ascii").rstrip("=").lower()
-    return f"{_PREFIX}{b32}"
+def root_key(root: str | Path) -> str:
+    """Comparison key for a root: forward slashes, platform case folding."""
+    text = str(Path(root)).replace("\\", "/").rstrip("/")
+    return text.lower() if _FOLD_ROOT_CASE else text
 
 
-def _path_material(root: Path) -> str:
-    return "path:" + str(root).replace("\\", "/").lower()
-
-
-def identify_workspace(root: Path) -> WorkspaceIdentity:
-    """Resolve the full identity (id + provenance) for the workspace at `root`."""
-    root = Path(root).resolve()
-    name = root.name or str(root)
-    remote = _git_remote_url(root)
-    if remote:
-        return WorkspaceIdentity(
-            workspace_id=_encode("remote:" + remote),
-            derivation="git_remote",
-            git_remote=remote,
-            display_name=name,
-            root_path=str(root),
-        )
-    commit = _git_first_commit(root)
-    if commit:
-        return WorkspaceIdentity(
-            workspace_id=_encode("commit:" + commit),
-            derivation="git_first_commit",
-            git_remote=None,
-            display_name=name,
-            root_path=str(root),
-        )
-    return WorkspaceIdentity(
-        workspace_id=_encode(_path_material(root)),
-        derivation="path",
-        git_remote=None,
-        display_name=name,
-        root_path=str(root),
+def describe_root(root: str | Path) -> RootProvenance:
+    """Collect the Git facts that explain a root. Fail-soft everywhere."""
+    resolved = normalize_root(root)
+    common_dir = _run_git(resolved, "rev-parse", "--git-common-dir")
+    git_dir = _run_git(resolved, "rev-parse", "--absolute-git-dir")
+    linked = False
+    if common_dir and git_dir:
+        try:
+            common_abs = normalize_root(Path(resolved) / common_dir)
+        except OSError:
+            common_abs = None
+        if common_abs is not None:
+            linked = root_key(common_abs) != root_key(normalize_root(git_dir))
+    return RootProvenance(
+        git_remote=_git_remote_url(resolved), is_linked_worktree=linked,
     )
 
 
-def derive_workspace_id(root: Path) -> str:
-    """Stable `ws-<base32>` id for the workspace at `root`."""
-    return identify_workspace(root).workspace_id
-
-
-def default_display_name(root: Path) -> str:
-    """Default human-readable name for a workspace (the root directory name)."""
-    resolved = Path(root).resolve()
+def default_display_name(root: str | Path) -> str:
+    """Default human-readable name for a workspace (its directory name)."""
+    resolved = normalize_root(root)
     return resolved.name or str(resolved)
 
 
+def mint_workspace_id(taken: Container[str] = ()) -> str:
+    """Mint one fresh workspace identity that is not already ``taken``.
+
+    ``taken`` is normally the registry's current id set. Exhausting the
+    attempts means the entropy source is broken, not that the installation
+    outgrew the namespace, so it raises rather than widening the id.
+    """
+    for _ in range(_MINT_ATTEMPTS):
+        raw = secrets.token_bytes(_ID_BYTES)
+        candidate = _PREFIX + base64.b32encode(raw).decode("ascii").rstrip("=").lower()
+        if candidate not in taken:
+            return candidate
+    raise RuntimeError(
+        "could not mint a distinct workspace identity; the system entropy "
+        "source is not producing unique values"
+    )
+
+
+def is_workspace_id(token: str) -> bool:
+    """True when ``token`` has the shape of a minted workspace identity."""
+    if not token.startswith(_PREFIX):
+        return False
+    body = token[len(_PREFIX):]
+    return bool(body) and all(c in "abcdefghijklmnopqrstuvwxyz234567" for c in body)
+
+
+def short_suffix(workspace_id: str) -> str:
+    """The typeable tail of an identity, used to disambiguate equal names."""
+    body = workspace_id[len(_PREFIX):] if workspace_id.startswith(_PREFIX) else workspace_id
+    if not body:
+        raise ValueError(f"workspace identity {workspace_id!r} has no body")
+    return body[:_SUFFIX_LENGTH]
+
+
+def qualified_name(display_name: str, workspace_id: str) -> str:
+    """``NAME@SUFFIX`` — the copyable form printed when names collide."""
+    return f"{display_name}@{short_suffix(workspace_id)}"
+
+
+def split_qualified_name(token: str) -> tuple[str, str] | None:
+    """Split ``NAME@SUFFIX`` into its parts, or None when unqualified."""
+    name, sep, suffix = token.rpartition("@")
+    if not sep or not name or not suffix:
+        return None
+    return name, suffix
+
+
 __all__ = [
+    "RootProvenance",
     "WorkspaceIdentity",
     "default_display_name",
-    "derive_workspace_id",
-    "identify_workspace",
+    "describe_root",
+    "is_workspace_id",
+    "mint_workspace_id",
+    "normalize_root",
+    "qualified_name",
+    "root_key",
+    "short_suffix",
+    "split_qualified_name",
 ]

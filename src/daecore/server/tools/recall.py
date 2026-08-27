@@ -532,12 +532,10 @@ def recall(
             # has no packet, and this is exactly where it changes the reading.
             body += '\n\n' + sealed_exclusion_note(sealed_excluded_count)
     if corpus_selection.state == 'unresolved':
-        body += (
-            "\n\ncorpus_workspace_unresolved: no request workspace or "
-            "active workspace could be resolved, or the resolved "
-            "workspace is disabled (`daecore enable <workspace>` "
-            "restores it); the source channel was empty and the "
-            "global memory channel remained enabled."
+        from daecore.workspace.scope import unresolved_notice
+
+        body += '\n\n' + unresolved_notice(
+            corpus_selection.reason, corpus_selection.display_name,
         )
     if embedder_degradation is not None:
         body += (
@@ -922,8 +920,8 @@ def _make_timeline_recall_tool():
             # Timeline orders by date, not dense affinity; a permissive
             # floor keeps older-but-relevant dated hits in the window.
             dense_threshold=_s._MCP_DEFAULT_THRESHOLD,
-            # Containment resolves from THIS request's cwd, never the shared
-            # active pointer another concurrent session may have set.
+            # Containment resolves from THIS request's own cwd, independent
+            # of every other concurrent session's requests.
             request_cwd=request_cwd,
             telemetry_status=retrieval_status,
         )
@@ -966,10 +964,10 @@ def _make_timeline_recall_tool():
         if as_of_note:
             body = body + as_of_note
         if corpus_selection.state == 'unresolved':
-            body += (
-                "\n\ncorpus_workspace_unresolved: no request workspace or "
-                "active workspace could be resolved; the source channel was "
-                "empty and the global memory channel remained enabled."
+            from daecore.workspace.scope import unresolved_notice
+
+            body += '\n\n' + unresolved_notice(
+                corpus_selection.reason, corpus_selection.display_name,
             )
         if corpus_degradation_reason is not None:
             body += (
@@ -1135,10 +1133,10 @@ def _make_history_recall_tool():
             _s._get_config(), None, cwd=request_cwd,
         )
         if corpus_selection.state == 'unresolved':
-            body += (
-                "\n\ncorpus_workspace_unresolved: no request workspace or "
-                "active workspace could be resolved; the source channel was "
-                "empty and the global memory channel remained enabled."
+            from daecore.workspace.scope import unresolved_notice
+
+            body += '\n\n' + unresolved_notice(
+                corpus_selection.reason, corpus_selection.display_name,
             )
 
         _s._profile_recall('format', (time.perf_counter() - t) * 1000)

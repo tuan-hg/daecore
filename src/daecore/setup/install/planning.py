@@ -441,19 +441,37 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     # The repository toml is read here ONLY as the one-time legacy import
     # source for the workspace stanza; it never selects the runtime config.
     config_path = root / 'daecore.toml'
-    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.identity import (
+        WorkspaceIdentity,
+        default_display_name,
+        describe_root,
+        mint_workspace_id,
+        normalize_root,
+    )
     from daecore.workspace.registry import WorkspaceEntry, load_registry
+    from daecore.workspace.scope import display_label, workspace_at_root
 
-    identity = identify_workspace(root)
     existing = load_registry()
-    registered = existing.get(identity.workspace_id)
+    registered = workspace_at_root(existing, root)
     if registered is not None:
         return _install.WorkspaceIntakePlan(
             'already-registered',
             root,
-            f'{identity.workspace_id} ({identity.display_name})',
+            f'{display_label(registered, existing)} ({registered.root_path})',
             registry=existing,
         )
+
+    # Mint ONCE, here, and carry it through approval and apply. Re-deriving at
+    # apply time would produce a different identity for the same approved plan.
+    resolved_root = normalize_root(root)
+    identity = WorkspaceIdentity(
+        workspace_id=mint_workspace_id(
+            {w.workspace_id for w in existing.workspaces}
+        ),
+        display_name=default_display_name(resolved_root),
+        root_path=str(resolved_root),
+        provenance=describe_root(resolved_root),
+    )
 
     def entry() -> WorkspaceEntry:
         return WorkspaceEntry(
@@ -634,6 +652,8 @@ def _refresh_install_plan_currentness(
     config = plan.runtime_config.config
     if config is None:
         return False, 'runtime config is unavailable'
+    if plan.workspace_id is None:
+        return False, 'no workspace was approved for refresh'
     try:
         from daecore import storage
         from daecore.retrieval.indexer import (

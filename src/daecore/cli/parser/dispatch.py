@@ -50,7 +50,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'sync': lazy('sync_commands', 'cmd_sync'),
         'refresh': lazy('retrieval_commands.refresh', 'cmd_refresh'),
         'absorb': lazy('absorb_commands', 'cmd_absorb'),
-        'use': lazy('use_commands', 'cmd_use'),
         # Retrieval & memory core
         'search': lazy('retrieval_commands.search', 'cmd_search'),
         'remember': lazy('memory_commands.verbs', 'cmd_remember'),
@@ -203,25 +202,31 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
             # targets it, and give machine consumers a code distinct from the
             # installation kill switch.
             code = 'workspace-disabled'
-            workspace_name = None
-            workspace_id = None
+            workspace_label = None
             try:
                 from daecore.workspace.registry import load_registry
+                from daecore.workspace.scope import display_label, selector_argument
 
-                entry = load_registry().workspace_for_path(Path.cwd())
-                workspace_name = entry.display_name if entry is not None else None
-                workspace_id = entry.workspace_id if entry is not None else None
+                registry = load_registry()
+                entry = registry.workspace_for_path(Path.cwd())
+                workspace_label = (
+                    display_label(entry, registry) if entry is not None else None
+                )
+                workspace_token = (
+                    selector_argument(entry, registry)
+                    if entry is not None else None
+                )
             except Exception:  # noqa: BLE001 - naming is best-effort
-                workspace_name = None
-                workspace_id = None
+                workspace_label = None
+                workspace_token = None
             scope_label = (
-                f'this workspace ({workspace_name})'
-                if workspace_name
+                f'this workspace ({workspace_label})'
+                if workspace_label
                 else 'this workspace'
             )
             enable_command = (
-                f'daecore enable {workspace_id}'
-                if workspace_id
+                f'daecore enable {workspace_token}'
+                if workspace_token
                 else 'daecore enable <workspace>'
             )
         else:

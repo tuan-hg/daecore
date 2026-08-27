@@ -63,7 +63,7 @@ def test_catalog_drift_does_not_break_real_server_import(tmp_path) -> None:
         "builtin.builtin_feature_declarations = lambda: (broken, *declarations[1:])\n"
         "import daecore.server as server\n"
         "assert 'DAECORE CAPABILITY MAP UNAVAILABLE' in server.mcp.instructions\n"
-        "assert len(server.mcp._tool_manager.list_tools()) == 14\n"
+        "assert len(server.mcp._tool_manager.list_tools()) == 13\n"
         "print('OK')\n"
     )
     env = os.environ.copy()

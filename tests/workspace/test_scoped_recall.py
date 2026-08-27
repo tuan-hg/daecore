@@ -1,18 +1,17 @@
-"""Scoped recall across absorbed workspaces.
+"""Scoped recall across registered workspaces.
 
-Covers the workspace-scoping surface added on top of the multi-workspace
-`absorb` foundation: the active-workspace pointer, the `[recall.cross_workspace]`
-posture gate, the `workspaces=` -> workspace_ids resolver, the corpus
+Covers the corpus side of workspace scoping: the `[recall.cross_workspace]`
+posture gate, the `workspaces=` selector resolver, the corpus
 `_rowids_for_workspace` filter (including the explicit memory-row exemption),
-the memory-span-all coherence fix, the
-`set_active_workspace` MCP tool, and the `daecore use` CLI.
+and the memory-span-all coherence contract.
+
+Where a request's own workspace comes from is `test_request_scope.py`; what a
+selector is allowed to name is `test_selectors.py`. This file is about what the
+corpus channel does once membership is decided.
 """
 from __future__ import annotations
 
-import json
 import os
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -21,7 +20,6 @@ import numpy as np
 import pytest
 
 import daecore.server as server
-from daecore.cli.use_commands import cmd_use
 from daecore.config import (
     ConfigError,
     CrossWorkspaceConfig,
@@ -32,12 +30,8 @@ from daecore.retrieval.searcher import SemanticSearcher
 from daecore.storage.index_generations import resolve_index_path
 from daecore.workspace.registry import (
     WorkspaceEntry,
-    active_workspace_path,
-    clear_active_workspace,
     load_registry,
-    read_active_workspace,
     register_workspace,
-    write_active_workspace,
 )
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 from tests._config_factory import load_test_config as load_config
@@ -76,138 +70,6 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     docs = root / "docs"
     docs.mkdir(exist_ok=True)
     (docs / doc_name).write_text(body, encoding="utf-8")
-
-
-# ---------------------------------------------------------------------------
-# Active-workspace pointer helpers (last_active.json)
-# ---------------------------------------------------------------------------
-
-class TestActiveWorkspaceHelpers:
-    def test_write_read_round_trip(self):
-        write_active_workspace("ws-aaa")
-        assert read_active_workspace() == "ws-aaa"
-
-    def test_unset_reads_none(self):
-        assert read_active_workspace() is None
-
-    def test_malformed_pointer_reads_none(self):
-        # A corrupt pointer means "no active workspace", never an exception.
-        path = active_workspace_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{not json", encoding="utf-8")
-        assert read_active_workspace() is None
-
-    def test_clear_removes_pointer(self):
-        write_active_workspace("ws-aaa")
-        clear_active_workspace()
-        assert read_active_workspace() is None
-        # Idempotent: clearing an absent pointer is a no-op, not an error.
-        clear_active_workspace()
-
-    def test_concurrent_writes_use_collision_safe_atomic_temps(self, monkeypatch):
-        original_write_text = Path.write_text
-        original_replace = Path.replace
-        both_shared_temp_writes = threading.Barrier(2)
-        replace_sources = set()
-        replace_sources_lock = threading.Lock()
-
-        def _synchronize_after_temp_write(path, *args, **kwargs):
-            result = original_write_text(path, *args, **kwargs)
-            if path.name == "last_active.json.tmp":
-                both_shared_temp_writes.wait(timeout=5)
-            return result
-
-        def _reject_reused_temp_source(path, target):
-            with replace_sources_lock:
-                if path in replace_sources:
-                    raise FileExistsError(f"concurrent writers reused {path}")
-                replace_sources.add(path)
-            return original_replace(path, target)
-
-        monkeypatch.setattr(Path, "write_text", _synchronize_after_temp_write)
-        monkeypatch.setattr(Path, "replace", _reject_reused_temp_source)
-
-        errors = []
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [
-                pool.submit(write_active_workspace, workspace_id)
-                for workspace_id in ("ws-a", "ws-b")
-            ]
-            for future in futures:
-                try:
-                    future.result(timeout=5)
-                except Exception as exc:  # noqa: BLE001 - the assertion reports both writers
-                    errors.append(exc)
-
-        assert errors == []
-        pointer = active_workspace_path()
-        payload = json.loads(pointer.read_text(encoding="utf-8"))
-        assert payload["workspace_id"] in {"ws-a", "ws-b"}
-        assert list(pointer.parent.glob(".last_active.json.*.tmp")) == []
-
-    def test_interrupted_payload_write_cleans_temp_and_preserves_pointer(
-        self, monkeypatch,
-    ):
-        from daecore.workspace import registry as registry_module
-
-        write_active_workspace("ws-original")
-        pointer = active_workspace_path()
-        original_payload = pointer.read_text(encoding="utf-8")
-        original_named_temp = registry_module.tempfile.NamedTemporaryFile
-
-        def _interrupting_named_temp(*args, **kwargs):
-            real_context = original_named_temp(*args, **kwargs)
-
-            class _InterruptedContext:
-                def __enter__(self):
-                    stream = real_context.__enter__()
-
-                    class _InterruptedStream:
-                        name = stream.name
-
-                        def write(self, _payload):
-                            stream.write('{"partial"')
-                            stream.flush()
-                            raise KeyboardInterrupt
-
-                    return _InterruptedStream()
-
-                def __exit__(self, exc_type, exc, tb):
-                    return real_context.__exit__(exc_type, exc, tb)
-
-            return _InterruptedContext()
-
-        monkeypatch.setattr(
-            registry_module.tempfile, "NamedTemporaryFile", _interrupting_named_temp
-        )
-
-        with pytest.raises(KeyboardInterrupt):
-            write_active_workspace("ws-interrupted")
-
-        assert pointer.read_text(encoding="utf-8") == original_payload
-        assert read_active_workspace() == "ws-original"
-        assert list(pointer.parent.glob(".last_active.json.*.tmp")) == []
-
-
-# ---------------------------------------------------------------------------
-# _resolve_active_workspace — validates the pointer against the live registry
-# ---------------------------------------------------------------------------
-
-class TestResolveActiveWorkspace:
-    def test_set_and_registered(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
-        assert server._resolve_active_workspace() == "ws-a"
-
-    def test_stale_pointer_resolves_none(self, tmp_path):
-        # Pointer names a workspace no longer in the registry -> None (merged).
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-gone")
-        assert server._resolve_active_workspace() is None
-
-    def test_unset_resolves_none(self, tmp_path):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        assert server._resolve_active_workspace() is None
 
 
 # ---------------------------------------------------------------------------
@@ -261,13 +123,14 @@ class TestResolveWorkspaceIds:
         out = server._resolve_workspace_ids(_fake_global_config("all"), None)
         assert (out.state, out.workspace_ids) == ("merged", ())
 
-    def test_posture_active_unspecified_returns_active(self, tmp_path):
+    def test_posture_active_unspecified_pins_the_requests_workspace(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
-        out = server._resolve_workspace_ids(_fake_global_config("active"), None)
+        out = server._resolve_workspace_ids(
+            _fake_global_config("active"), None, cwd=str(tmp_path / "a"),
+        )
         assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
 
-    def test_posture_active_but_unset_returns_empty_scope(self, tmp_path):
+    def test_posture_active_without_request_evidence_is_empty_scope(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         out = server._resolve_workspace_ids(_fake_global_config("active"), None)
         assert (out.state, out.workspace_ids) == ("unresolved", ())
@@ -280,7 +143,6 @@ class TestResolveWorkspaceIds:
 
     def test_explicit_global_posture_is_merged(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
         out = server._resolve_workspace_ids(_fake_global_config("global"), None)
         assert (out.state, out.workspace_ids) == ("merged", ())
 
@@ -288,9 +150,8 @@ class TestResolveWorkspaceIds:
         # Defensive fallback: a Config without a cross_workspace attr (hand-built
         # mock) must default to the shipped 'active' posture, not the old 'all'.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
         cfg = SimpleNamespace(is_global=True, embedder_model="m")  # no cross_workspace
-        out = server._resolve_workspace_ids(cfg, None)
+        out = server._resolve_workspace_ids(cfg, None, cwd=str(tmp_path / "a"))
         assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
 
     def test_explicit_all_returns_merged(self, tmp_path):
@@ -298,10 +159,11 @@ class TestResolveWorkspaceIds:
         out = server._resolve_workspace_ids(_fake_global_config("active"), "all")
         assert (out.state, out.workspace_ids) == ("merged", ())
 
-    def test_explicit_active_returns_active(self, tmp_path):
+    def test_explicit_active_names_the_requests_own_workspace(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
-        out = server._resolve_workspace_ids(_fake_global_config(), "active")
+        out = server._resolve_workspace_ids(
+            _fake_global_config(), "active", cwd=str(tmp_path / "a"),
+        )
         assert (out.state, out.workspace_ids) == ("pinned", ("ws-a",))
 
     def test_explicit_id_list(self, tmp_path):
@@ -354,10 +216,11 @@ class TestResolveWorkspaceIds:
         from daecore.workspace.registry import set_workspace_disabled
 
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
         set_workspace_disabled("ws-a", True)
         with pytest.raises(ValueError, match="disabled"):
-            server._resolve_workspace_ids(_fake_global_config(), "active")
+            server._resolve_workspace_ids(
+                _fake_global_config(), "active", cwd=str(tmp_path / "a"),
+            )
 
     def test_bare_recall_from_a_disabled_workspace_is_empty_never_widened(
         self, tmp_path,
@@ -365,7 +228,6 @@ class TestResolveWorkspaceIds:
         from daecore.workspace.registry import set_workspace_disabled
 
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
         set_workspace_disabled("ws-a", True)
         out = server._resolve_workspace_ids(_fake_global_config("active"), None)
         assert (out.state, out.workspace_ids) == ("unresolved", ())
@@ -399,13 +261,14 @@ class TestResolveWorkspaceIds:
         with pytest.raises(ValueError, match="unknown workspace"):
             server._resolve_workspace_ids(_fake_global_config(), "ws-a,typo")
 
-    def test_explicit_active_unset_fails_loud(self, tmp_path):
-        # Explicit workspaces='active' with no active set must fail loud — it must
-        # NOT fall back to the merged corpus (distinct from the OMITTED posture
-        # path, which merge-falls-back so a bare recall never errors).
+    def test_explicit_active_unresolvable_fails_loud(self, tmp_path):
+        # Explicit workspaces='active' from a request that resolves to nothing
+        # must fail loud — it must NOT fall back to the merged corpus (distinct
+        # from the OMITTED posture path, which returns an empty corpus rather
+        # than erroring so a bare recall never fails).
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        with pytest.raises(ValueError, match="no active workspace"):
-            server._resolve_workspace_ids(_fake_global_config(), "active")
+        with pytest.raises(ValueError, match="own workspace"):
+            server._resolve_workspace_ids(_fake_global_config(), "active", cwd=None)
 
     def test_explicit_without_registry_fails_loud(self, tmp_path):
         # Explicit selector in global mode but an empty/absent registry -> loud.
@@ -598,37 +461,40 @@ class TestResolveScoping:
     """The hard-vs-soft split: `_resolve_scoping` returns
     (hard_ws, local_ws, foreign_floor) with hard and local mutually exclusive."""
 
-    def test_global_active_set_yields_soft_boost(self, tmp_path):
-        # global posture + an active workspace -> SOFT boost (local_ws set), no
+    def test_global_posture_boosts_the_requests_workspace(self, tmp_path):
+        # global posture + a resolvable request -> SOFT boost (local_ws set), no
         # hard filter, foreign floor on.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
-        selection, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
+        selection, local, floor = server._resolve_scoping(
+            _fake_global_config("global"), None, cwd=str(tmp_path / "a"),
+        )
         assert selection.state == "merged", "global posture must NOT hard-filter"
-        assert local == ("ws-a",), "active workspace is the soft boost set"
+        assert local == ("ws-a",), "the request's workspace is the soft boost set"
         assert floor is not None, "foreign floor is on when boosting"
 
-    def test_global_no_active_is_pure_relevance(self, tmp_path):
-        # global posture but NO active workspace -> pure relevance: no hard
+    def test_global_posture_without_request_evidence_is_pure_relevance(self, tmp_path):
+        # global posture but an unresolvable request -> pure relevance: no hard
         # filter, NO soft boost, and CRITICALLY no foreign floor (else a bare
         # recall would silently floor every row).
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         selection, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
         assert selection.state == "merged"
         assert local is None
-        assert floor is None, "no active workspace => floor OFF (pure relevance)"
+        assert floor is None, "no requesting workspace => floor OFF (pure relevance)"
 
     def test_posture_all_no_boost(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
-        selection, local, floor = server._resolve_scoping(_fake_global_config("all"), None)
+        selection, local, floor = server._resolve_scoping(
+            _fake_global_config("all"), None, cwd=str(tmp_path / "a"),
+        )
         assert (selection.state, local, floor) == ("merged", None, None)
 
     def test_posture_active_is_hard_isolation(self, tmp_path):
         # The 'active' posture stays HARD isolation: hard_ws populated, soft off.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
-        selection, local, floor = server._resolve_scoping(_fake_global_config("active"), None)
+        selection, local, floor = server._resolve_scoping(
+            _fake_global_config("active"), None, cwd=str(tmp_path / "a"),
+        )
         assert (selection.state, selection.workspace_ids) == ("pinned", ("ws-a",))
         assert local is None
         assert floor is None
@@ -638,8 +504,9 @@ class TestResolveScoping:
         # 'global' posture — the caller asked for a specific scope, honor it.
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         register_workspace(_entry("ws-b", tmp_path / "b", "repo-b"))
-        write_active_workspace("ws-a")
-        selection, local, floor = server._resolve_scoping(_fake_global_config("global"), "ws-b")
+        selection, local, floor = server._resolve_scoping(
+            _fake_global_config("global"), "ws-b", cwd=str(tmp_path / "a"),
+        )
         assert (selection.state, selection.workspace_ids) == ("pinned", ("ws-b",))
         assert local is None and floor is None
 
@@ -1189,104 +1056,3 @@ class TestMemoryScopeCoherence:
         cfg = load_config(a / "daecore.toml", repo_root=a)
         assert cfg.is_global is True
         assert not hasattr(cfg, "scope")
-
-
-# ---------------------------------------------------------------------------
-# set_active_workspace MCP tool
-# ---------------------------------------------------------------------------
-
-class TestSetActiveWorkspaceTool:
-    @pytest.fixture(autouse=True)
-    def _tool_authority(self, _home):
-        from daecore.server import _state
-
-        Path(os.environ["DAECORE_HOME"]).mkdir(parents=True, exist_ok=True)
-        sync_authority_with_registry()
-        _state._config = None
-        yield
-        _state._config = None
-
-    @staticmethod
-    def _register(entry: WorkspaceEntry) -> None:
-        from daecore.server import _state
-
-        register_workspace(entry)
-        sync_authority_with_registry()
-        _state._config = None
-
-    def test_sets_registered_workspace(self, tmp_path):
-        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
-        out = server.set_active_workspace("ws-a")
-        assert "ws-a" in out
-        assert read_active_workspace() == "ws-a"
-
-    def test_resolves_display_name(self, tmp_path):
-        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
-        server.set_active_workspace("repo-a")
-        assert read_active_workspace() == "ws-a"
-
-    def test_rejects_unknown(self, tmp_path):
-        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
-        out = server.set_active_workspace("ws-z")
-        assert out.startswith("ERROR")
-        assert "ws-a" in out  # lists the available set
-        assert read_active_workspace() is None
-
-    def test_no_registry_errors(self):
-        out = server.set_active_workspace("ws-a")
-        assert out.startswith("ERROR")
-        assert read_active_workspace() is None
-
-    def test_rejects_empty(self, tmp_path):
-        self._register(_entry("ws-a", tmp_path / "a", "repo-a"))
-        assert server.set_active_workspace("  ").startswith("ERROR")
-
-
-# ---------------------------------------------------------------------------
-# `daecore use` CLI
-# ---------------------------------------------------------------------------
-
-class TestUseCli:
-    def test_set_active(self, tmp_path, capsys):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        rc = cmd_use(SimpleNamespace(workspace="ws-a"))
-        assert rc == 0
-        assert read_active_workspace() == "ws-a"
-
-    def test_no_arg_shows_registry(self, tmp_path, capsys):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        write_active_workspace("ws-a")
-        rc = cmd_use(SimpleNamespace(workspace=None))
-        assert rc == 0
-        err = capsys.readouterr().err
-        assert "ws-a" in err or "repo-a" in err
-
-    def test_unknown_errors(self, tmp_path, capsys):
-        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
-        rc = cmd_use(SimpleNamespace(workspace="ws-z"))
-        assert rc == 1
-        assert read_active_workspace() is None
-        err = capsys.readouterr().err
-        assert "\u2717 unknown workspace 'ws-z'" in err
-        assert "fix: daecore use <id-or-name>" in err
-        assert "ERROR:" not in err
-
-    def test_no_registry_errors(self, capsys):
-        rc = cmd_use(SimpleNamespace(workspace="ws-a"))
-        assert rc == 1
-        err = capsys.readouterr().err
-        assert "\u2717 no workspace registered" in err
-        assert "fix: daecore absorb <path>" in err
-        assert "ERROR:" not in err
-
-    def test_unreadable_registry_errors_with_doctor_fix(self, monkeypatch, capsys):
-        monkeypatch.setattr(
-            "daecore.workspace.registry.load_registry",
-            lambda: (_ for _ in ()).throw(ValueError("malformed registry")),
-        )
-        rc = cmd_use(SimpleNamespace(workspace="ws-a"))
-        assert rc == 1
-        err = capsys.readouterr().err
-        assert "\u2717 workspace registry unreadable" in err
-        assert "malformed registry" in err
-        assert "fix: daecore doctor" in err

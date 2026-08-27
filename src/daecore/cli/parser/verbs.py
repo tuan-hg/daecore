@@ -14,7 +14,7 @@ def _tcp_port(value: str) -> int:
 
 
 def _wire_workspace_verbs(sub):
-    """Indexing & workspace intake: sync, refresh, absorb, use."""
+    """Indexing & workspace intake: sync, refresh, absorb."""
     sync_p = sub.add_parser(
         'sync',
         help='Synchronize registered sources and control automatic updates',
@@ -112,14 +112,13 @@ def _wire_workspace_verbs(sub):
         action='store_true',
         help='Approve the displayed registration-and-index plan without prompting',
     )
-    use_p = sub.add_parser(
-        'use',
-        help='Set or show the active workspace for scoped recall',
-    )
-    use_p.add_argument(
-        'workspace',
-        nargs='?',
-        help='Workspace id or display name to make active (omit to show the current one)',
+    absorb_p.add_argument(
+        '--reattach',
+        metavar='WORKSPACE',
+        help=(
+            'Move an existing workspace to this path, preserving its identity '
+            'and source references'
+        ),
     )
 
 
@@ -183,7 +182,7 @@ def _wire_lifecycle_verbs(sub):
         description=(
             'Without a workspace, hold the whole installation off: the MCP '
             'server refuses work and the daemon stops. With a '
-            'workspace (registry id or display name), disable only that '
+            'workspace (name, or NAME@SUFFIX when names collide), disable only that '
             'workspace: it leaves recall, indexing, and watching as '
             'though it were not registered until re-enabled.'
         ),
@@ -191,7 +190,7 @@ def _wire_lifecycle_verbs(sub):
     disable_p.add_argument(
         'workspace',
         nargs='?',
-        help='Registered workspace (id or unique display name) to disable; '
+        help='Registered workspace (name or NAME@SUFFIX) to disable; '
              'omit to disable the whole installation.',
     )
     disable_p.add_argument(
@@ -261,7 +260,7 @@ def _wire_versioning_verbs(sub):
         description=(
             'Without a workspace, restore the whole installation (removes the '
             'disable sentinel; the next real demand starts the daemon). With a workspace '
-            '(registry id or display name), re-enable that workspace: a '
+            '(name, or NAME@SUFFIX when names collide), re-enable that workspace: a '
             'running daemon rescans it to catch up file changes; without one, '
             'the next daemon start sweeps it, or run `daecore refresh` there.'
         ),
@@ -269,7 +268,7 @@ def _wire_versioning_verbs(sub):
     enable_p.add_argument(
         'workspace',
         nargs='?',
-        help='Registered workspace (id or unique display name) to enable; '
+        help='Registered workspace (name or NAME@SUFFIX) to enable; '
              'omit to enable the whole installation.',
     )
 

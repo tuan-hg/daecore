@@ -216,26 +216,27 @@ class CrossWorkspaceConfig:
 
     Only meaningful in global (multi-workspace) mode. ``default``:
       ``global``  explicit relevance-first posture: a bare recall spans EVERY
-                  workspace, but the active workspace (set via ``daecore use`` /
-                  ``set_active_workspace``) is a RANKING PRIOR, not a hard
-                  filter. Local rows (active workspace) are dense-floor-exempt
-                  and score-boosted; foreign rows must first clear an
-                  embedder-calibrated foreign dense-floor to be admitted, then
-                  compete on the boosted blended score. Irrelevant foreign
-                  disappears; relevant foreign surfaces; local is never
-                  suppressed. Falls back gracefully to pure relevance when no
-                  active workspace is set.
+                  workspace, but the workspace THIS REQUEST resolved to is a
+                  RANKING PRIOR, not a hard filter. Local rows are
+                  dense-floor-exempt and score-boosted; foreign rows must first
+                  clear an embedder-calibrated foreign dense-floor to be
+                  admitted, then compete on the boosted blended score.
+                  Irrelevant foreign disappears; relevant foreign surfaces;
+                  local is never suppressed. Falls back gracefully to pure
+                  relevance when the request resolves to no workspace.
       ``active``  (default) hard isolation: a bare recall narrows the CORPUS to
-                  the request workspace, then the active pointer. If neither
-                  resolves, the corpus channel is empty; it never widens.
+                  the workspace the request resolved to. If the request
+                  resolves to none, the corpus channel is empty; it never
+                  widens.
       ``all``     a bare recall spans EVERY registered workspace with NO boost —
                   pure relevance, the intentionally-merged posture (your own
                   repos, all at once, no local prior).
 
     A per-call ``workspaces=`` argument on a recall tool always overrides this
-    default; ``workspaces='active'`` / ``workspaces='<id>'`` stays the explicit
-    HARD-ISOLATION override (fail-closed if unresolvable), ``workspaces='all'``
-    stays pure relevance. The local-boost magnitude and foreign dense-floor are
+    default; ``workspaces='active'`` (equivalently ``'current'``) names the
+    request's OWN workspace and ``workspaces='<name>'`` names another — both
+    stay explicit HARD-ISOLATION overrides, fail-closed if unresolvable —
+    while ``workspaces='all'`` stays pure relevance. The local-boost magnitude and foreign dense-floor are
     flagged params (``DAECORE_RECALL_LOCAL_BOOST`` / ``DAECORE_RECALL_FOREIGN_FLOOR``)
     with conservative defaults, tuned by eval. They apply only to an explicitly
     merged corpus posture. Store-owned authored/generated, imported, and derived

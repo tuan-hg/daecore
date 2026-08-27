@@ -63,7 +63,6 @@ def test_policy_does_not_duplicate_the_current_tool_menu() -> None:
         "revert_correction",
         "set_memory_tier",
         "revive_memory",
-        "set_active_workspace",
         "refresh_archive",
     ):
         assert tool_name not in rendered

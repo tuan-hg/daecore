@@ -230,7 +230,7 @@ def _wire_store(store_sub):
     forget_group = forget_p.add_mutually_exclusive_group(required=True)
     forget_group.add_argument(
         '--workspace',
-        help='Forget records attributed to this workspace (id or display name)',
+        help='Forget records attributed to this workspace (name or NAME@SUFFIX)',
     )
     forget_group.add_argument('--before', help='Forget records before this ISO-8601 date')
     forget_group.add_argument(
@@ -348,7 +348,7 @@ def _wire_reports(reports_sub):
     )
     ingestion_p.add_argument(
         '--workspace',
-        help='Restrict the report to one workspace id',
+        help='Restrict the report to one workspace (name or NAME@SUFFIX)',
     )
     ingestion_detail = ingestion_p.add_mutually_exclusive_group()
     ingestion_detail.add_argument(
@@ -632,7 +632,7 @@ def _wire_memory(memory_sub):
     )
     memory_map_p.add_argument(
         '--workspace',
-        help="Filter by origin workspace (id or display name; "
+        help="Filter by origin workspace (name or NAME@SUFFIX; "
              "'(unattributed)' selects records with no origin workspace)",
     )
     memory_map_p.add_argument(

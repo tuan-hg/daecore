@@ -464,8 +464,9 @@ def _stop_daemon_for_lifecycle() -> DaemonControlResult:
 
 
 def _resolve_workspace_token(token: str):
-    """Resolve a workspace selector (id first, then unique display name)."""
+    """Resolve the shared id/name/qualified-name selector surface."""
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import WorkspaceSelectorError, resolve_selector
 
     try:
         registry = load_registry()
@@ -475,22 +476,10 @@ def _resolve_workspace_token(token: str):
         return None, (
             'no workspace registered — run `daecore absorb <path>` first'
         )
-    entry = registry.get(token)
-    if entry is None:
-        matches = [w for w in registry.workspaces if w.display_name == token]
-        if len(matches) > 1:
-            ids = ', '.join(w.workspace_id for w in matches)
-            return None, (
-                f'workspace name {token!r} is ambiguous ({ids}) — use the '
-                'workspace id'
-            )
-        entry = matches[0] if matches else None
-    if entry is None:
-        available = ', '.join(
-            f'{w.workspace_id} ({w.display_name})' for w in registry.workspaces
-        )
-        return None, f'unknown workspace {token!r}. Registered: {available}'
-    return entry, None
+    try:
+        return resolve_selector(registry, token), None
+    except WorkspaceSelectorError as exc:
+        return None, str(exc)
 
 
 def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
@@ -535,7 +524,8 @@ def _sync_workspace_mirror(entry, *, disabled: bool, reason=None):
 
 def _cmd_workspace_availability(args, *, disable: bool) -> int:
     """`daecore disable <workspace>` / `daecore enable <workspace>`."""
-    from daecore.workspace.registry import set_workspace_disabled
+    from daecore.workspace.registry import load_registry, set_workspace_disabled
+    from daecore.workspace.scope import display_label, selector_argument
 
     token = str(getattr(args, 'workspace', '') or '').strip()
     reason = getattr(args, 'reason', None)
@@ -548,13 +538,16 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     already = entry.disabled == disable
     if not already:
         entry = set_workspace_disabled(entry.workspace_id, disable)
+    registry = load_registry()
+    label = display_label(entry, registry)
+    token = selector_argument(entry, registry)
     warning, mirror_drifted = _sync_workspace_mirror(
         entry, disabled=disable, reason=reason,
     )
     term.step(
         'ok',
         f'workspace {state_word}' + (' (already)' if already else ''),
-        detail=f'{entry.display_name} ({entry.workspace_id})',
+        detail=f'{label} ({entry.root_path})',
         stream=sys.stdout,
     )
     if warning:
@@ -562,7 +555,7 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     if disable:
         term.summary(
             'recall, indexing, watching, and hooks skip this workspace until '
-            f'`daecore enable {entry.workspace_id}`',
+            f'`daecore enable {token}`',
             stream=sys.stdout,
         )
     else:

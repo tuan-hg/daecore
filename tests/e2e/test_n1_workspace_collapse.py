@@ -197,7 +197,7 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
     from daecore.cli.absorb_commands import cmd_absorb
     from daecore.cli.retrieval_commands import cmd_refresh
     from daecore.paths import home
-    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.identity import normalize_root
 
     repo = _make_repo(tmp_path / "solo-repo", docs=3)
 
@@ -208,8 +208,11 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
     assert reg is not None and len(reg.workspaces) == 1, (
         "exactly one workspace (the N=1 case) should be registered"
     )
-    expected_wsid = identify_workspace(repo).workspace_id
-    assert reg.workspaces[0].workspace_id == expected_wsid
+    # The identity is minted, so what the test pins is that the registered
+    # workspace is the one at this root — not a value it can recompute.
+    registered = reg.workspaces[0]
+    assert Path(registered.root_path) == normalize_root(repo)
+    expected_wsid = registered.workspace_id
 
     gidx = home() / "index.db"
     # Generational layout: the build lands in index.db.gen-NNNN + pointer,

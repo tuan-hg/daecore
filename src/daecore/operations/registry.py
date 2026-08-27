@@ -49,7 +49,7 @@ _CLI_PATHS = (
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor",
     "sync", "refresh", "absorb",
-    "use", "setup", "install", "uninstall", "disable", "version", "update",
+    "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover",
     "search", "remember", "memory search",
@@ -94,7 +94,7 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "annotate_memory", "health", "inspect_memory", "merge_memories",
         "recall", "recall_history", "recall_timeline",
         "refresh_archive", "remember", "revert_correction",
-        "revive_memory", "set_active_workspace", "set_memory_tier",
+        "revive_memory", "set_memory_tier",
         "supersede_memory",
     )
 }
@@ -525,7 +525,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # provisioning, so its descriptor carries the store-mutation claim
     # beyond the host wiring.
     "setup": _HOST_WRITE,
-    "use": _HOST_WRITE,
     "install": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.MUTATE),
@@ -714,11 +713,6 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             claims = _READ_CLAIMS
         elif name == "refresh_archive":
             claims = _INDEX_WRITE_CLAIMS
-        elif name == "set_active_workspace":
-            claims = _claims(
-                (Authority.CONFIGURATION, Effect.MUTATE),
-                (Authority.HOST_INTEGRATION, Effect.MUTATE),
-            )
         else:
             claims = _STORE_WRITE_CLAIMS
         descriptors[operation_type] = _descriptor(

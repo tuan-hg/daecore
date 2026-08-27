@@ -26,7 +26,7 @@ def _workspace_attribution_label(workspace_id: str | None) -> str:
     if workspace_id is None:
         return (
             'unattributed — the request cwd is not a registered workspace '
-            '(run `daecore absorb` there to attribute future writes)'
+            '(run `daecore absorb .` from that directory to attribute future writes)'
         )
     try:
         from daecore.workspace.registry import load_registry
@@ -153,13 +153,15 @@ def remember(
     from daecore.memory.store import MemoryStoreWriteError
 
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
-    # Resolve write provenance from the SAME per-request cwd the relay stamps
-    # for recall -- NOT the daemon-global pointer. The daemon is a singleton
-    # serving concurrent sessions from different repos; resolving at the
-    # global pointer (or later, at async drain time) can stamp a write under
-    # whichever repo was last active.
+    # Write provenance comes from the SAME per-request working directory the
+    # transport stamps for recall. The daemon is a singleton serving concurrent
+    # sessions from different checkouts; anything resolved outside this request
+    # -- at drain time, or from a shared pointer -- attributes the write to
+    # whichever session happened to run last. A request whose directory names
+    # no registered workspace stores the memory unattributed, visibly.
     _request_cwd = _s._extract_request_cwd(ctx)
-    resolved_workspace_id = _s._resolve_active_workspace(cwd=_request_cwd)
+    _scope = _s._resolve_request_workspace(cwd=_request_cwd)
+    resolved_workspace_id = _scope.workspace_id if _scope.resolved else None
 
     store = _s._get_memory_store()
     remember_kwargs = {

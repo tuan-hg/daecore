@@ -118,13 +118,30 @@ def test_plan_forget_workspace_accepts_unique_display_name(tmp_path):
     assert plan.record_ids == [old.id]
 
 
+def test_plan_forget_workspace_accepts_the_printed_qualified_name(tmp_path):
+    from daecore.workspace.identity import qualified_name
+
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    _register(tmp_path / "one", "ws-old", "same")
+    _register(tmp_path / "two", "ws-other", "same")
+    old = _remember(store, "named workspace", workspace_id="ws-old", now=now)
+    _remember(store, "other workspace", workspace_id="ws-other", now=now)
+
+    token = qualified_name("same", "ws-old")
+    plan = plan_forget(config, ForgetSelector(workspace=token))
+
+    assert plan.record_ids == [old.id]
+
+
 def test_plan_forget_workspace_rejects_unknown_token(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     now = datetime(2026, 5, 22, tzinfo=UTC)
     _remember(store, 'any memory', now=now)
 
-    with pytest.raises(ForgetError, match='unknown workspace'):
+    with pytest.raises(ForgetError, match='no workspaces are registered'):
         plan_forget(config, ForgetSelector(workspace='ws-nonexistent'))
 
 

@@ -333,10 +333,16 @@ class WorkspaceIntakePlan:
 
 @dataclass(frozen=True)
 class RefreshInstallPlan:
-    """Approved single-workspace refresh blast-radius ceiling."""
+    """Approved single-workspace refresh blast-radius ceiling.
+
+    ``workspace_id`` is None when the intake leg yielded no workspace (declined,
+    skipped, or nothing indexable) — the refresh leg is then skipped outright.
+    It is never an empty string: a falsey id that still compares as an identity
+    is how a guard silently stops guarding.
+    """
 
     root: Path
-    workspace_id: str
+    workspace_id: str | None
     runtime_config: RuntimeConfigPlan
     registry: Any | None = None
     workspace_configs: tuple[tuple[str, Any], ...] = ()
@@ -711,12 +717,25 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         )
     refresh_plan = None
     if 'refresh' not in opts.skip:
-        from daecore.workspace.identity import identify_workspace
+        from daecore.workspace.registry import load_registry as _load_registry
+        from daecore.workspace.scope import workspace_at_root as _at_root
 
-        refresh_identity = identify_workspace(opts.project_root)
+        # The refresh leg targets exactly the workspace this install will
+        # register (or the one already registered at this root). Identity comes
+        # from the intake plan rather than from a second derivation, so approval
+        # and apply name the same workspace.
+        _registered = _at_root(_load_registry(), opts.project_root)
+        refresh_workspace_id = (
+            _registered.workspace_id if _registered is not None
+            else (
+                workspace_plan.entry.workspace_id
+                if workspace_plan.entry is not None
+                else None
+            )
+        )
         refresh_plan = RefreshInstallPlan(
             root=opts.project_root,
-            workspace_id=refresh_identity.workspace_id,
+            workspace_id=refresh_workspace_id,
             runtime_config=runtime_config,
         )
         refresh_current, refresh_detail = _refresh_install_plan_currentness(
@@ -743,13 +762,17 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
                     workspaces=(*registry.workspaces, intake_entry),
                     registry_version=registry.registry_version,
                 )
-            target_entry = registry.get(refresh_identity.workspace_id)
+            target_entry = (
+                registry.get(refresh_plan.workspace_id)
+                if refresh_plan.workspace_id is not None
+                else None
+            )
             if target_entry is not None:
                 projected_config = _runtime_config_for_registry(runtime_config, registry)
                 global_build = _workspace_refresh_requires_global(
                     projected_config,
                     registry,
-                    refresh_identity.workspace_id,
+                    refresh_plan.workspace_id,
                 )
                 if not global_build and target_entry.disabled:
                     # A scoped refresh for a disabled workspace would be

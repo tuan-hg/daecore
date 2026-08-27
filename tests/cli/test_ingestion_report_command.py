@@ -444,3 +444,29 @@ def test_ingestion_report_parser_leaf_is_wired() -> None:
         ["reports", "ingestion", "--workspace", "ws-a", "--all", "--json"]
     )
     assert full.all is True
+
+
+def test_ingestion_report_preserves_qualified_name_guidance(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    for wsid, parent in (("ws-aaaaaaaa", "one"), ("ws-bbbbbbbb", "two")):
+        register_workspace(WorkspaceEntry(
+            workspace_id=wsid,
+            display_name="same",
+            root_path=str(tmp_path / parent / "same"),
+        ))
+    monkeypatch.setattr(
+        retrieval_commands,
+        "_load_config",
+        lambda _args: (_ for _ in ()).throw(AssertionError("selector widened")),
+    )
+
+    code = reports.cmd_ingestion_report(_args(workspace="same", json=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == exit_codes.FAILED
+    assert payload["code"] == "workspace_invalid"
+    assert "same@aaaaaaaa" in payload["error"]
+    assert "same@bbbbbbbb" in payload["error"]

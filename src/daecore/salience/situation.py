@@ -31,10 +31,10 @@ class SituationVector:
     estimated_used_tokens: int = 0
     # The per-request launch directory the native-free relay stamps onto the
     # request (``params._meta.cwd``) — the workspace the MCP host spawned the
-    # relay in. Captured for salience cwd-scoping; the firing-path retrieval
-    # currently still resolves the active workspace from the shared pointer (the
-    # cwd=None contract holds), so this is the wired data half awaiting a
-    # firing-path consumer. None when no cwd was stamped.
+    # relay in. The corpus channel scopes by it (`infer_candidates` threads it
+    # to `corpus_hits`); None resolves no workspace, so the corpus channel is
+    # fail-closed to empty and the result carries
+    # ``corpus_workspace_unresolved``.
     cwd: str | None = None
 
 

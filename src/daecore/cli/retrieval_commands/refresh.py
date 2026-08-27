@@ -679,21 +679,28 @@ def _print_no_workspace_registered(*, stream) -> None:
     term.fix_hint('daecore absorb <path>', stream=stream)
 
 
-def _require_registered_workspace(args) -> int | None:
+def _require_registered_workspace(args):
     """Intake gate for `refresh`: refuse an unregistered or disabled workspace.
 
     A workspace daecore has never absorbed is not silently intaken into the
     shared global memory — nor built into a throwaway per-repo index — just
     because `refresh` ran in it. `absorb` is the deliberate, trust-gated intake
     verb (its confirm panel is the trust gate); `refresh` only re-indexes what
-    has already been intaken. Returns None to proceed, or the exit code to
-    abort with (guidance already printed).
+    has already been intaken.
+
+    Returns the registered workspace entry to proceed, or the exit code to
+    abort with (guidance already printed). Returning the entry rather than
+    ``None`` is what keeps the scoped build's target and the header's name one
+    resolved fact instead of two lookups that can disagree.
     """
-    from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import (
+        display_label,
+        selector_argument,
+        workspace_owning_path,
+    )
 
     root = _refresh_workspace_root(args)
-    ident = identify_workspace(root)
     reg = load_registry()
     if reg is None or not reg.workspaces:
         # No registered workspace at all. `refresh` re-indexes what `absorb` (or
@@ -702,24 +709,29 @@ def _require_registered_workspace(args) -> int | None:
         # at the intake verb rather than building a throwaway per-repo index.
         _print_no_workspace_registered(stream=sys.stderr)
         return exit_codes.FAILED
-    registered = reg.get(ident.workspace_id)
+    # Running from a subdirectory carries the same workspace evidence as every
+    # other request-local resolver. The deepest registered root owns it.
+    registered = workspace_owning_path(reg, root)
     if registered is not None:
         if registered.disabled:
+            label = display_label(registered, reg)
+            token = selector_argument(registered, reg)
             term.state_notice(
                 'Workspace is disabled',
-                detail=f'{registered.display_name} is excluded from indexing',
+                detail=f'{label} is excluded from indexing',
                 action_label='enable',
-                action=f'daecore enable {registered.display_name}',
+                action=f'daecore enable {token}',
                 stream=sys.stderr,
             )
             return exit_codes.DISABLED
-        return None
+        return registered
+
+    from daecore.workspace.identity import default_display_name
 
     term.panel(
         'workspace',
         [
-            ('workspace', ident.display_name),
-            ('workspace_id', ident.workspace_id),
+            ('workspace', default_display_name(root)),
             ('root', str(root)),
         ],
         stream=sys.stderr,
@@ -914,6 +926,7 @@ def _cmd_refresh(
     # been absorbed. A bare `refresh` additionally requires the cwd workspace to
     # be registered (it is the per-workspace re-index path). reembed-only must NOT
     # be cwd-gated: an embedder swap is naturally run from ~ or any directory.
+    scoped_entry = None
     if refresh_all or reembed_only:
         from daecore.workspace.registry import load_registry
         reg = load_registry()
@@ -930,9 +943,10 @@ def _cmd_refresh(
             )
             return exit_codes.DISABLED
     else:
-        gate_rc = _pkg._require_registered_workspace(args)
-        if gate_rc is not None:
-            return gate_rc
+        gate = _pkg._require_registered_workspace(args)
+        if isinstance(gate, int):
+            return gate
+        scoped_entry = gate
     if reembed_only and hard_pending and not complete_profile_transition:
         # Re-embedding only rewrites vectors already present in the served
         # corpus. It cannot apply an index relocation, reranker change, or
@@ -959,18 +973,14 @@ def _cmd_refresh(
             detail='refreshing every workspace without reusable build state',
             stream=sys.stdout,
         )
-    # Default `refresh` re-indexes ONLY the current (cwd-resolved) workspace;
-    # `--all` / `--global` rebuilds every registered workspace. Resolve the cwd
-    # workspace up front so the header can name it and the dispatch can target it.
-    scoped_ident = None
-    if not reembed_only and not refresh_all:
-        from daecore.workspace.identity import identify_workspace
-        scoped_ident = identify_workspace(_refresh_workspace_root(args))
+    # Default `refresh` re-indexes ONLY the current workspace, which the
+    # registration gate above already resolved; `--all` / `--global` rebuilds
+    # every registered workspace and leaves the scoped target unset.
     sub = (
         'reembed' if reembed_only
         else 'all workspaces · cold' if cold
         else 'all workspaces' if refresh_all
-        else scoped_ident.display_name
+        else scoped_entry.display_name
     )
     if not connected:
         term.header('Index refresh', sub, stream=sys.stdout)
@@ -1144,14 +1154,14 @@ def _cmd_refresh(
             return build_workspace_index(
                 config,
                 registry_override or live_registry,
-                scoped_ident.workspace_id,
+                scoped_entry.workspace_id,
             )
         return build_workspace_index(
             config,
             registry_override or live_registry,
-            scoped_ident.workspace_id,
+            scoped_entry.workspace_id,
             workspace_config_override=workspace_config_overrides.get(
-                scoped_ident.workspace_id
+                scoped_entry.workspace_id
             ),
             workspace_config_overrides=workspace_config_overrides,
         )

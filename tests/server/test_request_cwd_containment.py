@@ -23,7 +23,7 @@ def test_memory_timeline_does_not_resolve_workspace(monkeypatch, tmp_path):
         lambda: SimpleNamespace(list_records=lambda include_inactive=False: []),
     )
     monkeypatch.setattr(
-        srv, '_resolve_active_workspace',
+        srv, '_resolve_request_workspace',
         lambda *a, **k: (_ for _ in ()).throw(AssertionError('memory was scoped')),
     )
     assert _memory_timeline_items(
@@ -43,7 +43,7 @@ def test_recent_memory_does_not_resolve_workspace(monkeypatch, tmp_path):
         lambda: SimpleNamespace(list_records=lambda include_inactive=False: []),
     )
     monkeypatch.setattr(
-        srv, '_resolve_active_workspace',
+        srv, '_resolve_request_workspace',
         lambda *a, **k: (_ for _ in ()).throw(AssertionError('memory was scoped')),
     )
     assert _recent_memory_items(5, request_cwd='C:/repo/alpha') == []

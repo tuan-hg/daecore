@@ -1811,7 +1811,7 @@ class SemanticSearcher:
         return float(foreign_floor)
 
     def _row_is_local(self, row, local_workspace_ids):
-        """Classify a corpus row against the active-workspace tuple.
+        """Classify a corpus row against the request-local workspace tuple.
 
         Returns ('global_memory' | 'local' | 'null' | 'foreign'):
           * 'global_memory' — store-owned memory; workspace provenance is
@@ -1910,7 +1910,7 @@ class SemanticSearcher:
         threshold drops weak candidates; the slice trims the survivors to N.
 
         ``local_workspace_ids`` (+ ``foreign_floor``) apply the global-posture
-        corpus-only soft scoping: `_scope_reorder` boosts active-workspace
+        corpus-only soft scoping: `_scope_reorder` boosts requesting-workspace
         corpus rows and drops below-floor foreign corpus rows in fused-score
         space. Store-owned memory is workspace-invariant. With both inactive
         (None / empty) the reorder is a provable no-op.

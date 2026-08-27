@@ -108,3 +108,33 @@ def test_apply_safe_reloads_and_writes_at_the_registered_root(
     assert reported == [root_config]
     assert written == [root_config]
     assert lock_paths == [repo / '.daecore' / 'maintenance' / 'apply.lock']
+
+
+def test_remember_human_output_discloses_unattributed_scope(
+    monkeypatch, capsys,
+):
+    record = SimpleNamespace(
+        id='mem_123', tier_mode=SimpleNamespace(value='auto'),
+        effective_tier=lambda _now: SimpleNamespace(value='short'),
+        attention_state=lambda _now: SimpleNamespace(value='active'),
+    )
+    seen = {}
+    monkeypatch.setattr(
+        memory, '_memory_store',
+        lambda _args: SimpleNamespace(
+            remember=lambda *_args, **kwargs: seen.update(kwargs) or record,
+        ),
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.scope.current_process_scope',
+        lambda: SimpleNamespace(
+            resolved=False, workspace_id=None,
+            explain=lambda: 'outside registered roots',
+        ),
+    )
+
+    assert memory.cmd_remember(SimpleNamespace(
+        content='durable note', source='operator', format='markdown',
+    )) == exit_codes.OK
+    assert seen['workspace_id'] is None
+    assert 'workspace attribution: unattributed' in capsys.readouterr().out

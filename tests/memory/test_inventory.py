@@ -320,6 +320,31 @@ def test_workspace_buckets_use_registry_display_names(tmp_path: Path) -> None:
     } == {"m3"}
 
 
+def test_duplicate_workspace_names_get_separate_qualified_buckets(tmp_path: Path) -> None:
+    from daecore.workspace.identity import qualified_name
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    entries = (
+        WorkspaceEntry("ws-aaaa1111", "same", str(tmp_path / "one")),
+        WorkspaceEntry("ws-bbbb2222", "same", str(tmp_path / "two")),
+    )
+    for entry in entries:
+        register_workspace(entry)
+    records = [
+        _record("m1", workspace_id=entries[0].workspace_id),
+        _record("m2", workspace_id=entries[1].workspace_id),
+    ]
+
+    report = memory_inventory_report(records, now=NOW)
+    expected = {
+        qualified_name(entry.display_name, entry.workspace_id): 1
+        for entry in entries
+    }
+    assert report["by_workspace"] == expected
+    for label in expected:
+        assert len(filter_memory_records(records, workspace=label)) == 1
+
+
 def test_filters_and_listing_shape_use_current_axes() -> None:
     records = [
         _record("old", content_type="trap", created_at=NOW - timedelta(days=5)),

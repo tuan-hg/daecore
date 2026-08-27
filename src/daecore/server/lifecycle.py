@@ -26,7 +26,7 @@ from daecore.retrieval.indexer import (
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
 from daecore.server.scoping import (
-    _resolve_active_workspace,  # noqa: F401 — re-exported via daecore.server
+    _resolve_request_workspace,  # noqa: F401 — re-exported via daecore.server
 )
 
 _INDEX_DRIFT_ERROR_NAMES = {'SchemaMismatchError', 'EmbedderMismatchError'}

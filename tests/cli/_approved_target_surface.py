@@ -69,8 +69,6 @@ APPROVED_INTERNAL: frozenset[str] = frozenset({
 """Machinery with a proved production caller and no human-facing inventory."""
 
 APPROVED_RETIREMENTS: frozenset[str] = frozenset({
-    # Active-workspace pointer mechanism
-    'use',
     # The bare-group shortcut; `reports` will show its designed screen
     'reports',
     # Reports folded into `reports stats` / `reports memory` / `reports sources`

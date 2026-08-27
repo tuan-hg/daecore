@@ -482,11 +482,12 @@ class MemoryRecord:
     tau_version: str | None = None
     declared_types: list[str] | None = None
     # Origin workspace (ws-<base32>) the memory was written under, stamped at
-    # `remember` time from the active workspace. NULL when no workspace is active
-    # (single-repo, or global mode with no `daecore use` pointer). It NEVER acts
-    # as a recall filter or ranking prior: memory is exempt from the corpus
-    # workspace membership filter, local boost, and foreign relevance floor.
-    # The corpus posture therefore cannot change memory candidates or ordering.
+    # `remember` time from the workspace the writing request resolved to. NULL
+    # when that request resolved to none — an unattributed memory is honest, an
+    # invented one is not. It NEVER acts as a recall filter or ranking prior:
+    # memory is exempt from the corpus workspace membership filter, local
+    # boost, and foreign relevance floor. The corpus posture therefore cannot
+    # change memory candidates or ordering.
     workspace_id: str | None = None
     corroboration_count: int = 1
     correction_revision_identity: str | None = None

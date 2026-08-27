@@ -1,0 +1,495 @@
+"""Request-local workspace scope: one typed answer per request.
+
+Every corpus read is scoped by evidence the *current request* carries — the
+directory the caller is working in, or a selector the caller named. There is no
+machine-global "current workspace" to consult, no daemon working directory to
+fall back on, and no memory of what the previous request resolved. A daemon
+serving two hosts from two checkouts answers each one from its own evidence.
+
+The result is a discriminated value rather than an optional string. That
+distinction is load-bearing: a falsey workspace id used to mean "do not narrow",
+which quietly turned a request whose scope could not be established into a read
+of every workspace at once. Here ``unresolved`` is a state with a reason
+attached, and the reason survives all the way to the sentence the caller reads.
+"""
+from __future__ import annotations
+
+import os
+import shlex
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from daecore.workspace.identity import (
+    is_workspace_id,
+    normalize_root,
+    qualified_name,
+    root_key,
+    short_suffix,
+    split_qualified_name,
+)
+
+# Why a request has no workspace. Each maps to one sentence a person can act on.
+UnresolvedReason = Literal[
+    "no_request_root",
+    "unusable_request_root",
+    "outside_registered_roots",
+    "no_workspaces_registered",
+    "workspace_disabled",
+    "registry_unreadable",
+]
+
+_REASON_PROSE: dict[str, str] = {
+    "no_request_root": (
+        "this request carried no working directory, so no workspace could be "
+        "identified"
+    ),
+    "unusable_request_root": (
+        "this request's working directory could not be read as a path"
+    ),
+    "outside_registered_roots": (
+        "this request's working directory is not inside any registered "
+        "workspace"
+    ),
+    "no_workspaces_registered": "no workspace has been registered yet",
+    "workspace_disabled": "the resolved workspace is disabled",
+    "registry_unreadable": "the workspace registry could not be read",
+}
+
+_REASON_REMEDY: dict[str, str] = {
+    "no_request_root": "run from inside a registered workspace, or name one",
+    "unusable_request_root": "run from inside a registered workspace",
+    "outside_registered_roots": "`daecore absorb <path>` registers it",
+    "no_workspaces_registered": "`daecore absorb <path>` registers one",
+    "workspace_disabled": "`daecore enable <workspace>` restores it",
+    "registry_unreadable": "`daecore doctor` reports the registry state",
+}
+
+
+def _reason_sentences(
+    reason: str | None, display_name: str | None = None,
+) -> tuple[str, str]:
+    """The (cause, remedy) pair for one unresolved reason.
+
+    A disabled workspace is named when the resolution knew which one it was —
+    a remedy that tells someone to enable a workspace without saying which is
+    not a remedy.
+    """
+    cause = _REASON_PROSE.get(reason or "", "the request workspace is unknown")
+    remedy = _REASON_REMEDY.get(reason or "", "")
+    if reason == "workspace_disabled" and display_name:
+        cause = f"the workspace {display_name!r} owning this directory is disabled"
+        remedy = f"`daecore enable {command_argument(display_name)}` restores it"
+    return cause, remedy
+
+
+class WorkspaceSelectorError(ValueError):
+    """An explicit selector named something that cannot be honored."""
+
+
+class AmbiguousWorkspaceError(WorkspaceSelectorError):
+    """A display name matched more than one workspace.
+
+    Carries the matches so the caller can print copyable qualified names
+    instead of choosing one. Choosing would silently scope a read to the wrong
+    checkout, which is exactly the ambiguity this resolver must refuse.
+    """
+
+    def __init__(self, token: str, matches: tuple) -> None:
+        self.token = token
+        self.matches = tuple(matches)
+        rows = ", ".join(
+            qualified_name(entry.display_name, entry.workspace_id)
+            for entry in self.matches
+        )
+        super().__init__(
+            f"workspace name {token!r} matches {len(self.matches)} workspaces "
+            f"({rows}); name one exactly"
+        )
+
+
+class WorkspaceSuffixCollision(WorkspaceSelectorError):
+    """Two registered workspaces produced the same qualified-name suffix.
+
+    An integrity condition, not a tie to break. The suffix is derived from
+    immutable identity, so a collision means the identity space itself is
+    damaged and no selection from it can be trusted.
+    """
+
+
+@dataclass(frozen=True)
+class WorkspaceScope:
+    """The workspace one request resolved to, or why it did not."""
+
+    state: Literal["resolved", "unresolved"]
+    workspace_id: str | None = None
+    display_name: str | None = None
+    root_path: str | None = None
+    reason: UnresolvedReason | None = None
+
+    def __post_init__(self) -> None:
+        if self.state == "resolved":
+            if not self.workspace_id:
+                raise ValueError("a resolved workspace scope requires an id")
+            if self.reason is not None:
+                raise ValueError("a resolved workspace scope carries no reason")
+        elif self.workspace_id is not None:
+            raise ValueError("an unresolved workspace scope carries no id")
+        elif self.reason is None:
+            raise ValueError("an unresolved workspace scope requires a reason")
+
+    @property
+    def resolved(self) -> bool:
+        return self.state == "resolved"
+
+    @classmethod
+    def of(cls, entry) -> WorkspaceScope:
+        return cls(
+            state="resolved",
+            workspace_id=entry.workspace_id,
+            display_name=entry.display_name,
+            root_path=entry.root_path,
+        )
+
+    @classmethod
+    def unresolved(
+        cls,
+        reason: UnresolvedReason,
+        *,
+        display_name: str | None = None,
+        root_path: str | None = None,
+    ) -> WorkspaceScope:
+        """Unresolved, optionally naming the workspace the refusal is about.
+
+        Only ``workspace_disabled`` has one: the request DID land inside a
+        registered root, and the person reading the refusal needs to know
+        which workspace to enable. The identity stays absent either way — an
+        unresolved scope must never be usable as a resolved one.
+        """
+        return cls(
+            state="unresolved",
+            reason=reason,
+            display_name=display_name,
+            root_path=root_path,
+        )
+
+    def explain(self) -> str:
+        """One sentence naming the cause and the remedy."""
+        if self.state == "resolved":
+            return f"{self.display_name} ({self.root_path})"
+        cause, remedy = _reason_sentences(self.reason, self.display_name)
+        return f"{cause}; {remedy}" if remedy else cause
+
+
+CORPUS_UNRESOLVED_CODE = "corpus_workspace_unresolved"
+
+
+def unresolved_notice(reason: str | None, display_name: str | None = None) -> str:
+    """The typed sentence a caller reads when the corpus channel is empty.
+
+    One code, one cause, one remedy. The code is stable and greppable; the rest
+    names why THIS request resolved to no workspace instead of listing every
+    way a request could fail to. ``display_name`` names the workspace when the
+    reason is about one in particular (a disabled workspace the request landed
+    inside).
+    """
+    cause, remedy = _reason_sentences(reason, display_name)
+    tail = f" ({remedy})" if remedy else ""
+    return (
+        f"{CORPUS_UNRESOLVED_CODE}: {cause}{tail}; the source channel was "
+        "empty and the global memory channel remained enabled."
+    )
+
+
+def resolve_request_scope(registry, request_root) -> WorkspaceScope:
+    """Resolve one request's corpus workspace from its own root evidence.
+
+    ``request_root`` is the working directory the request carried. A directory
+    inside a registered root resolves to that workspace, deepest root first so
+    a workspace absorbed inside another still owns its own files. Anything else
+    — absent, unreadable, outside every root, or inside a disabled workspace —
+    is unresolved with the reason attached. No other evidence is consulted.
+    """
+    if registry is None:
+        return WorkspaceScope.unresolved("registry_unreadable")
+    if not registry.workspaces:
+        return WorkspaceScope.unresolved("no_workspaces_registered")
+    if request_root is None or not str(request_root).strip():
+        return WorkspaceScope.unresolved("no_request_root")
+    try:
+        # Transport metadata is evidence supplied by another process. Unlike
+        # the CLI's own Path.cwd(), a relative value has no trustworthy base;
+        # resolving it against the daemon cwd could select an unrelated
+        # checkout served by the same singleton daemon.
+        if not Path(str(request_root)).expanduser().is_absolute():
+            return WorkspaceScope.unresolved("unusable_request_root")
+        candidate = normalize_root(request_root)
+    except (OSError, TypeError, ValueError):
+        return WorkspaceScope.unresolved("unusable_request_root")
+
+    best = _deepest_owner(registry, root_key(candidate))
+    if best is None:
+        return WorkspaceScope.unresolved("outside_registered_roots")
+    if best.disabled:
+        return WorkspaceScope.unresolved(
+            "workspace_disabled",
+            display_name=display_label(best, registry),
+            root_path=str(best.root_path),
+        )
+    return WorkspaceScope.of(best)
+
+
+def current_process_scope() -> WorkspaceScope:
+    """The workspace this process's working directory belongs to.
+
+    The CLI adapter's one call. A command run inside a registered checkout is
+    evidence about that checkout exactly the way a stamped MCP request is; a
+    command run anywhere else is honestly unresolved.
+    """
+    from daecore.workspace.registry import load_registry
+
+    try:
+        registry = load_registry()
+    except (OSError, ValueError):
+        return WorkspaceScope.unresolved("registry_unreadable")
+    try:
+        cwd = Path.cwd()
+    except OSError:
+        return WorkspaceScope.unresolved("unusable_request_root")
+    return resolve_request_scope(registry, cwd)
+
+
+def _entry_root_key(entry) -> str:
+    """One registry entry's root as a comparison key, fail-soft.
+
+    A root that no longer resolves (moved, unmounted) still compares by its
+    recorded text, so a broken entry cannot make the whole registry
+    unanswerable.
+    """
+    try:
+        return root_key(normalize_root(entry.root_path))
+    except (OSError, ValueError):
+        return root_key(entry.root_path)
+
+
+def _deepest_owner(registry, target: str):
+    """The registered entry whose root contains ``target``; deepest root wins.
+
+    The one containment scan every resolver shares: a workspace registered
+    inside another still owns its own files, so the longest containing root is
+    the owner.
+    """
+    best = None
+    best_len = -1
+    for entry in registry.workspaces:
+        entry_root = _entry_root_key(entry)
+        if target == entry_root or target.startswith(entry_root + "/"):
+            if len(entry_root) > best_len:
+                best, best_len = entry, len(entry_root)
+    return best
+
+
+def workspace_owning_path(registry, path):
+    """The registered workspace containing ``path``, disabled ones included.
+
+    Watcher and build paths need containment regardless of availability — a
+    disabled workspace still owns its files, it just does not serve them.
+    """
+    if registry is None or not registry.workspaces:
+        return None
+    try:
+        candidate = normalize_root(path)
+    except (OSError, TypeError, ValueError):
+        return None
+    return _deepest_owner(registry, root_key(candidate))
+
+
+def workspace_at_root(registry, root):
+    """The registered workspace whose root is exactly ``root``, or None.
+
+    Exact identity of location, not containment: this is what makes repeating
+    `daecore absorb` against an already-registered root an honest no-op rather
+    than a second registration of the same directory.
+    """
+    if registry is None:
+        return None
+    try:
+        target = root_key(normalize_root(root))
+    except (OSError, TypeError, ValueError):
+        return None
+    for entry in registry.workspaces:
+        if _entry_root_key(entry) == target:
+            return entry
+    return None
+
+
+def workspaces_under_root(registry, root):
+    """Registered workspaces whose roots lie strictly inside ``root``.
+
+    Intake and reattachment refuse a destination that would swallow one: under
+    minted identity a parent root would index the contained workspace's files
+    a second time under its own identity, and the watcher's deepest-root-wins
+    routing would then never refresh the parent's duplicate rows.
+    """
+    if registry is None or not registry.workspaces:
+        return ()
+    try:
+        target = root_key(normalize_root(root))
+    except (OSError, TypeError, ValueError):
+        return ()
+    return tuple(
+        entry for entry in registry.workspaces
+        if _entry_root_key(entry).startswith(target + "/")
+    )
+
+
+def _assert_suffixes_distinct(entries) -> None:
+    seen: dict[str, str] = {}
+    for entry in entries:
+        suffix = short_suffix(entry.workspace_id)
+        previous = seen.get(suffix)
+        if previous is not None and previous != entry.workspace_id:
+            raise WorkspaceSuffixCollision(
+                f"workspaces {previous} and {entry.workspace_id} share the "
+                f"qualified-name suffix {suffix!r}; the identity space is "
+                "damaged and no name can be resolved from it"
+            )
+        seen[suffix] = entry.workspace_id
+
+
+def resolve_selector(registry, token: str):
+    """Resolve one caller-supplied workspace selector to exactly one entry.
+
+    Accepts a full identity, a ``NAME@SUFFIX`` qualified name, or a plain
+    display name that is unique. A plain name matching several workspaces
+    raises :class:`AmbiguousWorkspaceError` carrying every match, so the caller
+    prints them rather than picking one.
+    """
+    if registry is None or not registry.workspaces:
+        raise WorkspaceSelectorError(
+            f"workspace {token!r} was named but no workspaces are registered; "
+            "run `daecore absorb <path>`"
+        )
+    text = str(token).strip()
+    if not text:
+        raise WorkspaceSelectorError("a workspace selector cannot be blank")
+
+    if is_workspace_id(text):
+        entry = registry.get(text)
+        if entry is not None:
+            return entry
+        # The token merely has the shape of an identity. Fall through: a
+        # workspace whose folder is literally named `ws-something` must still
+        # be reachable by its name.
+
+    _assert_suffixes_distinct(registry.workspaces)
+
+    split = split_qualified_name(text)
+    if split is not None:
+        name, suffix = split
+        matches = tuple(
+            entry for entry in registry.workspaces
+            if entry.display_name == name
+            and short_suffix(entry.workspace_id) == suffix.lower()
+        )
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise AmbiguousWorkspaceError(text, matches)
+        # No qualified match. Fall through with the whole token: a directory
+        # named `service@v2` gives a display name containing `@`, and that
+        # workspace must still be reachable by its own name.
+
+    matches = tuple(
+        entry for entry in registry.workspaces if entry.display_name == text
+    )
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise WorkspaceSelectorError(f"workspace {text!r} is not registered")
+    raise AmbiguousWorkspaceError(text, matches)
+
+
+def display_label(entry, registry=None) -> str:
+    """How a workspace is named in ordinary output.
+
+    The display name alone when it is unique in this installation, and the
+    qualified ``NAME@SUFFIX`` form when it is not. The full identity is
+    internal and stays out of human output either way.
+    """
+    if registry is None:
+        return entry.display_name
+    duplicates = sum(
+        1 for other in registry.workspaces
+        if other.display_name == entry.display_name
+    )
+    if duplicates <= 1:
+        return entry.display_name
+    return qualified_name(entry.display_name, entry.workspace_id)
+
+
+def command_argument(value: str) -> str:
+    """One copyable shell argument for a human-facing repair command."""
+    text = str(value)
+    if text and all(char.isalnum() or char in "._@-" for char in text):
+        return text
+    if os.name != "nt":
+        return shlex.quote(text)
+
+    # Windows' process argument grammar. Force quotes because labels reaching
+    # this branch contain whitespace or shell metacharacters; double every run
+    # of backslashes that precedes a quote or the closing delimiter.
+    out = ['"']
+    slashes = 0
+    for char in text:
+        if char == "\\":
+            slashes += 1
+            continue
+        if char == '"':
+            out.append("\\" * (slashes * 2 + 1))
+            out.append('"')
+            slashes = 0
+            continue
+        out.append("\\" * slashes)
+        out.append(char)
+        slashes = 0
+    out.append("\\" * (slashes * 2))
+    out.append('"')
+    return "".join(out)
+
+
+def selector_argument(entry, registry=None) -> str:
+    """The name-first selector rendered safely inside a command line."""
+    return command_argument(display_label(entry, registry))
+
+
+def ambiguity_rows(matches) -> tuple[tuple[str, str], ...]:
+    """``(qualified name, root)`` pairs for an ambiguity refusal panel."""
+    return tuple(
+        (
+            qualified_name(entry.display_name, entry.workspace_id),
+            str(entry.root_path),
+        )
+        for entry in matches
+    )
+
+
+__all__ = [
+    "AmbiguousWorkspaceError",
+    "UnresolvedReason",
+    "WorkspaceScope",
+    "WorkspaceSelectorError",
+    "WorkspaceSuffixCollision",
+    "command_argument",
+    "CORPUS_UNRESOLVED_CODE",
+    "ambiguity_rows",
+    "current_process_scope",
+    "display_label",
+    "resolve_request_scope",
+    "resolve_selector",
+    "selector_argument",
+    "unresolved_notice",
+    "workspace_at_root",
+    "workspace_owning_path",
+    "workspaces_under_root",
+]

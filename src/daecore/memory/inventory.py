@@ -38,11 +38,16 @@ UNATTRIBUTED_LABEL = '(unattributed)'
 
 
 def _workspace_display_map() -> dict[str, str]:
-    """workspace_id → display name from the registry; empty when unreadable."""
+    """workspace_id → unique human label; empty when unreadable."""
     try:
         from daecore.workspace.registry import load_registry
+        from daecore.workspace.scope import display_label
 
-        return {e.workspace_id: e.display_name for e in load_registry().workspaces}
+        registry = load_registry()
+        return {
+            entry.workspace_id: display_label(entry, registry)
+            for entry in registry.workspaces
+        }
     except Exception:  # noqa: BLE001 — labeling enrichment only
         return {}
 

@@ -253,7 +253,7 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_RECALL_LOCAL_BOOST': EnvVar(
         'DAECORE_RECALL_LOCAL_BOOST', float, 0.5,
-        'Additive rank-pseudo-score boost applied to active-workspace (local) '
+        'Additive rank-pseudo-score boost applied to requesting-workspace (local) '
         'rows under the "global" cross-workspace posture, in normalized rank '
         'space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local '
         'row by half the full rank span. Conservative entry value; eval-tuned. '

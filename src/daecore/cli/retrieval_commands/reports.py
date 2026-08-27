@@ -418,16 +418,43 @@ def cmd_ingestion_report(args) -> int:
 
     import daecore.cli.retrieval_commands as _pkg
     from daecore.cli import machine
+    from daecore.workspace.scope import WorkspaceSelectorError
 
     machine_mode = bool(getattr(args, "json", False))
     try:
+        workspace = getattr(args, "workspace", None)
+        if workspace is not None:
+            from daecore.workspace.identity import is_workspace_id
+
+            if not is_workspace_id(workspace):
+                # Accept the same selector surface as every other workspace
+                # argument: a display name or NAME@SUFFIX resolves through the
+                # registry; a raw identity still reaches the index directly,
+                # including rows whose workspace is no longer registered.
+                from daecore.workspace.registry import load_registry
+                from daecore.workspace.scope import resolve_selector
+
+                workspace = resolve_selector(load_registry(), workspace).workspace_id
         config = _pkg._load_config(args)
         payload = _read_ingestion_payload(
             config,
-            workspace=getattr(args, "workspace", None),
+            workspace=workspace,
             source_path=getattr(args, "path", None),
             full=bool(getattr(args, "all", False)),
         )
+    except WorkspaceSelectorError as exc:
+        if machine_mode:
+            machine.emit_error(
+                str(exc),
+                schema_version=_INGESTION_JSON_SCHEMA,
+                code="workspace_invalid",
+            )
+        else:
+            term.step(
+                "fail", "workspace selection failed",
+                detail=str(exc), stream=sys.stderr,
+            )
+        return exit_codes.FAILED
     except FileNotFoundError as exc:
         if machine_mode:
             machine.emit_error(
@@ -477,9 +504,22 @@ def cmd_ingestion_report(args) -> int:
         else "legacy index"
     )
     term.header("Ingestion report", subtitle, stream=sys.stdout)
+    try:
+        from daecore.workspace.registry import load_registry
+        from daecore.workspace.scope import display_label
+
+        registry = load_registry()
+        workspace_labels = {
+            entry.workspace_id: display_label(entry, registry)
+            for entry in registry.workspaces
+        }
+    except (OSError, ValueError):
+        workspace_labels = {}
     for summary in payload["summaries"]:
         term.panel(
-            summary["workspace_id"],
+            workspace_labels.get(
+                summary["workspace_id"], summary["workspace_id"],
+            ),
             [
                 ("admission candidates", str(summary["admission_candidates"])),
                 ("admitted files", str(summary["admitted_files"])),

@@ -747,7 +747,6 @@ def test_batch_owned_modules_have_no_direct_output_calls():
         "retrieval_commands",
         "explain_commands.py",
         "inspect_commands.py",
-        "use_commands.py",
     )
     offenders = []
     for name in owned:

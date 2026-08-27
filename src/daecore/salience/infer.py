@@ -47,8 +47,15 @@ class RetrievalBackend(Protocol):
         """Full record for a memory_id (carries the coordinate fields the items omit)."""
         ...
 
-    def corpus_hits(self, query: str, *, limit: int) -> list[dict]:
-        """Canonical-corpus search hits (the structured form, not the MCP string)."""
+    def corpus_hits(
+        self, query: str, *, limit: int, cwd: str | None = None,
+    ) -> list[dict]:
+        """Canonical-corpus search hits (the structured form, not the MCP string).
+
+        ``cwd`` is the request's own working directory — the only evidence the
+        corpus channel scopes by. None resolves to no workspace and an empty
+        channel, never to a wider one.
+        """
         ...
 
 
@@ -116,7 +123,7 @@ def infer_candidates(
         ))
 
     # Canonical-corpus surface (reflex-faithful).
-    for hit in backend.corpus_hits(query, limit=corpus_limit):
+    for hit in backend.corpus_hits(query, limit=corpus_limit, cwd=situation.cwd):
         candidates.append(SalienceCandidate.from_corpus_hit(hit))
 
     if not candidates:
@@ -204,7 +211,9 @@ class DaemonRetrievalBackend:
     def load_record(self, memory_id: str) -> MemoryRecord | None:
         return self._get_store().get(memory_id)
 
-    def corpus_hits(self, query: str, *, limit: int) -> list[dict]:
+    def corpus_hits(
+        self, query: str, *, limit: int, cwd: str | None = None,
+    ) -> list[dict]:
         import daecore.server as _s
         embedding = _s._embed(query)
         return _s._search_corpus(
@@ -213,26 +222,25 @@ class DaemonRetrievalBackend:
             top_k=limit,
             top_n=max(limit * 4, 20),
             dense_threshold=self._dense_threshold,
+            cwd=cwd,
         )
 
-    def corpus_workspace_unresolved(self) -> bool:
+    def corpus_workspace_unresolved(self, cwd: str | None = None) -> bool:
         """Whether `corpus_hits` resolved the corpus channel to `unresolved`.
 
-        `corpus_hits` calls `_search_corpus` with no cwd (the firing path does
-        not yet thread the per-request cwd — see `SituationVector.cwd`), so it
-        resolves the active workspace from the shared pointer exactly like a
-        cold CLI call. When neither that pointer nor a request cwd resolves,
-        the corpus channel is fail-closed to empty — the same
-        `corpus_workspace_unresolved` condition the interactive recall tools
-        annotate (`server/tools/recall.py`). Without this check that emptiness
-        is indistinguishable from "no relevant hits", so a caller cannot tell
-        salience fired on generated memory only because the corpus channel was
-        filtered to nothing. Reads the CURRENT config singleton (not the
-        config captured at construction) so the reported state matches
-        exactly what `corpus_hits` resolved against.
+        Evaluated with the SAME request cwd `corpus_hits` scoped by, so the
+        answer describes what that call actually resolved against. When the
+        request carried no usable directory the corpus channel is fail-closed
+        to empty — the same `corpus_workspace_unresolved` condition the
+        interactive recall tools annotate (`server/tools/recall.py`). Without
+        this check that emptiness is indistinguishable from "no relevant
+        hits", so a caller cannot tell salience fired on generated memory only
+        because the corpus channel was filtered to nothing. Reads the CURRENT
+        config singleton (not the config captured at construction) so the
+        reported state matches exactly what `corpus_hits` resolved against.
         """
         import daecore.server as _s
-        selection = _s._resolve_workspace_ids(_s._get_config(), None, cwd=None)
+        selection = _s._resolve_workspace_ids(_s._get_config(), None, cwd=cwd)
         return selection.state == 'unresolved'
 
 

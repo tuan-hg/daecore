@@ -129,10 +129,10 @@ _DEFAULT_PORT = 7424
 # The directory the MCP host spawned this relay in == the workspace the user is
 # editing. Captured ONCE at import (the relay never chdir's), so concurrent
 # two-repo sessions each run a SEPARATE relay process whose launch cwd is its
-# own workspace -- the per-request signal that lets the shared-singleton daemon
-# resolve the active workspace REQUEST-SCOPED instead of from one global pointer
-# file that the two sessions would otherwise clobber. Stamped onto each
-# forwarded request as ``params._meta.cwd`` (see _stamp_transport_meta).
+# own workspace -- the per-request signal that scopes the shared-singleton
+# daemon to each session's own workspace, independent of every other session's
+# requests. Stamped onto each forwarded request as ``params._meta.cwd`` (see
+# _stamp_transport_meta).
 # Stdlib-only (a plain string) -- importing daecore to resolve this would
 # re-lock the native .pyd, defeating the whole point of keeping this
 # stdlib-only.
@@ -1758,7 +1758,7 @@ def _stamp_transport_meta(
     """Stamp relay transport metadata into a host->daemon REQUEST's ``params._meta``.
 
     Two keys: ``cwd`` (the relay's launch directory; the daemon resolves the
-    active workspace per request from it) and ``daecore/episode`` (the
+    request's workspace from it) and ``daecore/episode`` (the
     relay-minted connection episode; the daemon uses it as the stable
     ``agent_session`` identity). Both surface daemon-side as
     ``ctx.request_context.meta`` extras (``RequestParams.Meta`` allows extra

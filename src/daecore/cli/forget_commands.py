@@ -51,12 +51,23 @@ def _print_plan_warning(plan, *, connected: bool = False) -> None:
             stream=sys.stdout,
         )
     elif selector_type == 'workspace':
+        workspace_label = plan.selector["workspace_id"]
+        try:
+            from daecore.workspace.registry import load_registry
+            from daecore.workspace.scope import display_label
+
+            registry = load_registry()
+            entry = registry.get(workspace_label)
+            if entry is not None:
+                workspace_label = display_label(entry, registry)
+        except (OSError, ValueError):
+            pass
         term.step(
             'warn',
             'Workspace-selected generated-memory reset',
             detail=(
                 f'will erase {plan.record_count} generated-memory record(s) '
-                f'attributed to workspace {plan.selector["workspace_id"]!r}'
+                f'attributed to {workspace_label}'
             ),
             stream=sys.stdout,
         )

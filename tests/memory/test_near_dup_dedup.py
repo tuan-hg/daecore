@@ -36,8 +36,16 @@ from daecore.memory.store import MemoryStore  # noqa: E402
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
+_DEFAULT_ORIGIN = 'ws-aaaa'
+
+
 def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    """Write a record with EXACTLY `types` as its facet set, deterministically.
+
+    ``workspace_id`` is the workspace the writing request resolved to and the
+    only source of write provenance, so the fixture supplies one by default.
+    """
+    kw.setdefault('workspace_id', _DEFAULT_ORIGIN)
     test_facet_confidence = kw.pop('confidence', None)
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
     if test_facet_confidence is not None:
@@ -58,22 +66,10 @@ class _NearDupTestBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = MemoryStore(Path(self._tmp.name))
-        # Pin the active-workspace origin resolver so corroboration counting is
-        # deterministic (the reinforce path resolves it via a late import).
-        import daecore.workspace.registry as reg
-        self._reg = reg
-        self._orig_resolver = reg.resolve_active_workspace
-        self.addCleanup(
-            lambda: setattr(reg, 'resolve_active_workspace', self._orig_resolver)
-        )
-        self._set_origin('ws-aaaa')
 
     def tearDown(self):
         self.store.close()
         self._tmp.cleanup()
-
-    def _set_origin(self, value):
-        self._reg.resolve_active_workspace = lambda: value
 
     def _active_records(self):
         return self.store.list_records(include_inactive=False)
@@ -132,8 +128,10 @@ class EnabledSuppressTests(_NearDupTestBase):
         # Arm with a probe that points the near-dup at the first record, above
         # threshold, and write the reworded insight from a NEW origin.
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.95))
-        self._set_origin('ws-bbbb')
-        returned = _remember_typed(self.store, INSIGHT_B, ['trap'], confidence=0.99)
+        returned = _remember_typed(
+            self.store, INSIGHT_B, ['trap'], confidence=0.99,
+            workspace_id='ws-bbbb',
+        )
 
         # Suppressed: no new record; the matched record is returned.
         self.assertEqual(len(self._active_records()), before)
@@ -182,8 +180,10 @@ class EnabledSuppressTests(_NearDupTestBase):
         first = _remember_typed(self.store, INSIGHT_A, ['trap'], confidence=0.80)
         before = len(self._active_records())
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.93))
-        self._set_origin('ws-bbbb')
-        returned = _remember_typed(self.store, INSIGHT_B, ['trap'], confidence=0.99)
+        returned = _remember_typed(
+            self.store, INSIGHT_B, ['trap'], confidence=0.99,
+            workspace_id='ws-bbbb',
+        )
         # Suppressed: no new record; the matched record is returned.
         self.assertEqual(len(self._active_records()), before)
         self.assertEqual(returned.id, first.id)
@@ -220,8 +220,10 @@ class ExactDupStillReinforcesTests(_NearDupTestBase):
             return ('some-other-id', 0.99)
 
         self._arm(threshold=0.93, probe=_probe)
-        self._set_origin('ws-bbbb')
-        again = _remember_typed(self.store, INSIGHT_A, ['trap'])  # EXACT same content
+        # EXACT same content, written from a different workspace.
+        again = _remember_typed(
+            self.store, INSIGHT_A, ['trap'], workspace_id='ws-bbbb',
+        )
         self.assertEqual(again.id, first.id)
         self.assertEqual(len(self._active_records()), 1)
         self.assertFalse(sentinel['called'], 'near-dup probe must not run on an exact-id hit')
@@ -267,24 +269,18 @@ class UncertaintyInsertsTests(_NearDupTestBase):
         _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
-class ThreadedWorkspaceProvenanceTests(_NearDupTestBase):
-    """The reinforce path attributes corroboration to the per-request
-    ``workspace_id`` THREADED from the WAL (the relay-cwd resolution), NOT the
-    daemon-global active-workspace pointer. These pin the explicit-value branch
-    of the reinforce origin resolution: a singleton daemon serving two repos must
-    credit corroboration to the repo the write came FROM, not whichever repo the
-    pointer last rested on."""
+class RequestWorkspaceProvenanceTests(_NearDupTestBase):
+    """Corroboration is credited to the workspace the WRITE came from.
 
-    def test_exact_dup_corroboration_uses_threaded_workspace_not_pointer(self):
-        # Seed origin 'ws-aaaa' (the pointer set in setUp).
+    A singleton daemon serves two checkouts at once, so the origin has to be
+    the one the writing request resolved to. There is no other source: a write
+    with no workspace evidence is stored unattributed rather than borrowing
+    one from elsewhere."""
+
+    def test_a_second_origin_bumps_the_corroboration_count(self):
         first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         self.assertEqual(first.corroboration_count, 1)
 
-        # DISCRIMINATOR: leave the GLOBAL pointer on the SAME origin as the seed.
-        # A reinforce that read the pointer (the pre-sweep bug) would see the seed
-        # origin -> NO bump. It must instead use the THREADED workspace_id of a
-        # different repo, so the count climbs and the new origin is recorded.
-        self._set_origin('ws-aaaa')
         returned = _remember_typed(
             self.store, INSIGHT_A, ['trap'], workspace_id='ws-bbbb',
         )
@@ -296,17 +292,19 @@ class ThreadedWorkspaceProvenanceTests(_NearDupTestBase):
             'ws-bbbb', returned.metadata.get('corroboration_origins', []),
         )
 
-    def test_same_threaded_workspace_does_not_double_count(self):
-        # Re-remember threading the SAME origin as the seed must not bump, even
-        # while the global pointer has drifted to a decoy repo. (If the path read
-        # the pointer it would see 'ws-zzzz' -> a spurious new origin.)
+    def test_the_same_origin_does_not_double_count(self):
         first = _remember_typed(self.store, INSIGHT_A, ['trap'])
-        self._set_origin('ws-zzzz')
         returned = _remember_typed(
-            self.store, INSIGHT_A, ['trap'], workspace_id='ws-aaaa',
+            self.store, INSIGHT_A, ['trap'], workspace_id=_DEFAULT_ORIGIN,
         )
         self.assertEqual(returned.id, first.id)
         self.assertEqual(returned.corroboration_count, 1)
+
+    def test_a_write_without_workspace_evidence_is_unattributed(self):
+        record = _remember_typed(
+            self.store, INSIGHT_B, ['trap'], workspace_id=None,
+        )
+        self.assertIsNone(record.workspace_id)
 
 
 if __name__ == '__main__':

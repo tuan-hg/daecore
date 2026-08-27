@@ -91,7 +91,6 @@ BASELINE_COMPONENTS = (
         'daecore.cli.retrieval_commands.search',
         'daecore.cli.setup_commands',
         'daecore.cli.update_commands',
-        'daecore.cli.use_commands',
         'daecore.cli.verify_commands',
     }),
     # The server package and its tool modules. Each tool module binds `mcp` at

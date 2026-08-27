@@ -8,6 +8,7 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.daemon_commands.lifecycle import cmd_disable, cmd_enable
+from daecore.workspace.identity import qualified_name
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -88,8 +89,7 @@ def test_unknown_workspace_fails_loud(tmp_path, capsys):
 
     assert rc == exit_codes.FAILED
     err = capsys.readouterr().err
-    assert "unknown workspace" in err
-    assert "repo-a" in err, "the refusal lists the registered set"
+    assert "not registered" in err
 
 
 def test_missing_root_warns_but_registry_flag_still_applies(tmp_path, capsys):
@@ -143,8 +143,24 @@ def test_ambiguous_display_name_is_reported_as_ambiguous(tmp_path, capsys):
 
     assert rc == exit_codes.FAILED
     err = capsys.readouterr().err
-    assert "ambiguous" in err
-    assert "ws-aaa" in err and "ws-bbb" in err
+    assert "matches 2 workspaces" in err
+    assert "repo-a@aaa" in err and "repo-a@bbb" in err
+
+
+def test_qualified_name_selects_one_of_two_equal_names(tmp_path, capsys):
+    first = _register(tmp_path, name="repo-a", wsid="ws-aaa")
+    other = tmp_path / "elsewhere" / "repo-a"
+    other.mkdir(parents=True)
+    second = WorkspaceEntry(
+        workspace_id="ws-bbb", display_name="repo-a", root_path=str(other),
+    )
+    register_workspace(second)
+
+    token = qualified_name(first.display_name, first.workspace_id)
+    assert cmd_disable(_args(token)) == exit_codes.OK
+    assert load_registry().get(first.workspace_id).disabled is True
+    assert load_registry().get(second.workspace_id).disabled is False
+    assert token in capsys.readouterr().out
 
 
 def test_bare_disable_still_reaches_the_installation_path(tmp_path, monkeypatch):

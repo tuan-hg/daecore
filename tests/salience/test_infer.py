@@ -27,7 +27,7 @@ class _FakeBackend:
     def load_record(self, memory_id):
         return self._records.get(memory_id)
 
-    def corpus_hits(self, query, *, limit):
+    def corpus_hits(self, query, *, limit, cwd=None):
         return self._corpus[:limit]
 
 
@@ -280,32 +280,42 @@ def test_infer_threads_score_kind_onto_candidates():
 
 
 def test_daemon_backend_reports_corpus_workspace_unresolved(monkeypatch):
-    # corpus_hits never threads a request cwd (the cwd=None contract), so this
-    # mirrors the cold-CLI resolution: no active pointer -> unresolved.
+    # A probe with no cwd mirrors a request that carried no working directory:
+    # nothing resolves, so the corpus channel reports fail-closed empty.
     from types import SimpleNamespace
 
     import daecore.server as srv
     from daecore.salience.infer import DaemonRetrievalBackend
+    from daecore.workspace.scope import WorkspaceScope
 
     monkeypatch.setattr(srv, '_get_config', lambda: SimpleNamespace(
         is_global=True, cross_workspace=SimpleNamespace(default='active'),
     ))
-    monkeypatch.setattr(srv, '_resolve_active_workspace', lambda cwd=None: None)
+    monkeypatch.setattr(
+        srv, '_resolve_request_workspace',
+        lambda cwd=None: WorkspaceScope.unresolved('no_request_root'),
+    )
 
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
     assert backend.corpus_workspace_unresolved() is True
 
 
-def test_daemon_backend_reports_resolved_when_active_workspace_set(monkeypatch):
+def test_daemon_backend_reports_resolved_when_the_request_resolves(monkeypatch):
     from types import SimpleNamespace
 
     import daecore.server as srv
     from daecore.salience.infer import DaemonRetrievalBackend
+    from daecore.workspace.scope import WorkspaceScope
 
     monkeypatch.setattr(srv, '_get_config', lambda: SimpleNamespace(
         is_global=True, cross_workspace=SimpleNamespace(default='active'),
     ))
-    monkeypatch.setattr(srv, '_resolve_active_workspace', lambda cwd=None: 'ws-a')
+    monkeypatch.setattr(
+        srv, '_resolve_request_workspace',
+        lambda cwd=None: WorkspaceScope(
+            state='resolved', workspace_id='ws-a', display_name='a', root_path='/a',
+        ),
+    )
 
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
     assert backend.corpus_workspace_unresolved() is False
@@ -323,7 +333,7 @@ def test_daemon_backend_merged_posture_never_unresolved(monkeypatch):
         is_global=True, cross_workspace=SimpleNamespace(default='all'),
     ))
     monkeypatch.setattr(
-        srv, '_resolve_active_workspace',
+        srv, '_resolve_request_workspace',
         lambda cwd=None: (_ for _ in ()).throw(AssertionError('must not resolve under all')),
     )
 
@@ -339,6 +349,7 @@ def test_daemon_backend_reads_the_live_config_singleton_not_construction_snapsho
 
     import daecore.server as srv
     from daecore.salience.infer import DaemonRetrievalBackend
+    from daecore.workspace.scope import WorkspaceScope
 
     stale_config = SimpleNamespace(
         is_global=True, cross_workspace=SimpleNamespace(default='all'),
@@ -347,8 +358,59 @@ def test_daemon_backend_reads_the_live_config_singleton_not_construction_snapsho
         is_global=True, cross_workspace=SimpleNamespace(default='active'),
     )
     monkeypatch.setattr(srv, '_get_config', lambda: live_config)
-    monkeypatch.setattr(srv, '_resolve_active_workspace', lambda cwd=None: None)
+    monkeypatch.setattr(
+        srv, '_resolve_request_workspace',
+        lambda cwd=None: WorkspaceScope.unresolved('no_request_root'),
+    )
 
     backend = DaemonRetrievalBackend(stale_config, store=object())
     # If this read `self._config` (stale, 'all' posture) it would report False.
     assert backend.corpus_workspace_unresolved() is True
+
+
+def test_infer_threads_the_situation_cwd_to_both_channels():
+    # The corpus channel scopes by the request's own working directory, the
+    # same evidence the memory channel already receives. One situation, one
+    # cwd, both backend calls told.
+    seen = {}
+
+    class _RecordingBackend(_FakeBackend):
+        def corpus_hits(self, query, *, limit, cwd=None):
+            seen['corpus_cwd'] = cwd
+            return []
+
+        def memory_items(self, query, *, limit, cwd=None):
+            seen['memory_cwd'] = cwd
+            return []
+
+    infer_candidates(
+        SituationVector(prompt='x', cwd='C:/work/repo'), _RecordingBackend(),
+    )
+    assert seen == {'corpus_cwd': 'C:/work/repo', 'memory_cwd': 'C:/work/repo'}
+
+
+def test_daemon_backend_probe_evaluates_with_the_request_cwd(monkeypatch):
+    # The audit probe must resolve with the SAME cwd corpus_hits scoped by,
+    # or it would describe a different request than the one that ran.
+    from types import SimpleNamespace
+
+    import daecore.server as srv
+    from daecore.salience.infer import DaemonRetrievalBackend
+    from daecore.workspace.scope import WorkspaceScope
+
+    seen = {}
+    monkeypatch.setattr(srv, '_get_config', lambda: SimpleNamespace(
+        is_global=True, cross_workspace=SimpleNamespace(default='active'),
+    ))
+
+    def _resolve(cwd=None):
+        seen['cwd'] = cwd
+        return WorkspaceScope(
+            state='resolved', workspace_id='ws-a', display_name='a',
+            root_path='/a',
+        )
+
+    monkeypatch.setattr(srv, '_resolve_request_workspace', _resolve)
+    backend = DaemonRetrievalBackend(SimpleNamespace(), store=object())
+    assert backend.corpus_workspace_unresolved(cwd='C:/work/repo') is False
+    assert seen['cwd'] == 'C:/work/repo'

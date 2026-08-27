@@ -84,9 +84,9 @@ def _extract_request_cwd(ctx) -> str | None:
     worker thread because MCPServer's ``request_context`` is a plain instance
     attribute, not a contextvar.
 
-    Returns None on every absent/degraded path so the resolver falls back to the
-    persisted active-workspace pointer (cold CLI, an old relay that does not
-    stamp, a direct call, or a test ctx with ``request_context=None``).
+    Returns None on every absent/degraded path — an old relay that does not
+    stamp, a direct call, or a test ctx with ``request_context=None``. There is
+    no second source to fall back to: such a request is honestly unresolved.
     """
     if ctx is None:
         return None

@@ -24,7 +24,7 @@ from daecore.cli import exit_codes
 from daecore.cli.absorb_commands import cmd_absorb
 from daecore.retrieval import indexer
 from daecore.storage.index_generations import index_exists
-from daecore.workspace.registry import load_registry, read_active_workspace
+from daecore.workspace.registry import load_registry
 
 pytestmark = pytest.mark.usefixtures('absorb_authority')
 
@@ -154,15 +154,6 @@ def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
         root_path=str(registered_root),
     )
     registry = Registry(workspaces=(entry,))
-    identity = SimpleNamespace(
-        workspace_id='ws-same',
-        display_name='repo',
-        git_remote='https://example.invalid/repo.git',
-        derivation='git',
-    )
-    monkeypatch.setattr(
-        'daecore.workspace.identity.identify_workspace', lambda _root: identity,
-    )
     monkeypatch.setattr(
         'daecore.workspace.registry.load_registry', lambda: registry,
     )
@@ -171,98 +162,17 @@ def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
 
     assert rc == exit_codes.FAILED
     err = capsys.readouterr().err
-    assert 'inside the registered workspace root' in err
+    assert 'inside a registered workspace' in err
     assert str(registered_root) in err
-
-
-def test_absorb_first_workspace_sets_active_pointer(tmp_path):
-    # Corpus recall defaults to the active workspace and returns an empty
-    # corpus when none resolves. Absorbing into an empty registry is
-    # unambiguously the first workspace, so it must become active — otherwise
-    # a fresh install's very first recall resolves nothing.
-    #
-    # The step announcing this is a transient lifecycle-rail state (like
-    # "registered workspace", see `test_absorb_emits_loading_states`) and
-    # does not survive into final captured output, so this asserts the
-    # durable effect -- the on-disk active-workspace pointer -- not the text.
-    root = tmp_path / "repo-a"
-    _make_workspace(
-        root, doc_name="a.md",
-        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
-             "content for the section parser to index it as a real chunk.\n",
-    )
-    assert read_active_workspace() is None
-
-    rc = _absorb(root)
-    assert rc == 0
-
-    registry = load_registry()
-    assert registry is not None and len(registry.workspaces) == 1
-    assert read_active_workspace() == registry.workspaces[0].workspace_id
-
-
-def test_absorb_first_workspace_active_pointer_failure_is_non_fatal(
-    tmp_path, monkeypatch,
-):
-    # Registration + indexing are the primary function of absorb; a failure
-    # writing the (best-effort) active pointer must be swallowed as a warning
-    # rather than failing the whole command -- the workspace is still
-    # registered and indexed either way.
-    from daecore.workspace import registry as registry_module
-
-    root = tmp_path / "repo-a"
-    _make_workspace(
-        root, doc_name="a.md",
-        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
-             "content for the section parser to index it as a real chunk.\n",
-    )
-
-    def _boom(_workspace_id):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(registry_module, "write_active_workspace", _boom)
-
-    rc = _absorb(root)
-    assert rc == 0
-    registry = load_registry()
-    assert registry is not None and len(registry.workspaces) == 1
-    assert read_active_workspace() is None
-
-
-def test_absorb_into_nonempty_registry_preserves_operator_use_choice(tmp_path):
-    # A second (or later) absorb registers into an ALREADY-populated registry,
-    # so the ambiguity that makes "first workspace" unambiguous is gone --
-    # the active pointer must be left exactly as the operator set it, never
-    # reassigned to whatever was just absorbed.
-    from daecore.workspace.registry import write_active_workspace
-
-    root_a = tmp_path / "repo-a"
-    root_b = tmp_path / "repo-b"
-    _make_workspace(
-        root_a, doc_name="a.md",
-        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
-             "content for the section parser to index it as a real chunk.\n",
-    )
-    _make_workspace(
-        root_b, doc_name="b.md",
-        body="# Beta\n\nThe beta workspace documentation, with enough body "
-             "content for the section parser to index it as a real chunk.\n",
-    )
-
-    assert _absorb(root_a) == 0
-    workspace_a = load_registry().workspaces[0].workspace_id
-    write_active_workspace(workspace_a)
-
-    assert _absorb(root_b) == 0
-    registry = load_registry()
-    assert registry is not None and len(registry.workspaces) == 2
-    assert read_active_workspace() == workspace_a
 
 
 def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
     tmp_path, monkeypatch, capsys,
 ):
-    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.identity import (
+        default_display_name,
+        mint_workspace_id,
+    )
     from daecore.workspace.registry import (
         WorkspaceEntry,
         register_workspace,
@@ -275,13 +185,13 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
         doc_name="guide.md",
         body="# Guide\n\nEnough durable content to make the workspace indexable.\n",
     )
-    ident = identify_workspace(root)
+    workspace_id = mint_workspace_id()
     register_workspace(WorkspaceEntry(
-        workspace_id=ident.workspace_id,
-        display_name=ident.display_name,
+        workspace_id=workspace_id,
+        display_name=default_display_name(root),
         root_path=str(root),
     ))
-    set_workspace_disabled(ident.workspace_id, True)
+    set_workspace_disabled(workspace_id, True)
 
     monkeypatch.setattr(
         "daecore.config.load_config",
@@ -299,10 +209,10 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
     rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
 
     assert rc == exit_codes.DISABLED
-    assert load_registry().get(ident.workspace_id).disabled is True
+    assert load_registry().get(workspace_id).disabled is True
     rendered = capsys.readouterr().err
     assert "Workspace is disabled" in rendered
-    assert f"daecore enable {ident.display_name}" in rendered
+    assert f"daecore enable {default_display_name(root)}" in rendered
 
 
 def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
@@ -478,7 +388,6 @@ def test_absorb_not_a_directory(tmp_path, capsys):
     assert "not a directory" in err
     # reject + actionable next-step hint (spec's "reject + hint" phrasing).
     assert "daecore absorb" in err
-    assert read_active_workspace() is None
 
 
 def test_absorb_empty_toml_sources_rejects_without_registering(tmp_path, capsys):
@@ -587,25 +496,21 @@ def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
 
 
 def test_absorb_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
-    # A non-git directory derives identity from its path (not portable). Absorb
-    # still proceeds — it IS the deliberate intake verb — but warns the operator.
+    # A directory with no Git provenance registers exactly like any other: the
+    # identity is minted, so there is no portability caveat to warn about.
     root = tmp_path / "repo-nogit"
     _make_workspace(
         root, doc_name="a.md",
         body="# Alpha\n\nThe alpha workspace documentation, with enough body "
              "content for the section parser to index it as a real chunk.\n",
     )
-    # Ensure no git identity (the absorb fixture root is not a git repo, but be
-    # explicit that derivation is path-based).
-    from daecore.workspace.identity import identify_workspace
-    assert identify_workspace(root).derivation == "path"
 
     rc = _absorb(root)
     assert rc == 0
     err = capsys.readouterr().err
-    assert "path-derived" in err
-    assert "not portable" in err
-    assert load_registry() is not None
+    assert "no git provenance" in err
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
 
 
 def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
@@ -662,7 +567,15 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
 
     assert interactive_rc == yes_rc == 0
     assert len(captured) == 2
-    assert captured[0] == captured[1]
+    # Identity is minted per registration, so it is legitimately fresh in each
+    # run; every other field of the resolved plan must be identical.
+    import dataclasses
+
+    def _without_identity(entry):
+        return dataclasses.replace(entry, workspace_id='')
+
+    assert _without_identity(captured[0]) == _without_identity(captured[1])
+    assert captured[0].workspace_id != captured[1].workspace_id
     assert built == [True, True]
 
 

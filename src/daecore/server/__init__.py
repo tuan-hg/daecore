@@ -85,7 +85,7 @@ from daecore.server.lifecycle import (
     _profile_recall,
     _profile_state,
     _recall_path_is_warm,
-    _resolve_active_workspace,
+    _resolve_request_workspace,
     _resolve_rerank_eager,
     _start_recall_path_warm,
     _sync_record_index,
@@ -611,7 +611,6 @@ del (
 from daecore.server.tools.admin import (  # noqa: F401
     health,
     refresh_archive,
-    set_active_workspace,
 )
 from daecore.server.tools.correction import (  # noqa: F401
     annotate_memory,

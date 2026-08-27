@@ -55,9 +55,10 @@ class SalienceResult:
     decision: str = 'skip'                    # 'fire' | 'nudge' | 'skip' (audit)
     top_score: float | None = None            # best candidate score this turn
     # Set when the corpus channel `infer_candidates` retrieved from this turn
-    # was fail-closed to empty because neither a request cwd nor the active
-    # workspace pointer resolved — or the resolved workspace is disabled —
-    # (see `DaemonRetrievalBackend.corpus_workspace_unresolved`), the same
+    # was fail-closed to empty because the request's cwd resolved no
+    # registered workspace — absent, unusable, outside every root, or inside
+    # a disabled one (see
+    # `DaemonRetrievalBackend.corpus_workspace_unresolved`), the same
     # condition the interactive recall tools annotate as
     # `corpus_workspace_unresolved`. Distinguishes "corpus legitimately had
     # no relevant hits" from "corpus channel was filtered to nothing", which
@@ -146,7 +147,11 @@ class SalienceEngine:
         # every decision this turn (fire/nudge/skip) carries it regardless of
         # session state. A fake backend without it is simply never unresolved.
         _corpus_state_probe = getattr(self._backend, 'corpus_workspace_unresolved', None)
-        corpus_unresolved = bool(_corpus_state_probe()) if _corpus_state_probe is not None else False
+        corpus_unresolved = (
+            bool(_corpus_state_probe(cwd=situation.cwd))
+            if _corpus_state_probe is not None
+            else False
+        )
 
         # ②③④ Gate → compose → commit is a read-modify-write on the session's
         #     firing state (budget / dedup / nudge cooldown). Serialize it per

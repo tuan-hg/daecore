@@ -17,6 +17,5 @@
   "tests/memory/test_native_import.py": 1376,
   "tests/server/test_server_watcher.py": 1399,
   "tests/setup/test_install.py": 3318,
-  "tests/setup/test_setup_merge.py": 1489,
-  "tests/workspace/test_scoped_recall.py": 1292
+  "tests/setup/test_setup_merge.py": 1489
 }

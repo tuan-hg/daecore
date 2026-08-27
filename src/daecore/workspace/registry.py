@@ -10,23 +10,25 @@ is absorbed the file is written and grows with each subsequent `daecore absorb`.
 Read uses stdlib `tomllib`; write uses a small escaped emitter so this
 module carries no third-party dependency (the daemon, which only reads,
 must work without `tomlkit`).
+
+The registry is the only durable statement about which workspaces exist and
+where they live. There is no companion pointer naming a current one: scope
+belongs to a request, not to the installation (`daecore.workspace.scope`).
 """
 from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 import os
-import tempfile
 import threading
 import time
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.paths import home
+from daecore.workspace.identity import root_key
 
 REGISTRY_VERSION = 1
 _REGISTRY_KEYS = frozenset({'registry_version', 'workspaces'})
@@ -34,7 +36,6 @@ _WORKSPACE_KEYS = frozenset({
     'workspace_id', 'display_name', 'root_path', 'git_remote', 'added_at',
     'disabled',
 })
-_ACTIVE_WORKSPACE_WRITE_LOCK = threading.Lock()
 _REGISTRY_LOCK_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LOCK_POLL_SECONDS = 0.01
 _LOAD_MEMO_LOCK = threading.Lock()
@@ -101,44 +102,29 @@ class Registry:
         return None
 
     def by_root(self, root_path: str) -> WorkspaceEntry | None:
-        target = _norm_path(root_path)
-        for p in self.workspaces:
-            if _norm_path(p.root_path) == target:
-                return p
-        return None
+        """The workspace registered at exactly this root, or None.
+
+        Exact location, resolved on both sides, so a symlinked or short-form
+        spelling of an already-registered root is recognized as that root
+        rather than absorbed a second time.
+        """
+        from daecore.workspace.scope import workspace_at_root
+
+        return workspace_at_root(self, root_path)
 
     def workspace_for_path(self, abs_path: str | Path) -> WorkspaceEntry | None:
-        """The registered workspace that CONTAINS `abs_path`, longest-root-wins.
+        """The registered workspace that CONTAINS `abs_path`, deepest root wins.
 
         Maps a changed file (from the live watcher) back to its workspace so a
-        per-chunk delta runs against the right workspace's config + `workspace_id`
-        in the shared global index. Containment is path-prefix on normalized
-        roots; when nested roots both contain the file (a workspace absorbed
-        inside another), the DEEPEST root wins so the more specific workspace
-        owns the file. Exact-root match also counts as containment. Returns None
-        when no registered root contains the path.
+        per-chunk delta runs against the right workspace's config and
+        `workspace_id` in the shared global index. When nested roots both
+        contain the file (a workspace absorbed inside another), the deeper root
+        owns it. Availability is not consulted: a disabled workspace still owns
+        its files, it just does not serve them.
         """
-        # Resolve both sides so a Windows 8.3 short path (YOU~1) or a symlink
-        # in the event path still matches the long-form resolved root stored in
-        # the registry. `Path.resolve()` canonicalizes case + short/long form on
-        # Windows; falls back to the raw norm if resolution fails (e.g. a
-        # deleted file on the delete path — its parent still resolves).
-        def _canon(p: str | Path) -> str:
-            try:
-                return _norm_path(Path(p).resolve())
-            except OSError:
-                return _norm_path(p)
+        from daecore.workspace.scope import workspace_owning_path
 
-        target = _canon(abs_path)
-        best: WorkspaceEntry | None = None
-        best_len = -1
-        for p in self.workspaces:
-            root = _canon(p.root_path)
-            if target == root or target.startswith(root + "/"):
-                if len(root) > best_len:
-                    best = p
-                    best_len = len(root)
-        return best
+        return workspace_owning_path(self, abs_path)
 
     def roots(self) -> tuple[Path, ...]:
         """Resolved registered root paths (containment checks consult these)."""
@@ -162,9 +148,14 @@ class Registry:
         the configuration authority's job (per-workspace policy hashes in the
         loader's registry-signature fold) and the per-source mtime check
         covers file edits.
+
+        The Git remote is deliberately absent. It is provenance: it explains a
+        workspace without identifying, locating, or scoping it, so re-pointing
+        an `origin` URL must not invalidate an index whose content did not
+        change. Membership and location are what the corpus depends on.
         """
         material = "|".join(
-            f"{p.workspace_id}::{_norm_path(p.root_path)}::{p.git_remote or ''}"
+            f"{p.workspace_id}::{_norm_path(p.root_path)}"
             for p in self.workspaces
         )
         return hashlib.sha256(
@@ -173,7 +164,13 @@ class Registry:
 
 
 def _norm_path(p: str | Path) -> str:
-    return str(Path(p)).replace("\\", "/").rstrip("/").lower()
+    """Comparison form of a stored root, folded the way the platform folds.
+
+    Delegates to the identity module so the registry, request scope, and the
+    watcher all decide "same root" by one rule. Windows and default macOS
+    volumes fold case; other POSIX systems preserve it.
+    """
+    return root_key(p)
 
 
 def workspace_entries_equivalent(
@@ -474,145 +471,6 @@ def set_workspace_disabled(workspace_id: str, disabled: bool) -> WorkspaceEntry:
     return updated_entry
 
 
-def active_workspace_path() -> Path:
-    """Path to the active-workspace pointer (`$DAECORE_HOME/last_active.json`).
-
-    A sidecar file, deliberately NOT part of the registry config.toml: the
-    active workspace is a frequently-mutated read-time *view selector*. Folding
-    it into the registry would change `Registry.signature()` and spuriously
-    invalidate/rebuild the whole global index on every `daecore use`.
-    """
-    return home() / "last_active.json"
-
-
-def read_active_workspace() -> str | None:
-    """Return the active workspace id, or None when unset / unreadable.
-
-    Tolerant by design — a missing or malformed pointer means "no active
-    workspace" (recall falls back to the all-merged default), never an error.
-    Read FRESH on every call so a `daecore use` from another process is seen by
-    a long-lived daemon immediately (no in-process caching).
-    """
-    path = active_workspace_path()
-    if not path.exists():
-        return None
-    try:
-        with open(path, "rb") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return None
-    wsid = data.get("workspace_id") if isinstance(data, dict) else None
-    return str(wsid) if wsid else None
-
-
-def resolve_active_workspace() -> str | None:
-    """The active workspace id, validated against the live registry, or None.
-
-    Like `read_active_workspace` but also confirms the pointer names a CURRENTLY
-    registered workspace — a stale/unknown/forgotten pointer resolves to None
-    rather than a dangling id. Fail-soft: any read/parse error resolves to None
-    so a write path that stamps the active workspace (or a recall that scopes to
-    it) never breaks on a bad pointer.
-    """
-    try:
-        wsid = read_active_workspace()
-        if not wsid:
-            return None
-        reg = load_registry()
-    except (OSError, ValueError):
-        return None
-    if reg.get(wsid) is None:
-        return None
-    return wsid
-
-
-def write_active_workspace(workspace_id: str) -> Path:
-    """Atomically set the active-workspace pointer.
-
-    Validation that `workspace_id` is actually registered is the CALLER's
-    responsibility (the `daecore use` CLI and the `set_active_workspace` MCP
-    tool both reject unknown ids); this helper is pure persistence.
-    """
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        return _write_active_workspace_unlocked(workspace_id)
-
-
-def _write_active_workspace_unlocked(workspace_id: str) -> Path:
-    """Publish the active-workspace pointer under admitted authority."""
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-
-    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
-    path = active_workspace_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(
-        {
-            "workspace_id": str(workspace_id),
-            "set_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        },
-        ensure_ascii=False,
-    )
-    # Windows can transiently reject two concurrent replacements of the same
-    # destination even when each writer has its own temporary file. Serialize
-    # the narrow publish window in-process; cross-process writers still rely on
-    # the operating system's atomic same-directory replace.
-    with _ACTIVE_WORKSPACE_WRITE_LOCK:
-        tmp: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as stream:
-                tmp = Path(stream.name)
-                stream.write(payload)
-            tmp.replace(path)
-        finally:
-            if tmp is not None:
-                try:
-                    tmp.unlink()
-                except FileNotFoundError:
-                    pass
-    return path
-
-
-def clear_active_workspace() -> None:
-    """Remove the active-workspace pointer (revert to the all-merged default)."""
-    from daecore.operations.contract import Authority, Effect
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import domain_authority_scope
-
-    with domain_authority_scope(
-        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
-        authority=Authority.CONFIGURATION,
-        effect=Effect.MUTATE,
-    ):
-        _clear_active_workspace_unlocked()
-
-
-def _clear_active_workspace_unlocked() -> None:
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-
-    require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
-    path = active_workspace_path()
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-
-
 def _toml_str(value: str) -> str:
     """Emit a TOML basic string with the two mandatory escapes (`\\` and `"`)."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
@@ -659,9 +517,4 @@ __all__ = [
     "registry_path",
     "registry_writer_lock_path",
     "save_registry",
-    "active_workspace_path",
-    "read_active_workspace",
-    "resolve_active_workspace",
-    "write_active_workspace",
-    "clear_active_workspace",
 ]

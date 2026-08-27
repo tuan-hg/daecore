@@ -1,13 +1,22 @@
 """`daecore absorb [path]` — register a workspace into the global index.
 
-Absorb is the cross-repo ingestion verb: point it at any workspace (an
-explicit path, or the current directory) and daecore derives a stable
-`workspace_id` for it, performs a one-time import of a legacy repository
-`daecore.toml` when present (otherwise using convention discovery), shows the
-exact plan, and on approval appends the stable workspace stanza, registers the
-workspace in `~/.daecore/config.toml`, and rebuilds the shared
-`~/.daecore/index.db` tagged by `workspace_id`. Recall then spans every
-absorbed workspace (merged) until per-workspace scoping lands.
+Absorb is the intake verb: point it at any root (an explicit path, or the
+current directory) and Daecore mints that root its own workspace identity,
+performs a one-time import of a legacy repository `daecore.toml` when present
+(otherwise using convention discovery), shows the exact plan, and on approval
+appends the workspace stanza, registers the workspace in
+`~/.daecore/config.toml`, and builds its corpus into the shared
+`~/.daecore/index.db` tagged by `workspace_id`.
+
+Every root is its own workspace. Two clones of one repository, or a clone and
+its linked worktree, are two workspaces with two identities — they are separate
+working copies with separate contents, and treating them as one made a recall
+in either return the other's files. Absorbing an already-registered root is a
+no-op update of that workspace, matched by the root itself.
+
+`absorb NEW_PATH --reattach WORKSPACE` is the recovery form: it moves an
+existing workspace to a new root, preserving its identity and source references
+while rebuilding the corpus at the new location.
 """
 
 from __future__ import annotations
@@ -145,7 +154,13 @@ def _toml_value(value: Any) -> str:
 
 
 def _render_workspace_stanza(
-    entry, sources, *, cascade, cascade_explicit, ignore_patterns=(),
+    entry,
+    sources,
+    *,
+    selector_label,
+    cascade,
+    cascade_explicit,
+    ignore_patterns=(),
 ) -> str:
     """Render one workspace stanza block, comment-labeled for the operator."""
     workspace_id = entry.workspace_id
@@ -153,7 +168,7 @@ def _render_workspace_stanza(
     lines = [
         '',
         f'# {label}',
-        f'# Evidence: daecore reports ingestion --workspace {workspace_id}',
+        f'# Evidence: daecore reports ingestion --workspace {selector_label}',
         f'[workspace."{workspace_id}"]',
     ]
     if ignore_patterns:
@@ -262,9 +277,12 @@ def preview_workspace_intake(
         )
 
     discovery = getattr(declared_config, 'discovery', None)
+    from daecore.workspace.scope import selector_argument
+
     block = _render_workspace_stanza(
         entry,
         declared_sources,
+        selector_label=selector_argument(entry, registry),
         cascade=bool(getattr(discovery, 'cascade', True)),
         cascade_explicit=bool(
             getattr(discovery, 'cascade_explicit', False)
@@ -357,12 +375,18 @@ def perform_workspace_intake(
 def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
     """Revalidate the identity, registry, config, and exact source file set."""
     from daecore.retrieval.indexer import _collect_source_files
-    from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import workspace_at_root
 
-    current_identity = identify_workspace(Path(plan.entry.root_path))
-    if current_identity.workspace_id != plan.entry.workspace_id:
-        return 'workspace identity changed after absorb plan resolution'
+    # Identity is never re-derived: it was minted for this root (new intake) or
+    # read from the registry (repeat intake). What must still hold is that the
+    # root's ownership has not changed under the plan.
+    owner = workspace_at_root(plan.registry, plan.entry.root_path)
+    if plan.is_update:
+        if owner is None or owner.workspace_id != plan.entry.workspace_id:
+            return 'workspace registration for this root changed after absorb plan resolution'
+    elif owner is not None:
+        return 'this root was registered by another operation after absorb plan resolution'
     try:
         payload = plan.config_path.read_bytes()
     except FileNotFoundError:
@@ -409,12 +433,223 @@ def _validate_absorb_plan(plan: AbsorbPlan) -> str | None:
     return None
 
 
+def _reattach_corpus_builder():
+    """Rebuild one workspace's corpus and publish it through the index authority."""
+
+    def build(workspace_id: str) -> dict:
+        from daecore.config import load_config
+        from daecore.retrieval.indexer import build_workspace_index
+        from daecore.workspace.registry import load_registry
+
+        return build_workspace_index(
+            load_config(), load_registry(), workspace_id,
+        )
+
+    return build
+
+
+def _cmd_reattach(args, *, flow) -> int:
+    """Move a registered workspace to a new root, preserving what it is."""
+    from daecore import term
+    from daecore.workspace.reattach import (
+        ReattachAlreadyAtRoot,
+        ReattachRefused,
+        plan_reattach,
+        recover_reattach,
+        revalidate_plan,
+        run_reattach,
+    )
+    from daecore.workspace.registry import load_registry
+    from daecore.workspace.scope import (
+        AmbiguousWorkspaceError,
+        ambiguity_rows,
+        display_label,
+    )
+
+    selector = str(getattr(args, 'reattach', '') or '').strip()
+    raw_path = getattr(args, 'path', None)
+    if not raw_path:
+        term.step(
+            'fail', 'reattachment needs the new workspace path',
+            detail='daecore absorb NEW_PATH --reattach WORKSPACE',
+            stream=sys.stderr,
+        )
+        flow.finish('failed', detail='no destination root was given')
+        return exit_codes.USAGE
+
+    recovery = recover_reattach(build_corpus=_reattach_corpus_builder())
+    if recovery.status == 'corrupt':
+        term.step(
+            'fail', 'a prior reattachment journal is unreadable',
+            detail=recovery.detail, stream=sys.stderr,
+        )
+        flow.finish(
+            'failed', detail='reattachment journal requires manual resolution',
+        )
+        return exit_codes.FAILED
+    if recovery.status == 'pending':
+        term.step(
+            'warn', 'a prior reattachment is still pending',
+            detail=recovery.detail, stream=sys.stderr,
+        )
+        flow.finish('partial', detail='prior corpus rebuild is still pending')
+        return exit_codes.PARTIAL
+    if recovery.status in ('completed', 'reverted'):
+        term.step(
+            'info', 'prior reattachment recovered',
+            detail=recovery.detail, stream=sys.stderr,
+        )
+
+    flow.stage('preflight', 'Resolving reattachment', detail=selector)
+    try:
+        registry = load_registry()
+    except ValueError as exc:
+        term.step(
+            'fail', 'workspace registry unreadable',
+            detail=str(exc), stream=sys.stderr,
+        )
+        flow.finish('failed', detail='workspace registry could not be read')
+        return exit_codes.FAILED
+
+    try:
+        plan = plan_reattach(registry, selector, raw_path)
+    except ReattachAlreadyAtRoot as exc:
+        # The state the user asked for already holds — the same honest no-op
+        # contract as repeating absorb against a registered root, and what a
+        # retry of a crash-recovered reattachment lands on.
+        term.step('ok', 'workspace already at that root', detail=str(exc),
+                  stream=sys.stderr)
+        flow.finish('ready', detail='the workspace already lives at that root')
+        return exit_codes.OK
+    except ReattachRefused as exc:
+        cause = exc.__cause__
+        if isinstance(cause, AmbiguousWorkspaceError):
+            term.panel(
+                'workspaces matching that name',
+                ambiguity_rows(cause.matches),
+                stream=sys.stderr,
+            )
+        term.step(
+            'fail', 'reattachment refused', detail=str(exc), stream=sys.stderr,
+        )
+        term.fix_hint(
+            'daecore absorb NEW_PATH --reattach WORKSPACE', stream=sys.stderr,
+        )
+        flow.finish('failed', detail='reattachment could not be planned')
+        return exit_codes.FAILED
+
+    entry = registry.get(plan.workspace_id)
+    rows = [
+        ('workspace', display_label(entry, registry)),
+        ('old root', plan.old_root + ('' if plan.old_root_exists else ' (missing)')),
+        ('new root', plan.new_root),
+        ('provenance', plan.provenance_note),
+        ('identity', 'preserved - memory attribution and history are unchanged'),
+        ('source references', 'preserved - corpus rebuilt from the new root'),
+    ]
+    rows.extend(('changes', note) for note in plan.unpreserved)
+    flow.stage('resolved', 'Resolved reattachment', detail=plan.new_root)
+    term.panel('reattachment', rows, stream=sys.stderr)
+
+    from daecore.cli.approval import approve_binary
+
+    flow.stage(
+        'approval', 'Approval',
+        detail=(
+            '--yes' if bool(getattr(args, 'yes', False))
+            else 'interactive confirmation'
+        ),
+    )
+    decision = approve_binary(
+        prompt=(
+            f"Move '{plan.display_name}' to {plan.new_root} and rebuild its "
+            "corpus?"
+        ),
+        assume_yes=bool(getattr(args, 'yes', False)),
+        dry_run=False,
+        stream=sys.stderr,
+    )
+    if not decision.approved:
+        term.step(
+            'skip', 'reattachment not approved',
+            detail=decision.detail or None, stream=sys.stderr,
+        )
+        flow.finish(
+            'failed' if decision.status.value == 'refused' else 'interrupted',
+            detail='reattachment was not approved',
+        )
+        return exit_codes.FAILED
+    flow.approval_granted(
+        detail=(
+            '--yes approval recorded'
+            if bool(getattr(args, 'yes', False))
+            else 'interactive approval granted'
+        ),
+    )
+
+    stale = revalidate_plan(plan)
+    if stale:
+        term.step(
+            'fail', 'approved reattachment is stale',
+            detail=f'{stale}; nothing was moved', stream=sys.stderr,
+        )
+        flow.finish(
+            'failed', detail='approved reattachment no longer matches disk',
+        )
+        return exit_codes.FAILED
+
+    flow.stage('apply', 'Moving workspace', detail=plan.new_root)
+    try:
+        with term.suspend_live_output(stream=sys.stderr):
+            stats = run_reattach(plan, build_corpus=_reattach_corpus_builder())
+    except ReattachRefused as exc:
+        term.step(
+            'fail', 'reattachment refused', detail=str(exc), stream=sys.stderr,
+        )
+        flow.finish(
+            'failed', detail='reattachment was refused at the write boundary',
+        )
+        return exit_codes.FAILED
+    except Exception as exc:  # noqa: BLE001 - the journal owns convergence
+        term.step(
+            'fail', 'reattachment did not complete',
+            detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
+        )
+        term.step(
+            'warn', 'the workspace root has moved',
+            detail='its corpus rebuild is incomplete and resumes on the next '
+                   '`daecore absorb` (with or without --reattach)',
+            stream=sys.stderr,
+        )
+        term.fix_hint(
+            f'daecore absorb {plan.new_root} --reattach {selector}',
+            stream=sys.stderr,
+        )
+        flow.finish(
+            'partial', detail='reattachment root moved; corpus rebuild pending',
+        )
+        return exit_codes.PARTIAL
+
+    detail = (
+        f"{plan.display_name} now lives at {plan.new_root} "
+        f"({stats.get('chunk_count', 0)} chunks)"
+    )
+    term.step('ok', 'workspace reattached', detail=detail, stream=sys.stderr)
+    flow.finish('ready', detail=detail)
+    return exit_codes.OK
+
+
 def cmd_absorb(args) -> int:
     """Render the connected lifecycle register around workspace intake."""
     from daecore import term
 
-    with term.lifecycle('Workspace intake', stream=sys.stderr) as flow:
-        rc = _cmd_absorb(args, flow=flow)
+    reattaching = bool(getattr(args, 'reattach', None))
+    label = 'Workspace reattachment' if reattaching else 'Workspace intake'
+    with term.lifecycle(label, stream=sys.stderr) as flow:
+        rc = (
+            _cmd_reattach(args, flow=flow) if reattaching
+            else _cmd_absorb(args, flow=flow)
+        )
         if not flow.finished:
             flow.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
@@ -426,15 +661,32 @@ def cmd_absorb(args) -> int:
 def _cmd_absorb(args, *, flow) -> int:
     """Register a workspace and (re)build the shared global index."""
     from daecore import term
-    from daecore.workspace.identity import identify_workspace
-    from daecore.workspace.registry import (
-        WorkspaceEntry,
-        load_registry,
-        write_active_workspace,
+    from daecore.workspace.identity import (
+        WorkspaceIdentity,
+        default_display_name,
+        describe_root,
+        mint_workspace_id,
+        normalize_root,
+    )
+    from daecore.workspace.registry import WorkspaceEntry, load_registry
+    from daecore.workspace.scope import (
+        display_label,
+        workspace_at_root,
+        workspace_owning_path,
+        workspaces_under_root,
     )
 
     raw_path = getattr(args, 'path', None)
-    root = Path(raw_path).resolve() if raw_path else Path.cwd().resolve()
+    try:
+        root = normalize_root(raw_path) if raw_path else normalize_root(Path.cwd())
+    except OSError as exc:
+        flow.stage('preflight', 'Checking workspace path', detail='unreadable')
+        term.step(
+            'fail', 'workspace path could not be resolved',
+            detail=str(exc), stream=sys.stderr,
+        )
+        term.fix_hint('daecore absorb <path>', stream=sys.stderr)
+        return exit_codes.FAILED
     if not root.is_dir():
         flow.stage('preflight', 'Checking workspace path', detail='not a directory')
         term.step(
@@ -444,8 +696,6 @@ def _cmd_absorb(args, *, flow) -> int:
         )
         term.fix_hint('daecore absorb <path>', stream=sys.stderr)
         return exit_codes.FAILED
-
-    ident = identify_workspace(root)
 
     # A crashed prior intake must converge before this one plans against
     # the registry/authority pair it may still be holding apart.
@@ -469,32 +719,109 @@ def _cmd_absorb(args, *, flow) -> int:
             stream=sys.stderr,
         )
 
+    # A crashed reattachment converges here too, not only on the next
+    # --reattach: its journal describes a finished root move whose corpus
+    # rebuild is pending, and this command is about to rebuild anyway.
+    from daecore.workspace.reattach import recover_reattach
+
+    reattach_recovery = recover_reattach(build_corpus=_reattach_corpus_builder())
+    if reattach_recovery.status == 'corrupt':
+        term.step(
+            'fail',
+            'a prior reattachment journal is unreadable',
+            detail=reattach_recovery.detail,
+            stream=sys.stderr,
+        )
+        flow.finish(
+            'failed', detail='reattachment journal requires manual resolution',
+        )
+        return exit_codes.FAILED
+    if reattach_recovery.status == 'pending':
+        term.step(
+            'warn', 'a prior reattachment is still pending',
+            detail=reattach_recovery.detail, stream=sys.stderr,
+        )
+        flow.finish('partial', detail='prior corpus rebuild is still pending')
+        return exit_codes.PARTIAL
+    if reattach_recovery.status in ('completed', 'reverted'):
+        term.step(
+            'info',
+            'prior reattachment recovered',
+            detail=reattach_recovery.detail,
+            stream=sys.stderr,
+        )
+
     existing = load_registry()
-    registered = existing.get(ident.workspace_id)
+    # The ROOT identifies the workspace. A repeat absorb of the exact registered
+    # root updates that workspace in place; anything else is a new root and gets
+    # its own minted identity, even when it shares a remote, a first commit, or
+    # a checked-out revision with one already registered.
+    registered = workspace_at_root(existing, root)
     is_update = registered is not None
     flow.stage('preflight', 'Checking workspace path', detail=str(root))
-    if registered is not None:
-        from daecore.filesystem_walk import resolved_logical_path
+    if registered is None:
+        container = workspace_owning_path(existing, root)
+        if container is not None:
+            from daecore.workspace.scope import display_label
 
-        registered_root = resolved_logical_path(registered.root_path)
-        requested_root = resolved_logical_path(root)
-        if requested_root != registered_root and requested_root.is_relative_to(
-            registered_root,
-        ):
             term.step(
                 'fail',
-                'workspace path is inside the registered workspace root',
+                'this path is inside a registered workspace',
                 detail=(
-                    f'registered root: {registered_root}; run absorb from that '
-                    'root so existing indexed content is not silently dropped'
+                    f'{display_label(container, existing)} already owns '
+                    f'{normalize_root(container.root_path)}; absorb that root, '
+                    'or move this directory outside it to register it separately'
                 ),
                 stream=sys.stderr,
             )
             flow.finish(
                 'failed',
-                detail='workspace intake cannot narrow a registered root',
+                detail='workspace intake cannot register a path inside a registered root',
             )
             return exit_codes.FAILED
+        swallowed = workspaces_under_root(existing, root)
+        if swallowed:
+            # The other direction of the same overlap: registering a parent
+            # over an existing workspace would index that workspace's files a
+            # second time under a new identity, rows the watcher's
+            # deepest-root-wins routing would then never refresh.
+            from daecore.workspace.scope import display_label
+
+            rows = ', '.join(
+                f'{display_label(w, existing)} ({normalize_root(w.root_path)})'
+                for w in swallowed
+            )
+            term.step(
+                'fail',
+                'this path contains registered workspaces',
+                detail=(
+                    f'{rows}; absorb subdirectories separately, or move the '
+                    'contained workspace out first'
+                ),
+                stream=sys.stderr,
+            )
+            flow.finish(
+                'failed',
+                detail='workspace intake cannot register a root over a registered one',
+            )
+            return exit_codes.FAILED
+    provenance = describe_root(root)
+    if registered is not None:
+        ident = WorkspaceIdentity(
+            workspace_id=registered.workspace_id,
+            display_name=default_display_name(root),
+            root_path=str(root),
+            provenance=provenance,
+        )
+    else:
+        ident = WorkspaceIdentity(
+            workspace_id=mint_workspace_id(
+                {w.workspace_id for w in existing.workspaces}
+            ),
+            display_name=default_display_name(root),
+            root_path=str(root),
+            provenance=provenance,
+        )
     if registered is not None and registered.disabled:
         term.state_notice(
             'Workspace is disabled',
@@ -757,9 +1084,7 @@ def _cmd_absorb(args, *, flow) -> int:
 
     target_index = Path(cfg.index_path)
 
-    identified_by = ident.derivation
-    if ident.git_remote:
-        identified_by += f' ({ident.git_remote})'
+    provenance_label = ident.provenance.describe() or 'no git provenance'
 
     plan = AbsorbPlan(
         entry=WorkspaceEntry(
@@ -794,9 +1119,8 @@ def _cmd_absorb(args, *, flow) -> int:
         'context',
         [
             ('workspace', ident.display_name),
-            ('workspace_id', ident.workspace_id),
             ('root', str(root)),
-            ('identified by', identified_by),
+            ('provenance', provenance_label),
             (
                 'configuration',
                 str(plan.config_path) if plan.config_exists else 'convention discovery',
@@ -808,16 +1132,22 @@ def _cmd_absorb(args, *, flow) -> int:
         stream=sys.stderr,
     )
 
-    if ident.derivation == 'path':
-        # No git remote and no first commit: identity falls back to the absolute
-        # path. Absorb still proceeds (it IS the deliberate intake verb), but the
-        # id is not portable — it changes if the directory moves, so a moved repo
-        # re-absorbs as a fresh workspace rather than updating in place.
+    name_collisions = [
+        w for w in existing.workspaces
+        if w.display_name == ident.display_name
+        and w.workspace_id != ident.workspace_id
+    ]
+    if name_collisions:
+        from daecore.workspace.identity import qualified_name
+
         term.step(
-            'warn',
-            'workspace identity is path-derived and not portable',
-            detail='no git remote or commit history; the id changes if the '
-                   'directory moves. Init a git repo for a stable id.',
+            'info',
+            'another workspace shares this name',
+            detail=(
+                'name it as '
+                f'{qualified_name(ident.display_name, ident.workspace_id)} '
+                'where a command needs one exactly'
+            ),
             stream=sys.stderr,
         )
 
@@ -914,7 +1244,10 @@ def _cmd_absorb(args, *, flow) -> int:
     term.step(
         'ok',
         'registered workspace',
-        detail=f'{ident.workspace_id} ({ident.display_name})',
+        detail=(
+            f'{display_label(entry, registry)} '
+            f'({ident.root_path})'
+        ),
         stream=sys.stderr,
     )
     imported_ignore = ignore_input if not plan.is_update else ()
@@ -928,32 +1261,6 @@ def _cmd_absorb(args, *, flow) -> int:
             ),
             stream=sys.stderr,
         )
-
-    if not plan.registry.workspaces:
-        # `plan.registry` is the registry snapshot from BEFORE this absorb
-        # (revalidated unchanged by `_validate_absorb_plan` and by
-        # `register_workspace`'s `expected_registry` fence), so an empty one
-        # here means this is unambiguously the first workspace ever absorbed
-        # -- there is no operator `daecore use` choice to clobber. Corpus
-        # recall defaults to the active workspace and returns an empty
-        # corpus when none resolves, so without this the fresh-install path
-        # (absorb, then launch an agent host from outside the repo root)
-        # would land in that unresolved state on its very first recall.
-        try:
-            write_active_workspace(entry.workspace_id)
-            term.step(
-                'ok',
-                'active workspace set',
-                detail=f'{ident.workspace_id} (first registered workspace)',
-                stream=sys.stderr,
-            )
-        except OSError as exc:
-            term.step(
-                'warn',
-                'could not set active workspace',
-                detail=f'{exc}; run `daecore use {ident.workspace_id}` to set it',
-                stream=sys.stderr,
-            )
 
     from daecore.inference.residency import ResidencyEscalationRequired
     from daecore.retrieval.indexer import build_workspace_index
@@ -1061,10 +1368,15 @@ def _cmd_absorb(args, *, flow) -> int:
             f"{stats['chunk_count']} chunks across {n_ws} workspace(s) -> {target_index}"
         )
     term.step('ok', 'index updated', detail=detail, stream=sys.stderr)
+    from daecore.workspace.scope import display_label
+
     term.step(
         'info',
         'ingestion evidence',
-        detail=f'daecore reports ingestion --workspace {ident.workspace_id}',
+        detail=(
+            'daecore reports ingestion --workspace '
+            f'{display_label(entry, load_registry())}'
+        ),
         stream=sys.stderr,
     )
     flow.finish('ready', detail=detail)

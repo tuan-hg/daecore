@@ -13,6 +13,38 @@ from types import SimpleNamespace
 import pytest
 
 
+def _registered_at(root, workspace_id='ws-approved', name='workspace'):
+    """A one-workspace registry whose only entry lives at ``root``.
+
+    Install resolves the workspace by ROOT, so a stub that answers `get()` is
+    no longer enough — the tests hand it the real registry value production
+    reads.
+    """
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+
+    return Registry(workspaces=(WorkspaceEntry(
+        workspace_id=workspace_id, display_name=name, root_path=str(root),
+        added_at='2026-06-20T00:00:00Z',
+    ),))
+
+
+def _register_root(root, workspace_id=None, *, name=None):
+    """Register ``root`` the way intake does and return the entry."""
+    from daecore.workspace import identity as ident
+    from daecore.workspace import registry as reg
+
+    resolved = ident.normalize_root(root)
+    taken = {w.workspace_id for w in reg.load_registry().workspaces}
+    entry = reg.WorkspaceEntry(
+        workspace_id=workspace_id or ident.mint_workspace_id(taken),
+        display_name=name or ident.default_display_name(resolved),
+        root_path=str(resolved),
+        git_remote=ident.describe_root(resolved).git_remote,
+    )
+    reg.register_workspace(entry)
+    return entry
+
+
 def _public_mcp_tool_names() -> frozenset[str]:
     """Load the server-owned inventory without making setup import server eagerly."""
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
@@ -537,20 +569,12 @@ class OrchestratorTests:
     ):
         """After intake, repository policy files are inert even for install."""
         from daecore.setup import install
-        from daecore.workspace.identity import identify_workspace
-        from daecore.workspace.registry import WorkspaceEntry, register_workspace
         from tests._authority_fixtures import write_stanzas
 
         workspace = tmp_path / 'registered'
         workspace.mkdir()
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        identity = identify_workspace(workspace)
-        register_workspace(WorkspaceEntry(
-            workspace_id=identity.workspace_id,
-            display_name=identity.display_name,
-            root_path=identity.root_path,
-            git_remote=identity.git_remote,
-        ))
+        identity = _register_root(workspace)
         write_stanzas({identity.workspace_id: ''})
         (workspace / 'daecore.toml').write_text('{ not toml', encoding='utf-8')
         (workspace / '.daecoreignore').write_bytes(b'\xff')
@@ -1262,18 +1286,7 @@ def test_convention_discovery_exception_is_failure_not_empty_corpus(
     tmp_path, monkeypatch,
 ):
     from daecore.setup import install
-    from daecore.workspace import identity as identity_module
 
-    monkeypatch.setattr(
-        identity_module,
-        'identify_workspace',
-        lambda _root: SimpleNamespace(
-            workspace_id='ws',
-            display_name='workspace',
-            root_path=str(tmp_path),
-            git_remote=None,
-        ),
-    )
     monkeypatch.setattr(
         'daecore.admission.cascade.classify_workspace',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('discovery unavailable')),
@@ -1482,8 +1495,6 @@ class InstallPlanApprovalTests:
     ):
         """Install approval covers the bytes refresh may later publish."""
         from daecore.setup import install
-        from daecore.workspace.identity import identify_workspace
-        from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
         source = tmp_path / 'approved.md'
         source.write_text('# approved content\n', encoding='utf-8')
@@ -1498,13 +1509,7 @@ class InstallPlanApprovalTests:
         )
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory'))
-        identity = identify_workspace(tmp_path)
-        register_workspace(WorkspaceEntry(
-            workspace_id=identity.workspace_id,
-            display_name=identity.display_name,
-            root_path=identity.root_path,
-            git_remote=identity.git_remote,
-        ))
+        identity = _register_root(tmp_path)
         from tests._authority_fixtures import write_stanzas
         write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         monkeypatch.setattr(
@@ -1567,10 +1572,8 @@ class InstallPlanApprovalTests:
         """
         from daecore.setup import install
         from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
-        from daecore.workspace.identity import identify_workspace
         from daecore.workspace.registry import (
             Registry,
-            WorkspaceEntry,
         )
 
         source = tmp_path / 'approved.md'
@@ -1584,14 +1587,8 @@ class InstallPlanApprovalTests:
             'cascade = false\n',
             encoding='utf-8',
         )
-        identity = identify_workspace(tmp_path)
-        entry = WorkspaceEntry(
-            workspace_id=identity.workspace_id,
-            display_name=identity.display_name,
-            root_path=identity.root_path,
-            git_remote=identity.git_remote,
-        )
-        registry = Registry(workspaces=(entry,))
+        identity = _register_root(tmp_path)
+        registry = Registry(workspaces=(identity,))
         from tests._authority_fixtures import write_stanzas
         write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         frozen = resolve_frozen_refresh_inputs(
@@ -1612,10 +1609,6 @@ class InstallPlanApprovalTests:
             frozen_inputs=frozen,
         )
         monkeypatch.setattr(install, '_validate_runtime_config_plan', lambda _plan: None)
-        monkeypatch.setattr(
-            'daecore.workspace.identity.identify_workspace',
-            lambda _root: identity,
-        )
         monkeypatch.setattr(
             'daecore.workspace.registry.load_registry',
             lambda: registry,
@@ -1645,8 +1638,7 @@ class InstallPlanApprovalTests:
         self, tmp_path,
     ):
         from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
-        from daecore.workspace.identity import identify_workspace
-        from daecore.workspace.registry import Registry, WorkspaceEntry
+        from daecore.workspace.registry import Registry
 
         source = tmp_path / 'approved.md'
         source.write_text('# approved content\n', encoding='utf-8')
@@ -1656,13 +1648,8 @@ class InstallPlanApprovalTests:
             '\n[discovery]\ncascade = false\n'
         )
         config_path.write_text(config_text, encoding='utf-8')
-        identity = identify_workspace(tmp_path)
-        registry = Registry(workspaces=(WorkspaceEntry(
-            workspace_id=identity.workspace_id,
-            display_name=identity.display_name,
-            root_path=identity.root_path,
-            git_remote=identity.git_remote,
-        ),))
+        identity = _register_root(tmp_path)
+        registry = Registry(workspaces=(identity,))
         from tests._authority_fixtures import write_stanzas
         write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         frozen = resolve_frozen_refresh_inputs(
@@ -1708,8 +1695,7 @@ class InstallPlanApprovalTests:
     ):
         """A fresh child must not reinterpret approved files relative to its cwd."""
         from daecore.setup.refresh_snapshot import resolve_frozen_refresh_inputs
-        from daecore.workspace.identity import identify_workspace
-        from daecore.workspace.registry import Registry, WorkspaceEntry
+        from daecore.workspace.registry import Registry
 
         workspace = tmp_path / 'workspace'
         workspace.mkdir()
@@ -1720,13 +1706,8 @@ class InstallPlanApprovalTests:
             '\n[discovery]\ncascade = false\n',
             encoding='utf-8',
         )
-        identity = identify_workspace(workspace)
-        registry = Registry(workspaces=(WorkspaceEntry(
-            workspace_id=identity.workspace_id,
-            display_name=identity.display_name,
-            root_path=identity.root_path,
-            git_remote=identity.git_remote,
-        ),))
+        identity = _register_root(workspace)
+        registry = Registry(workspaces=(identity,))
         from tests._authority_fixtures import write_stanzas
         write_stanzas({identity.workspace_id: _install_docs_stanza(identity.workspace_id)})
         frozen = resolve_frozen_refresh_inputs(
@@ -2004,7 +1985,6 @@ class AcceleratorPreflightTests:
         self, tmp_path, monkeypatch,
     ):
         from daecore.setup import install
-        from daecore.workspace import identity as identity_module
         from daecore.workspace import registry as registry_module
 
         for name in (
@@ -2017,14 +1997,8 @@ class AcceleratorPreflightTests:
         runtime = install.RuntimeConfigPlan(config=frozen)
         workspace_id = 'ws-approved'
         monkeypatch.setattr(
-            identity_module,
-            'identify_workspace',
-            lambda _root: SimpleNamespace(workspace_id=workspace_id),
-        )
-        monkeypatch.setattr(
-            registry_module,
-            'load_registry',
-            lambda: SimpleNamespace(get=lambda _workspace_id: object()),
+            registry_module, 'load_registry',
+            lambda: _registered_at(tmp_path, workspace_id),
         )
         seen = []
         monkeypatch.setattr(
@@ -2052,7 +2026,6 @@ class AcceleratorPreflightTests:
         self, tmp_path, capsys, monkeypatch,
     ):
         from daecore.setup import install
-        from daecore.workspace import identity as identity_module
         from daecore.workspace import registry as registry_module
 
         runtime = install.RuntimeConfigPlan(config=object())
@@ -2069,14 +2042,7 @@ class AcceleratorPreflightTests:
             lambda _plan: (True, 'serving index already matches sources and config'),
         )
         monkeypatch.setattr(
-            identity_module,
-            'identify_workspace',
-            lambda _root: SimpleNamespace(workspace_id='ws-approved'),
-        )
-        monkeypatch.setattr(
-            registry_module,
-            'load_registry',
-            lambda: SimpleNamespace(get=lambda _workspace_id: object()),
+            registry_module, 'load_registry', lambda: _registered_at(tmp_path),
         )
         monkeypatch.setattr(
             install,
@@ -2090,11 +2056,55 @@ class AcceleratorPreflightTests:
         ) == 0
         assert 'already current' in capsys.readouterr().out
 
+    def test_a_plan_without_a_workspace_skips_the_refresh_leg(
+        self, tmp_path, capsys, monkeypatch,
+    ):
+        # Intake yielded no workspace (declined, or nothing indexable):
+        # workspace_id is None, never an empty string a guard would then
+        # compare as a real identity.
+        from daecore.setup import install
+
+        plan = install.RefreshInstallPlan(
+            root=tmp_path,
+            workspace_id=None,
+            runtime_config=install.RuntimeConfigPlan(config=object()),
+        )
+        monkeypatch.setattr(
+            install,
+            '_run_refresh',
+            lambda *_args, **_kwargs: pytest.fail(
+                'no approved workspace, no rebuild',
+            ),
+        )
+
+        assert install._apply_refresh_install_plan(
+            plan,
+            self._opts(tmp_path, yes=True),
+        ) == 0
+        assert 'approved workspace is not registered' in capsys.readouterr().out
+
+    def test_run_refresh_skips_when_no_workspace_was_approved(
+        self, tmp_path, capsys, monkeypatch,
+    ):
+        from daecore.setup import install
+        from daecore.workspace import registry as registry_module
+
+        monkeypatch.setattr(
+            registry_module, 'load_registry',
+            lambda: pytest.fail(
+                'a refresh with no approved workspace must not consult '
+                'the registry',
+            ),
+        )
+        assert install._run_refresh(
+            self._opts(tmp_path, yes=True), expected_workspace_id=None,
+        ) == 0
+        assert 'approved workspace is not registered' in capsys.readouterr().out
+
     def test_current_refresh_plan_fails_closed_if_sources_change_after_approval(
         self, tmp_path, capsys, monkeypatch,
     ):
         from daecore.setup import install
-        from daecore.workspace import identity as identity_module
         from daecore.workspace import registry as registry_module
 
         plan = install.RefreshInstallPlan(
@@ -2110,14 +2120,7 @@ class AcceleratorPreflightTests:
             lambda _plan: (False, 'one source changed after approval'),
         )
         monkeypatch.setattr(
-            identity_module,
-            'identify_workspace',
-            lambda _root: SimpleNamespace(workspace_id='ws-approved'),
-        )
-        monkeypatch.setattr(
-            registry_module,
-            'load_registry',
-            lambda: SimpleNamespace(get=lambda _workspace_id: object()),
+            registry_module, 'load_registry', lambda: _registered_at(tmp_path),
         )
         monkeypatch.setattr(
             install,
@@ -2427,7 +2430,6 @@ class AcceleratorPreflightTests:
     ):
         from daecore.config import loader
         from daecore.setup import install
-        from daecore.workspace import identity as identity_module
         from daecore.workspace import registry as registry_module
 
         @dataclass(frozen=True)
@@ -2437,12 +2439,7 @@ class AcceleratorPreflightTests:
             embedder_model: str = 'embedder'
 
         frozen = _Config()
-        registry = SimpleNamespace(get=lambda _workspace_id: object())
-        monkeypatch.setattr(
-            identity_module,
-            'identify_workspace',
-            lambda _root: SimpleNamespace(workspace_id='ws-approved'),
-        )
+        registry = _registered_at(tmp_path)
         monkeypatch.setattr(registry_module, 'load_registry', lambda: registry)
         monkeypatch.setattr(
             loader,
@@ -2727,7 +2724,6 @@ class InstallDependencyGraphTests:
         completed_uninstall: bool = False,
     ):
         from daecore.setup import install
-        from daecore.workspace import identity as identity_module
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory'))
@@ -2787,7 +2783,6 @@ class InstallDependencyGraphTests:
             lambda _opts: install.WorkspaceIntakePlan('indexable', tmp_path, 'workspace'),
         )
         monkeypatch.setattr(install, '_refresh_install_plan_currentness', lambda _plan: (False, 'refresh required'))
-        monkeypatch.setattr(identity_module, 'identify_workspace', lambda _root: SimpleNamespace(workspace_id='ws'))
         captured = {}
 
         def approve(plan):

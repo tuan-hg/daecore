@@ -466,28 +466,43 @@ class RecallHistoryToolUnresolvedNoticeTests(unittest.TestCase):
             store.close()
         state._memory_store = None
 
-    def test_no_active_workspace_surfaces_notice(self):
+    def test_request_without_a_workspace_surfaces_notice(self):
         from daecore.server.tools import recall as _recall
         tool = _recall._make_history_recall_tool()
         body = tool(ctx=None)
         self.assertIn('corpus_workspace_unresolved', body)
+        # The notice is the typed reason sentence, not a reference to any
+        # installation-wide selection mechanism.
+        self.assertNotIn('active workspace', body)
 
-    def test_registered_active_workspace_omits_notice(self):
-        from daecore.workspace.registry import (
-            WorkspaceEntry,
-            register_workspace,
-            write_active_workspace,
-        )
+    def test_timeline_without_a_workspace_surfaces_the_same_notice(self):
+        # The dated timeline surface shares the typed notice with history;
+        # neither names any installation-wide selection mechanism.
+        from daecore.server.tools import recall as _recall
+        tool = _recall._make_timeline_recall_tool()
+        body = tool(query='anything at all', ctx=None)
+        self.assertIn('corpus_workspace_unresolved', body)
+        self.assertNotIn('active workspace', body)
+
+    def test_request_inside_a_registered_workspace_omits_notice(self):
+        from types import SimpleNamespace
+
+        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+        root = str(self._server._get_config().repo_root)
         register_workspace(WorkspaceEntry(
             workspace_id='ws-a', display_name='repo-a',
-            root_path=str(self._server._get_config().repo_root),
-            added_at='2026-06-14T00:00:00Z',
+            root_path=root, added_at='2026-06-14T00:00:00Z',
         ))
-        write_active_workspace('ws-a')
+        # Scope arrives as the request's own working directory, stamped on the
+        # transport; there is nothing installation-wide to set instead.
+        ctx = SimpleNamespace(
+            request_context=SimpleNamespace(meta={'cwd': root}),
+        )
 
         from daecore.server.tools import recall as _recall
         tool = _recall._make_history_recall_tool()
-        body = tool(ctx=None)
+        body = tool(ctx=ctx)
         self.assertNotIn('corpus_workspace_unresolved', body)
 
 
