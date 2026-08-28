@@ -14,6 +14,7 @@ from daecore.memory.forget import (
     ForgetScheduleResult,
     required_confirmation_phrase,
 )
+from tests._helpers.evidence_ids import mem_ref
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +31,7 @@ def _isolate_daemon_endpoint(monkeypatch):
 def _plan(record_count: int = 2) -> ForgetPlan:
     return ForgetPlan(
         selector={'type': 'workspace', 'workspace_id': 'repo'},
-        record_ids=[f'mem_{idx}' for idx in range(record_count)],
+        record_ids=[mem_ref(str(idx)) for idx in range(record_count)],
         record_count=record_count,
         confirmation_phrase=required_confirmation_phrase(record_count),
     )
@@ -88,7 +89,7 @@ def test_full_reset_disclosure_survives_the_connected_lifecycle(monkeypatch, cap
     now = datetime(2026, 5, 22, tzinfo=UTC)
     plan = ForgetPlan(
         selector={'type': 'all'},
-        record_ids=['mem_0', 'mem_1'],
+        record_ids=[mem_ref('0'), mem_ref('1')],
         record_count=2,
         confirmation_phrase=required_confirmation_phrase(2),
     )

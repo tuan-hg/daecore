@@ -6,12 +6,13 @@ from daecore.retrieval.context_composer import (
     compose_context_bundle,
     render_context_bundle,
 )
+from tests._helpers.evidence_ids import mem_ref
 
 
 def _memory_context(text: str) -> dict:
     return {
         'items': [{
-            'memory_id': 'mem_abc',
+            'memory_id': mem_ref('abc'),
             'tier': 'long',
             'attention': 'active',
             'score': 1.25,

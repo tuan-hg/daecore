@@ -258,26 +258,15 @@ def _lineage_payload(
 def _events_payload(
     store, memory_id: str, *, limit: int, offset: int,
 ) -> dict[str, Any]:
-    """Typed lifecycle events naming this revision, paginated.
-
-    Two historical shapes remain readable: events whose subject is this
-    revision, and retained pre-cut events owned by another record that name it
-    as a coactivated peer. Current writers emit only the first shape. The
-    membership test remains so exact historical inspection does not discard
-    evidence already stored before assessment and synthesis were retired.
-    """
+    """Typed lifecycle events whose subject is this revision, paginated."""
     limit = max(1, min(int(limit), _EVENTS_PAGE_MAX))
     offset = max(0, int(offset))
-    rows = [
-        event for event in store.events_for_record(memory_id)
-        if event.record_id == memory_id or memory_id in event.coactivated_ids
-    ]
+    rows = store.subject_events_for_record(memory_id)
     rows.sort(key=lambda event: (event.created_at, event.event_type.value))
     page = rows[offset:offset + limit]
     next_offset = offset + len(page)
     return {
         'total': len(rows),
-        'own_total': sum(1 for event in rows if event.record_id == memory_id),
         'returned': len(page),
         'rows': [event.to_dict() for event in page],
         'continuation': (
@@ -566,6 +555,13 @@ def inspect_memory(
     reference = str(memory_id or '').strip()
     if not reference:
         raise StaleEvidenceReference('empty evidence reference')
+    from daecore.memory.reference import resolve_evidence_reference
+
+    reference = resolve_evidence_reference(
+        reference,
+        store=store,
+        index_conn=index_conn,
+    )
     page = _decode_cursor(cursor)
     at = now or utc_now()
     events_offset = int(page.get('events_offset', 0) or 0)

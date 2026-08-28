@@ -751,8 +751,12 @@ def _render_memory_listing(listing, *, stream) -> None:
     if not records:
         term.step('info', 'no memory records match the given filters', stream=stream)
         return
+    from daecore.evidence_identity import abbreviate_many
+
     rows = []
-    for row in records:
+    peers = [str(row['id']) for row in records]
+    labels = abbreviate_many(peers)
+    for row, label in zip(records, labels, strict=True):
         detail = (
             f"{', '.join(row['content_types'])} · "
             f"{row['tier']} · {row['attention']} · "
@@ -760,6 +764,6 @@ def _render_memory_listing(listing, *, stream) -> None:
             f"{row['workspace']} · {row['created_at']} "
             f"{term.arrow(stream)} {row['summary']}"
         )
-        rows.append(('info', row['id'], detail))
+        rows.append(('info', label, detail))
     term.report(rows, stream=stream)
     term.block(f"\n  {listing['count']} record(s)", stream=stream)

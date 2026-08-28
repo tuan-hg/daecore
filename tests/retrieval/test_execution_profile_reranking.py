@@ -8,6 +8,7 @@ from daecore.inference.directml_worker import DirectMLWorkerCrashed
 from daecore.inference.lora_reranker import RerankerProviderUnavailable
 from daecore.inference.profile import circuit
 from daecore.inference.profile.registry import CUDA_V1, DML_V1
+from tests._helpers.evidence_ids import corp_ref
 from tests.retrieval.test_searcher import searcher
 
 
@@ -87,8 +88,8 @@ def test_mid_rerank_worker_crash_returns_the_existing_fusion_order():
         operation='run_session',
     )
     instance._fetch_rows = lambda _rowids: [
-        {'rowid': 1, 'id': 'corp_one', 'content': 'first'},
-        {'rowid': 2, 'id': 'corp_two', 'content': 'second'},
+        {'rowid': 1, 'id': corp_ref('one'), 'content': 'first'},
+        {'rowid': 2, 'id': corp_ref('two'), 'content': 'second'},
     ]
 
     with mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:

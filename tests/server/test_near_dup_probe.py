@@ -23,6 +23,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from tests._helpers.evidence_ids import mem_ref
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -49,7 +51,7 @@ class _FakeSearcher:
 
     def _fetch_rows(self, rowids):
         assert rowids == [11]
-        return [{'memory_id': 'mem_target_11'}]
+        return [{'memory_id': mem_ref('target_11')}]
 
     def _row_get(self, row, key):
         return row.get(key)
@@ -76,7 +78,7 @@ def _set_searcher(monkeypatch, searcher):
 def test_probe_returns_best_memory_row_raw_cosine(warm):
     probe = L._make_near_dup_probe()
     # Scoped ranking over memory rows only; best is 11 with RAW cosine 0.95.
-    assert probe('incoming content') == ('mem_target_11', 0.95)
+    assert probe('incoming content') == (mem_ref('target_11'), 0.95)
 
 
 def test_cold_daemon_warmth_gate_returns_none(monkeypatch):

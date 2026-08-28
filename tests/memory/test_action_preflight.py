@@ -1,4 +1,4 @@
-"""Agent-facing lifecycle mutation preparation contract (AgentUse V3)."""
+"""Agent-facing lifecycle mutation preparation contract."""
 from __future__ import annotations
 
 import ast
@@ -9,6 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from daecore.evidence_identity import (
+    AmbiguousEvidenceReference,
+    EvidenceKind,
+)
 from daecore.memory.action_preflight import (
     MemoryActionIntent,
     MemoryActionRefusal,
@@ -26,6 +30,7 @@ from daecore.memory.correction import (
 from daecore.memory.engine import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
+from tests._helpers.evidence_ids import colliding_refs, corp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 
 
@@ -133,7 +138,7 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
     )
     assert isinstance(ready, PreparedMemoryAction)
 
-    missing = _refusal(
+    invalid = _refusal(
         prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
             store=store,
@@ -141,6 +146,18 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
             annotation_class="confirmed",
             content="checked",
             evidence_refs=["missing-evidence"],
+        )
+    )
+    assert invalid.code == "action_preflight.invalid_evidence_refs"
+
+    missing = _refusal(
+        prepare_memory_action(
+            MemoryActionIntent.ANNOTATE,
+            store=store,
+            target_memory_ids=[target.id],
+            annotation_class="confirmed",
+            content="checked",
+            evidence_refs=[mem_ref("absent evidence")],
         )
     )
     assert missing.code == "action_preflight.evidence_unavailable"
@@ -157,6 +174,48 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
         content="used during recovery",
     )
     assert isinstance(dormant, PreparedMemoryAction)
+
+
+def test_evidence_ambiguity_and_store_failure_remain_distinct_refusals(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.remember("the deployed interval is ten seconds")
+    shared = "a" * 32
+    first, second = colliding_refs(EvidenceKind.CORPUS, shared, "1", "2")
+
+    def ambiguous(_reference: str) -> str:
+        raise AmbiguousEvidenceReference(
+            "the abbreviation names two corpus rows",
+            (first, second),
+        )
+
+    refusal = _refusal(prepare_memory_action(
+        MemoryActionIntent.ANNOTATE,
+        store=store,
+        target_memory_ids=[target.id],
+        annotation_class="confirmed",
+        content="checked",
+        evidence_refs=[f"corp_{shared}"],
+        evidence_ref_resolver=ambiguous,
+    ))
+    assert refusal.code == "action_preflight.ambiguous_evidence_ref"
+    assert "two corpus rows" in refusal.message
+
+    def unavailable(_reference: str) -> str:
+        raise OSError("index is locked")
+
+    refusal = _refusal(prepare_memory_action(
+        MemoryActionIntent.ANNOTATE,
+        store=store,
+        target_memory_ids=[target.id],
+        annotation_class="confirmed",
+        content="checked",
+        evidence_refs=[first],
+        evidence_ref_resolver=unavailable,
+    ))
+    assert refusal.code == "action_preflight.evidence_lookup_failed"
+    assert "retry" in refusal.message
 
 
 def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
@@ -208,7 +267,7 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
     store = MemoryStore(tmp_path)
     target = store.remember("the worker polls every ten seconds")
     evidence = store.remember("the deployed config confirms ten seconds")
-    raw_ref = f"  memory:{evidence.id}  "
+    raw_ref = f"  {evidence.id}  "
     prepared = _prepared(
         prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
@@ -222,7 +281,8 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
 
     assert prepared.target_memory_ids == (target.id,)
     assert prepared.content == "checked against current evidence"
-    assert prepared.evidence_refs == (f"memory:{evidence.id}",)
+    # The typed reference is the whole reference; the wrapper is retired.
+    assert prepared.evidence_refs == (evidence.id,)
     with pytest.raises(FrozenInstanceError):
         prepared.content = "changed"  # type: ignore[misc]
 
@@ -347,7 +407,8 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
 def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
     target = store.remember("active target")
-    available = {"chunk-current"}
+    evidence = corp_ref('current')
+    available = {evidence}
     prepared = _prepared(
         prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
@@ -355,8 +416,8 @@ def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
             target_memory_ids=[target.id],
             annotation_class="confirmed",
             content="checked",
-            evidence_refs=["chunk-current"],
-            evidence_ref_exists=lambda ref: ref in available,
+            evidence_refs=[evidence],
+            evidence_ref_resolver=lambda ref: ref if ref in available else None,
         )
     )
     available.clear()
@@ -368,7 +429,7 @@ def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
             annotation_class=prepared.annotation_class or "",
             content=prepared.content or "",
             evidence_refs=list(prepared.evidence_refs),
-            evidence_ref_exists=lambda ref: ref in available,
+            evidence_ref_resolver=lambda ref: ref if ref in available else None,
         )
 
 
@@ -390,3 +451,86 @@ def test_every_public_agent_mutation_adapter_prepares_its_request() -> None:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
         }
         assert "prepare_memory_action" in calls, handler.__name__
+
+
+@pytest.mark.usefixtures("canonical_store_authority")
+def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace gate mirrors the rights matrix, per action.
+
+    An imported mirror may be annotated -- annotation layers Daecore-side
+    metadata without touching source content, and ``correction_rights``
+    grants exactly that -- while supersede and merge rewrite owned history
+    and must refuse the imported reference before any lookup. The record is
+    a REAL native import, because a fixture faked through ``remember()``
+    carries an owned identity and cannot exercise this gate.
+    """
+    from types import SimpleNamespace
+
+    from daecore.memory.native_import import (
+        discover_native_memory_sources,
+        import_native_memory_sources,
+    )
+
+    fake_home = tmp_path / "home"
+    (fake_home / ".claude" / "projects" / "-tmp-p" / "memory").mkdir(parents=True)
+    (
+        fake_home / ".claude" / "projects" / "-tmp-p" / "memory" / "feedback_rule.md"
+    ).write_text("Prefer exact decimals in ledgers.", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setenv("DAECORE_HOME", str(fake_home / ".daecore"))
+    monkeypatch.setenv("DAECORE_MEMORY_HOME", str(fake_home / ".daecore" / "memory"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    config = SimpleNamespace(
+        repo_root=tmp_path / "project",
+        memory_root=fake_home / ".daecore" / "memory",
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    report = import_native_memory_sources(config, [source])
+    assert report.records_imported == 1
+
+    store = MemoryStore(config)
+    imported = next(
+        record
+        for record in store.list_records(include_inactive=True)
+        if record.id.startswith("imp_")
+    )
+    evidence = store.remember("the ledger format doc confirms exact decimals")
+
+    ready = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.ANNOTATE,
+            store=store,
+            target_memory_ids=[imported.id],
+            annotation_class="confirmed",
+            content="checked against the ledger format doc",
+            evidence_refs=[evidence.id],
+        )
+    )
+    committed = annotate_record(
+        store,
+        ready.target_memory_ids[0],
+        annotation_class=ready.annotation_class,
+        content=ready.content,
+        evidence_refs=list(ready.evidence_refs),
+    )
+    assert committed["annotation_class"] == "confirmed"
+
+    for intent, targets in (
+        (MemoryActionIntent.SUPERSEDE, [imported.id]),
+        (MemoryActionIntent.MERGE, [imported.id, evidence.id]),
+    ):
+        refusal = _refusal(
+            prepare_memory_action(
+                intent,
+                store=store,
+                target_memory_ids=targets,
+                content="replacement body",
+                correction_reason="testing the namespace gate",
+            )
+        )
+        assert refusal.code == "action_preflight.invalid_target"
+        assert "imp_" in refusal.message

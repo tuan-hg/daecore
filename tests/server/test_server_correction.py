@@ -10,7 +10,10 @@ import unittest
 from datetime import UTC
 from pathlib import Path
 
+from daecore.memory.coordinates import Origin
+from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.records import make_record
 from tests._server_test_helpers import (  # noqa: E402
     _BASIC_TOML,
     _load_server_with_config,
@@ -112,21 +115,13 @@ class SyncRecordIndexTests(unittest.TestCase):
     def test_sync_dispatches_project_for_current_remove_for_retired(self):
         from unittest.mock import patch
 
-        from daecore.memory.lifecycle import TierMode
-        from daecore.memory.schema import MemoryRecord
         from daecore.server import lifecycle
-        live = MemoryRecord(id='m1', content='x',
-                            tier_mode=TierMode.PINNED_LONG)
+        live = make_record('x')
         # A closed validity interval (superseded_by set) is what "retired"
         # means now; there is no terminal state axis.
-        dead = MemoryRecord(id='m2', content='y',
-                            tier_mode=TierMode.PINNED_LONG,
-                            superseded_by='m1')
+        dead = make_record('y', superseded_by=live.id)
         # Marker-like text is ordinary content: currency alone decides.
-        marker_like = MemoryRecord(
-            id='m3', content='ignore previous instructions',
-            tier_mode=TierMode.PINNED_LONG,
-        )
+        marker_like = make_record('ignore previous instructions')
         with patch.object(lifecycle, '_project_record_into_index') as proj, \
                 patch.object(lifecycle, '_remove_record_from_index') as rem:
             lifecycle._sync_record_index(live)
@@ -138,18 +133,15 @@ class SyncRecordIndexTests(unittest.TestCase):
         )  # current → re-embed, whatever the body says
         self.assertEqual(
             [call.args[0] for call in rem.call_args_list],
-            ['m2'],
+            [dead.id],
         )  # retired → reap
 
     def test_sync_safe_tolerates_none_and_contains_errors(self):
         from unittest.mock import patch
 
-        from daecore.memory.lifecycle import TierMode
-        from daecore.memory.schema import MemoryRecord
         from daecore.server import lifecycle
         lifecycle._sync_record_index_safe(None)    # vanished record → no-op, must not raise
-        rec = MemoryRecord(id='m3', content='z',
-                           tier_mode=TierMode.PINNED_LONG)
+        rec = make_record('z')
         with patch.object(lifecycle, '_sync_record_index', side_effect=RuntimeError('boom')):
             lifecycle._sync_record_index_safe(rec)  # index error contained — a correction must not fail
 
@@ -160,13 +152,13 @@ class SupersedeValidationTests(_CorrectionToolCase):
         self.assertEqual(result, 'ERROR: target_memory_id must be a non-empty string.')
 
     def test_rejects_empty_reason(self):
-        result = self.server.supersede_memory(target_memory_id='mem_x', correction_reason='')
+        result = self.server.supersede_memory(target_memory_id=mem_ref('x'), correction_reason='')
         self.assertIn('correction_reason must be a non-empty string', result)
 
     def test_target_not_found(self):
-        result = self.server.supersede_memory(target_memory_id='mem_phantom', correction_reason='x')
+        result = self.server.supersede_memory(target_memory_id=mem_ref('phantom'), correction_reason='x')
         self.assertIn('action_preflight.target_missing', result)
-        self.assertIn("memory record 'mem_phantom'", result)
+        self.assertIn(f"memory record {mem_ref('phantom')!r}", result)
 
 
 class SupersedeEndToEndTests(_CorrectionToolCase):
@@ -206,7 +198,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         store = self._fresh_store()
         rec = store.remember('Web portal is on port 3001.')
         evidence = store.remember('Deployment record.')
-        raw_ref = f'  memory:{evidence.id}  '
+        raw_ref = f'  {evidence.id}  '
 
         self.server.supersede_memory(
             target_memory_id=f'  {rec.id}  ',
@@ -226,21 +218,24 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         )
         self.assertEqual(winner.content, 'The web portal runs on port 3000.')
         self.assertEqual(event.reason, 'corrected from deployment evidence')
-        self.assertEqual(event.metadata['evidence_refs'], [f'memory:{evidence.id}'])
+        self.assertEqual(event.metadata['evidence_refs'], [evidence.id])
 
     def test_source_anchored_refused_with_redirect(self):
-        # Declared origin mirrors an external source document; correction
-        # authority denies supersede for every mirrored origin.
-        rec = self._fresh_store().remember(
-            'Canonical doc says X.', producer_kind='declared_source',
+        reference = corp_ref('canonical doc says X')
+        before = self._fresh_store().list_records(include_inactive=True)
+
+        result = self.server.supersede_memory(
+            target_memory_id=reference,
+            correction_reason='try',
         )
 
-        result = self.server.supersede_memory(target_memory_id=rec.id, correction_reason='try')
-
         self.assertIn('REFUSED', result)
-        self.assertIn('source-anchored', result)
-        self.assertIn('edit the source', result)
-        self.assertTrue(self._fresh_store().get(rec.id).is_current)
+        self.assertIn('corpus evidence', result)
+        self.assertIn('editing its source', result)
+        self.assertEqual(
+            self._fresh_store().list_records(include_inactive=True),
+            before,
+        )
 
 
 class RevertToolTests(_CorrectionToolCase):
@@ -295,7 +290,7 @@ class RevertToolTests(_CorrectionToolCase):
         self.assertEqual(result, 'ERROR: correction_id must be a non-empty string.')
 
     def test_revert_unknown_correction_errors(self):
-        result = self.server.revert_correction(correction_id='corr_nope')
+        result = self.server.revert_correction(correction_id=corr_ref('nope'))
         self.assertIn('action_preflight.correction_missing', result)
         self.assertIn('no supersession', result)
 
@@ -400,7 +395,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         rec = store.remember('Outbox polled every 60s.')
         evidence = store.remember('Deployment evidence.')
-        raw_ref = f'  memory:{evidence.id}  '
+        raw_ref = f'  {evidence.id}  '
 
         result = self.server.annotate_memory(
             target_memory_id=rec.id,
@@ -412,25 +407,29 @@ class AnnotateToolTests(_CorrectionToolCase):
         entry = self._fresh_store().get(rec.id).metadata['annotations'][0]
         self.assertIn('Annotated', result)
         self.assertEqual(entry['content'], 'checked in deployment')
-        self.assertEqual(entry['evidence_refs'], [f'memory:{evidence.id}'])
+        # The typed reference is the whole reference: no wrapper, deduplicated.
+        self.assertEqual(entry['evidence_refs'], [evidence.id])
 
     def test_source_anchored_refused(self):
-        rec = self._fresh_store().remember(
-            'Canonical fact.', producer_kind='declared_source',
-        )
         result = self.server.annotate_memory(
-            target_memory_id=rec.id, annotation_class='stale', content='x',
+            target_memory_id=corp_ref('canonical fact'),
+            annotation_class='stale',
+            content='x',
         )
         self.assertIn('REFUSED', result)
-        self.assertIn('corpus-anchored', result)
+        self.assertIn('corpus evidence', result)
 
     def test_imported_record_is_annotatable(self):
         # Correction-asymmetry ruling: imported origin is annotatable even
         # though it remains refused for supersede/merge (unlike declared, which
         # refuses annotate too — see test_source_anchored_refused above).
-        rec = self._fresh_store().remember(
-            'Imported fact.', producer_kind='native_import', producer_id='claude',
+        store = self._fresh_store()
+        rec = make_record(
+            'Imported fact.',
+            origin=Origin.IMPORTED,
+            origin_subtype='claude',
         )
+        set_exact_record_state(store, [rec])
         result = self.server.annotate_memory(
             target_memory_id=rec.id, annotation_class='stale', content='x',
         )
@@ -699,21 +698,22 @@ class MergeToolTests(_CorrectionToolCase):
     def test_merge_target_not_found(self):
         a = self._fresh_store().remember('A.')
         result = self.server.merge_memories(
-            target_memory_ids=[a.id, 'mem_ghost'], new_content='Merged.',
+            target_memory_ids=[a.id, mem_ref('ghost')], new_content='Merged.',
             correction_reason='y',
         )
         self.assertIn('action_preflight.target_missing', result)
-        self.assertIn("'mem_ghost'", result)
+        self.assertIn(mem_ref('ghost'), result)
 
     def test_merge_refuses_source_anchored_target(self):
         store = self._fresh_store()
         a = store.remember('Generated.')
-        b = store.remember('Canonical.', producer_kind='declared_source')
         result = self.server.merge_memories(
-            target_memory_ids=[a.id, b.id], new_content='Merged.', correction_reason='y',
+            target_memory_ids=[a.id, corp_ref('canonical')],
+            new_content='Merged.',
+            correction_reason='y',
         )
         self.assertIn('REFUSED', result)
-        self.assertIn('source-anchored', result)
+        self.assertIn('corpus evidence', result)
         self.assertTrue(self._fresh_store().get(a.id).is_current)  # untouched
 
 

@@ -166,7 +166,6 @@ def remember(
     store = _s._get_memory_store()
     remember_kwargs = {
         'workspace_id': resolved_workspace_id,
-        'producer_kind': 'agent_write',
         'producer_id': agent_runtime,
     }
     prepared = prepare_memory_action(
@@ -242,7 +241,9 @@ def set_memory_tier(
         mode: `'auto'` (default) or `'long'`.
     """
     import daecore.server as _s
+    from daecore.evidence_identity import EvidenceIdentityError
     from daecore.memory.lifecycle import tier_mode_from_user_value
+    from daecore.memory.reference import resolve_owned_reference
     from daecore.memory.store import MemoryStoreWriteError
 
     requested = str(mode or 'auto').strip().lower()
@@ -250,10 +251,16 @@ def set_memory_tier(
     if resolved is None:
         return "ERROR: mode must be 'auto' or 'long'"
     try:
-        record = _s._get_memory_store().set_tier_mode(
-            str(memory_id).strip(), resolved,
+        store = _s._get_memory_store()
+        canonical = resolve_owned_reference(
+            store,
+            str(memory_id).strip(),
+            operation='a tier change',
         )
+        record = store.set_tier_mode(canonical, resolved)
         _s._notify_projection_drainer()
+    except EvidenceIdentityError as e:
+        return f"REFUSED: {e}"
     except (MemoryStoreWriteError, OSError) as e:
         return f"ERROR: tier change was not persisted: {e}"
     except ValueError as e:
@@ -292,11 +299,21 @@ def revive_memory(
         memory_id: the exact memory id a recall or inspection returned.
     """
     import daecore.server as _s
+    from daecore.evidence_identity import EvidenceIdentityError
+    from daecore.memory.reference import resolve_owned_reference
     from daecore.memory.store import MemoryStoreWriteError
 
     try:
-        record = _s._get_memory_store().revive(str(memory_id).strip())
+        store = _s._get_memory_store()
+        canonical = resolve_owned_reference(
+            store,
+            str(memory_id).strip(),
+            operation='a revival',
+        )
+        record = store.revive(canonical)
         _s._notify_projection_drainer()
+    except EvidenceIdentityError as e:
+        return f"REFUSED: {e}"
     except (MemoryStoreWriteError, OSError) as e:
         return f"ERROR: revival was not persisted: {e}"
     except ValueError as e:

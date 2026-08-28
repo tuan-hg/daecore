@@ -15,6 +15,7 @@ from daecore.cli.memory_commands.common import (
     _render_store_read_io_failure,
     _render_write_refused,
 )
+from daecore.evidence_identity import abbreviate, abbreviate_many
 
 
 def cmd_maintain(args):
@@ -152,7 +153,6 @@ def cmd_remember(args):
         store = _pkg._memory_store(args)
         record = store.remember(
             args.content,
-            producer_kind='agent_write',
             producer_id=args.source,
             workspace_id=scope.workspace_id if scope.resolved else None,
         )
@@ -178,7 +178,7 @@ def cmd_remember(args):
         tier = record.effective_tier(now)
         attention = record.attention_state(now)
         term.summary(
-            f"remembered {record.id} "
+            f"remembered {abbreviate(record.id)} "
             f"[{tier.value if tier else 'mirrored'}/"
             f"{record.tier_mode.value if record.tier_mode else 'none'}] "
             f"{attention.value if attention else ''}".strip(),
@@ -252,15 +252,31 @@ def cmd_memory_search(args):
         term.summary('no matching memories found', stream=sys.stdout)
     else:
         lines: list[str] = []
-        for hit in hits:
+        labels = abbreviate_many(hit.record.id for hit in hits)
+        for hit, label in zip(hits, labels, strict=True):
             lines.extend([
-                f"[{hit.score:.3f}] {hit.record.id} "
+                f"[{hit.score:.3f}] {label} "
                 f"({_lifecycle_label(hit.record, now=now)})",
                 f"  {hit.record.content}",
                 f"  reasons: {', '.join(hit.reasons)}",
             ])
         data.emit('\n'.join(lines))
     return exit_codes.OK
+
+
+def _resolved_owned_reference(store, reference, *, operation: str, command: str):
+    """Resolve a reference a user typed, or render the exact refusal.
+
+    Returns ``(canonical, None)`` or ``(None, exit_code)``.
+    """
+    from daecore.cli.common import render_reference_refusal
+    from daecore.evidence_identity import EvidenceIdentityError
+    from daecore.memory.reference import resolve_owned_reference
+
+    try:
+        return resolve_owned_reference(store, reference, operation=operation), None
+    except EvidenceIdentityError as exc:
+        return None, render_reference_refusal(exc, command=command)
 
 
 def cmd_memory_tier(args):
@@ -276,8 +292,15 @@ def cmd_memory_tier(args):
 
     resolved = tier_mode_from_user_value(args.mode)
     assert resolved is not None  # argparse owns the closed choices
+    store = _pkg._memory_store(args)
+    reference, refusal = _resolved_owned_reference(
+        store, args.id, operation='a tier change',
+        command=f'daecore memory tier <reference> {args.mode}',
+    )
+    if refusal is not None:
+        return refusal
     try:
-        record = _pkg._memory_store(args).set_tier_mode(args.id, resolved)
+        record = store.set_tier_mode(reference, resolved)
     except KeyboardInterrupt:
         term.aborted(
             'the tier change may have completed; inspect the record before retry',
@@ -298,7 +321,7 @@ def cmd_memory_tier(args):
         data.emit_json(_record_json(record))
     else:
         term.summary(
-            f'{record.id}: {_lifecycle_label(record)} '
+            f'{abbreviate(record.id)}: {_lifecycle_label(record)} '
             '(tier changes never revive a dormant revision)',
             stream=sys.stdout,
         )
@@ -314,8 +337,15 @@ def cmd_memory_revive(args):
     import daecore.cli.memory_commands as _pkg
     from daecore.memory.store import MemoryStoreLockTimeout
 
+    store = _pkg._memory_store(args)
+    reference, refusal = _resolved_owned_reference(
+        store, args.id, operation='a revival',
+        command='daecore memory revive <reference>',
+    )
+    if refusal is not None:
+        return refusal
     try:
-        record = _pkg._memory_store(args).revive(args.id)
+        record = store.revive(reference)
     except KeyboardInterrupt:
         term.aborted(
             'the revival may have completed; inspect the record before retry',
@@ -332,7 +362,7 @@ def cmd_memory_revive(args):
         data.emit_json(_record_json(record))
     else:
         term.summary(
-            f'{record.id}: {_lifecycle_label(record)} (tier unchanged)',
+            f'{abbreviate(record.id)}: {_lifecycle_label(record)} (tier unchanged)',
             stream=sys.stdout,
         )
     return exit_codes.OK

@@ -8,6 +8,7 @@ import pytest
 from daecore.cli import exit_codes
 from daecore.cli import memory_commands as memory
 from daecore.cli.memory_commands import verbs
+from tests._helpers.evidence_ids import mem_ref
 
 
 def _args():
@@ -114,7 +115,7 @@ def test_remember_human_output_discloses_unattributed_scope(
     monkeypatch, capsys,
 ):
     record = SimpleNamespace(
-        id='mem_123', tier_mode=SimpleNamespace(value='auto'),
+        id=mem_ref('123'), tier_mode=SimpleNamespace(value='auto'),
         effective_tier=lambda _now: SimpleNamespace(value='short'),
         attention_state=lambda _now: SimpleNamespace(value='active'),
     )

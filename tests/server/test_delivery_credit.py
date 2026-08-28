@@ -19,6 +19,7 @@ from daecore.memory.lifecycle import LIFECYCLE_CREDIT_RANK_MAX
 from daecore.memory.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.server import delivery
+from tests._helpers.evidence_ids import corp_ref, mem_ref
 
 RECEIPT_KEY = b'r' * 32
 EPOCH = 7
@@ -66,7 +67,7 @@ def _bundle(record, *, rank: int = 1, query: str = 'why is the gate closed'):
     """A minimal delivered packet placing ``record`` at ``rank``."""
     filler = [
         {
-            'memory_id': f'chunk-{index}',
+            'memory_id': corp_ref(f'filler-{index}'),
             'kind': 'source_projection',
             'score_kind': 'corpus_fused',
         }
@@ -264,7 +265,7 @@ def test_the_credit_rank_key_is_the_one_the_derivation_reads():
     from daecore.memory.schema import MemoryEvent
 
     qualifying = MemoryEvent(
-        record_id='mem_x',
+        record_id=mem_ref('x'),
         event_type=MemoryEventType.DELIVERED,
         created_at=datetime(2026, 8, 1, tzinfo=UTC),
         reason='receipt-backed delivery',
@@ -273,7 +274,7 @@ def test_the_credit_rank_key_is_the_one_the_derivation_reads():
     assert _is_credit_delivery(qualifying)
 
     misnamed = MemoryEvent(
-        record_id='mem_x',
+        record_id=mem_ref('x'),
         event_type=MemoryEventType.DELIVERED,
         created_at=datetime(2026, 8, 1, tzinfo=UTC),
         reason='receipt-backed delivery',
@@ -437,7 +438,7 @@ def test_delivery_credit_uses_the_delivery_instant_not_the_later_ack_instant(sto
 
     assert result['credited'] == [record.id]
     event = next(
-        row for row in store.events_for_record(record.id)
+        row for row in store.subject_events_for_record(record.id)
         if row.event_type is MemoryEventType.DELIVERED
     )
     assert event.created_at == issued_at

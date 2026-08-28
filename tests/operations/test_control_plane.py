@@ -21,6 +21,7 @@ from daecore.operations.registry import (
     registry_generation,
 )
 from daecore.operations.runtime import domain_authority_scope, operation_scope
+from tests._helpers.evidence_ids import mem_ref
 
 
 @pytest.fixture
@@ -541,13 +542,13 @@ def test_low_level_canonical_store_write_requires_runtime_authority(
     store = MemoryStore(tmp_path / "memory", encryption_key=b"k" * 32)
     try:
         with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-            store.backend.enqueue_projection("mem_authority_probe")
+            store.backend.enqueue_projection(mem_ref("authority_probe"))
 
         with operation_scope(
             INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
             initiator=Initiator.INTERNAL,
         ):
-            store.backend.enqueue_projection("mem_authority_probe")
+            store.backend.enqueue_projection(mem_ref("authority_probe"))
     finally:
         store.close()
 
@@ -893,7 +894,7 @@ def test_new_encrypted_store_provisions_through_internal_coordinator(
         with pytest.raises(
             OperationAuthorityError, match="admitted operation context"
         ):
-            backend.enqueue_projection("mem_authority_probe")
+            backend.enqueue_projection(mem_ref("authority_probe"))
     finally:
         backend.close()
 

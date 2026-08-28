@@ -20,8 +20,8 @@ def _order_timeline_hits(
     """Keep dated hits, window by [since, until] inclusive, sort, cap.
 
     Pure post-processing over corpus results: a hit with no resolved
-    `corpus_date` cannot be placed on a timeline and is dropped (until the
-    v10 refresh stamps dates, this legitimately empties against a live index).
+    `corpus_date` cannot be placed on a timeline and is dropped (until a
+    refresh stamps dates, this can legitimately empty against a live index).
     `since`/`until` are ISO date strings compared lexically — valid because
     YYYY-MM-DD sorts chronologically. `order='asc'` is oldest-first; anything
     else (default `'desc'`) is newest-first.
@@ -163,7 +163,7 @@ def _memory_timeline_items(
             # tell an owned revision from a source projection.
             'kind': 'owned_memory' if record.is_owned else 'source_projection',
             'revision_identity': record.correction_revision_identity,
-            'title': f'memory:{record.id}',
+            'title': str(record.id),
             'text': record.content,
             'corpus_date': corpus_date,
             'origin': record.origin.value,
@@ -214,8 +214,8 @@ def _search_timeline_merged(
     as corpus chunks (the memory JSONL home is not a configured corpus source) —
     so no dedup is needed. Honest degradation: the memory contribution is
     best-effort (a missing/unbuildable store yields corpus-only), and corpus
-    dates stay empty until the v10 refresh stamps them, so the tool is useful
-    against memory today and fills in corpus dates post-refresh.
+    dates stay empty until a refresh stamps them, so the tool remains useful
+    against memory and fills in corpus dates post-refresh.
     """
     import daecore.server.search as _pkg
     inner_k = min(max(max_results * 5, 50), _MCP_MAX_RESULTS)

@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.schema import MemoryRecord, TierMode
+from daecore.memory.schema import MemoryRecord, TierMode, memory_id
 from daecore.salience.coordinate_bias import (
     QueryContext,
     SpatialBiasConfig,
@@ -27,10 +27,14 @@ def _anchor(path: str, symbol: str) -> dict:
     return {'file_path_pattern': path, 'symbol_name': symbol, 'ast_node_hash': None}
 
 
+def _record_id(label: str) -> str:
+    return memory_id(f'content {label}')
+
+
 def _rec(rid, *, zone='unanchored', code_anchors=None, valid_at=None,
          invalid_at=None, linked_memory_ids=None, evidence=None) -> MemoryRecord:
     return MemoryRecord(
-        id=rid,
+        id=_record_id(rid),
         content=f'content {rid}',
         # Tier is derived from the mode plus the clock, never stored directly.
         tier_mode=TierMode.AUTO,
@@ -166,20 +170,24 @@ def test_temporal_null_axis_and_defaulted_validity():
 # --- causal_proximity -------------------------------------------------------
 
 def test_causal_proximity_via_linked_ids():
-    ctx = QueryContext(causal_anchor_ids=('m1', 'm2'))
-    rec = _rec('a', linked_memory_ids=['m1', 'mX'])
+    ctx = QueryContext(causal_anchor_ids=(_record_id('m1'), _record_id('m2')))
+    rec = _rec('a', linked_memory_ids=[_record_id('m1'), _record_id('mX')])
     assert causal_proximity(ctx, rec) == 0.5  # 1 of 2 anchors referenced
 
 
 def test_causal_proximity_via_evidence_strings():
-    ctx = QueryContext(causal_anchor_ids=('m1',))
-    rec = _rec('a', evidence={'derived_from': 'm1', 'note': 42})
+    ctx = QueryContext(causal_anchor_ids=(_record_id('m1'),))
+    rec = _rec('a', evidence={'derived_from': _record_id('m1'), 'note': 42})
     assert causal_proximity(ctx, rec) == 1.0
 
 
 def test_causal_proximity_null_axis():
-    assert causal_proximity(QueryContext(), _rec('a', linked_memory_ids=['m1'])) == 0.0
-    assert causal_proximity(QueryContext(causal_anchor_ids=('m1',)), _rec('a')) == 0.0
+    assert causal_proximity(
+        QueryContext(), _rec('a', linked_memory_ids=[_record_id('m1')])
+    ) == 0.0
+    assert causal_proximity(
+        QueryContext(causal_anchor_ids=(_record_id('m1'),)), _rec('a')
+    ) == 0.0
 
 
 # --- apply_coordinate_bias --------------------------------------------------
@@ -189,7 +197,9 @@ def test_empty_context_preserves_base_order():
     the output order matches the base-score order (canonical recall unaffected)."""
     scored = [(_rec('low'), 0.1), (_rec('high'), 0.9), (_rec('mid'), 0.5)]
     out = apply_coordinate_bias(scored, QueryContext())
-    assert [r.id for r, _ in out] == ['high', 'mid', 'low']
+    assert [r.id for r, _ in out] == [
+        _record_id('high'), _record_id('mid'), _record_id('low'),
+    ]
 
 
 def test_strong_coordinates_promote_a_near_top_candidate():
@@ -200,8 +210,8 @@ def test_strong_coordinates_promote_a_near_top_candidate():
     mid = _rec('mid', zone='payments', code_anchors=[_anchor('pay.py', 'charge')])  # base 0.8 + coords
     low = _rec('low', zone='unanchored')                                   # base 0.0
     out = apply_coordinate_bias([(top, 1.0), (mid, 0.8), (low, 0.0)], ctx)
-    assert out[0][0].id == 'mid'   # mid: 0.8 + 0.2 + 0.2 = 1.2 > top 1.0
-    assert out[1][0].id == 'top'
+    assert out[0][0].id == _record_id('mid')
+    assert out[1][0].id == _record_id('top')
 
 
 def test_bias_is_bounded_low_relevance_does_not_dominate():
@@ -211,7 +221,7 @@ def test_bias_is_bounded_low_relevance_does_not_dominate():
     top = _rec('top', zone='unanchored')                                   # base 1.0, no coords
     low = _rec('low', zone='payments', code_anchors=[_anchor('pay.py', 'charge')])  # base 0.0 + coords
     out = apply_coordinate_bias([(top, 1.0), (low, 0.0)], ctx)
-    assert out[0][0].id == 'top'   # 1.0 > 0.0 + 0.4
+    assert out[0][0].id == _record_id('top')
 
 
 def test_edge_cases_empty_and_single():
@@ -220,7 +230,7 @@ def test_edge_cases_empty_and_single():
     out = apply_coordinate_bias([(rec, 0.42)], QueryContext(zone='payments'))
     # Single candidate -> span 0 -> base_norm exactly 1.0; zone match adds gamma.
     # Pins the span==0 base_norm constant (a 1.0->other mutant shifts the score).
-    assert len(out) == 1 and out[0][0].id == 'only'
+    assert len(out) == 1 and out[0][0].id == _record_id('only')
     assert out[0][1] == pytest.approx(1.2)   # base_norm 1.0 + gamma(0.2)*zone(1.0)
 
 
@@ -238,16 +248,18 @@ def test_apply_fuses_all_four_terms_with_normalization():
     # shifts the asserted score off 1.1 (defaults: 0.2/0.2/0.1/0.1).
     now = datetime.now(UTC)
     anchor = _anchor('pay.py', 'charge')
-    ctx = QueryContext(zone='payments', code_anchors=(anchor,), now=now,
-                       causal_anchor_ids=('m1',))
+    ctx = QueryContext(
+        zone='payments', code_anchors=(anchor,), now=now,
+        causal_anchor_ids=(_record_id('m1'),),
+    )
     mid = _rec('mid', zone='payments', code_anchors=[anchor],
                valid_at=now - timedelta(days=1), invalid_at=now + timedelta(days=1),
-               linked_memory_ids=['m1'])
+               linked_memory_ids=[_record_id('m1')])
     out = apply_coordinate_bias([(_rec('lo'), 0.2), (mid, 0.4), (_rec('hi'), 0.6)], ctx)
     scores = {r.id: s for r, s in out}
     # base_norm(mid) = (0.4-0.2)/(0.6-0.2) = 0.5 ; bias = 0.2+0.2+0.1+0.1 = 0.6.
     # valid_at defaults to created_at, so EVERY freshly-created current record
     # also earns the epsilon (0.1) temporal term — including 'hi' and 'lo'.
-    assert scores['mid'] == pytest.approx(1.1)
-    assert scores['hi'] == pytest.approx(1.1, abs=1e-6)   # base_norm 1.0 + epsilon
-    assert scores['lo'] == pytest.approx(0.1, abs=1e-6)   # base_norm 0.0 + epsilon
+    assert scores[_record_id('mid')] == pytest.approx(1.1)
+    assert scores[_record_id('hi')] == pytest.approx(1.1, abs=1e-6)
+    assert scores[_record_id('lo')] == pytest.approx(0.1, abs=1e-6)

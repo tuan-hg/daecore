@@ -228,6 +228,15 @@ The agent sees:
 - `recall_history()` — zero-query recency browse answering "what
   was just worked on": the most-recently-modified items across corpus and
   written + imported memory (derived excluded), newest first.
+
+Returned evidence references are typed by owner (`mem_`, `imp_`, `corp_`,
+and the event/correction/edge namespaces). Human CLI output abbreviates the
+body to a copyable 128-bit form; MCP and JSON keep the full reference. Every
+accepting surface resolves a printed abbreviation and refuses an ambiguity
+rather than choosing one. `remember` has no origin selector: it always writes
+owned content-addressed memory, while imported and corpus evidence enter only
+through their dedicated source writers.
+
 - `inspect_memory(memory_id)` — resolve one exact reference a recall
   returned into its retained evidence: revision lineage, classifier
   posteriors with their producing identities, the derived lifecycle state

@@ -33,6 +33,7 @@ from daecore import term
 from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import cmd_refresh
+from daecore.memory.backend_errors import MemoryStoreIntegrityError
 from daecore.memory.location import (
     GLOBAL_MEMORY_STORE_ID,
     memory_store_location_for_home,
@@ -299,15 +300,28 @@ def _cmd_export_encrypted(args, config, *, flow) -> int:
     # encrypted home and dominated by compression, an indeterminate blocking op.
     # A live spinner keeps the decrypt+pack from looking like a hang.
     try:
-        with term.task('Decrypting and packing archive', stream=sys.stdout) as t:
-            project_count, record_count = _build_encrypted_archive(
-                daecore_home=daecore_home,
-                master_key=master_key,
-                staging=staging,
-                archive_path=archive_path,
-                exclude_conversations=exclude_conversations,
+        try:
+            with term.task('Decrypting and packing archive', stream=sys.stdout) as t:
+                project_count, record_count = _build_encrypted_archive(
+                    daecore_home=daecore_home,
+                    master_key=master_key,
+                    staging=staging,
+                    archive_path=archive_path,
+                    exclude_conversations=exclude_conversations,
+                )
+                t.stop(
+                    detail=(
+                        f'{record_count} record(s) across '
+                        f'{project_count} project(s)'
+                    )
+                )
+        except MemoryStoreIntegrityError as exc:
+            _render_failure(
+                'encrypted export refused incomplete memory state',
+                str(exc),
+                fix='daecore doctor --verbose',
             )
-            t.stop(detail=f'{record_count} record(s) across {project_count} project(s)')
+            return exit_codes.FAILED
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -382,7 +396,7 @@ def _build_encrypted_archive(
 
 def _read_project_backend_tables(backend, *, include_conversations: bool):
     """Read every table an export needs from one project's open backend."""
-    records = backend.read_records()
+    records = backend.read_records_exact()
     events = backend.list_events()
     edges = backend.read_edges()
     bindings = backend.read_bindings()

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._helpers.evidence_ids import mem_ref
 from tests._server_test_helpers import _load_server_with_config, _stub_deps
 
 _stub_deps()
@@ -308,7 +309,7 @@ def _fused_searcher(*, corpus=6, memory=6, corpus_sources=('docs',)):
     for i in range(memory):
         conn.execute(
             'INSERT INTO chunks VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)',
-            (f'm{i}', f'memory note {i} ' + 'y' * (30 - i), f'mem_{i}', 'memory',
+            (f'm{i}', f'memory note {i} ' + 'y' * (30 - i), mem_ref(str(i)), 'memory',
              f'memory://mem_{i}', 'established'),
         )
     conn.commit()
@@ -344,7 +345,7 @@ def fused_recall(monkeypatch):
         searcher._reranker = reranker
         searcher._init_reranker = lambda: None  # type: ignore[method-assign]
         record = SimpleNamespace(
-            id='mem_0',
+            id=mem_ref('0'),
             tier=SimpleNamespace(value='long'),
             facet_confidence=None,
         )
@@ -353,7 +354,7 @@ def fused_recall(monkeypatch):
         monkeypatch.setattr(
             srv, '_get_memory_store',
             lambda: SimpleNamespace(get=lambda memory_id: (
-                record if memory_id == 'mem_0' else None
+                record if memory_id == mem_ref('0') else None
             )),
         )
         monkeypatch.setattr(server_search, '_workspace_rowids_for', lambda *_a: None)
@@ -581,7 +582,7 @@ def test_recall_reports_an_absent_memory_projection_as_absence(
 def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypatch):
     srv, reranker = fused_recall()
     memory_item = {
-        'memory_id': 'mem_0',
+        'memory_id': mem_ref('0'),
         'kind': 'owned_memory',
         'text': 'memory note 0',
         'score': 0.8,
@@ -612,7 +613,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
 
     assert len(reranker.calls) == 1
     # One flat packet, both channels inside it, no grouping to reorder them.
-    assert 'id=mem_0' in body
+    assert f'id={mem_ref("0")}' in body
     assert 'corpus passage' in body
     assert logged['channel_status']['corpus']['delivered_rows'] > 0
     assert logged['channel_status']['memory']['delivered_rows'] == 1
@@ -620,7 +621,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
     # row's logged rank is its position in the DELIVERED packet — not the
     # rank=1 its own channel handed in.
     delivered = [r for r in logged['results'] if r.get('shown') == 'delivered']
-    row = next(r for r in delivered if r.get('memory_id') == 'mem_0')
+    row = next(r for r in delivered if r.get('memory_id') == mem_ref('0'))
     assert row['ranking_pipeline'] == 'memory_hybrid'
     assert row['rank'] == delivered.index(row) + 1
     assert [r['rank'] for r in delivered] == list(range(1, len(delivered) + 1))

@@ -68,3 +68,27 @@ def _load_config(args):
     del args
     from daecore.config import load_config
     return load_config()
+
+
+def render_reference_refusal(exc: Exception, *, command: str) -> int:
+    """Render one evidence-reference failure and return its exit code.
+
+    Every verb that accepts a reference reports the same three outcomes the
+    identity authority distinguishes -- ambiguous, wrong kind, unknown -- so
+    the wording does not drift between the command that printed a reference
+    and the command asked to accept it.
+    """
+    import sys
+
+    from daecore import term
+    from daecore.cli import exit_codes
+    from daecore.evidence_identity import AmbiguousEvidenceReference
+
+    if isinstance(exc, AmbiguousEvidenceReference):
+        term.step('fail', 'that reference names more than one item',
+                  detail=str(exc), stream=sys.stderr)
+        term.fix_hint(f'{command} <exact reference>', stream=sys.stderr)
+    else:
+        term.step('fail', 'that reference cannot be used here',
+                  detail=str(exc), stream=sys.stderr)
+    return exit_codes.FAILED

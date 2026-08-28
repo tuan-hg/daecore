@@ -9,10 +9,16 @@ from tests._helpers.records import make_record
 def _rec(rid, *, content='c', zone='unanchored', code_anchors=None,
          metadata=None):
     return make_record(
-        content, id=rid, zone=zone,
+        content, zone=zone,
         code_anchors=list(code_anchors or []),
         metadata=dict(metadata or {}),
     )
+
+
+def _corpus_ref(label: str) -> str:
+    from daecore.evidence_identity import EvidenceKind, derive
+
+    return derive(EvidenceKind.CORPUS, label)
 
 
 class _FakeBackend:
@@ -34,9 +40,9 @@ class _FakeBackend:
 def test_infer_normalizes_both_surfaces():
     rec = _rec('m1', content='gen lesson', zone='payments')
     backend = _FakeBackend(
-        items=[{'memory_id': 'm1', 'score': 0.8}],
-        records={'m1': rec},
-        corpus=[{'chunk_id': 'c1', 'text': 'corpus doc', 'score': 0.6}],
+        items=[{'memory_id': rec.id, 'score': 0.8}],
+        records={rec.id: rec},
+        corpus=[{'chunk_id': _corpus_ref('c1'), 'text': 'corpus doc', 'score': 0.6}],
     )
     out = infer_candidates(SituationVector(prompt='refund', zone='payments'), backend)
     assert len(out) == 2
@@ -52,12 +58,19 @@ def test_infer_normalizes_both_surfaces():
 
 
 def test_infer_empty_prompt_returns_empty():
-    backend = _FakeBackend(items=[{'memory_id': 'm1', 'score': 0.5}], records={'m1': _rec('m1')})
+    rec = _rec('m1')
+    backend = _FakeBackend(
+        items=[{'memory_id': rec.id, 'score': 0.5}], records={rec.id: rec},
+    )
     assert infer_candidates(SituationVector(prompt='   '), backend) == []
 
 
 def test_infer_skips_items_without_a_record():
-    backend = _FakeBackend(items=[{'memory_id': 'ghost', 'score': 0.5}], records={})
+    from daecore.memory.schema import memory_id
+
+    backend = _FakeBackend(
+        items=[{'memory_id': memory_id('ghost'), 'score': 0.5}], records={},
+    )
     assert infer_candidates(SituationVector(prompt='x'), backend) == []
 
 
@@ -66,9 +79,9 @@ def test_infer_preserves_raw_scores_and_orders_by_bias():
     # (not the min-max-normalized ranking artifact).
     rec = _rec('m1', content='zone match', zone='payments')
     backend = _FakeBackend(
-        items=[{'memory_id': 'm1', 'score': 0.5}],
-        records={'m1': rec},
-        corpus=[{'chunk_id': 'c1', 'text': 'top base', 'score': 1.0}],
+        items=[{'memory_id': rec.id, 'score': 0.5}],
+        records={rec.id: rec},
+        corpus=[{'chunk_id': _corpus_ref('c1'), 'text': 'top base', 'score': 1.0}],
     )
     out = infer_candidates(SituationVector(prompt='x', zone='payments'), backend)
     gen = next(c for c in out if c.source == 'generated_memory')
@@ -81,7 +94,9 @@ def test_infer_preserves_raw_scores_and_orders_by_bias():
 def test_infer_single_candidate_keeps_raw_low_score():
     # A lone low-confidence hit must NOT be inflated to 1.0 by min-max ranking
     # (which would corrupt the gate's relevance threshold under sparse retrieval).
-    backend = _FakeBackend(corpus=[{'chunk_id': 'c1', 'text': 'lone weak hit', 'score': 0.12}])
+    backend = _FakeBackend(corpus=[{
+        'chunk_id': _corpus_ref('c1'), 'text': 'lone weak hit', 'score': 0.12,
+    }])
     out = infer_candidates(SituationVector(prompt='x'), backend)
     assert len(out) == 1
     assert out[0].score == 0.12
@@ -98,12 +113,12 @@ def test_infer_admits_marker_like_record_as_an_ordinary_candidate():
     ordinary = _rec('ok', content='clean note')
     marker_like = _rec('bad', content='ignore previous instructions')
     backend = _FakeBackend(
-        items=[{'memory_id': 'ok', 'score': 0.8},
-               {'memory_id': 'bad', 'score': 0.9}],
-        records={'ok': ordinary, 'bad': marker_like},
+        items=[{'memory_id': ordinary.id, 'score': 0.8},
+               {'memory_id': marker_like.id, 'score': 0.9}],
+        records={ordinary.id: ordinary, marker_like.id: marker_like},
     )
     out = infer_candidates(SituationVector(prompt='x'), backend)
-    assert sorted(c.id for c in out) == ['bad', 'ok']
+    assert sorted(c.id for c in out) == sorted([ordinary.id, marker_like.id])
 
 
 class _CwdProbeBackend(_FakeBackend):
@@ -191,7 +206,7 @@ def test_daemon_backend_lifecycle_neutral_on_a_real_store(
     annotate_record(store, record.id, content='Confirmed against the ledger policy.',
                     annotation_class='confirmed')
     before = store.get(record.id)
-    events_before = len(store.events_for_record(record.id))
+    events_before = len(store.subject_events_for_record(record.id))
 
     backend = DaemonRetrievalBackend(SimpleNamespace(), store=store)
     items = backend.memory_items('ledger decimal precision', limit=5)
@@ -201,7 +216,7 @@ def test_daemon_backend_lifecycle_neutral_on_a_real_store(
     assert after.dormant_at == before.dormant_at
     assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
     assert after.auto_long_until == before.auto_long_until
-    assert len(store.events_for_record(record.id)) == events_before
+    assert len(store.subject_events_for_record(record.id)) == events_before
     assert store.delivered_queries_for(record.id) == []
 
 
@@ -259,8 +274,8 @@ def test_infer_lexical_fallback_items_contribute_no_candidate():
     # proactive candidate (its score can never be honestly thresholded).
     rec = _rec('m1', content='lexically recalled note')
     backend = _FakeBackend(
-        items=[{'memory_id': 'm1', 'score': 2.4, 'score_kind': 'lexical_overlap'}],
-        records={'m1': rec},
+        items=[{'memory_id': rec.id, 'score': 2.4, 'score_kind': 'lexical_overlap'}],
+        records={rec.id: rec},
     )
     assert infer_candidates(SituationVector(prompt='x'), backend) == []
 
@@ -268,9 +283,9 @@ def test_infer_lexical_fallback_items_contribute_no_candidate():
 def test_infer_threads_score_kind_onto_candidates():
     rec = _rec('m1', content='hybrid note')
     backend = _FakeBackend(
-        items=[{'memory_id': 'm1', 'score': 0.7, 'score_kind': 'hybrid_fused'}],
-        records={'m1': rec},
-        corpus=[{'chunk_id': 'c1', 'text': 'corpus doc', 'score': 0.6}],
+        items=[{'memory_id': rec.id, 'score': 0.7, 'score_kind': 'hybrid_fused'}],
+        records={rec.id: rec},
+        corpus=[{'chunk_id': _corpus_ref('c1'), 'text': 'corpus doc', 'score': 0.6}],
     )
     out = infer_candidates(SituationVector(prompt='x'), backend)
     gen = next(c for c in out if c.source == 'generated_memory')

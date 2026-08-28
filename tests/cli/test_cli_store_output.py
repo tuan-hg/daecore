@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli import exit_codes
+from tests._helpers.evidence_ids import mem_ref
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +75,7 @@ def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
     phrase = required_confirmation_phrase(2)
     plan = ForgetPlan(
         selector={"type": "workspace", "workspace_id": "repo"},
-        record_ids=["mem_1", "mem_2"],
+        record_ids=[mem_ref("1"), mem_ref("2")],
         record_count=2,
         confirmation_phrase=phrase,
     )
@@ -111,7 +112,7 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
     phrase = required_confirmation_phrase(1)
     plan = ForgetPlan(
         selector={"type": "workspace", "workspace_id": "repo"},
-        record_ids=["mem_1"],
+        record_ids=[mem_ref("1")],
         record_count=1,
         confirmation_phrase=phrase,
     )

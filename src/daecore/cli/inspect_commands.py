@@ -14,7 +14,8 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data, exit_codes
-from daecore.cli.common import _load_config
+from daecore.cli.common import _load_config, render_reference_refusal
+from daecore.evidence_identity import EvidenceIdentityError, abbreviate
 
 
 class InspectUsageError(ValueError):
@@ -101,7 +102,48 @@ def _open_lanes(config):
 
 def _render_markdown(payload: dict) -> str:
     lane = payload.get('lane')
-    lines = [f"# Evidence: {payload.get('reference')}", "", f"- lane: `{lane}`"]
+    peers: list[str] = [str(payload.get('reference') or '')]
+    lineage = payload.get('lineage') or {}
+    peers.extend(
+        str(value)
+        for value in (
+            lineage.get('chain_head'),
+            lineage.get('superseded_by'),
+            *(lineage.get('merge_of') or []),
+        )
+        if value
+    )
+    peers.extend(
+        str(prior.get('memory_id'))
+        for prior in (lineage.get('predecessors') or [])
+        if prior.get('memory_id')
+    )
+    events = payload.get('events') or {}
+    for event in events.get('rows') or []:
+        peers.extend(
+            str(value)
+            for value in (
+                event.get('event_id'),
+                event.get('record_id'),
+            )
+            if value
+        )
+    context = payload.get('context') or {}
+    peers.extend(
+        str(sibling.get('chunk_id'))
+        for sibling in (context.get('siblings') or [])
+        if sibling.get('chunk_id')
+    )
+
+    def shown(value) -> str:
+        if not value:
+            return ''
+        try:
+            return abbreviate(str(value), among=peers)
+        except EvidenceIdentityError:
+            return str(value)
+
+    lines = [f"# Evidence: {shown(payload.get('reference'))}", "", f"- lane: `{lane}`"]
     if lane in ('owned_memory', 'mirrored_memory'):
         record = payload['record']
         lines += [
@@ -141,7 +183,8 @@ def _render_markdown(payload: dict) -> str:
                 f"- dormant_at: `{lifecycle.get('dormant_at')}`",
                 f"- auto_long_until: `{lifecycle.get('auto_long_until')}`",
                 f"- basis event: `{lifecycle.get('basis_event_type')}` at "
-                f"`{lifecycle.get('basis_event_at')}`",
+                f"`{lifecycle.get('basis_event_at')}` "
+                f"(`{shown(lifecycle.get('basis_event_id'))}`)",
                 f"- policy: `{lifecycle.get('policy_id')}`",
                 "",
                 lifecycle.get('reason') or '',
@@ -173,20 +216,21 @@ def _render_markdown(payload: dict) -> str:
                     f"{(row.get('query') or '')[:120]}"
                 )
             lines.append("")
-        lineage = payload.get('lineage')
         if lineage:
             lines.append("## Lineage")
             lines.append("")
-            lines.append(f"- chain_head: `{lineage['chain_head']}`")
+            lines.append(f"- chain_head: `{shown(lineage['chain_head'])}`")
             if lineage.get('superseded_by'):
-                lines.append(f"- superseded_by: `{lineage['superseded_by']}`")
+                lines.append(f"- superseded_by: `{shown(lineage['superseded_by'])}`")
             for prior in lineage.get('predecessors') or []:
                 lines.append(
-                    f"- predecessor `{prior['memory_id']}` "
+                    f"- predecessor `{shown(prior['memory_id'])}` "
                     f"superseded_at `{prior['superseded_at']}`"
                 )
             if lineage.get('merge_of'):
-                lines.append(f"- merge_of: `{', '.join(lineage['merge_of'])}`")
+                lines.append(
+                    f"- merge_of: `{', '.join(shown(item) for item in lineage['merge_of'])}`"
+                )
             for annotation in lineage.get('annotations') or []:
                 lines.append(
                     f"- annotation [{annotation.get('class')}] "
@@ -195,10 +239,8 @@ def _render_markdown(payload: dict) -> str:
             lines.append("")
         elif payload.get('lineage_note'):
             lines += [f"_{payload['lineage_note']}_", ""]
-        events = payload.get('events') or {}
         lines.append(
-            f"## Events ({events.get('total', 0)} retained, "
-            f"{events.get('own_total', 0)} owned by this revision; showing "
+            f"## Events ({events.get('total', 0)} retained; showing "
             f"{events.get('returned', 0)})"
         )
         lines.append("")
@@ -238,7 +280,7 @@ def _render_markdown(payload: dict) -> str:
                 lines += ["", context['parent_excerpt'][:600]]
             for sibling in siblings:
                 label = sibling.get('section_path') or sibling.get('passage_ordinal')
-                lines.append(f"- `{sibling.get('chunk_id')}` ({label}): "
+                lines.append(f"- `{shown(sibling.get('chunk_id'))}` ({label}): "
                              f"{(sibling.get('excerpt') or '')[:160]}")
     if payload.get('audit_log'):
         lines += ["", f"- audit_log: `{payload['audit_log']}`"]
@@ -277,6 +319,8 @@ def cmd_inspect(args) -> int:
             stream=sys.stderr,
         )
         return exit_codes.USAGE
+    except EvidenceIdentityError as exc:
+        return render_reference_refusal(exc, command='daecore reports inspect')
     except StaleEvidenceReference as exc:
         term.step(
             "fail",

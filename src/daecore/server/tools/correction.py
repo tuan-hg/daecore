@@ -16,25 +16,32 @@ from __future__ import annotations
 
 from mcp.server.mcpserver import Context
 
+from daecore.evidence_identity import EvidenceIdentityError
+from daecore.memory.reference import resolve_evidence_reference
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
-def _canonical_evidence_ref_exists(ref: str) -> bool:
-    """Resolve a corpus evidence id against the currently served generation."""
+def _resolve_corpus_evidence_ref(ref: str) -> str | None:
+    """Return the canonical current corpus reference ``ref`` names."""
     try:
         import daecore.server as _s
 
-        chunk_id = ref[len('corpus:'):] if ref.startswith('corpus:') else ref
         searcher = _s._get_searcher()
+        canonical = resolve_evidence_reference(
+            ref,
+            index_conn=searcher.conn,
+        )
         row = searcher.conn.execute(
             "SELECT 1 FROM chunks WHERE id = ? AND memory_id IS NULL "
             "AND invalid_at IS NULL AND served_to IS NULL LIMIT 1",
-            (chunk_id,),
+            (canonical,),
         ).fetchone()
-        return row is not None
+        return canonical if row is not None else None
+    except EvidenceIdentityError:
+        return None
     except Exception:  # noqa: BLE001 - unavailable generation fails closed
-        return False
+        return None
 
 
 @mcp.tool()
@@ -115,7 +122,7 @@ def supersede_memory(
         content=new_content,
         correction_reason=correction_reason,
         evidence_refs=evidence_refs,
-        evidence_ref_exists=_canonical_evidence_ref_exists,
+        evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
         return prepared.as_text()
@@ -215,7 +222,6 @@ def supersede_memory(
         # orphan compensation.
         winner = store.remember(
             new_content,
-            producer_kind='agent_write',
             producer_id=agent_runtime,
             linked_memory_ids=[target.id],
             metadata=replacement_meta,
@@ -239,7 +245,7 @@ def supersede_memory(
             runtime=agent_runtime,
             session=agent_session,
             evidence_refs=evidence_refs,
-            evidence_ref_exists=_canonical_evidence_ref_exists,
+            evidence_ref_resolver=_resolve_corpus_evidence_ref,
             now=now,
         )
     except (CorrectionError, OSError) as e:
@@ -364,7 +370,7 @@ def merge_memories(
         content=new_content,
         correction_reason=correction_reason,
         evidence_refs=evidence_refs,
-        evidence_ref_exists=_canonical_evidence_ref_exists,
+        evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
         return prepared.as_text()
@@ -471,7 +477,6 @@ def merge_memories(
     # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
     winner = store.remember(
         new_content,
-        producer_kind='agent_write',
         producer_id=agent_runtime,
         linked_memory_ids=list(distinct),
         metadata=replacement_meta,
@@ -492,7 +497,7 @@ def merge_memories(
             runtime=agent_runtime,
             session=agent_session,
             evidence_refs=evidence_refs,
-            evidence_ref_exists=_canonical_evidence_ref_exists,
+            evidence_ref_resolver=_resolve_corpus_evidence_ref,
             now=now,
         )
     except (CorrectionError, OSError) as e:
@@ -679,7 +684,7 @@ def annotate_memory(
         annotation_class=annotation_class,
         content=content,
         evidence_refs=evidence_refs,
-        evidence_ref_exists=_canonical_evidence_ref_exists,
+        evidence_ref_resolver=_resolve_corpus_evidence_ref,
     )
     if isinstance(prepared, MemoryActionRefusal):
         return prepared.as_text()
@@ -711,7 +716,7 @@ def annotate_memory(
             evidence_refs=evidence_refs,
             runtime=agent_runtime,
             session=agent_session,
-            evidence_ref_exists=_canonical_evidence_ref_exists,
+            evidence_ref_resolver=_resolve_corpus_evidence_ref,
         )
     except CorrectionError as e:
         return f"ERROR: {e}"

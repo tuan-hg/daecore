@@ -247,7 +247,6 @@ def test_non_green_checks_show_only_reason_relevant_diagnostic_counts(
                 {
                     "consistency_faults": 1,
                     "records": 1_953,
-                    "relations": 208,
                     "events": 67_328,
                 }
                 if area is AssuranceArea.MEMORY_LIFECYCLE
@@ -268,7 +267,7 @@ def test_non_green_checks_show_only_reason_relevant_diagnostic_counts(
     render_human(result, stream=stream)
 
     rendered = stream.getvalue()
-    assert "1 consistency fault · 1,953 records · 208 relations" in rendered
+    assert "1 consistency fault · 1,953 records" in rendered
     assert "67,328" not in rendered
     memory_check = next(
         check

@@ -12,11 +12,13 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli import exit_codes, inspect_commands
+from daecore.evidence_identity import abbreviate
+from tests._helpers.evidence_ids import mem_ref
 
 
 def _args(**overrides):
     base = dict(
-        inspect_target='mem_x',
+        inspect_target=mem_ref('x'),
         memory_id=None,
         format='json',
         include_bodies=False,
@@ -56,7 +58,7 @@ def test_direct_reference_routes_through_the_core_as_json(
     monkeypatch, capsys, cli_seams,
 ):
     calls = _stub_core(
-        monkeypatch, result={'reference': 'mem_x', 'lane': 'owned_memory'},
+        monkeypatch, result={'reference': mem_ref('x'), 'lane': 'owned_memory'},
     )
 
     code = inspect_commands.cmd_inspect(
@@ -64,26 +66,26 @@ def test_direct_reference_routes_through_the_core_as_json(
     )
 
     assert code == exit_codes.OK
-    assert calls['reference'] == 'mem_x'
+    assert calls['reference'] == mem_ref('x')
     # The CLI threads the issued continuation and the body knob into the
     # shared core instead of paginating or expanding on its own.
     assert calls['kwargs']['cursor'] == 'issued-token'
     assert calls['kwargs']['include_bodies'] is True
     payload = json.loads(capsys.readouterr().out)
-    assert payload['reference'] == 'mem_x'
+    assert payload['reference'] == mem_ref('x')
 
 
 def test_record_form_uses_the_explicit_memory_id(monkeypatch, capsys, cli_seams):
     calls = _stub_core(
-        monkeypatch, result={'reference': 'mem_9', 'lane': 'owned_memory'},
+        monkeypatch, result={'reference': mem_ref('9'), 'lane': 'owned_memory'},
     )
 
     code = inspect_commands.cmd_inspect(
-        _args(inspect_target='record', memory_id='mem_9'),
+        _args(inspect_target='record', memory_id=mem_ref('9')),
     )
 
     assert code == exit_codes.OK
-    assert calls['reference'] == 'mem_9'
+    assert calls['reference'] == mem_ref('9')
 
 
 def test_record_form_without_memory_id_is_a_usage_error(capsys, cli_seams):
@@ -128,7 +130,7 @@ def test_owned_record_inspection_end_to_end_markdown(monkeypatch, capsys, tmp_pa
 
     out = capsys.readouterr().out
     assert code == exit_codes.OK
-    assert f'# Evidence: {record.id}' in out
+    assert f'# Evidence: {abbreviate(record.id)}' in out
     assert 'lane: `owned_memory`' in out
     # The lifecycle block shows the derived state AND the event it rests on,
     # so an operator can check the derivation instead of taking it on faith.

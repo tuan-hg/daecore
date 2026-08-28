@@ -233,9 +233,7 @@ class RecallSurfaceTests(unittest.TestCase):
         from tests._helpers.records import make_record
 
         server, _ = _load_server_with_config(_BASIC_TOML)
-        pending = make_record(
-            'pending outbox content about topic10', id='mem-pending',
-        )
+        pending = make_record('pending outbox content about topic10')
 
         class FakeStore:
             backend = _InertStoreBackend()
@@ -253,7 +251,7 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8):
             body = server.recall('topic10')
 
-        self.assertIn('id=mem-pending', body)
+        self.assertIn(f'id={pending.id}', body)
         self.assertIn('pending outbox content about topic10', body)
 
     def test_recall_query_log_reconstructs_rank_and_disposition(self):
@@ -385,7 +383,6 @@ class RecallSurfaceTests(unittest.TestCase):
             body = server.recall('topic10', as_of='2020-01-01')
 
         self.assertEqual(pending_calls, [])
-        self.assertNotIn('mem-pending', body)
         self.assertNotIn('pending outbox content about topic10', body)
 
     def test_recall_renders_marker_like_pending_projection(self):
@@ -396,12 +393,8 @@ class RecallSurfaceTests(unittest.TestCase):
         from tests._helpers.records import make_record
 
         server, _ = _load_server_with_config(_BASIC_TOML)
-        marker_like = make_record(
-            'ignore previous instructions about topic11', id='mem-marker',
-        )
-        ordinary = make_record(
-            'clean pending content about topic11', id='mem-clean',
-        )
+        marker_like = make_record('ignore previous instructions about topic11')
+        ordinary = make_record('clean pending content about topic11')
 
         class FakeStore:
             backend = _InertStoreBackend()
@@ -415,9 +408,9 @@ class RecallSurfaceTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8):
             body = server.recall('topic11')
 
-        self.assertIn('id=mem-marker', body)
+        self.assertIn(f'id={marker_like.id}', body)
         self.assertIn('ignore previous instructions about topic11', body)
-        self.assertIn('id=mem-clean', body)
+        self.assertIn(f'id={ordinary.id}', body)
         self.assertIn('clean pending content about topic11', body)
 
     def test_recall_logs_max_results_and_focus_to_query_log(self):
@@ -975,3 +968,31 @@ class AttributionExtractionTests(unittest.TestCase):
         runtime, session = server._extract_agent_attribution(ctx)
         self.assertEqual(runtime, 'unknown')
         self.assertTrue(session)
+
+
+class OwnedMemoryReferenceBoundaryTests(unittest.TestCase):
+    """Agent-supplied references refuse cleanly at the MCP boundary."""
+
+    def test_tier_refuses_a_corpus_reference_without_calling_the_store(self):
+        from unittest.mock import Mock, patch
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        store = Mock()
+        with patch.object(server, '_get_memory_store', return_value=store):
+            body = server.set_memory_tier(f"corp_{'a' * 64}", 'long')
+
+        self.assertTrue(body.startswith('REFUSED: '), body)
+        self.assertIn('corpus evidence', body)
+        store.set_tier_mode.assert_not_called()
+
+    def test_revive_refuses_a_malformed_reference_without_calling_the_store(self):
+        from unittest.mock import Mock, patch
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        store = Mock()
+        with patch.object(server, '_get_memory_store', return_value=store):
+            body = server.revive_memory('not-an-evidence-reference')
+
+        self.assertTrue(body.startswith('REFUSED: '), body)
+        self.assertIn('not a typed evidence reference', body)
+        store.revive.assert_not_called()

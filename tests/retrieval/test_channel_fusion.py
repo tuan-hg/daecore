@@ -17,6 +17,7 @@ from daecore.retrieval.channel_fusion import (
     shared_order,
 )
 from daecore.retrieval.searcher import SemanticSearcher
+from tests._helpers.evidence_ids import mem_ref
 
 
 class _CountingReranker:
@@ -51,7 +52,7 @@ def _make_searcher(tmp_path, *, corpus=8, memory=8):
         conn.execute(
             'INSERT INTO chunks (id, content, memory_id, source, source_path, title) '
             'VALUES (?, ?, ?, ?, ?, ?)',
-            (f'm{i}', f'memory note {i} ' + 'y' * (30 - i), f'mem_{i}', 'memory',
+            (f'm{i}', f'memory note {i} ' + 'y' * (30 - i), mem_ref(str(i)), 'memory',
              f'memory://mem_{i}', None),
         )
     conn.commit()

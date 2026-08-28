@@ -24,6 +24,7 @@ import pytest
 
 from daecore.retrieval import searcher as searcher_mod
 from daecore.retrieval.searcher import SemanticSearcher
+from tests._helpers.evidence_ids import mem_ref
 
 BATCH = searcher_mod._FETCH_ROWS_BATCH
 LOCAL = 'ws-local'
@@ -101,7 +102,7 @@ def _mixed_pool(size):
     for rowid in range(1, size + 1):
         bucket = rowid % 4
         if bucket == 0:
-            rows.append((rowid, f"mem_{rowid}", None))
+            rows.append((rowid, mem_ref(str(rowid)), None))
         elif bucket == 1:
             rows.append((rowid, None, LOCAL))
         elif bucket == 2:
@@ -293,7 +294,7 @@ def test_a_live_dense_lane_still_drops_unmeasured_foreign_rows(pool):
 
 
 def test_projection_reads_only_the_classifier_columns():
-    rows = [(1, None, LOCAL), (2, 'mem_2', None)]
+    rows = [(1, None, LOCAL), (2, mem_ref('2'), None)]
     conn = _conn(rows)
     try:
         fetched = _searcher(conn)._fetch_scope_rows([1, 2])

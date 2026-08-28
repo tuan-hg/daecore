@@ -40,7 +40,7 @@ def _memory_history_item(rec, *, now) -> dict | None:
         return None
     revision = _to_utc_iso(updated)
     return {
-        'title': f'memory:{rec.id}',
+        'title': str(rec.id),
         'text': rec.content,
         # Without this the query log's `_chunk_summary` stamps '?', and
         # `read_entries(source=...)` can never select a history memory row.
@@ -56,7 +56,7 @@ def _memory_history_item(rec, *, now) -> dict | None:
             attention.value if (attention := rec.attention_state(now)) else None
         ),
         'last_modified': revision,
-        'evidence_ref': f'memory:{rec.id}',
+        'evidence_ref': str(rec.id),
         'revision': revision,
     }
 
@@ -132,7 +132,7 @@ def _corpus_history_item(row) -> dict:
         'origin_subtype': origin_subtype,
         'standing': resolved_standing,
         'last_modified': f'{cd}T00:00:00+00:00' if cd else None,
-        'evidence_ref': f'corpus:{chunk_id}',
+        'evidence_ref': str(chunk_id),
         'revision': str(chunk_id),
     }
 
@@ -222,9 +222,8 @@ def _search_history_merged(
     No query or embedding — pure recency browse. Merges both surfaces, sorts
     newest-first on the ISO last_modified key, caps to max_results. Derived
     memory records are excluded (written/imported only). Corpus items appear
-    only when their corpus_date is stamped (schema-v10+ index); against a
-    freshly-built index the result is memory-only, which is acceptable and
-    never errors.
+    only when their corpus date is stamped; otherwise the result is
+    memory-only, which is acceptable and never errors.
     """
     import daecore.server.search as _pkg
     try:

@@ -7,13 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.coordinates import Origin
 from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
     inspect_memory,
 )
 from daecore.memory.store import MemoryStore
-from tests._helpers.memory_state import append_historical_events
-from tests._helpers.records import seed_coactivation_edges
+from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.memory_state import append_historical_events, set_exact_record_state
+from tests._helpers.records import make_record, seed_coactivation_edges
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
@@ -62,10 +64,10 @@ def _index_conn(rows):
     return conn
 
 
-def _append_used(store, record_id, count):
+def _append_audit_events(store, record_id, count):
     from daecore.memory.schema import MemoryEvent, MemoryEventType
     append_historical_events(store, [
-        MemoryEvent(record_id, MemoryEventType.USED, reason=f'r{index}')
+        MemoryEvent(record_id, MemoryEventType.REINFORCED, reason=f'r{index}')
         for index in range(count)
     ])
 
@@ -129,7 +131,7 @@ def test_delivered_query_history_discloses_its_bounded_tail():
         delivered_query_count_for=lambda _id: _QUERY_OCCURRENCE_LIMIT + 7,
     )
 
-    payload = _delivered_queries_payload(store, 'mem_x')
+    payload = _delivered_queries_payload(store, mem_ref('x'))
 
     assert payload['total'] == _QUERY_OCCURRENCE_LIMIT + 7
     assert payload['returned'] == _QUERY_OCCURRENCE_LIMIT
@@ -146,7 +148,7 @@ def test_lifecycle_explanation_does_not_claim_the_anchor_caused_a_latched_bounda
     inspected = created + timedelta(days=2)
     store = MemoryStore(_config(tmp_path))
     record = store.remember('legacy dormant evidence', now=created)
-    # A retained legacy DORMANCY event can move this boundary earlier while
+    # A stored DORMANCY occurrence can move this boundary earlier while
     # the latest qualifying anchor remains CREATED. Inspection must report
     # those as separate facts instead of claiming the anchor caused the latch.
     record.dormant_at = created + timedelta(days=1)
@@ -215,7 +217,7 @@ def test_events_paginate_through_an_opaque_continuation(tmp_path):
     )
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'paginated events', ['decision'])
-    _append_used(store, record.id, _EVENTS_PAGE_DEFAULT + 5)
+    _append_audit_events(store, record.id, _EVENTS_PAGE_DEFAULT + 5)
 
     first = inspect_memory(record.id, store=store)['events']
     assert first['total'] == _EVENTS_PAGE_DEFAULT + 6
@@ -252,7 +254,7 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
     store = MemoryStore(_config(tmp_path))
     paged = _remember_typed(store, 'record with many events', ['decision'])
     other = _remember_typed(store, 'an unrelated record', ['decision'])
-    _append_used(store, paged.id, _EVENTS_PAGE_DEFAULT + 5)
+    _append_audit_events(store, paged.id, _EVENTS_PAGE_DEFAULT + 5)
 
     token = inspect_memory(paged.id, store=store)['events']['continuation']
     assert token
@@ -284,10 +286,12 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
 
 def test_mirrored_record_exposes_no_daecore_lineage(tmp_path):
     store = MemoryStore(_config(tmp_path))
-    record = _remember_typed(
-        store, 'imported mirror body', ['observation'],
-        producer_kind='native_import', producer_id='claude',
+    record = make_record(
+        'imported mirror body',
+        origin=Origin.IMPORTED,
+        origin_subtype='claude',
     )
+    set_exact_record_state(store, [record])
 
     payload = inspect_memory(record.id, store=store)
 
@@ -297,9 +301,11 @@ def test_mirrored_record_exposes_no_daecore_lineage(tmp_path):
 
 
 def test_corpus_inspection_returns_exact_occurrence_and_context():
+    target_id = corp_ref('chunk-a')
+    sibling_id = corp_ref('chunk-b')
     conn = _index_conn([
         {
-            'id': 'chunk-a', 'content': 'exact occurrence text',
+            'id': target_id, 'content': 'exact occurrence text',
             'source': 'docs', 'source_path': 'docs/a.md',
             'section_path': '## A', 'origin': 'declared',
             'content_types': '["decision"]',
@@ -308,13 +314,13 @@ def test_corpus_inspection_returns_exact_occurrence_and_context():
             'passage_content_hash': 'hash-a', 'parent_id': None,
         },
         {
-            'id': 'chunk-b', 'content': 'sibling section text',
+            'id': sibling_id, 'content': 'sibling section text',
             'source': 'docs', 'source_path': 'docs/a.md',
             'section_path': '## B', 'origin': 'declared', 'parent_id': None,
         },
     ])
 
-    payload = inspect_memory('chunk-a', index_conn=conn)
+    payload = inspect_memory(target_id, index_conn=conn)
 
     assert payload['lane'] == 'source_projection'
     occurrence = payload['occurrence']
@@ -324,7 +330,7 @@ def test_corpus_inspection_returns_exact_occurrence_and_context():
     assert occurrence['standing'] == 'canonical'
     assert payload['lineage'] is None
     sibling_ids = [s['chunk_id'] for s in payload['context']['siblings']]
-    assert sibling_ids == ['chunk-b']
+    assert sibling_ids == [sibling_id]
     # A source projection has no Daecore lifecycle, chain, or delivery
     # history: absence is stated explicitly rather than fabricated.
     assert payload['lifecycle'] is None
@@ -333,27 +339,30 @@ def test_corpus_inspection_returns_exact_occurrence_and_context():
 
 
 def test_corpus_inspection_hydrates_parent_and_passage_siblings():
+    first_id = corp_ref('child-1')
+    second_id = corp_ref('child-2')
+    parent_id = corp_ref('parent-x')
     conn = _index_conn([
         {
-            'id': 'child-1', 'content': 'passage one', 'source': 'docs',
+            'id': first_id, 'content': 'passage one', 'source': 'docs',
             'source_path': 'docs/long.md', 'origin': 'declared',
-            'parent_id': 'parent-x', 'passage_ordinal': 1,
+            'parent_id': parent_id, 'passage_ordinal': 1,
         },
         {
-            'id': 'child-2', 'content': 'passage two', 'source': 'docs',
+            'id': second_id, 'content': 'passage two', 'source': 'docs',
             'source_path': 'docs/long.md', 'origin': 'declared',
-            'parent_id': 'parent-x', 'passage_ordinal': 2,
+            'parent_id': parent_id, 'passage_ordinal': 2,
         },
     ])
     conn.execute(
         'INSERT INTO chunk_parents (id, content) VALUES (?, ?)',
-        ('parent-x', 'the retained canonical parent body'),
+        (parent_id, 'the retained canonical parent body'),
     )
 
-    payload = inspect_memory('child-1', index_conn=conn)
+    payload = inspect_memory(first_id, index_conn=conn)
 
     assert payload['context']['parent_excerpt'].startswith('the retained')
-    assert [s['chunk_id'] for s in payload['context']['siblings']] == ['child-2']
+    assert [s['chunk_id'] for s in payload['context']['siblings']] == [second_id]
 
 
 @pytest.mark.parametrize('parented', [True, False])
@@ -365,33 +374,36 @@ def test_corpus_context_is_the_neighbourhood_not_the_document_opening(parented):
     presented as its neighbours. A two-chunk fixture cannot catch that; this
     inspects the middle of a 40-passage document.
     """
+    parent_id = corp_ref('parent-y')
+    passage_ids = [corp_ref(f'p{i:02d}') for i in range(40)]
     rows = [
         {
-            'id': f'p{i:02d}', 'content': f'passage number {i}',
+            'id': passage_ids[i], 'content': f'passage number {i}',
             'source': 'docs', 'source_path': 'docs/long.md',
             'origin': 'declared', 'section_path': f'## s{i}',
             'passage_ordinal': i,
-            **({'parent_id': 'parent-y'} if parented else {}),
+            **({'parent_id': parent_id} if parented else {}),
         }
         for i in range(40)
     ]
     conn = _index_conn(rows)
     conn.execute(
         'INSERT INTO chunk_parents (id, content) VALUES (?, ?)',
-        ('parent-y', 'the retained canonical parent body'),
+        (parent_id, 'the retained canonical parent body'),
     )
 
-    payload = inspect_memory('p30', index_conn=conn)
+    payload = inspect_memory(passage_ids[30], index_conn=conn)
     siblings = [s['chunk_id'] for s in payload['context']['siblings']]
 
     assert siblings, 'the occurrence must carry surrounding context'
-    # Centred on p30, never the document opening, and never the target itself.
-    assert 'p29' in siblings and 'p31' in siblings
-    assert 'p00' not in siblings
-    assert 'p30' not in siblings
+    # Centred on passage 30, never the document opening or the target itself.
+    assert passage_ids[29] in siblings and passage_ids[31] in siblings
+    assert passage_ids[0] not in siblings
+    assert passage_ids[30] not in siblings
     # Bounded, and returned in reading order rather than distance order.
     assert len(siblings) <= 8
-    assert siblings == sorted(siblings)
+    positions = [passage_ids.index(reference) for reference in siblings]
+    assert positions == sorted(positions)
 
 
 def test_stale_reference_fails_explicitly_without_substitution(tmp_path):
@@ -399,27 +411,32 @@ def test_stale_reference_fails_explicitly_without_substitution(tmp_path):
     _remember_typed(store, 'a very similar body', ['decision'])
     conn = _index_conn([
         {
-            'id': 'chunk-live', 'content': 'a very similar body',
+            'id': corp_ref('chunk-live'), 'content': 'a very similar body',
             'source': 'docs', 'source_path': 'docs/a.md', 'origin': 'declared',
         },
     ])
 
     with pytest.raises(StaleEvidenceReference, match='run recall again'):
-        inspect_memory('chunk-replaced', store=store, index_conn=conn)
+        inspect_memory(corp_ref('chunk-replaced'), store=store, index_conn=conn)
 
 
 def test_memory_projection_reference_resolves_to_the_store_record(tmp_path):
+    from daecore.storage import memory_chunk_id
+
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'projected memory body', ['decision'])
+    # The projection row id comes from the production minter, so this pins the
+    # shape memory_chunk_id actually writes rather than one it used to.
+    projected_id = memory_chunk_id(record.id)
     conn = _index_conn([
         {
-            'id': f'mem:{record.id}', 'content': 'projected memory body',
+            'id': projected_id, 'content': 'projected memory body',
             'source': 'memory', 'source_path': f'memory://{record.id}',
             'origin': 'authored', 'memory_id': record.id,
         },
     ])
 
-    payload = inspect_memory(f'mem:{record.id}', store=store, index_conn=conn)
+    payload = inspect_memory(projected_id, store=store, index_conn=conn)
 
     assert payload['lane'] == 'owned_memory'
     assert payload['record']['memory_id'] == record.id

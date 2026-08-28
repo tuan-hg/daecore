@@ -8,6 +8,7 @@ from datetime import UTC
 
 from daecore import term
 from daecore.cli import data, exit_codes
+from daecore.evidence_identity import EvidenceKind, classify
 from daecore.term import format_duration_ms_with_seconds
 
 _INGESTION_JSON_SCHEMA = 2
@@ -567,11 +568,19 @@ def cmd_explain(args):
     import daecore.cli.retrieval_commands as _pkg
     from daecore.agentic import explain_query, render_explain_markdown
     from daecore.cli.explain_commands import cmd_explain_memory
-    from daecore.memory.store import MemoryStore
 
     config = _pkg._load_config(args)
-    if str(args.query).startswith('mem_') and MemoryStore(config).get(args.query) is not None:
+    # A typed owned-memory reference asks for provenance, never for a search
+    # over its own text; an unknown one is reported as such rather than
+    # silently reinterpreted as a query.
+    kind = classify(args.query)
+    if kind is EvidenceKind.MEMORY:
         return cmd_explain_memory(args)
+    if kind is not None:
+        term.step('fail', 'that reference cannot be explained',
+                  detail=f'{args.query} is {kind.label}, not Daecore-owned memory',
+                  stream=sys.stderr)
+        return exit_codes.FAILED
     try:
         report = explain_query(
             config,

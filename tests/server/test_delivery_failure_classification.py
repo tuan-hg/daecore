@@ -4,6 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from daecore.server import delivery
+from tests._helpers.evidence_ids import mem_ref
 
 
 def test_invalid_store_state_releases_the_receipt(tmp_path, monkeypatch) -> None:
@@ -19,7 +20,7 @@ def test_invalid_store_state_releases_the_receipt(tmp_path, monkeypatch) -> None
             bundle={
                 'query': 'q',
                 'items': [{
-                    'memory_id': 'mem_x',
+                    'memory_id': mem_ref('x'),
                     'kind': 'owned_memory',
                     'revision_identity': 'r' * 64,
                     'score_kind': 'hybrid_fused',

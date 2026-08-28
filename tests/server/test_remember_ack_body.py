@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from daecore.server.tools.memory import _format_remember_success_body
+from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.records import make_record
 
 
 def _stored(*, complete: bool):
     return make_record(
         'a durable decision',
-        id='mem_abc',
+        id=mem_ref('abc'),
         content_types=['decision'],
         facet_posteriors={'decision': 0.91} if complete else None,
         classifier_version='classifier-current' if complete else None,
@@ -18,7 +19,7 @@ def _stored(*, complete: bool):
 
 def _body(*, complete: bool) -> str:
     return _format_remember_success_body(
-        'mem_abc',
+        mem_ref('abc'),
         _stored(complete=complete),
         workspace_label='daecore',
         agent_runtime='claude-code',

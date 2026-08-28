@@ -60,6 +60,7 @@ def inspect_memory(
             `events.continuation`. Omit for the first page.
     """
     import daecore.server as _s
+    from daecore.evidence_identity import EvidenceIdentityError
     from daecore.memory.evidence_inspection import (
         InvalidContinuation,
         StaleEvidenceReference,
@@ -107,7 +108,7 @@ def inspect_memory(
             sort_keys=True,
         )
         hits = 0
-    except StaleEvidenceReference as exc:
+    except (EvidenceIdentityError, StaleEvidenceReference) as exc:
         stale = True
         body = json.dumps(
             {

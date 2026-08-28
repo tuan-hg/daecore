@@ -49,7 +49,6 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     "memory_consistency_failed": (
         ("consistency_faults", "consistency fault", "consistency faults", False),
         ("records", "record", "records", False),
-        ("relations", "relation", "relations", False),
     ),
     "model_functional_probe_failed": (
         ("failed_model_probes", "failed model probe", "failed model probes", False),

@@ -13,6 +13,7 @@ from daecore.memory.lifecycle import TierMode
 from daecore.memory.schema import utc_now
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import search as server_search
+from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.records import make_record
 
 
@@ -29,7 +30,7 @@ def facet_searcher():
         (None, None, None, json.dumps(["trap", "mechanism"]), "live"),
         (None, None, None, json.dumps(["decision"]), "live"),
         (None, None, None, json.dumps(["trap"]), "sealed"),
-        ("mem_1", None, None, json.dumps(["trap"]), None),
+        (mem_ref("1"), None, None, json.dumps(["trap"]), None),
         (None, None, "2026-01-01", json.dumps(["trap"]), "live"),
         (None, "2026-01-02", None, json.dumps(["trap"]), "live"),
     ]
@@ -120,7 +121,7 @@ def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(
 ) -> None:
     record = make_record(
         "Deployment failure root cause.",
-        id="mem_current",
+        id=mem_ref("current"),
         tags=["deployment"],
         tier_mode=TierMode.PINNED_LONG,
         valid_at=datetime(2026, 2, 1, tzinfo=UTC),
@@ -147,7 +148,7 @@ def test_memory_timeline_is_read_only_and_uses_current_coordinate_labels(
     )
 
     assert len(items) == 1
-    assert items[0]["memory_id"] == "mem_current"
+    assert items[0]["memory_id"] == mem_ref("current")
     assert items[0]["kind"] == "owned_memory"
     assert items[0]["origin"] == "authored"
     assert items[0]["standing"] == "provisional"
@@ -161,7 +162,7 @@ def test_memory_timeline_keeps_dormant_records_unless_explicitly_excluded(
     """A timeline is a chronology, so dormancy narrows it only on request."""
     dormant = make_record(
         "Deployment dormant timeline fact.",
-        id="mem_dormant",
+        id=mem_ref("dormant"),
         tags=["deployment"],
         valid_at=datetime(2026, 2, 1, tzinfo=UTC),
         observed_at=datetime(2026, 2, 2, tzinfo=UTC),
@@ -190,6 +191,6 @@ def test_memory_timeline_keeps_dormant_records_unless_explicitly_excluded(
         include_dormant=False,
     )
 
-    assert [item["memory_id"] for item in default_items] == ["mem_dormant"]
+    assert [item["memory_id"] for item in default_items] == [mem_ref("dormant")]
     assert default_items[0]["attention"] == "dormant"
     assert filtered_items == []

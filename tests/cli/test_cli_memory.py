@@ -8,6 +8,8 @@ import types
 
 import pytest
 
+from tests._helpers.evidence_ids import corr_ref, mem_ref
+
 
 def _stub_deps() -> None:
     if 'sqlite_vec' not in sys.modules:
@@ -77,9 +79,9 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str |
             {'memory_cmd': 'search', 'query': 'needle', 'limit': 3},
         ),
         (
-            ['daecore', 'memory', 'tier', 'mem_1', 'long'],
+            ['daecore', 'memory', 'tier', mem_ref('1'), 'long'],
             'cmd_memory_tier',
-            {'memory_cmd': 'tier', 'id': 'mem_1', 'mode': 'long'},
+            {'memory_cmd': 'tier', 'id': mem_ref('1'), 'mode': 'long'},
         ),
         (
             ['daecore', 'memory', 'sync-native', '--confirm-detected', '--format', 'json'],
@@ -87,9 +89,9 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str |
             {'memory_cmd': 'sync-native', 'confirm_detected': True, 'format': 'json'},
         ),
         (
-            ['daecore', 'memory', 'revert-correction', 'corr_123', '--reason', 'oops'],
+            ['daecore', 'memory', 'revert-correction', corr_ref('123'), '--reason', 'oops'],
             'cmd_correction_revert',
-            {'cmd': 'memory', 'memory_cmd': 'revert-correction', 'correction_id': 'corr_123', 'reason': 'oops'},
+            {'cmd': 'memory', 'memory_cmd': 'revert-correction', 'correction_id': corr_ref('123'), 'reason': 'oops'},
         ),
         (
             ['daecore', 'store', 'export', '--format', 'portable', 'backup.jsonl'],
@@ -126,23 +128,23 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str |
             },
         ),
         (
-            ['daecore', 'reports', 'inspect', 'record', 'mem_123', '--format', 'json'],
+            ['daecore', 'reports', 'inspect', 'record', mem_ref('123'), '--format', 'json'],
             'cmd_inspect',
             {
                 'cmd': 'reports',
                 'reports_cmd': 'inspect',
                 'inspect_target': 'record',
-                'memory_id': 'mem_123',
+                'memory_id': mem_ref('123'),
                 'format': 'json',
             },
         ),
         (
-            ['daecore', 'reports', 'inspect', 'mem_123'],
+            ['daecore', 'reports', 'inspect', mem_ref('123')],
             'cmd_inspect',
             {
                 'cmd': 'reports',
                 'reports_cmd': 'inspect',
-                'inspect_target': 'mem_123',
+                'inspect_target': mem_ref('123'),
                 'memory_id': None,
                 'format': 'markdown',
             },
@@ -314,18 +316,16 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     from daecore.cli.common import _load_config
     from daecore.cli.memory_commands import cmd_memory_map
     from daecore.cli.memory_commands.inventory import MEMORY_MAP_SCHEMA_VERSION
-    from daecore.memory import TierMode
-    from daecore.memory.schema import MemoryRecord
     from daecore.memory.store import MemoryStore
+    from tests._helpers.records import make_record
 
     # Seed through the same single-authority resolver cmd_memory_map uses.
     store = MemoryStore(_load_config(types.SimpleNamespace()))
-    set_exact_record_state(store, [MemoryRecord(
-        id='cli_map_test_1',
-        content='Mirror Daecore changes to the sibling OSS repo.',
-        tier_mode=TierMode.AUTO,
+    record = make_record(
+        'Mirror Daecore changes to the sibling OSS repo.',
         content_types=['trap'],
-    )])
+    )
+    set_exact_record_state(store, [record])
     def _args(**overrides):
         base = dict(
             type=None, tier=None, tier_mode=None, attention=None, workspace=None,
@@ -347,4 +347,4 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     listing = json.loads(capsys.readouterr().out)
     assert listing['ok'] is True
     assert listing['count'] == 1
-    assert listing['records'][0]['id'] == 'cli_map_test_1'
+    assert listing['records'][0]['id'] == record.id

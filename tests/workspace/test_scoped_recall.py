@@ -35,6 +35,7 @@ from daecore.workspace.registry import (
 )
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
 from tests._config_factory import load_test_config as load_config
+from tests._helpers.evidence_ids import mem_ref
 
 _DIM = 768
 _INDEX_KEY = b"W" * 32
@@ -406,6 +407,7 @@ class TestRowidsForWorkspace:
         # memory_id, not by NULL workspace_id.
         cfg = _build_two_workspace_index(tmp_path)
         from daecore import storage
+        from tests._helpers.evidence_ids import mem_ref
 
         conn = storage.open_db(
             resolve_index_path(cfg.index_path),
@@ -413,8 +415,8 @@ class TestRowidsForWorkspace:
         )
         try:
             conn.execute(
-                """UPDATE chunks
-                   SET memory_id = 'mem-test',
+                f"""UPDATE chunks
+                   SET memory_id = '{mem_ref("scoped-recall-stamp")}',
                        correction_revision_identity = 'rev-test',
                        corpus_state = NULL,
                        corpus_state_reason = NULL,
@@ -979,7 +981,7 @@ class TestMemoryAxisScoping:
                         return [
                             {"memory_id": clean_a.id, "score": 0.9},
                             {"memory_id": clean_b.id, "score": 0.8},
-                            {"memory_id": "mem_pre_rekey_legacy_id", "score": 0.7},
+                            {"memory_id": mem_ref("pre_rekey_legacy_id"), "score": 0.7},
                         ]
 
                 hits = hybrid_memory_hits(

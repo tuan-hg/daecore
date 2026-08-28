@@ -11,6 +11,7 @@ from daecore.memory.store import MemoryStore
 from daecore.retrieval.searcher import SearchResults
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
+from tests._helpers.evidence_ids import mem_ref
 
 
 def _corpus_item() -> dict:
@@ -80,8 +81,8 @@ def test_memory_channel_is_relevance_ranked_not_facet_filtered(
     """Facets describe what a passage does; they never gate membership."""
     memory = {
         "items": [
-            _memory_item(memory_id="mem_observation", content_type="observation"),
-            _memory_item(memory_id="mem_trap", content_type="trap"),
+            _memory_item(memory_id=mem_ref("observation"), content_type="observation"),
+            _memory_item(memory_id=mem_ref("trap"), content_type="trap"),
         ]
     }
     monkeypatch.setattr(
@@ -91,8 +92,8 @@ def test_memory_channel_is_relevance_ranked_not_facet_filtered(
 
     body = recall_boundary("deployment failure", ctx=None)
 
-    assert "mem_observation" in body
-    assert "mem_trap" in body
+    assert mem_ref("observation") in body
+    assert mem_ref("trap") in body
 
 
 def test_the_packet_is_flat_with_no_channel_grouping(
@@ -107,7 +108,7 @@ def test_the_packet_is_flat_with_no_channel_grouping(
     monkeypatch.setattr(
         "daecore.retrieval.context_composer.retrieve_memory_context",
         lambda *_args, **_kwargs: {
-            "items": [_memory_item(memory_id="mem_trap", content_type="trap")],
+            "items": [_memory_item(memory_id=mem_ref("trap"), content_type="trap")],
         },
     )
 
@@ -167,7 +168,7 @@ def test_memory_retrieval_receives_no_workspace_filters(
 
     def _retrieve(*_args, **kwargs):
         calls.append(kwargs)
-        return {"items": [_memory_item(memory_id="mem_trap", content_type="trap")]}
+        return {"items": [_memory_item(memory_id=mem_ref("trap"), content_type="trap")]}
 
     monkeypatch.setattr(
         "daecore.retrieval.context_composer.retrieve_memory_context",

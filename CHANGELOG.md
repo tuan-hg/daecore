@@ -6,6 +6,26 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: every durable evidence reference now states what owns it
+  (2026-08-28).** Owned memory, imported memory, corpus evidence, lifecycle
+  events, correction operations, and retained relationship edges now use one
+  typed full-width identity grammar. Human output prints a copyable 128-bit
+  abbreviation and lengthens or refuses it when needed; JSON, MCP, and stored
+  state keep the full reference. Ordinary `remember` can create only
+  Daecore-owned content-addressed memory. Native imports remain source-owned
+  and derive their identity from recorded source provenance, while corpus
+  evidence stays under the index writer. Wrong-kind references are refused
+  before a write or lookup reaches the wrong authority.
+
+  Canonical store/payload schema 8 and index schema 20 are a clean cut: the
+  runtime carries no predecessor reader or compatibility switch. The one-time
+  external converter proves every old-to-new mapping, digest-proves and drops
+  retired event vocabulary without decrypting it to plaintext, drops retired
+  relation tables, retires the old index, and keeps a verified encrypted
+  rollback preimage. Final verification now requires the product's
+  cold rebuild to publish a current typed index rather than accepting a missing
+  one as success.
+
 - **Fixed: automatic configuration rebuilds and Doctor agree with the served
   index generation (2026-08-27).** Configuration-triggered corpus rebuilds now
   enter through the registered `live-reindex-watcher` operation scope, so the

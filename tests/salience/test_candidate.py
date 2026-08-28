@@ -5,15 +5,18 @@ from datetime import UTC, datetime
 
 from daecore.memory.coordinates import Origin
 from daecore.memory.lifecycle import TierMode
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.schema import MemoryRecord, memory_id
 from daecore.salience.candidate import SalienceCandidate
+from tests._helpers.evidence_ids import corp_ref
 
 
 def test_generated_record_projects_current_coordinates() -> None:
     now = datetime.now(UTC)
+    content = "a durable constraint"
+    linked_id = memory_id("a linked durable constraint")
     record = MemoryRecord(
-        id="m1",
-        content="a durable constraint",
+        id=memory_id(content),
+        content=content,
         tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="codex",
@@ -21,8 +24,8 @@ def test_generated_record_projects_current_coordinates() -> None:
         zone="payments",
         code_anchors=[{"file_path_pattern": "pay.py", "symbol_name": "charge"}],
         valid_at=now,
-        linked_memory_ids=["m2"],
-        evidence={"derived_from": "m9"},
+        linked_memory_ids=[linked_id],
+        evidence={"derived_from": linked_id},
         workspace_id="ws-proj-a",
     )
 
@@ -40,14 +43,14 @@ def test_generated_record_projects_current_coordinates() -> None:
         {"file_path_pattern": "pay.py", "symbol_name": "charge"},
     )
     assert candidate.valid_at == now
-    assert candidate.linked_memory_ids == ("m2",)
+    assert candidate.linked_memory_ids == (linked_id,)
     assert candidate.workspace_id == "ws-proj-a"
 
 
 def test_corpus_hit_projects_entry_channel_and_live_state() -> None:
     candidate = SalienceCandidate.from_corpus_hit(
         {
-            "chunk_id": "c1",
+            "chunk_id": corp_ref("canonical-doc"),
             "text": "canonical doc",
             "score": 0.55,
             "origin": "discovered",

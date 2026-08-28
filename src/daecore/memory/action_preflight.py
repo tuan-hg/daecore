@@ -13,9 +13,19 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from daecore.evidence_identity import (
+    OWNED_MEMORY_KINDS,
+    AmbiguousEvidenceReference,
+    EvidenceIdentityError,
+    EvidenceKind,
+    UnknownEvidenceReference,
+    parse_lookup,
+    require_canonical_kind,
+)
+from daecore.memory.reference import resolve_record_reference
 from daecore.memory.schema import MemoryRecord
 
-EvidenceRefExists = Callable[[str], bool]
+EvidenceRefResolver = Callable[[str], str | None]
 _MAX_EVIDENCE_REFS = 32
 _MAX_EVIDENCE_REF_BYTES = 512
 _MAX_REASON_CHARS = 256
@@ -126,70 +136,109 @@ def _normalize_evidence_refs(
     return tuple(refs), None
 
 
-def _evidence_available(
+def _resolve_evidence(
     records: Mapping[str, MemoryRecord] | None,
     ref: str,
-    evidence_ref_exists: EvidenceRefExists | None,
+    evidence_ref_resolver: EvidenceRefResolver | None,
     *,
     store: Any | None = None,
-) -> bool:
-    memory_ref = ref[len("memory:") :] if ref.startswith("memory:") else ref
-    corpus_ref = ref[len("corpus:") :] if ref.startswith("corpus:") else ref
-    if not ref.startswith("corpus:"):
+) -> str | None:
+    parsed = parse_lookup(ref)
+    if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
         try:
-            memory = (
-                records.get(memory_ref)
-                if records is not None
-                else store.get(memory_ref)
+            if records is not None:
+                canonical = require_canonical_kind(
+                    ref,
+                    parsed.kind,
+                    operation='durable correction evidence',
+                ).text
+                return canonical if records.get(canonical) is not None else None
+            canonical = resolve_record_reference(
+                store,
+                ref,
+                expected=parsed.kind,
+                operation='durable correction evidence',
             )
-            if memory is not None:
-                return True
-        except Exception:  # noqa: BLE001 - inaccessible evidence fails closed
-            return False
-    if evidence_ref_exists is None:
-        return False
+            return canonical if store.get(canonical) is not None else None
+        except UnknownEvidenceReference:
+            return None
+    if parsed.kind is not EvidenceKind.CORPUS or evidence_ref_resolver is None:
+        return None
     try:
-        return bool(evidence_ref_exists(corpus_ref))
-    except Exception:  # noqa: BLE001 - undecidable evidence fails closed
-        return False
+        resolved = evidence_ref_resolver(ref)
+        if resolved is None:
+            return None
+        return require_canonical_kind(
+            resolved,
+            EvidenceKind.CORPUS,
+            operation='durable correction evidence',
+        ).text
+    except UnknownEvidenceReference:
+        return None
 
 
 def _check_evidence(
     action: MemoryActionIntent,
     store: Any,
     evidence_refs: list[str] | None,
-    evidence_ref_exists: EvidenceRefExists | None,
+    evidence_ref_resolver: EvidenceRefResolver | None,
 ) -> tuple[tuple[str, ...] | None, MemoryActionRefusal | None]:
     refs, refusal = _normalize_evidence_refs(evidence_refs)
     if refusal is not None:
         return None, MemoryActionRefusal(action, refusal.code, refusal.message)
     assert refs is not None
-    unavailable = [
-        ref
-        for ref in refs
-        if not _evidence_available(
-            None, ref, evidence_ref_exists, store=store
-        )
-    ]
-    if unavailable:
-        return None, _refuse(
-            action,
-            "action_preflight.evidence_unavailable",
-            "evidence ref is not accessible in the current store/generation: "
-            f"{unavailable[0]!r}",
-        )
-    return refs, None
+    canonical: list[str] = []
+    for ref in refs:
+        try:
+            resolved = _resolve_evidence(
+                None, ref, evidence_ref_resolver, store=store
+            )
+        except AmbiguousEvidenceReference as exc:
+            return None, _refuse(
+                action,
+                'action_preflight.ambiguous_evidence_ref',
+                str(exc),
+            )
+        except EvidenceIdentityError as exc:
+            return None, _refuse(
+                action,
+                'action_preflight.invalid_evidence_refs',
+                str(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - preserve a typed refusal boundary
+            return None, _refuse(
+                action,
+                'action_preflight.evidence_lookup_failed',
+                'evidence lookup could not be completed; retry after the '
+                f'store or index is available ({type(exc).__name__}: {exc})',
+            )
+        if resolved is None:
+            return None, _refuse(
+                action,
+                "action_preflight.evidence_unavailable",
+                "evidence ref is not accessible in the current store/generation: "
+                f"{ref!r}",
+            )
+        if resolved not in canonical:
+            canonical.append(resolved)
+    return tuple(canonical), None
 
 
 def ensure_evidence_refs_available(
     records: Mapping[str, MemoryRecord],
     evidence_refs: tuple[str, ...] | list[str] | None,
-    evidence_ref_exists: EvidenceRefExists | None,
+    evidence_ref_resolver: EvidenceRefResolver | None,
 ) -> None:
     """Recheck prepared refs against the fresh commit snapshot."""
 
     for ref in evidence_refs or ():
-        if not _evidence_available(records, ref, evidence_ref_exists):
+        try:
+            resolved = _resolve_evidence(records, ref, evidence_ref_resolver)
+        except Exception as exc:  # noqa: BLE001 - commit boundary must stay domain-typed
+            raise MemoryActionValidationError(
+                f"prepared evidence could not be rechecked: {ref!r}: {exc}"
+            ) from exc
+        if resolved != ref:
             raise MemoryActionValidationError(
                 f"prepared evidence became unavailable before commit: {ref!r}"
             )
@@ -214,7 +263,35 @@ def _target_records(
             "action_preflight.invalid_target",
             "target memory ids must be a non-empty list of strings.",
         )
-    distinct = tuple(sorted({item.strip() for item in target_ids}))
+    # The namespace admits exactly the kinds the record-level rights matrix
+    # can ever grant for this action: annotation is legitimate on an imported
+    # mirror (it layers Daecore-side metadata without touching source
+    # content), while supersede and merge rewrite owned history and stay
+    # owned-memory-only. The per-record decision still belongs to
+    # correction_rights downstream.
+    admitted = (
+        OWNED_MEMORY_KINDS | {EvidenceKind.IMPORTED}
+        if action is MemoryActionIntent.ANNOTATE
+        else OWNED_MEMORY_KINDS
+    )
+    resolved_ids: list[str] = []
+    for target_id in target_ids:
+        try:
+            canonical = resolve_record_reference(
+                store,
+                target_id.strip(),
+                expected=admitted,
+                operation=action.value,
+            )
+        except EvidenceIdentityError as exc:
+            return None, None, _refuse(
+                action,
+                "action_preflight.invalid_target",
+                str(exc),
+            )
+        if canonical not in resolved_ids:
+            resolved_ids.append(canonical)
+    distinct = tuple(sorted(resolved_ids))
     if len(distinct) < minimum:
         return None, None, _refuse(
             action,
@@ -264,7 +341,7 @@ def prepare_memory_action(
     correction_reason: str | None = None,
     evidence_refs: list[str] | None = None,
     correction_id: str | None = None,
-    evidence_ref_exists: EvidenceRefExists | None = None,
+    evidence_ref_resolver: EvidenceRefResolver | None = None,
     remember_kwargs: Mapping[str, Any] | None = None,
 ) -> PreparedActionResult:
     """Normalize and cheaply validate one public agent-facing mutation."""
@@ -306,7 +383,18 @@ def prepare_memory_action(
                 "action_preflight.invalid_correction",
                 "correction_id must be a non-empty string.",
             )
-        normalized_correction_id = correction_id.strip()
+        try:
+            normalized_correction_id = require_canonical_kind(
+                correction_id.strip(),
+                EvidenceKind.CORRECTION,
+                operation='correction reversion',
+            ).text
+        except EvidenceIdentityError as exc:
+            return _refuse(
+                intent,
+                'action_preflight.invalid_correction',
+                str(exc),
+            )
         from daecore.memory.correction import (
             _already_reverted,
             _find_supersession_events,
@@ -368,7 +456,7 @@ def prepare_memory_action(
         intent,
         store,
         evidence_refs,
-        evidence_ref_exists,
+        evidence_ref_resolver,
     )
     if evidence_refusal is not None:
         return evidence_refusal

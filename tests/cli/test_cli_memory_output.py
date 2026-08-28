@@ -16,6 +16,8 @@ from daecore import cli
 from daecore.cli import exit_codes
 from daecore.cli import memory_commands as memory
 from daecore.cli.memory_commands import verbs
+from daecore.evidence_identity import abbreviate
+from tests._helpers.evidence_ids import corr_ref, mem_ref
 
 # Tests whose seeding or direct handler calls reach guarded store writers
 # without the parser's admission step opt into this ambient coordinator
@@ -111,21 +113,15 @@ def _configure_mutation_leaf_failure(monkeypatch, tmp_path, leaf, failure):
             "_memory_store",
             lambda _args: SimpleNamespace(set_tier_mode=_raise_failure),
         )
-        return memory.cmd_memory_tier, SimpleNamespace(
-            id="mem_1", mode="long", format="json",
-        )
+        return memory.cmd_memory_tier, SimpleNamespace(id=mem_ref("1"), mode="long", format="json")
     if leaf == "revive":
         monkeypatch.setattr(
             memory, "_memory_store", lambda _args: SimpleNamespace(revive=_raise_failure)
         )
-        return memory.cmd_memory_revive, SimpleNamespace(
-            id="mem_1", reason=None, format="json",
-        )
+        return memory.cmd_memory_revive, SimpleNamespace(id=mem_ref("1"), reason=None, format="json")
     monkeypatch.setattr(memory, "_memory_store", lambda _args: object())
     monkeypatch.setattr("daecore.memory.correction.revert_correction", _raise_failure)
-    return memory.cmd_correction_revert, SimpleNamespace(
-        correction_id="corr_1", reason=None,
-    )
+    return memory.cmd_correction_revert, SimpleNamespace(correction_id=corr_ref("1"), reason=None)
 
 
 def test_memory_search_no_result_uses_designed_empty_state(monkeypatch, capsys):
@@ -214,7 +210,7 @@ def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys)
     # The confirmation line reads DERIVED lifecycle off the record, so the
     # fake answers the derivations rather than exposing stored scalars.
     record = SimpleNamespace(
-        id="mem_123",
+        id=mem_ref("123"),
         tier_mode=SimpleNamespace(value="auto"),
         effective_tier=lambda _now: SimpleNamespace(value="short"),
         attention_state=lambda _now: SimpleNamespace(value="active"),
@@ -233,7 +229,9 @@ def test_remember_human_confirmation_uses_one_command_shape(monkeypatch, capsys)
     captured = capsys.readouterr()
     assert code == exit_codes.OK
     assert "Saved memory" in captured.out
-    assert "\u2714 remembered mem_123" in captured.out
+    # Human output carries the copyable 128-bit rendering, not the full digest.
+    assert f"✔ remembered {abbreviate(mem_ref('123'))}" in captured.out
+    assert mem_ref("123") not in captured.out
     assert captured.err == ""
 
 
@@ -337,7 +335,7 @@ def _dashboard_inventory_report():
         "graph": {
             "edge_count": 1,
             "edges": [],
-            "clusters": [{"size": 2, "record_ids": ["mem_a", "mem_b"]}],
+            "clusters": [{"size": 2, "record_ids": [mem_ref("a"), mem_ref("b")]}],
         },
         "storage": {"name": "store.enc", "bytes": 4096},
     }
@@ -1113,11 +1111,11 @@ def test_revert_correction_command_unknown_and_success_states(
             raise CorrectionError("unknown correction corr_1")
     else:
         def _revert(*_args, **_kwargs):
-            return {"correction_id": "corr_1", "reverted": True}
+            return {"correction_id": corr_ref("1"), "reverted": True}
     monkeypatch.setattr("daecore.memory.correction.revert_correction", _revert)
 
     code = memory.cmd_correction_revert(
-        SimpleNamespace(correction_id="corr_1", reason=None)
+        SimpleNamespace(correction_id=corr_ref("1"), reason=None)
     )
 
     captured = capsys.readouterr()
@@ -1135,7 +1133,7 @@ def test_memory_search_hit_remains_plain_pipe_safe_data(monkeypatch, capsys):
     # `_lifecycle_label` reads the DERIVED tier and attention, plus the stored
     # mode and deadline it derives them from.
     record = SimpleNamespace(
-        id="mem_123",
+        id=mem_ref("123"),
         tier_mode=SimpleNamespace(value="auto"),
         effective_tier=lambda _now: SimpleNamespace(value="short"),
         attention_state=lambda _now: SimpleNamespace(value="active"),
@@ -1154,7 +1152,7 @@ def test_memory_search_hit_remains_plain_pipe_safe_data(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert code == exit_codes.OK
-    assert "[0.875] mem_123 (short/auto, active)" in captured.out
+    assert f"[0.875] {abbreviate(mem_ref('123'))} (short/auto, active)" in captured.out
     assert "plain search body" in captured.out
     assert "\x1b[" not in captured.out
     assert captured.err == ""
@@ -1866,7 +1864,7 @@ def test_reclassify_command_concurrent_invocations_have_one_busy_response(
     [
         (["daecore", "remember", "note"], "cmd_remember"),
         (
-            ["daecore", "memory", "revert-correction", "corr_1"],
+            ["daecore", "memory", "revert-correction", corr_ref("1")],
             "cmd_correction_revert",
         ),
     ],

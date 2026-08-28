@@ -96,11 +96,12 @@ def _make_record(
     metadata: dict | None = None,
 ):
     from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryRecord, TierMode
+    from daecore.memory.schema import MemoryRecord, TierMode, memory_id
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
+    body = content if content is not None else f'portable export test content {idx}'
     return MemoryRecord(
-        id=f'mem_test_{idx:04d}',
-        content=content if content is not None else f'portable export test content {idx}',
+        id=memory_id(body),
+        content=body,
         tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype='test',
@@ -121,10 +122,9 @@ def _make_event(record_id: str, idx: int):
     from daecore.memory.schema import MemoryEvent, MemoryEventType
     return MemoryEvent(
         record_id=record_id,
-        event_type=MemoryEventType.RECALLED,
+        event_type=MemoryEventType.REINFORCED,
         created_at=datetime(2026, 5, 26, 13, 0, 0, tzinfo=UTC) + timedelta(seconds=idx),
         reason=f'portable-{idx}',
-        coactivated_ids=[],
         metadata={'idx': idx},
     )
 
@@ -161,16 +161,16 @@ def _seed_project_store(
     backend = SqlcipherBackend(project_dir, project_key)
     try:
         with _seed_authority():
-            records = {
-                f'mem_test_{i:04d}': _make_record(i, project_scope=project_id)
-                for i in range(n_records)
-            }
+            record_list = [_make_record(i, project_scope=project_id)
+                           for i in range(n_records)]
+            records = {record.id: record for record in record_list}
             events = [
-                _make_event(f'mem_test_{i:04d}', i) for i in range(n_records)
+                _make_event(record.id, index)
+                for index, record in enumerate(record_list)
             ]
             edges = {}
             if n_records >= 2:
-                edge = _make_edge('mem_test_0000', 'mem_test_0001')
+                edge = _make_edge(record_list[0].id, record_list[1].id)
                 edges = {edge.id: edge}
             backend.commit_record_events(
                 list(records.values()), events, edges=edges or None,
@@ -178,7 +178,7 @@ def _seed_project_store(
             bindings = [
                 {
                     'binding_id': f'b{i}',
-                    'record_id': f'mem_test_{i:04d}',
+                    'record_id': record_list[i].id,
                     'source_path': f'/tmp/source_{i}.md',
                     'provider': 'test',
                     'created_at': '2026-05-26T15:00:00+00:00',

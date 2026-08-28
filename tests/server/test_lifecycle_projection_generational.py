@@ -68,11 +68,11 @@ def _make_generational_index(tmp_path, monkeypatch):
 
 def test_project_record_reaches_index_under_generational_layout(tmp_path, monkeypatch):
     from daecore.memory.lifecycle import TierMode
-    from daecore.memory.schema import MemoryRecord
+    from daecore.memory.schema import MemoryRecord, memory_id
     from daecore.server import _state, lifecycle
 
     base = _make_generational_index(tmp_path, monkeypatch)
-    rec = MemoryRecord(id='m1', content='hello world',
+    rec = MemoryRecord(id=memory_id('hello world'), content='hello world',
                        tier_mode=TierMode.PINNED_LONG)
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
     monkeypatch.setattr(_state, '_searcher', None)
@@ -85,6 +85,7 @@ def test_project_record_reaches_index_under_generational_layout(tmp_path, monkey
 
 
 def test_remove_record_reaches_index_under_generational_layout(tmp_path, monkeypatch):
+    from daecore.memory.schema import memory_id
     from daecore.server import _state, lifecycle
 
     base = _make_generational_index(tmp_path, monkeypatch)
@@ -92,19 +93,20 @@ def test_remove_record_reaches_index_under_generational_layout(tmp_path, monkeyp
     monkeypatch.setattr(_state, '_searcher', None)
 
     with patch('daecore.memory.index_projection.remove_record') as rem:
-        lifecycle._remove_record_from_index('m1')
+        lifecycle._remove_record_from_index(memory_id('hello world'))
 
     rem.assert_called_once()  # gate passed → the forget reached the serving generation
 
 
 def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
     from daecore.memory.lifecycle import TierMode
-    from daecore.memory.schema import MemoryRecord
+    from daecore.memory.schema import MemoryRecord, memory_id
     from daecore.server import _state, lifecycle
 
     base = _make_generational_index(tmp_path, monkeypatch)
     rec = MemoryRecord(
-        id='m1', content='hello world', tier_mode=TierMode.PINNED_LONG,
+        id=memory_id('hello world'), content='hello world',
+        tier_mode=TierMode.PINNED_LONG,
     )
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
     monkeypatch.setattr(_state, '_searcher', None)
@@ -129,13 +131,14 @@ def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
 
 def test_projection_without_index_is_deferred_not_acknowledged(tmp_path, monkeypatch):
     from daecore.memory.lifecycle import TierMode
-    from daecore.memory.schema import MemoryRecord
+    from daecore.memory.schema import MemoryRecord, memory_id
     from daecore.server import _state, lifecycle
     from daecore.store.outbox import ProjectionDeferred
 
     base = tmp_path / 'index.db'
     rec = MemoryRecord(
-        id='m1', content='hello world', tier_mode=TierMode.PINNED_LONG,
+        id=memory_id('hello world'), content='hello world',
+        tier_mode=TierMode.PINNED_LONG,
     )
     monkeypatch.setattr(_state, '_config', types.SimpleNamespace(index_path=base))
 

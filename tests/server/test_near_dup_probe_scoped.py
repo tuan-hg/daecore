@@ -20,6 +20,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from tests._helpers.evidence_ids import mem_ref
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -83,7 +85,7 @@ def _index(memory_rowids, total):
                 rowid,
                 f"c{rowid}",
                 f"content {rowid}",
-                f"mem_{rowid}" if rowid in members else None,
+                mem_ref(str(rowid)) if rowid in members else None,
             )
             for rowid in range(1, total + 1)
         ],
@@ -141,7 +143,7 @@ def test_memory_row_ranked_deep_globally_is_still_found(monkeypatch):
 
     assert hit is not None, "a near-duplicate existed and must not be missed"
     memory_id, cosine = hit
-    assert memory_id == 'mem_4998', "the NEAREST memory row, not merely an in-set one"
+    assert memory_id == mem_ref('4998'), "the NEAREST memory row, not merely an in-set one"
     assert 0.0 <= cosine <= 1.0
 
 
@@ -160,7 +162,7 @@ def test_returned_cosine_is_the_raw_dense_similarity(monkeypatch):
     finally:
         conn.close()
 
-    assert hit[0] == f'mem_{target}'
+    assert hit[0] == mem_ref(str(target))
     assert hit[1] == pytest.approx(expected)
 
 
@@ -186,8 +188,8 @@ def test_memory_set_past_the_sql_parameter_batch_is_ranked_as_one_set(monkeypatc
     finally:
         conn.close()
 
-    assert hit[0] == 'mem_11', "the set's nearest member, across batch boundaries"
-    assert hit[0] != f'mem_{first_batch_best}'
+    assert hit[0] == mem_ref('11'), "the set's nearest member, across batch boundaries"
+    assert hit[0] != mem_ref(str(first_batch_best))
 
 
 def test_corpus_rows_are_never_returned(monkeypatch):
@@ -199,7 +201,7 @@ def test_corpus_rows_are_never_returned(monkeypatch):
     finally:
         conn.close()
 
-    assert hit[0] == 'mem_900'
+    assert hit[0] == mem_ref('900')
 
 
 def test_index_with_no_memory_rows_returns_none(monkeypatch):
