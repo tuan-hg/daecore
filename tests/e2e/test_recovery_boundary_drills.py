@@ -70,7 +70,9 @@ _DRIVER = textwrap.dedent(
     from daecore.assurance.events import AssuranceEventType
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
     from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord, TierMode
+    from daecore.memory.schema import (
+        MemoryEvent, MemoryEventType, MemoryRecord, TierMode, memory_id,
+    )
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -92,6 +94,14 @@ _DRIVER = textwrap.dedent(
             memory_root=HOME / "memory",
             index_path=HOME / "index.db",
         )
+
+
+    def _reference(label):
+        content = {
+            "memory-alpha": "the first governed record",
+            "memory-beta": "a record written after the checkpoint",
+        }[label]
+        return memory_id(content)
 
 
     def _record(record_id, content):
@@ -189,7 +199,7 @@ _DRIVER = textwrap.dedent(
         _emit(result)
     elif ACTION == "seed":
         with _canonical():
-            _write_record("memory-alpha", "the first governed record")
+            _write_record(_reference("memory-alpha"), "the first governed record")
             _append(
                 AssuranceEventType.DECISION_COMMITTED,
                 {"decision_kind": "drill-seed", "outcome": "accepted"},
@@ -198,7 +208,7 @@ _DRIVER = textwrap.dedent(
         _emit({"records": _read_records()})
     elif ACTION == "mutate":
         with _canonical():
-            _write_record(ARGS[0], "a record written after the checkpoint")
+            _write_record(_reference(ARGS[0]), "a record written after the checkpoint")
         _emit({"records": _read_records()})
     elif ACTION == "checkpoint":
         with _canonical():
@@ -293,6 +303,15 @@ def _manifest_id(checkpoint: Path) -> str:
 # chain contents is what makes tearing visible — a home holding the
 # predecessor's records under the checkpoint's chain, or the reverse, is
 # neither side and no read of one alone would catch it.
+def _reference(label: str) -> str:
+    from daecore.memory.schema import memory_id
+
+    return memory_id({
+        'memory-alpha': 'the first governed record',
+        'memory-beta': 'a record written after the checkpoint',
+    }[label])
+
+
 _CHECKPOINT_SIDE = 'checkpoint'
 _PREDECESSOR_SIDE = 'predecessor'
 
@@ -301,9 +320,11 @@ def _restore_side(state: dict) -> str:
     """Name the side this home is on, or fail if it is on neither."""
     records = state['records']
     chain_names_checkpoint = 'checkpoint.created' in state['events']
-    if records == ['memory-alpha'] and not chain_names_checkpoint:
+    if records == [_reference('memory-alpha')] and not chain_names_checkpoint:
         return _CHECKPOINT_SIDE
-    if records == ['memory-alpha', 'memory-beta'] and chain_names_checkpoint:
+    if records == sorted(
+        [_reference('memory-alpha'), _reference('memory-beta')]
+    ) and chain_names_checkpoint:
         return _PREDECESSOR_SIDE
     raise AssertionError(
         'the canonical home is a mixture of both sides of the restore: '
@@ -321,7 +342,7 @@ def seeded(tmp_path: Path) -> Path:
     (tmp_path / 'control').mkdir()
     (tmp_path / 'ring').mkdir()
     seeded = result(_child(home, 'seed'))
-    assert seeded['records'] == ['memory-alpha'], seeded
+    assert seeded['records'] == [_reference('memory-alpha')], seeded
     return home
 
 
@@ -459,7 +480,9 @@ def test_crash_with_the_home_torn_mid_restore_is_recovered_not_reported_done(
     result(_child(seeded, 'mutate', 'memory-beta'))
 
     before = _inspect(seeded)
-    assert before['records'] == ['memory-alpha', 'memory-beta'], before
+    assert before['records'] == sorted(
+        [_reference('memory-alpha'), _reference('memory-beta')]
+    ), before
     assert _restore_side(before) == _PREDECESSOR_SIDE, before
 
     done = _child(

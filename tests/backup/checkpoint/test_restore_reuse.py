@@ -13,6 +13,7 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _read_project,
     _seed_governed_state,
     _seed_project,
+    seeded_reference,
 )
 
 
@@ -70,4 +71,6 @@ def test_a_failed_restore_leaves_the_checkpoint_restorable(
     )
 
     assert result.project_count == 1
-    assert set(_read_project(destination_home)) == {"source-record"}
+    assert set(_read_project(destination_home)) == {
+        seeded_reference("from checkpoint")
+    }

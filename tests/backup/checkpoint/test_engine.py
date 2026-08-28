@@ -104,13 +104,14 @@ def test_managed_publication_recovery_discovers_hidden_predecessors(tmp_path) ->
     assert not rollback.exists()
 
 
-def _record(record_id: str):
+def _record(record_label: str):
     from daecore.memory.coordinates import Origin
-    from daecore.memory.schema import MemoryRecord, TierMode
+    from daecore.memory.schema import MemoryRecord, TierMode, memory_id
     now = datetime(2026, 8, 14, tzinfo=UTC)
+    content = f"checkpoint content {record_label}"
     return MemoryRecord(
-        id=record_id,
-        content=f"checkpoint content {record_id}",
+        id=memory_id(content),
+        content=content,
         tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="test",

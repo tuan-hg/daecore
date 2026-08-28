@@ -48,6 +48,14 @@ def _canonical_mutation():
         yield
 
 
+def seeded_reference(content: str) -> str:
+    """The exact production identity for one fixture body."""
+
+    from daecore.memory.schema import memory_id
+
+    return memory_id(content)
+
+
 def _record(record_id: str, content: str):
     from datetime import UTC, datetime
 
@@ -83,7 +91,7 @@ def _seed_project(home, record_id: str, content: str) -> None:
         derive_project_key(MASTER_KEY, "default"),
     )
     try:
-        record = _record(record_id, content)
+        record = _record(seeded_reference(content), content)
         backend.commit_remember(
             record, make_created_event(record.id, at=record.created_at),
         )

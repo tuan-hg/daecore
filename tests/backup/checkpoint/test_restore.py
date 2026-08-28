@@ -13,6 +13,7 @@ from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     _read_project,
     _seed_governed_state,
     _seed_project,
+    seeded_reference,
 )
 
 
@@ -52,8 +53,8 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     )
 
     records = _read_project(destination_home)
-    assert set(records) == {"source-record"}
-    assert records["source-record"].content == "from checkpoint"
+    assert set(records) == {seeded_reference("from checkpoint")}
+    assert records[seeded_reference("from checkpoint")].content == "from checkpoint"
     assert derived_index.read_bytes() == b"rebuilt-from-restored-canonical-state"
     assert result.path == checkpoint
     assert result.project_count == 1
@@ -84,8 +85,8 @@ def test_checkpoint_restore_requires_force_before_replacing_canonical_state(
         )
 
     records = _read_project(destination_home)
-    assert set(records) == {"destination-record"}
-    assert records["destination-record"].content == "keep me"
+    assert set(records) == {seeded_reference("keep me")}
+    assert records[seeded_reference("keep me")].content == "keep me"
 
 
 def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
@@ -120,8 +121,8 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
         )
 
     records = _read_project(destination_home)
-    assert set(records) == {"destination-record"}
-    assert records["destination-record"].content == "keep me"
+    assert set(records) == {seeded_reference("keep me")}
+    assert records[seeded_reference("keep me")].content == "keep me"
     assert derived_index.read_bytes() == b"original-derived-index"
 
 
@@ -166,8 +167,8 @@ def test_empty_checkpoint_cannot_erase_existing_state_without_force(tmp_path) ->
         )
 
     records = _read_project(destination_home)
-    assert set(records) == {"destination-record"}
-    assert records["destination-record"].content == "keep me"
+    assert set(records) == {seeded_reference("keep me")}
+    assert records[seeded_reference("keep me")].content == "keep me"
 
 
 def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> None:

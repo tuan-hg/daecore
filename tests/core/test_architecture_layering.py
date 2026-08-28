@@ -28,6 +28,7 @@ ROOT_LEAVES = {
     "_version",
     "document_formats",
     "envconf",
+    "evidence_identity",
     "filesystem_walk",
     "health_readiness", "json_records",
     "paths",
