@@ -12,6 +12,7 @@ import pytest
 
 from daecore.cli.memory_commands.reclassify import cmd_reclassify
 from daecore.memory import TierMode
+from daecore.memory.schema import memory_id
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_state import set_exact_record_state
 
@@ -139,16 +140,19 @@ def test_scoped_reclassify_names_registry_corruption_before_loading_config(
 def _seed_unstamped(
     args,
     *,
-    record_id: str,
+    label: str,
     declared_type: str = "decision",
     workspace_id: str | None = None,
-) -> None:
+) -> str:
     from daecore.memory.schema import MemoryRecord
+
+    content = f"Record {label} chose Postgres for the ledger."
+    record_id = memory_id(content)
     store = MemoryStore(_config(args))
     try:
         set_exact_record_state(store, [MemoryRecord(
             id=record_id,
-            content=f"Record {record_id} chose Postgres for the ledger.",
+            content=content,
             tier_mode=TierMode.PINNED_LONG,
             content_types=[declared_type],
             declared_types=[declared_type],
@@ -156,6 +160,7 @@ def _seed_unstamped(
         )])
     finally:
         store.close()
+    return record_id
 
 
 def _read_record(args, record_id: str):
@@ -185,13 +190,13 @@ def test_reclassify_replaces_routing_stamp_and_preserves_declared_provenance(
     tmp_path, monkeypatch,
 ) -> None:
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
-    _seed_unstamped(args, record_id="mem_unstamped")
+    record_id = _seed_unstamped(args, label="unstamped")
     _install_classifier(monkeypatch)
 
     assert cmd_reclassify(args) == 0
     assert cmd_reclassify(args) == 0
 
-    record = _read_record(args, "mem_unstamped")
+    record = _read_record(args, record_id)
     assert record.content_types == ["constraint"]
     assert record.content_type == "constraint"
     assert record.declared_types == ["decision"]
@@ -203,26 +208,28 @@ def test_bare_reclassify_still_updates_global_memory_across_attributions(
     tmp_path, monkeypatch,
 ) -> None:
     args = _args(tmp_path, monkeypatch)
-    for record_id, workspace_id in (
-        ("mem_local", "ws-local"),
-        ("mem_foreign", "ws-foreign"),
-        ("mem_unattributed", None),
-    ):
-        _seed_unstamped(args, record_id=record_id, workspace_id=workspace_id)
+    record_ids = [
+        _seed_unstamped(args, label=label, workspace_id=workspace_id)
+        for label, workspace_id in (
+            ("local", "ws-local"),
+            ("foreign", "ws-foreign"),
+            ("unattributed", None),
+        )
+    ]
     _install_classifier(monkeypatch)
     _register_local_workspace(tmp_path)
     monkeypatch.chdir(tmp_path)
 
     assert cmd_reclassify(args) == 0
 
-    for record_id in ("mem_local", "mem_foreign", "mem_unattributed"):
+    for record_id in record_ids:
         assert _read_record(args, record_id).classifier_version == _Classifier.version
 
 
 def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypatch) -> None:
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
     args.dry_run = True
-    _seed_unstamped(args, record_id="mem_dry_run")
+    record_id = _seed_unstamped(args, label="dry_run")
     chunk_id = _seed_corpus_chunk(
         args,
         source_path="docs/dry-run.md",
@@ -232,7 +239,7 @@ def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypa
 
     assert cmd_reclassify(args) == 0
 
-    record = _read_record(args, "mem_dry_run")
+    record = _read_record(args, record_id)
     row = _read_chunk(args, chunk_id)
     assert record.classifier_version is None
     assert record.content_types == ["decision"]
@@ -242,14 +249,14 @@ def test_reclassify_dry_run_mutates_neither_memory_nor_corpus(tmp_path, monkeypa
 
 def test_reclassify_refuses_without_classifier_before_mutation(tmp_path, monkeypatch) -> None:
     args = _args(tmp_path, monkeypatch, all_workspaces=True)
-    _seed_unstamped(args, record_id="mem_no_classifier")
+    record_id = _seed_unstamped(args, label="no_classifier")
     monkeypatch.setattr(
         "daecore.inference.classifier.load_default",
         lambda *_args, **_kwargs: None,
     )
 
     assert cmd_reclassify(args) == 1
-    assert _read_record(args, "mem_no_classifier").classifier_version is None
+    assert _read_record(args, record_id).classifier_version is None
 
 
 def _seed_corpus_chunk(
@@ -360,7 +367,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
         source_path="docs/choice.md",
         content="The ledger uses Postgres.",
     )
-    _seed_unstamped(args, record_id="mem_with_corpus")
+    record_id = _seed_unstamped(args, label="with_corpus")
     embedding_before = _read_chunk(args, chunk_id)["vec_embedding"]
     _install_classifier(monkeypatch)
     _allow_current_test_workspace_configs(args, monkeypatch)
@@ -373,7 +380,7 @@ def test_global_reclassify_restamps_corpus_without_reembedding_and_anchors_both_
     # Per-row provenance carries the LIVE classifier's tag...
     assert row["classifier_version"] == _Classifier.version
     assert row["vec_embedding"] == embedding_before
-    assert _read_record(args, "mem_with_corpus").classifier_version == _Classifier.version
+    assert _read_record(args, record_id).classifier_version == _Classifier.version
     # ...while the GLOBAL anchors speak the reconcile registry's package
     # vocabulary: `plan_reconciliations` compares them against
     # `CLASSIFIER_BUNDLE.classifier_version`, so anchoring the live tag left

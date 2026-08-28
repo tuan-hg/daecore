@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
+from daecore.evidence_identity import EvidenceKind, derive
 
 
 def chunk_id(
@@ -16,7 +16,7 @@ def chunk_id(
     raw = content + "\x1f" + source_path + "\x1f" + (section_path or "")
     if workspace_id:
         raw = workspace_id + "\x1f" + raw
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    return derive(EvidenceKind.CORPUS, raw)
 
 
 def canonical_parent_id(
@@ -31,7 +31,7 @@ def canonical_parent_id(
         "canonical-parent.v1\n"
         f"{source_uid}\n{atom_identity}\n{parent_content_hash}"
     )
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    return derive(EvidenceKind.CORPUS, raw)
 
 
 def passage_id(
@@ -48,7 +48,7 @@ def passage_id(
         "bounded-passage.v1\n"
         f"{parent_id}\n{passage_ordinal}\n{passage_content_hash}"
     )
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    return derive(EvidenceKind.CORPUS, raw)
 
 
 __all__ = ["canonical_parent_id", "chunk_id", "passage_id"]

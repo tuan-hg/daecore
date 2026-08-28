@@ -18,7 +18,7 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.coordinate_runtime import stamp_origin
+from daecore.memory.coordinate_runtime import authored_origin
 from daecore.memory.coordinates import (
     CodeAnchor as _CodeAnchor,
 )
@@ -78,7 +78,7 @@ class RememberDisposition(str, Enum):
 
 @dataclass(frozen=True)
 class RememberWriteResult:
-    """Typed remember result used by the agent-facing V3 preflight adapter."""
+    """Typed remember result used by the agent-facing preflight adapter."""
 
     record: MemoryRecord
     disposition: RememberDisposition
@@ -549,7 +549,6 @@ class Engine:
         self,
         content: str,
         *,
-        producer_kind: str = 'agent_write',
         producer_id: str = 'agent',
         content_types: list[str] | None = None,
         tags: list[str] | None = None,
@@ -637,10 +636,7 @@ class Engine:
             tau_version,
         )
 
-        origin, origin_subtype = stamp_origin(
-            producer_kind,
-            producer=producer_id,
-        )
+        origin, origin_subtype = authored_origin(producer_id)
         created_at = now or utc_now()
         metadata = dict(metadata or {})
         record_id = memory_id(content)

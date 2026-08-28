@@ -18,7 +18,7 @@ Embedding dim is governed by `EMBED_DIM` below. `vec_chunks` is recreated at
 the chosen dim each time `init_schema()` runs.
 
 Stable fitting-chunk id:
-  id = sha256(content + '\\x1f' + source_path + '\\x1f' + (section_path or ''))[:32]
+  id = corp_ + sha256(content + '\\x1f' + source_path + '\\x1f' + (section_path or ''))
 
 Overflow parents and child passages receive geometry-issued identities that
 also bind the canonical atom and passage ordinal. Writers honor an issued

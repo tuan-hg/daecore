@@ -27,6 +27,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests._helpers.evidence_ids import mem_ref
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -265,7 +267,7 @@ class UncertaintyInsertsTests(_NearDupTestBase):
     def test_probe_points_at_missing_record_inserts(self):
         _remember_typed(self.store, INSIGHT_A, ['trap'])
         # Probe returns a high cosine but an id that is not in the store.
-        self._arm(threshold=0.93, probe=self._stub_probe('mem_does_not_exist', 0.99))
+        self._arm(threshold=0.93, probe=self._stub_probe(mem_ref('does_not_exist'), 0.99))
         _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 

@@ -4,6 +4,13 @@ from __future__ import annotations
 
 import re
 
+from daecore.evidence_identity import (
+    EvidenceIdentityError,
+    EvidenceKind,
+    derive,
+    require_canonical_kind,
+)
+from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import (
     ContentType,
     Origin,
@@ -13,13 +20,19 @@ from daecore.memory.coordinates import (
 from daecore.memory.lifecycle import LIFECYCLE_POLICY_ID
 from daecore.memory.schema import (
     MemoryRecord,
+    correction_revision_identity,
     derive_facet_confidence,
+    memory_id,
     validate_content_types,
 )
 
 
 class RecordValidationError(ValueError):
     """A current record violates a durable coordinate invariant."""
+
+
+class RecordIdentityMismatchError(RecordValidationError):
+    """A record's typed identity does not match its authoritative preimage."""
 
 
 def validate_record(record: MemoryRecord) -> None:
@@ -62,6 +75,68 @@ def validate_record(record: MemoryRecord) -> None:
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'
         )
+    if origin in {Origin.AUTHORED, Origin.DERIVED}:
+        expected_kind = EvidenceKind.MEMORY
+    elif origin is Origin.IMPORTED:
+        expected_kind = EvidenceKind.IMPORTED
+    else:
+        raise RecordValidationError(
+            f'{origin.value} evidence belongs in the corpus projection, not '
+            'the canonical memory store'
+        )
+    try:
+        require_canonical_kind(
+            record.id,
+            expected_kind,
+            operation='canonical memory storage',
+        )
+    except EvidenceIdentityError as exc:
+        raise RecordValidationError(str(exc)) from exc
+    if origin in {Origin.AUTHORED, Origin.DERIVED}:
+        expected_id = memory_id(record.content)
+    else:
+        source_uid = record.metadata.get(IMPORTED_SOURCE_UID_KEY)
+        if not isinstance(source_uid, str) or not source_uid.strip():
+            raise RecordValidationError(
+                'imported memory requires the source identity that minted it'
+            )
+        if source_uid != source_uid.strip():
+            raise RecordValidationError(
+                'imported memory source identity must not have surrounding whitespace'
+            )
+        expected_id = derive(EvidenceKind.IMPORTED, source_uid)
+    if record.id != expected_id:
+        raise RecordIdentityMismatchError(
+            'record identity must derive from its canonical content or imported '
+            'source identity'
+        )
+    expected_revision = correction_revision_identity(record.id, record.content)
+    if record.correction_revision_identity != expected_revision:
+        raise RecordValidationError(
+            'correction_revision_identity must derive from this exact record '
+            'identity and content'
+        )
+    try:
+        for linked in record.linked_memory_ids:
+            require_canonical_kind(
+                linked,
+                (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
+                operation='durable linked-memory storage',
+            )
+        if record.superseded_by is not None:
+            require_canonical_kind(
+                record.superseded_by,
+                EvidenceKind.MEMORY,
+                operation='durable supersession storage',
+            )
+        if record.dormancy_basis_event_id is not None:
+            require_canonical_kind(
+                record.dormancy_basis_event_id,
+                EvidenceKind.EVENT,
+                operation='durable lifecycle materialization',
+            )
+    except EvidenceIdentityError as exc:
+        raise RecordValidationError(str(exc)) from exc
     if record.is_owned:
         try:
             TierMode(record.tier_mode)
@@ -103,4 +178,8 @@ def validate_record(record: MemoryRecord) -> None:
                 )
 
 
-__all__ = ['RecordValidationError', 'validate_record']
+__all__ = [
+    'RecordIdentityMismatchError',
+    'RecordValidationError',
+    'validate_record',
+]

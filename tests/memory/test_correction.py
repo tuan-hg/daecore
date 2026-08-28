@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory import MemoryEventType
+from daecore.memory.coordinates import Origin
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     SAC_PENDING_WINNER_MARKER,
@@ -20,6 +21,9 @@ from daecore.memory.correction import (
 )
 from daecore.memory.search import score_memory
 from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.records import make_record
 
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
 KEY = b"C" * 32
@@ -195,7 +199,7 @@ def test_merge_refusal_leaves_every_valid_target_current(store) -> None:
     with pytest.raises(CorrectionError, match="not found"):
         merge_records(
             store,
-            [first.id, "mem_missing"],
+            [first.id, mem_ref("missing")],
             reason="Must refuse together.",
             winner=winner,
             now=NOW,
@@ -205,12 +209,14 @@ def test_merge_refusal_leaves_every_valid_target_current(store) -> None:
 
 
 def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
-    imported = _remember(
-        store,
+    imported = make_record(
         "Imported host note.",
-        producer_kind="native_import",
-        producer_id="codex",
+        origin=Origin.IMPORTED,
+        origin_subtype="codex",
+        created_at=NOW,
+        updated_at=NOW,
     )
+    set_exact_record_state(store, [imported])
 
     annotation = annotate_record(
         store,

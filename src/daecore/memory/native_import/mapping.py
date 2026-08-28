@@ -11,6 +11,8 @@ import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from daecore.evidence_identity import EvidenceKind, derive
+from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import (
     ContentType,
     Origin,
@@ -224,7 +226,7 @@ def _import_chunk(
         '_daecore_chunk_hash': chunk.chunk_hash,
         '_daecore_source_kind': source.kind,
         '_daecore_source_consent_key': source.consent_key,
-        '_daecore_source_uid': source_uid,
+        IMPORTED_SOURCE_UID_KEY: source_uid,
         '_daecore_parser': 'auto',
         '_daecore_parser_source_path': chunk.parser_source_path,
         '_daecore_chunk_index': chunk.index,
@@ -332,7 +334,7 @@ def _native_record_id(
     chunk: NativeMemoryChunk,
 ) -> str:
     key = _native_source_uid(source, item, chunk)
-    return 'import_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
+    return derive(EvidenceKind.IMPORTED, key)
 
 
 def _source_relative_key(

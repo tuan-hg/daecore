@@ -17,19 +17,24 @@ from daecore.memory.correction import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.schema import (
     MemoryRecord,
     TierMode,
+    memory_id,
     origin_workspaces,
 )
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import retrieve_memory_context
+from tests._helpers.evidence_ids import corr_ref
 from tests._helpers.memory_state import set_exact_record_state
 
 _CREATED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
+_HEAD_CONTENT = 'kappa converged head'
+_PREDECESSOR_CONTENT = 'kappa ws-a-only retired predecessor'
+_HEAD_ID = memory_id(_HEAD_CONTENT)
+_PREDECESSOR_ID = memory_id(_PREDECESSOR_CONTENT)
 
 
 def _record(
     content,
     *,
-    rid,
     workspace_id=None,
     corroborations=None,
     retired=False,
@@ -42,7 +47,7 @@ def _record(
         metadata['corroboration_origins'] = list(corroborations)
     created = created_at or _CREATED
     return MemoryRecord(
-        id=rid,
+        id=memory_id(content),
         content=content,
         tier_mode=TierMode.PINNED_LONG,
         content_types=['observation'],
@@ -81,7 +86,7 @@ def _store(tmp_path, records):
 
 def test_origin_workspaces_includes_primary_and_corroborations():
     record = _record(
-        'shared insight', rid='m1',
+        'shared insight',
         workspace_id='ws-a', corroborations=['ws-a', 'ws-b'],
     )
     assert origin_workspaces(record) == frozenset({'ws-a', 'ws-b'})
@@ -89,7 +94,7 @@ def test_origin_workspaces_includes_primary_and_corroborations():
 
 def test_origin_workspaces_of_unattributed_record_is_the_none_singleton():
     # The None member is exactly what a relaxed-mode admit-set matches.
-    assert origin_workspaces(_record('solo', rid='m2')) == frozenset({None})
+    assert origin_workspaces(_record('solo')) == frozenset({None})
 
 
 def test_origin_workspaces_duck_types_over_lightweight_rows():
@@ -103,21 +108,24 @@ def test_origin_workspaces_duck_types_over_lightweight_rows():
 def test_retrieve_memory_context_is_global_across_attributions(tmp_path):
     store = _store(tmp_path, [
         _record(
-            'zebra shared fact', rid='m_shared',
+            'zebra shared fact',
             workspace_id='ws-a', corroborations=['ws-a', 'ws-b'],
         ),
-        _record('zebra alpha-only fact', rid='m_alpha', workspace_id='ws-a'),
+        _record('zebra alpha-only fact', workspace_id='ws-a'),
     ])
     context = retrieve_memory_context(
         store, 'zebra fact',
     )
     ids = {item['memory_id'] for item in context['items']}
-    assert ids == {'m_shared', 'm_alpha'}
+    assert ids == {
+        memory_id('zebra shared fact'),
+        memory_id('zebra alpha-only fact'),
+    }
 
 
 def test_workspace_filter_argument_is_retired(tmp_path):
     store = _store(tmp_path, [
-        _record('zebra unowned fact', rid='m_unowned'),
+        _record('zebra unowned fact'),
     ])
     with pytest.raises(TypeError):
         retrieve_memory_context(
@@ -147,22 +155,22 @@ def _convergent_chain(tmp_path):
     the `include_superseded` hydration path — fire at all.
     """
     head = _record(
-        'kappa converged head', rid='m_head',
+        _HEAD_CONTENT,
         workspace_id='ws-b', corroborations=['ws-b', 'ws-a'],
         created_at=_T_SUPERSEDED,
     )
     head.metadata[SAC_CORRECTION_PROVENANCE_KEY] = {
-        'target_id': 'm_pred',
+        'target_id': _PREDECESSOR_ID,
         'reason': 'corrected by a converging content address',
-        'correction_id': 'corr_test_convergent',
+        'correction_id': corr_ref('test_convergent'),
         'at': '2026-03-01T00:00:00+00:00',
     }
     return _store(tmp_path, [
         _record(
-            'kappa ws-a-only retired predecessor', rid='m_pred',
+            _PREDECESSOR_CONTENT,
             workspace_id='ws-a', retired=True,
             created_at=_T_OLD,
-            superseded_by='m_head', superseded_at=_T_SUPERSEDED,
+            superseded_by=_HEAD_ID, superseded_at=_T_SUPERSEDED,
         ),
         head,
     ])
@@ -170,22 +178,22 @@ def _convergent_chain(tmp_path):
 
 def test_as_of_chain_walk_substitutes_global_predecessor(tmp_path):
     store = _convergent_chain(tmp_path)
-    head_item = {'memory_id': 'm_head', 'text': 'kappa converged head'}
+    head_item = {'memory_id': _HEAD_ID, 'text': _HEAD_CONTENT}
 
     items, substituted, _drop, _exp = apply_as_of(
         [head_item], _T_BEFORE, store,
     )
-    assert [i['memory_id'] for i in items] == ['m_pred']
+    assert [i['memory_id'] for i in items] == [_PREDECESSOR_ID]
     assert substituted == 1
 
 
 def test_resolve_history_uses_global_chain_walk(tmp_path):
     store = _convergent_chain(tmp_path)
     items, _sub, _drop, _exp = resolve_history(
-        [{'memory_id': 'm_head', 'text': 'kappa converged head'}],
+        [{'memory_id': _HEAD_ID, 'text': _HEAD_CONTENT}],
         'kappa', _T_BEFORE, store,
     )
-    assert any(i.get('memory_id') == 'm_pred' for i in items)
+    assert any(i.get('memory_id') == _PREDECESSOR_ID for i in items)
 
 
 def _hydrated_original(store):
@@ -194,7 +202,7 @@ def _hydrated_original(store):
         include_superseded=True,
     )
     head = next(
-        item for item in context['items'] if item['memory_id'] == 'm_head'
+        item for item in context['items'] if item['memory_id'] == _HEAD_ID
     )
     # Non-vacuity: the hydration path must actually have fired. Without the
     # correction provenance on the head this key is absent and every assertion

@@ -9,6 +9,7 @@ from daecore.memory.schema import (
     MEMORY_RECORD_VALIDATOR_REVISION,
     MEMORY_SCHEMA_VERSION,
     MemoryRecord,
+    memory_id,
 )
 
 
@@ -20,8 +21,9 @@ def test_the_pin_is_the_mode_and_survives_a_round_trip() -> None:
     mode plus the clock, so the mode itself carries the provenance: `auto`
     means derived and `pinned_long` means an operator chose.
     """
+    content = "x"
     record = MemoryRecord(
-        id="mem_pinned", content="x", tier_mode=TierMode.PINNED_LONG,
+        id=memory_id(content), content=content, tier_mode=TierMode.PINNED_LONG,
     )
     payload = record.to_dict()
 
@@ -42,7 +44,7 @@ def test_the_pin_is_the_mode_and_survives_a_round_trip() -> None:
     ],
 )
 def test_every_mode_states_whether_an_operator_chose_it(mode, operator_chosen) -> None:
-    record = MemoryRecord(id="mem_x", content="x", tier_mode=mode)
+    record = MemoryRecord(id=memory_id("x"), content="x", tier_mode=mode)
     assert (record.tier_mode is not TierMode.AUTO) is operator_chosen
     # A mode always resolves to a tier; there is no unresolvable state.
     assert record.effective_tier() is not None

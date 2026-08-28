@@ -1,8 +1,8 @@
 """Project memory records into the hybrid retrieval index.
 
 Written and imported memories retrieve through the same dense+lexical stack
-as corpus docs: each live record gets one row in the chunks table (stable id
-`mem:<record_id>`), embedded at write time through the drainer's post-flush
+as corpus docs: each live record gets one row in the chunks table, keyed by
+the record's own typed reference, embedded at write time through the drainer's post-flush
 hook — never on the agent's call path. The store stays the source of truth;
 the index is a projection, re-derived in full after every corpus rebuild and
 incrementally upserted by the outbox hook in steady state.
@@ -29,8 +29,8 @@ from daecore.time_utils import format_time, utc_now
 
 # Increment when canonical memory records project to materially different
 # retrieval rows under otherwise identical record and model artifacts.
-# v2: lifecycle fields left the projection — tier and attention are derived
-# store truth, and the index carries no relevance-adjacent lifecycle state.
+# Lifecycle fields stay out of the current projection: tier and attention are
+# derived store truth, and the index carries no relevance-adjacent state.
 PROJECTION_CONTRACT_VERSION = 2
 MEMORY_GEOMETRY_VERSION = "memory-record.v1"
 

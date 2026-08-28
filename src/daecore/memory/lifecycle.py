@@ -22,8 +22,8 @@ Exact rules (``owned-lifecycle``):
   effect; attention is ``active`` while ``now < dormant_at``.
 - qualifying events: revision creation; receipt-backed delivery of the exact
   revision at final rank 1-5; an explicit grounded/confirmed annotation or
-  a retained historical ``validated`` event; exact-duplicate reaffirmation
-  through ``remember``; explicit revival. Each resets the dormancy anchor —
+  exact-duplicate reaffirmation through ``remember``; explicit revival. Each
+  resets the dormancy anchor —
   including on a dormant revision, which thereby becomes active again. No
   current operation emits assessment labels.
 - an auto revision promotes to long after receipt-backed top-five delivery on
@@ -38,11 +38,10 @@ Exact rules (``owned-lifecycle``):
   change is recorded but the dormancy instant stays where it was. While
   active, a tier-mode change recomputes the deadline immediately and may make
   the revision dormant at the change instant.
-- a retained ``DORMANCY`` event latches dormancy at its recorded instant. The
-  current runtime never writes one — dormancy is derived, not swept — but the
-  retired decay/budget sweeps did, and honoring the retained typed event is
-  exactly how a legacy-dormant revision remains dormant through the cutover
-  without any migration-only state. A later qualifying event clears the latch.
+- a stored ``DORMANCY`` occurrence latches dormancy at its recorded instant.
+  Current writers do not emit one because dormancy is now derived rather than
+  swept, but an occurrence already in the canonical event history remains an
+  authoritative transition. A later qualifying event clears the latch.
 """
 from __future__ import annotations
 
@@ -152,7 +151,6 @@ def is_qualifying_event(event: MemoryEvent) -> bool:
         MemoryEventType.CREATED,
         MemoryEventType.REAFFIRMED,
         MemoryEventType.REVIVED,
-        MemoryEventType.VALIDATED,
     }:
         return True
     if kind is MemoryEventType.DELIVERED:
@@ -293,8 +291,8 @@ def derive_lifecycle(
             continue
 
         if event.event_type is MemoryEventType.DORMANCY:
-            # Retained historical latch (retired decay/budget sweeps); the
-            # current runtime derives dormancy and writes no such event.
+            # Stored transition latch; current writers derive dormancy and do
+            # not emit another occurrence.
             if at < dormant_at:
                 dormant_at = at
             continue

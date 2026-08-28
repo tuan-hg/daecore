@@ -6,6 +6,7 @@ from datetime import datetime
 from itertools import combinations
 from typing import Any
 
+from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.schema import (
     MemoryEdge,
@@ -17,6 +18,7 @@ from daecore.memory.schema import (
     memory_id,
 )
 from daecore.time_utils import utc_now
+from tests._helpers.evidence_ids import imp_ref
 from tests._helpers.operation_authority import offline_store_operation
 
 
@@ -35,8 +37,22 @@ def make_record(
     ``overrides``.
     """
 
+    origin = overrides.get('origin')
+    imported = getattr(origin, 'value', origin) == 'imported'
+    if imported:
+        metadata = dict(overrides.pop('metadata', {}) or {})
+        metadata.setdefault(
+            IMPORTED_SOURCE_UID_KEY,
+            f'daecore.test-fixture/imp/{content}',
+        )
+        overrides['metadata'] = metadata
+    default_id = (
+        imp_ref(content)
+        if imported
+        else memory_id(content)
+    )
     return MemoryRecord(
-        id=overrides.pop("id", memory_id(content)),
+        id=overrides.pop("id", default_id),
         content=content,
         tier_mode=tier_mode,
         content_types=content_types if content_types is not None else ["observation"],

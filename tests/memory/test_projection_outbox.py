@@ -8,20 +8,24 @@ from pathlib import Path
 
 import pytest
 
+from daecore.evidence_identity import EvidenceKind, derive
+from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
+from daecore.memory.coordinates import Origin
 from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
     TierMode,
+    memory_id,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
 
 
-def _record(record_id: str = 'mem-1', content: str = 'durable body') -> MemoryRecord:
+def _record(content: str = 'durable body') -> MemoryRecord:
     now = datetime(2026, 7, 15, tzinfo=UTC)
     return MemoryRecord(
-        id=record_id,
+        id=memory_id(content),
         content=content,
         tier_mode=TierMode.PINNED_LONG,
         content_types=['mechanism'],
@@ -32,12 +36,30 @@ def _record(record_id: str = 'mem-1', content: str = 'durable body') -> MemoryRe
     )
 
 
-def _event(record_id: str = 'mem-1') -> MemoryEvent:
+def _event(record: MemoryRecord) -> MemoryEvent:
     return MemoryEvent(
-        record_id=record_id,
+        record_id=record.id,
         event_type=MemoryEventType.CREATED,
         created_at=datetime(2026, 7, 15, tzinfo=UTC),
         reason='created',
+    )
+
+
+def _imported_record(content: str) -> MemoryRecord:
+    """One source-owned row whose content may change without changing source."""
+    source_uid = 'daecore.test/outbox/native-source'
+    now = datetime(2026, 7, 15, tzinfo=UTC)
+    return MemoryRecord(
+        id=derive(EvidenceKind.IMPORTED, source_uid),
+        content=content,
+        origin=Origin.IMPORTED,
+        origin_subtype='claude',
+        metadata={IMPORTED_SOURCE_UID_KEY: source_uid},
+        content_types=['mechanism'],
+        created_at=now,
+        updated_at=now,
+        observed_at=now,
+        content_type='mechanism',
     )
 
 
@@ -62,7 +84,9 @@ def _run_abrupt_writer(memory_dir: Path, mode: str) -> subprocess.CompletedProce
     env = os.environ.copy()
     prior_pythonpath = env.get('PYTHONPATH')
     env['PYTHONPATH'] = os.pathsep.join(
-        part for part in (str(repo_root / 'src'), prior_pythonpath) if part
+        part
+        for part in (str(repo_root / 'src'), str(repo_root), prior_pythonpath)
+        if part
     )
     script = r'''
 import os
@@ -75,6 +99,7 @@ from daecore.memory.schema import (
     MemoryEventType,
     MemoryRecord,
     TierMode,
+    memory_id,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
@@ -85,7 +110,7 @@ memory_dir = Path(sys.argv[1])
 mode = sys.argv[2]
 now = datetime(2026, 7, 15, tzinfo=UTC)
 record = MemoryRecord(
-    id='abrupt-record',
+    id=memory_id('acknowledged durable body'),
     content='acknowledged durable body',
     tier_mode=TierMode.PINNED_LONG,
     content_types=['mechanism'],
@@ -155,7 +180,7 @@ def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> Non
         'posteriors': {'mechanism': 0.9},
     }
 
-    backend.commit_remember(record, _event(), stamp_entry=stamp)
+    backend.commit_remember(record, _event(record), stamp_entry=stamp)
 
     assert backend.get_record(record.id).content == record.content
     assert [event.event_type for event in backend.list_events()] == [
@@ -169,6 +194,65 @@ def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> Non
     assert backend._connection().execute('PRAGMA synchronous').fetchone()[0] == 2
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_backend_refuses_an_underived_record_before_any_row_commits(tmp_path) -> None:
+    from daecore.memory.validation import RecordIdentityMismatchError
+
+    backend = _backend(tmp_path)
+    record = _record()
+    record.content = 'different content under the original identity'
+
+    with pytest.raises(RecordIdentityMismatchError, match='must derive'):
+        backend.commit_remember(record, _event(record))
+
+    conn = backend._connection()
+    assert conn.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) -> None:
+    from daecore.memory.validation import RecordIdentityMismatchError
+
+    backend = _backend(tmp_path)
+    record = _record()
+    event = _event(record)
+    record.content = 'different content under the original identity'
+
+    with pytest.raises(RecordIdentityMismatchError, match='must derive'):
+        backend.commit_record_events([record], [event])
+
+    conn = backend._connection()
+    assert conn.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
+
+
+@pytest.mark.usefixtures('offline_store_replacement_authority')
+def test_portable_import_refuses_an_underived_record_atomically(tmp_path) -> None:
+    from daecore.memory.validation import RecordIdentityMismatchError
+
+    backend = _backend(tmp_path)
+    record = _record()
+    event = _event(record)
+    record.content = 'different content under the original identity'
+
+    with pytest.raises(RecordIdentityMismatchError, match='must derive'):
+        backend.commit_portable_import(
+            records={record.id: record},
+            events=[event],
+            edges={},
+            bindings=[],
+            conversations=[],
+        )
+
+    conn = backend._connection()
+    assert conn.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
+
+
 def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
     memory_dir = tmp_path / 'memory'
 
@@ -177,12 +261,13 @@ def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
     assert child.returncode == 0, child.stderr
     assert child.stdout.strip() == 'ACK'
     reopened = SqlcipherBackend(memory_dir, b'q' * 32)
-    assert reopened.get_record('abrupt-record').content == 'acknowledged durable body'
+    record_id = memory_id('acknowledged durable body')
+    assert reopened.get_record(record_id).content == 'acknowledged durable body'
     assert [event.event_type for event in reopened.list_events()] == [
         MemoryEventType.CREATED,
     ]
     assert [item.record_id for item in reopened.pending_projection()] == [
-        'abrupt-record',
+        record_id,
     ]
 
 
@@ -194,7 +279,7 @@ def test_abrupt_exit_cannot_publish_an_uncommitted_partial_write(tmp_path) -> No
     assert child.returncode == 0, child.stderr
     assert child.stdout.strip() == 'ACK'
     reopened = SqlcipherBackend(memory_dir, b'q' * 32)
-    assert reopened.get_record('abrupt-record') is None
+    assert reopened.get_record(memory_id('acknowledged durable body')) is None
     assert reopened.pending_projection() == []
 
 
@@ -208,7 +293,7 @@ def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(backend, '_enqueue_projection_core', fail)
     with pytest.raises(RuntimeError, match='fault after record'):
-        backend.commit_remember(record, _event())
+        backend.commit_remember(record, _event(record))
 
     assert backend.get_record(record.id) is None
     assert backend.list_events() == []
@@ -218,9 +303,9 @@ def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch) -
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_portable_import_replacement_is_one_transaction(tmp_path, monkeypatch) -> None:
     backend = _backend(tmp_path)
-    old = _record('old', 'old durable state')
-    backend.commit_remember(old, _event('old'))
-    new = _record('new', 'new imported state')
+    old = _record('old durable state')
+    backend.commit_remember(old, _event(old))
+    new = _record('new imported state')
 
     def fail(_conn, _conversations):
         raise RuntimeError('fault after earlier table families')
@@ -229,7 +314,7 @@ def test_portable_import_replacement_is_one_transaction(tmp_path, monkeypatch) -
     with pytest.raises(RuntimeError, match='earlier table families'):
         backend.commit_portable_import(
             records={new.id: new},
-            events=[_event('new')],
+            events=[_event(new)],
             edges={},
             bindings=[{'binding_id': 'binding-new', 'record_id': new.id}],
             conversations=[{'conversation_id': 'conversation-new'}],
@@ -247,7 +332,7 @@ def test_portable_import_replacement_is_one_transaction(tmp_path, monkeypatch) -
 def test_outbox_coalesces_latest_operation_and_tracks_failure(tmp_path) -> None:
     backend = _backend(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event())
+    backend.commit_remember(record, _event(record))
     first = backend.pending_projection()[0]
 
     backend.enqueue_projection(record.id, 'delete')
@@ -274,15 +359,15 @@ def test_new_write_during_projection_cannot_be_acknowledged_as_old_work(
     from daecore.store.outbox import OutboxDrainer
 
     backend = _backend(tmp_path)
-    old = _record(content='old body')
-    new = _record(content='new body')
-    backend.commit_remember(old, _event())
+    old = _imported_record('old body')
+    new = _imported_record('new body')
+    backend.commit_remember(old, _event(old))
     projected: list[str] = []
 
     def project(record) -> None:
         projected.append(record.content)
         if record.content == 'old body':
-            backend.commit_remember(new, _event())
+            backend.commit_remember(new, _event(new))
 
     drainer = OutboxDrainer(
         backend,
@@ -309,7 +394,7 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
 
     backend = _backend(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event())
+    backend.commit_remember(record, _event(record))
     projected: dict[str, str] = {}
     drainer = OutboxDrainer(
         backend,
@@ -341,7 +426,7 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
 
     backend = _backend(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event())
+    backend.commit_remember(record, _event(record))
     drainer = OutboxDrainer(
         backend,
         project=lambda _record: (_ for _ in ()).throw(
@@ -371,7 +456,7 @@ def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
 
     backend = _backend(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event())
+    backend.commit_remember(record, _event(record))
     drainer = OutboxDrainer(
         backend,
         project=lambda _record: (_ for _ in ()).throw(
@@ -419,9 +504,9 @@ def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> N
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_snapshot_replacement_rebuilds_outbox_from_current_records(tmp_path) -> None:
     backend = _backend(tmp_path)
-    old = _record('old', 'old body')
-    new = _record('new', 'replacement body')
-    backend.commit_remember(old, _event('old'))
+    old = _record('old body')
+    new = _record('replacement body')
+    backend.commit_remember(old, _event(old))
 
     backend.replace_snapshot_contents(
         records={new.id: new},
@@ -450,10 +535,10 @@ def test_snapshot_restore_keeps_an_undrained_forget_delete_obligation(
     served from the retrieval index.
     """
     backend = _backend(tmp_path)
-    forgotten = _record('forgotten', 'forgotten body')
-    survivor = _record('survivor', 'survivor body')
-    backend.commit_remember(forgotten, _event('forgotten'))
-    backend.commit_remember(survivor, _event('survivor'))
+    forgotten = _record('forgotten body')
+    survivor = _record('survivor body')
+    backend.commit_remember(forgotten, _event(forgotten))
+    backend.commit_remember(survivor, _event(survivor))
     # Forget `forgotten`: row gone, delete obligation queued and undrained.
     backend.commit_forget_state(records={survivor.id: survivor}, edges={})
     # Drain everything the setup queued, so the only pending obligation left
@@ -462,7 +547,7 @@ def test_snapshot_restore_keeps_an_undrained_forget_delete_obligation(
         if item.record_id != forgotten.id:
             backend.complete_projection(item.seq)
 
-    restored = _record('restored', 'restored body')
+    restored = _record('restored body')
     backend.commit_snapshot_restore(
         records={survivor.id: survivor, restored.id: restored},
         events=backend.list_events(),

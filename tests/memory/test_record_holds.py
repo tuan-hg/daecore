@@ -5,6 +5,9 @@ import json
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+import pytest
+
+from daecore.memory.backend_errors import MemoryStoreIntegrityError
 from daecore.memory.coordinates import Origin
 from daecore.memory.record_holds import (
     PayloadFailure,
@@ -12,18 +15,20 @@ from daecore.memory.record_holds import (
     payload_sha256,
     release_hold,
 )
-from daecore.memory.schema import MemoryRecord, TierMode
+from daecore.memory.schema import MemoryRecord, TierMode, memory_id
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
+from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.records import make_created_event
 
 
-def _record(record_id: str = "mem_hold_test") -> MemoryRecord:
+def _record() -> MemoryRecord:
+    content = "Use a transaction when updating the ledger."
     return MemoryRecord(
-        id=record_id,
-        content="Use a transaction when updating the ledger.",
+        id=memory_id(content),
+        content=content,
         tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="pytest",
@@ -57,6 +62,8 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path) -> None:
         conn.commit()
 
         assert backend.read_records() == {}
+        with pytest.raises(MemoryStoreIntegrityError, match="complete memory read"):
+            backend.read_records_exact()
 
         hold = conn.execute(
             "SELECT payload_sha256, reason_code FROM record_holds WHERE record_id=?",
@@ -74,9 +81,45 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path) -> None:
         )
 
 
+def test_recovery_read_only_reports_invalid_payload_without_writing_a_hold(
+    tmp_path,
+) -> None:
+    key = hashlib.sha256(b"record-hold-read-only-key").digest()
+    backend = SqlcipherBackend(tmp_path, key)
+    record = _record()
+    with _scope():
+        backend.commit_remember(
+            record,
+            make_created_event(record.id, at=record.created_at),
+        )
+        conn = backend._connection()
+        payload = json.loads(
+            conn.execute(
+                "SELECT payload FROM records WHERE id = ?", (record.id,)
+            ).fetchone()[0]
+        )
+        payload["content"] = "tampered content under the stored identity"
+        conn.execute(
+            "UPDATE records SET payload = ? WHERE id = ?",
+            (json.dumps(payload, sort_keys=True), record.id),
+        )
+        conn.commit()
+    backend.close()
+
+    recovery = SqlcipherBackend(tmp_path, key, mode="recovery-ro")
+    try:
+        with pytest.raises(MemoryStoreIntegrityError, match="read-only recovery"):
+            recovery.read_records()
+        assert recovery._connection().execute(
+            "SELECT COUNT(*) FROM record_holds"
+        ).fetchone()[0] == 0
+    finally:
+        recovery.close()
+
+
 def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> None:
     key = hashlib.sha256(b"record-hold-release-key").digest()
-    record = _record("mem_release_test")
+    record = _record()
     backend = SqlcipherBackend(tmp_path, key)
     with _scope():
         backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
@@ -124,8 +167,8 @@ def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) ->
     backend = SqlcipherBackend(tmp_path, key)
     conn = backend._connection()
     at = datetime(2026, 7, 24, 12, 0, tzinfo=UTC)
-    record_id = "mem_repeat_hold"
-    raw_payload = '{"id":"mem_repeat_hold"}'
+    record_id = mem_ref("repeat_hold")
+    raw_payload = json.dumps({"id": record_id})
     failure = PayloadFailure("payload_schema_invalid", 5)
 
     try:

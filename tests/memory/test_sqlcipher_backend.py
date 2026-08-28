@@ -11,6 +11,8 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from tests._helpers.evidence_ids import mem_ref
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -19,13 +21,23 @@ if str(SRC) not in sys.path:
 from tests._helpers.records import commit_test_records  # noqa: E402
 
 
+def _record_content(idx: int) -> str:
+    return f'sqlcipher backend round-trip content {idx}'
+
+
+def _record_id(idx: int) -> str:
+    from daecore.memory.schema import memory_id
+
+    return memory_id(_record_content(idx))
+
+
 def _make_record(idx: int):
     from daecore.memory.coordinates import Origin
     from daecore.memory.schema import MemoryRecord, TierMode
     created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
     return MemoryRecord(
-        id=f'mem_test_{idx:04d}',
-        content=f'sqlcipher backend round-trip content {idx}',
+        id=_record_id(idx),
+        content=_record_content(idx),
         tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype='test',
@@ -45,10 +57,9 @@ def _make_event(record_id: str, idx: int):
     from daecore.memory.schema import MemoryEvent, MemoryEventType
     return MemoryEvent(
         record_id=record_id,
-        event_type=MemoryEventType.RECALLED,
+        event_type=MemoryEventType.REINFORCED,
         created_at=datetime(2026, 5, 26, 13, 0, 0, tzinfo=UTC) + timedelta(seconds=idx),
         reason=f'roundtrip-{idx}',
-        coactivated_ids=[],
         metadata={'idx': idx},
     )
 
@@ -118,7 +129,7 @@ class SqlcipherBackendTests(unittest.TestCase):
     def test_round_trip_records_preserves_all_fields(self) -> None:
         backend = self._backend()
         try:
-            recs = {f'mem_test_{i:04d}': _make_record(i) for i in range(5)}
+            recs = {_record_id(i): _make_record(i) for i in range(5)}
             commit_test_records(backend, recs)
             loaded = backend.read_records()
             self.assertEqual(set(loaded.keys()), set(recs.keys()))
@@ -151,20 +162,30 @@ class SqlcipherBackendTests(unittest.TestCase):
     def test_record_batches_release_each_read_before_yield(self) -> None:
         backend = self._backend()
         try:
-            records = {f'mem_test_{i:04d}': _make_record(i) for i in range(3)}
+            records = {_record_id(i): _make_record(i) for i in range(3)}
             commit_test_records(backend, records)
             batches = backend.iter_record_batches(batch_size=1)
 
+            # Pages are keyset-ordered by id, so the first one holds the
+            # least reference rather than the earliest-written record.
             first = next(batches)
-            self.assertEqual([record.id for record in first], ['mem_test_0000'])
+            self.assertEqual([record.id for record in first], [min(records)])
 
             # A write between yielded pages must not collide with a read
             # transaction held across model inference. The later key is
             # visible because every page is an independent bounded SELECT.
-            records['mem_test_9999'] = _make_record(9999)
-            commit_test_records(backend, [records['mem_test_9999']])
+            # The inserted reference must sort past the cursor for that to be
+            # the property under test, so pick one that does and say so.
+            latecomer = next(
+                index for index in range(9000, 9100)
+                if _record_id(index) > max(records)
+            )
+            late_id = _record_id(latecomer)
+            self.assertGreater(late_id, max(records))
+            records[late_id] = _make_record(latecomer)
+            commit_test_records(backend, [records[late_id]])
             remaining = [record.id for batch in batches for record in batch]
-            self.assertIn('mem_test_9999', remaining)
+            self.assertIn(late_id, remaining)
         finally:
             backend.close()
 
@@ -172,7 +193,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         backend = self._backend()
         try:
             backend.read_records()  # ensure schema initialized
-            events = [_make_event('mem_test_0001', i) for i in range(4)]
+            events = [_make_event(_record_id(1), i) for i in range(4)]
             for ev in events:
                 backend._append_event_unlocked(ev)
             loaded = backend.list_events()
@@ -190,7 +211,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         try:
             edges = {}
             for i in range(3):
-                e = _make_edge(f'mem_a_{i}', f'mem_b_{i}')
+                e = _make_edge(mem_ref(f'a_{i}'), mem_ref(f'b_{i}'))
                 edges[e.id] = e
             commit_test_records(backend, [_make_record(0)], edges=edges)
             loaded = backend.read_edges()
@@ -210,7 +231,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             bindings = [
                 {
                     'binding_id': f'b_{i}',
-                    'record_id': f'mem_test_{i:04d}',
+                    'record_id': mem_ref(f'test_{i:04d}'),
                     'source_path': f'docs/example_{i}.md',
                     'provider': 'daecore_native_tree_sitter',
                     'created_at': '2026-05-26T12:00:00Z',
@@ -485,7 +506,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         from daecore.storage.encrypted import EncryptedDbUnavailable
         backend = SqlcipherBackend(self._tmp / 'memory', b'g' * 32)
         commit_test_records(
-            backend, {f'mem_test_{i:04d}': _make_record(i) for i in range(5)},
+            backend, {_record_id(i): _make_record(i) for i in range(5)},
         )
         path = backend.store_path
         backend.close()
@@ -594,7 +615,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         """
         backend = self._backend()
         try:
-            events = [_make_event('mem_test_0000', i) for i in range(5)]
+            events = [_make_event(_record_id(0), i) for i in range(5)]
             for event in events:
                 backend._append_event_unlocked(event)
 

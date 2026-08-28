@@ -14,6 +14,7 @@ import pytest
 from daecore.memory.as_of import apply_as_of, parse_as_of, version_at, walk_chain
 from daecore.memory.lifecycle import Attention, TierMode
 from daecore.memory.schema import MemoryRecord
+from tests._helpers.evidence_ids import mem_ref
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)   # v1 born
 T1 = datetime(2026, 3, 1, tzinfo=UTC)   # v1 -> v2
@@ -58,36 +59,36 @@ class _FakeStore:
 
 @pytest.fixture
 def thread():
-    v1 = _rec('v1', 'alpha release', created_at=T0, superseded_by='v2', superseded_at=T1)
-    v2 = _rec('v2', 'beta release', created_at=T1, superseded_by='v3', superseded_at=T2)
-    v3 = _rec('v3', 'stable release', created_at=T2)
+    v1 = _rec(mem_ref('v1'), 'alpha release', created_at=T0, superseded_by=mem_ref('v2'), superseded_at=T1)
+    v2 = _rec(mem_ref('v2'), 'beta release', created_at=T1, superseded_by=mem_ref('v3'), superseded_at=T2)
+    v3 = _rec(mem_ref('v3'), 'stable release', created_at=T2)
     return _FakeStore([v1, v2, v3])
 
 
 def test_walk_chain_newest_to_oldest(thread):
-    assert [r.id for r in walk_chain(thread, thread.get('v3'))] == ['v3', 'v2', 'v1']
+    assert [r.id for r in walk_chain(thread, thread.get(mem_ref('v3')))] == [mem_ref('v3'), mem_ref('v2'), mem_ref('v1')]
 
 
 @pytest.mark.parametrize('at,expected', [
     (datetime(2025, 6, 1, tzinfo=UTC), None),   # before the thread existed -> drop
-    (T0, 'v1'),                                  # birth boundary is inclusive
-    (datetime(2026, 2, 1, tzinfo=UTC), 'v1'),
-    (T1, 'v2'),                                  # supersession instant -> new version
-    (datetime(2026, 4, 1, tzinfo=UTC), 'v2'),
-    (T2, 'v3'),
-    (NOW, 'v3'),
+    (T0, mem_ref('v1')),                                  # birth boundary is inclusive
+    (datetime(2026, 2, 1, tzinfo=UTC), mem_ref('v1')),
+    (T1, mem_ref('v2')),                                  # supersession instant -> new version
+    (datetime(2026, 4, 1, tzinfo=UTC), mem_ref('v2')),
+    (T2, mem_ref('v3')),
+    (NOW, mem_ref('v3')),
 ])
 def test_version_at_per_t(thread, at, expected):
-    got = version_at(walk_chain(thread, thread.get('v3')), at)
+    got = version_at(walk_chain(thread, thread.get(mem_ref('v3'))), at)
     assert (got.id if got else None) == expected
 
 
 def test_apply_as_of_keeps_head_at_now(thread):
-    items = [{'memory_id': 'v3', 'text': 'stable release', 'content': 'stable release',
+    items = [{'memory_id': mem_ref('v3'), 'text': 'stable release', 'content': 'stable release',
               'attention': 'active', 'score': 0.9}]
     out, sub, drop, _ = apply_as_of(items, NOW, thread)
     assert (sub, drop) == (0, 0)
-    assert out[0]['memory_id'] == 'v3' and out[0]['text'] == 'stable release'
+    assert out[0]['memory_id'] == mem_ref('v3') and out[0]['text'] == 'stable release'
 
 
 def test_apply_as_of_keeps_a_dormant_record():
@@ -99,7 +100,7 @@ def test_apply_as_of_keeps_a_dormant_record():
     than the one asked.
     """
     dormant = _rec(
-        'dormant',
+        mem_ref('dormant'),
         'a dormant durable observation',
         created_at=T0,
         dormant_at=T1,
@@ -121,7 +122,7 @@ def test_apply_as_of_keeps_a_dormant_record():
 
 def test_apply_as_of_substitutes_predecessor(thread):
     items = [{
-        'memory_id': 'v3',
+        'memory_id': mem_ref('v3'),
         'text': 'stable release',
         'content': 'stable release',
         'attention': 'active',
@@ -130,9 +131,10 @@ def test_apply_as_of_substitutes_predecessor(thread):
         'governance': 'mirrored',
         'score': 0.9,
     }]
-    out, sub, drop, _ = apply_as_of(items, datetime(2026, 4, 1, tzinfo=UTC), thread)
+    at = datetime(2026, 4, 1, tzinfo=UTC)
+    out, sub, drop, _ = apply_as_of(items, at, thread, now=at)
     assert (sub, drop) == (1, 0)
-    assert out[0]['memory_id'] == 'v2'
+    assert out[0]['memory_id'] == mem_ref('v2')
     assert out[0]['text'] == 'beta release' and out[0]['content'] == 'beta release'
     assert out[0]['score'] == 0.9                 # inherits the head's slot/score
     assert out[0]['attention'] == 'active'
@@ -144,7 +146,7 @@ def test_apply_as_of_substitutes_predecessor(thread):
 
 
 def test_apply_as_of_drops_before_thread(thread):
-    items = [{'memory_id': 'v3', 'text': 'stable release', 'score': 0.9}]
+    items = [{'memory_id': mem_ref('v3'), 'text': 'stable release', 'score': 0.9}]
     out, sub, drop, _ = apply_as_of(items, datetime(2025, 1, 1, tzinfo=UTC), thread)
     assert (sub, drop) == (0, 1) and out == []
 
@@ -167,21 +169,21 @@ def test_apply_as_of_drops_unloadable_memory_row(thread):
 def test_apply_as_of_resolves_from_mid_chain_member(thread):
     # The timeline returns superseded members directly; as_of must still climb
     # to the head and resolve the version current at T.
-    items = [{'memory_id': 'v2', 'text': 'beta release', 'score': 0.5}]
+    items = [{'memory_id': mem_ref('v2'), 'text': 'beta release', 'score': 0.5}]
     out, sub, drop, _ = apply_as_of(items, NOW, thread)   # now -> head v3
     assert (sub, drop) == (1, 0)
-    assert out[0]['memory_id'] == 'v3' and out[0]['text'] == 'stable release'
+    assert out[0]['memory_id'] == mem_ref('v3') and out[0]['text'] == 'stable release'
 
 
 def test_apply_as_of_dedups_same_thread(thread):
     # Two members of one thread collapse to a single at-T row in the first slot.
     items = [
-        {'memory_id': 'v3', 'text': 'stable release', 'score': 0.9},
-        {'memory_id': 'v2', 'text': 'beta release', 'score': 0.4},
+        {'memory_id': mem_ref('v3'), 'text': 'stable release', 'score': 0.9},
+        {'memory_id': mem_ref('v2'), 'text': 'beta release', 'score': 0.4},
     ]
     out, sub, drop, _ = apply_as_of(items, datetime(2026, 4, 1, tzinfo=UTC), thread)
     assert len(out) == 1
-    assert out[0]['memory_id'] == 'v2'         # at-T version, in the head's slot
+    assert out[0]['memory_id'] == mem_ref('v2')         # at-T version, in the head's slot
     assert (sub, drop) == (1, 1)               # head substituted; the dup dropped
 
 
@@ -190,14 +192,14 @@ def test_apply_as_of_expands_merge_into_co_valid_set():
     # before the merge both were active and believed, so as_of expands the
     # winner's slot into both (cardinality-preserving), each inheriting its rank.
     jan, feb, mar = (datetime(2026, m, 1, tzinfo=UTC) for m in (1, 2, 3))
-    m1 = _rec('m1', 'cache for reads', created_at=jan, superseded_by='w', superseded_at=mar)
-    m2 = _rec('m2', 'cache for writes', created_at=feb, superseded_by='w', superseded_at=mar)
-    w = _rec('w', 'cache for reads and writes', created_at=mar)
+    m1 = _rec(mem_ref('m1'), 'cache for reads', created_at=jan, superseded_by=mem_ref('w'), superseded_at=mar)
+    m2 = _rec(mem_ref('m2'), 'cache for writes', created_at=feb, superseded_by=mem_ref('w'), superseded_at=mar)
+    w = _rec(mem_ref('w'), 'cache for reads and writes', created_at=mar)
     store = _FakeStore([m1, m2, w])
-    item = {'memory_id': 'w', 'text': 'cache for reads and writes', 'score': 0.9}
+    item = {'memory_id': mem_ref('w'), 'text': 'cache for reads and writes', 'score': 0.9}
     out, sub, drop, exp = apply_as_of([item], feb, store)   # feb: m1 & m2 both active
     assert (sub, drop, exp) == (1, 0, 1)            # one slot substituted + one expansion
-    assert {r['memory_id'] for r in out} == {'m1', 'm2'}
+    assert {r['memory_id'] for r in out} == {mem_ref('m1'), mem_ref('m2')}
     assert all(r['score'] == 0.9 for r in out)      # both inherit the winner's rank
 
 
@@ -205,23 +207,31 @@ def test_convergence_flattens_and_co_valid_pick_is_deterministic(caplog):
     # Content-addressed collapse: v1 and v1b both superseded into v3 with
     # OVERLAPPING validity (both born T0). walk_chain flattens the convergence;
     # at a T in the overlap both are co-valid -> deterministic pick + warning
-    # (never a crash, never a wrong drop). v1 and v1b TIE on created_at (both
-    # T0), so versions_at's sort key `(created_at, id)` with `reverse=True`
-    # falls to the secondary `.id` key: 'v1b' > 'v1' lexicographically, so
-    # 'v1b' sorts first under reverse=True and wins -- confirmed empirically
-    # against the production sort (independent of chain input order). Pinning
-    # the exact id (not just membership in {'v1', 'v1b'}) catches a flipped
-    # tie-break sort (e.g. `reverse=False`, which would pick 'v1') or a
-    # dropped secondary `.id` key (which would make the pick depend on
-    # walk_chain's traversal order instead of being deterministic).
-    v1 = _rec('v1', 'alpha release', created_at=T0, superseded_by='v3', superseded_at=T1)
-    v1b = _rec('v1b', 'alpha hotfix', created_at=T0, superseded_by='v3', superseded_at=T2)
-    v3 = _rec('v3', 'stable release', created_at=T2)
+    # (never a crash, never a wrong drop). The two TIE on created_at, so
+    # versions_at's sort key `(created_at, id)` with `reverse=True` falls to
+    # the secondary `.id` key and the greater reference wins. Identities are
+    # digests, so the expected winner is computed from the same rule rather
+    # than assumed from the fixture labels -- which still pins the tie-break:
+    # a flipped sort would return the lesser reference, and a dropped
+    # secondary key would make the pick depend on walk_chain's traversal
+    # order instead of being deterministic.
+    v1 = _rec(mem_ref('v1'), 'alpha release', created_at=T0, superseded_by=mem_ref('v3'), superseded_at=T1)
+    v1b = _rec(mem_ref('v1b'), 'alpha hotfix', created_at=T0, superseded_by=mem_ref('v3'), superseded_at=T2)
+    v3 = _rec(mem_ref('v3'), 'stable release', created_at=T2)
     store = _FakeStore([v1, v1b, v3])
-    assert {r.id for r in walk_chain(store, v3)} == {'v3', 'v1', 'v1b'}
+    assert {r.id for r in walk_chain(store, v3)} == {mem_ref('v3'), mem_ref('v1'), mem_ref('v1b')}
     with caplog.at_level(logging.WARNING, logger='daecore.memory.as_of'):
         got = version_at(walk_chain(store, v3), datetime(2026, 2, 1, tzinfo=UTC))
-    assert got.id == 'v1b'
+    greater, lesser = sorted((v1.id, v1b.id), reverse=True)
+    assert got.id == greater
+    assert got.id != lesser
+    # The pick must not depend on the order walk_chain happened to yield.
+    with caplog.at_level(logging.WARNING, logger='daecore.memory.as_of'):
+        reordered = version_at(
+            list(reversed(list(walk_chain(store, v3)))),
+            datetime(2026, 2, 1, tzinfo=UTC),
+        )
+    assert reordered.id == greater
     assert any('co-valid' in r.message for r in caplog.records)
 
 
@@ -229,21 +239,21 @@ def test_non_nested_convergence_returns_the_branch_valid_at_t():
     # Reviewer's case: pb valid [Jan,Mar), pa valid [May,Jun), both -> n. At Feb
     # only pb was valid; must NOT drop (the old global-latest pick dropped it).
     jan, mar, may, jun = (datetime(2026, m, 1, tzinfo=UTC) for m in (1, 3, 5, 6))
-    pb = _rec('pb', 'B', created_at=jan, superseded_by='n', superseded_at=mar)
-    pa = _rec('pa', 'A', created_at=may, superseded_by='n', superseded_at=jun)
-    n = _rec('n', 'N', created_at=jun)
+    pb = _rec(mem_ref('pb'), 'B', created_at=jan, superseded_by=mem_ref('n'), superseded_at=mar)
+    pa = _rec(mem_ref('pa'), 'A', created_at=may, superseded_by=mem_ref('n'), superseded_at=jun)
+    n = _rec(mem_ref('n'), 'N', created_at=jun)
     store = _FakeStore([pb, pa, n])
     got = version_at(walk_chain(store, n), datetime(2026, 2, 1, tzinfo=UTC))
-    assert got is not None and got.id == 'pb'
+    assert got is not None and got.id == mem_ref('pb')
 
 
 def test_retire_without_replacement_drops_after_invalid_at():
     # A head retired with no successor (superseded_at None, invalid_at set) is
     # current until invalid_at, then dropped.
-    retired = _rec('r', 'gone', created_at=T0, invalid_at=T2)
+    retired = _rec(mem_ref('r'), 'gone', created_at=T0, invalid_at=T2)
     store = _FakeStore([retired])
     chain = walk_chain(store, retired)
-    assert version_at(chain, T1).id == 'r'           # before invalid_at
+    assert version_at(chain, T1).id == mem_ref('r')           # before invalid_at
     assert version_at(chain, NOW) is None            # at/after invalid_at -> drop
 
 
@@ -270,12 +280,12 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     from daecore.memory.as_of import resolve_history
 
     q = 'widget alpha beta gamma delta'
-    pdec = _rec('pdec', 'widget note', created_at=T0, content_types=['decision'],
-                superseded_by='head_dec', superseded_at=T2)            # weak overlap, SUPERSEDED
-    head_dec = _rec('head_dec', 'unrelated current text', created_at=T2,
+    pdec = _rec(mem_ref('pdec'), 'widget note', created_at=T0, content_types=['decision'],
+                superseded_by=mem_ref('head_dec'), superseded_at=T2)            # weak overlap, SUPERSEDED
+    head_dec = _rec(mem_ref('head_dec'), 'unrelated current text', created_at=T2,
                     content_types=['decision'])
     noise = [
-        _rec(f'n{i}', 'widget alpha beta gamma delta extra', created_at=T0,
+        _rec(mem_ref(f'n{i}'), 'widget alpha beta gamma delta extra', created_at=T0,
              content_types=['observation'])  # strong, current
         for i in range(60)
     ]
@@ -285,7 +295,7 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     out, _sub, _drop, _exp = resolve_history(
         [], q, datetime(2026, 4, 1, tzinfo=UTC), store, limit=10,
     )
-    recovered = next(r for r in out if r.get('memory_id') == 'pdec')
+    recovered = next(r for r in out if r.get('memory_id') == mem_ref('pdec'))
     assert recovered['origin'] == 'authored'
     assert recovered['standing'] == 'provisional'
     assert recovered['governance'] == 'owned'
@@ -303,14 +313,14 @@ def test_resolve_history_recovers_a_dormant_predecessor():
     from daecore.memory.as_of import resolve_history
 
     predecessor = _rec(
-        'dormant-predecessor',
+        mem_ref('dormant-predecessor'),
         'retired-only historical phrase',
         created_at=T0,
         dormant_at=T1,
-        superseded_by='head',
+        superseded_by=mem_ref('head'),
         superseded_at=T2,
     )
-    head = _rec('head', 'current unrelated phrase', created_at=T2)
+    head = _rec(mem_ref('head'), 'current unrelated phrase', created_at=T2)
     store = _FakeStore([predecessor, head])
     at = datetime(2026, 4, 1, tzinfo=UTC)
 

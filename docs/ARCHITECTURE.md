@@ -114,7 +114,8 @@ dependencies.
 
 ```
 root leaves   paths · envconf · document_formats · filesystem_walk · json_records
-              · health_readiness · sqlite_identity · time_utils · term · _version · _branding
+              · evidence_identity · health_readiness · sqlite_identity · time_utils
+              · term · _version · _branding
               · subprocesses · _atomic_file · _exclusive_lock · _integrity
               (import zero daecore code; freely importable by anyone)
 
@@ -260,6 +261,14 @@ These shape identifiers are informational — they surface in diagnostics and pa
 The recall surface is **fixed and hand-built** — every recall tool is designed deliberately (listed below). There are **no per-source `recall_<source>` tools**: a source discovered by convention or declared in an authority workspace stanza feeds ingestion only. Its content reaches agents through the fixed tools, never a dedicated `recall_<name>` tool. Per-call K contract: `max_results=K` caps a single tool invocation, not the agent's per-question budget; default `max_results=20` matches the eval framework's hit@K target.
 
 Always present:
+
+Evidence references carry their authority in one typed full-width grammar:
+`mem_` (owned memory), `imp_` (imported source-owned memory), `corp_` (corpus
+evidence), plus typed event, correction, and retained-edge namespaces. Human
+CLI output abbreviates the body to 128 bits; machine output and persistence
+keep the full reference. A short lookup is bounded and ambiguity-refusing.
+Ordinary `remember` can mint only `mem_`; native import and corpus indexing are
+the only writers for their respective namespaces.
 
 - `recall(query, focus='general', max_results=20, as_of?)` — the one relevance operation. Eligible source projections and Daecore-owned memory are ranked together in a single pass on one shared relevance order and returned as one flat packet; neither channel is owed a slot it did not earn. `focus` is **presentation intent, not a filter**: it selects headings and cue emphasis and never changes the query sent to retrieval, the candidates, the scores, the order, the delivered identities, or the excerpts — the same query returns the same evidence under every focus. Values: `general`, `rationale`, `requirements`, `behavior`, `steps`, `failures`. Dormant owned memory is always eligible; dormancy means outside the active working set, never erased or unsearchable, and surfacing it grants no lifecycle credit. Corpus defaults to the request workspace and fails closed when no workspace resolves; memory remains installation-global, so `workspace_id` on a memory record is provenance only. Recall is read-only and bypasses the result cache because the canonical store can change independently of the corpus index. `as_of=<ISO-8601>` is a bi-temporal read of owned-memory correction history, returning each memory at the version current at that timestamp; it does not reconstruct retired source bytes, and the packet carries an explicit coverage caveat instead. Omit for current state.
 - `recall_timeline(query, since?, until?, ...)` — a topic's date-ordered evolution: corpus `corpus_date` hits merged with generated-memory's bi-temporal chain (`valid_at`), windowed and sorted by date rather than relevance.

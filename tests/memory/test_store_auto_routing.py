@@ -27,6 +27,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests._helpers.evidence_ids import mem_ref
+
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -431,7 +433,7 @@ class MemoryStoreRecoveryReadOnlyTests(unittest.TestCase):
             self.assertIsInstance(store.backend, SqlcipherBackend)
             self.assertEqual(store.backend._mode, 'recovery-ro')
             with self.assertRaises(_encrypted._sqlcipher.DatabaseError):
-                store.backend.enqueue_projection('mem_recovery_probe')
+                store.backend.enqueue_projection(mem_ref('recovery_probe'))
         finally:
             store.backend.close()
 

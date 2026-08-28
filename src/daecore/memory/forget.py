@@ -538,9 +538,7 @@ def _create_snapshot(
 
 
 def _event_related_to_ids(event: MemoryEvent, record_ids: set[str]) -> bool:
-    return event.record_id in record_ids or any(
-        item in record_ids for item in event.coactivated_ids
-    )
+    return event.record_id in record_ids
 
 
 def _due_operations(operations: list[ForgetOperation], at: datetime) -> list[ForgetOperation]:

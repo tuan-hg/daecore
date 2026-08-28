@@ -63,8 +63,12 @@ def decode_record(
         schema_version = None
     if str(payload.get("id") or "") != record_id:
         return None, PayloadFailure("payload_id_mismatch", schema_version)
+    from daecore.memory.validation import RecordIdentityMismatchError
+
     try:
         return MemoryRecord.from_dict(payload), None
+    except RecordIdentityMismatchError:
+        return None, PayloadFailure("record_identity_mismatch", schema_version)
     except (KeyError, TypeError, ValueError, OverflowError):
         return None, PayloadFailure("payload_schema_invalid", schema_version)
 

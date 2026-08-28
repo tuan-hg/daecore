@@ -43,12 +43,12 @@ from pathlib import Path
 from typing import Any
 
 from daecore.memory.backend_errors import (
+    MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 from daecore.memory.schema import (
-    RETIRED_ASSESSMENT_EVENT_TYPES,
     MemoryEdge,
     MemoryEvent,
     MemoryRecord,
@@ -195,9 +195,6 @@ class SqlcipherBackend:
                 validate_encrypted_schema(conn)
             else:
                 validate_encrypted_schema(conn)
-            from daecore.sqlite_identity import require_database_integrity
-
-            require_database_integrity(conn)
             if store_existed and self._mode != 'recovery-ro':
                 self._revalidate_stale_holds(conn)
         except BaseException:
@@ -335,6 +332,11 @@ class SqlcipherBackend:
         record, failure = decode_record(record_id, row['payload'])
         if failure is None:
             return record
+        if self._mode == 'recovery-ro':
+            raise MemoryStoreIntegrityError(
+                f"record {record_id!r} fails the current memory contract "
+                f"({failure.reason_code}); read-only recovery left it unchanged"
+            )
         with domain_authority_scope(
             internal_operation_type=_DIRECT_STORE_MUTATION,
             authority=Authority.CANONICAL_STORE,
@@ -457,6 +459,31 @@ class SqlcipherBackend:
                 out[record.id] = record
         return out
 
+    def read_records_exact(self) -> dict[str, MemoryRecord]:
+        """Return every stored record or refuse an incomplete read.
+
+        Ordinary serving may quarantine one malformed row and continue with
+        the healthy corpus. Export and other custody boundaries cannot make
+        that trade: silently omitting a held or newly malformed row would
+        produce a success-shaped incomplete artifact.
+        """
+
+        conn = self._connection()
+        stored_count = int(
+            conn.execute('SELECT COUNT(*) FROM records').fetchone()[0]
+        )
+        records = self.read_records()
+        if len(records) != stored_count:
+            held_count = int(
+                conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
+            )
+            raise MemoryStoreIntegrityError(
+                'complete memory read refused: '
+                f'{stored_count} stored record(s), {len(records)} readable, '
+                f'{held_count} held; run `daecore doctor --verbose`'
+            )
+        return records
+
     def iter_record_batches(self, *, batch_size: int = 256):
         """Read bounded keyset pages without pinning a cursor during inference."""
         if batch_size < 1:
@@ -530,7 +557,11 @@ class SqlcipherBackend:
         Multi-table atomic operations own the surrounding ``BEGIN IMMEDIATE``;
         this helper deliberately does not open or commit a nested transaction.
         """
+        from daecore.memory.validation import validate_record
+
         ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
+        for record in ordered:
+            validate_record(record)
         conn.execute(
             'DELETE FROM records '
             'WHERE id NOT IN (SELECT record_id FROM record_holds)'
@@ -541,6 +572,9 @@ class SqlcipherBackend:
         )
 
     def _upsert_record_core(self, conn: Any, record: MemoryRecord) -> None:
+        from daecore.memory.validation import validate_record
+
+        validate_record(record)
         held = conn.execute(
             'SELECT 1 FROM record_holds WHERE record_id = ?', (record.id,)
         ).fetchone()
@@ -613,16 +647,6 @@ class SqlcipherBackend:
             raise ValueError(
                 'record event commit lacks lifecycle event(s) for: '
                 + ', '.join(uneventful)
-            )
-        retired = sorted({
-            event.event_type.value
-            for event in events
-            if event.event_type in RETIRED_ASSESSMENT_EVENT_TYPES
-        })
-        if retired:
-            raise ValueError(
-                'record event commit cannot emit retired assessment event(s): '
-                + ', '.join(retired)
             )
         conn = self._connection()
         try:
@@ -758,8 +782,6 @@ class SqlcipherBackend:
         conn = self._connection()
         ordered = sorted(record_ids)
         placeholders = ','.join('?' for _ in ordered)
-        endpoint_ids = [f'memory:{record_id}' for record_id in ordered]
-        endpoint_placeholders = ','.join('?' for _ in endpoint_ids)
         try:
             conn.execute('BEGIN IMMEDIATE')
             existing = {
@@ -773,17 +795,6 @@ class SqlcipherBackend:
                 raise ValueError(
                     'native import family changed after detach planning; re-run the plan'
                 )
-            conn.execute(
-                f'DELETE FROM relations WHERE source_endpoint_id IN '
-                f'({endpoint_placeholders}) OR target_endpoint_id IN '
-                f'({endpoint_placeholders})',
-                (*endpoint_ids, *endpoint_ids),
-            )
-            conn.execute(
-                f'DELETE FROM relation_endpoints WHERE endpoint_id IN '
-                f'({endpoint_placeholders})',
-                endpoint_ids,
-            )
             for table in (
                 'events',
                 'memory_source_bindings',
@@ -956,7 +967,7 @@ class SqlcipherBackend:
                     [_event_row(event) for event in events],
                 )
             # Deliberately NO projection obligation. Settlement mutates only
-            # lifecycle fields and `updated_at`, and projection contract v2
+            # lifecycle fields and `updated_at`, and the current projection
             # carries neither — `record_to_chunk` projects `observed_at`, not
             # `updated_at`, and no tier/attention state at all. The re-projected
             # row would be byte-identical, so the obligation bought nothing and
@@ -1286,14 +1297,8 @@ class SqlcipherBackend:
     def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
         """Events whose SUBJECT is ``record_id`` — fully index-served.
 
-        Lifecycle derivation only ever wants this set: it re-anchors dormancy
-        from the record's own events and discards coactivation matches. Using
-        :meth:`events_for_record` for that adds an ``OR payload LIKE`` term
-        that no index can serve, so every derivation degrades into a full scan
-        of an append-only table that only grows — and then throws the extra
-        rows away. Settlement derives once per credited record, so that is up
-        to five wasted full scans per acknowledged recall, under the store
-        lock. Prefer this wherever the coactivation half is filtered out.
+        The record-id index serves this directly. Lifecycle, correction, and
+        inspection all use this one bounded path; no payload scan is needed.
         """
         conn = self._connection()
         return [
@@ -1302,31 +1307,6 @@ class SqlcipherBackend:
                 'SELECT payload FROM events '
                 'WHERE record_id = ? ORDER BY rowid ASC',
                 (record_id,),
-            ).fetchall()
-        ]
-
-    def events_for_record(self, record_id: str) -> list[MemoryEvent]:
-        """Events naming ``record_id`` as their subject or a coactivated peer.
-
-        NOT index-served: the ``OR payload LIKE`` term forces a full table
-        scan. Use :meth:`subject_events_for_record` unless the coactivation
-        half is genuinely needed — SQLite scans in C rather than decoding every
-        event in Python, but it is still O(events). Callers wanting one
-        record's evidence must use this, not ``list_events``.
-
-        This is a PREFILTER, not the membership test. ``_`` is a single-char
-        wildcard in SQL ``LIKE`` and record ids contain it, so the pattern can
-        over-match; the id can also appear in an unrelated ``reason`` string.
-        Callers re-apply the exact membership check on the decoded rows — do
-        not drop that filter on the assumption this query is precise.
-        """
-        conn = self._connection()
-        return [
-            MemoryEvent.from_dict(json.loads(row['payload']))
-            for row in conn.execute(
-                'SELECT payload FROM events '
-                'WHERE record_id = ? OR payload LIKE ? ORDER BY rowid ASC',
-                (record_id, f'%"{record_id}"%'),
             ).fetchall()
         ]
 
@@ -1343,17 +1323,17 @@ class SqlcipherBackend:
         ]
 
     def _write_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
-        """Replace exact historical event state inside a larger transaction.
+        """Replace exact current event state inside a larger transaction.
 
-        Portable import, recovery, and fixture snapshot replacement must
-        preserve retired event vocabulary already present in an exact current
-        payload. Ordinary mutation paths use the row builder's fail-closed
-        default and cannot mint those events.
+        Portable import, recovery, and fixture snapshot replacement preserve
+        every current event supplied by their already-validated payloads.
+        Non-current vocabulary cannot construct ``MemoryEvent`` and therefore
+        never reaches this writer.
         """
         conn.execute('DELETE FROM events')
         conn.executemany(
             _EVENT_INSERT_SQL,
-            [_event_row(event, allow_retired=True) for event in events],
+            [_event_row(event) for event in events],
         )
 
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
@@ -1753,19 +1733,7 @@ def _record_row(record: MemoryRecord) -> tuple:
     )
 
 
-def _event_row(
-    event: MemoryEvent,
-    *,
-    allow_retired: bool = False,
-) -> tuple:
-    if (
-        not allow_retired
-        and event.event_type in RETIRED_ASSESSMENT_EVENT_TYPES
-    ):
-        raise ValueError(
-            'current mutation cannot emit retired assessment event '
-            f'{event.event_type.value!r}'
-        )
+def _event_row(event: MemoryEvent) -> tuple:
     d = event.to_dict()
     return (
         d['event_id'],
@@ -1798,6 +1766,7 @@ def _edge_row(edge: MemoryEdge) -> tuple:
 __all__ = [
     'STORE_FILENAME',
     'EncryptedDbUnavailable',
+    'MemoryStoreIntegrityError',
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'ProjectionObligation',

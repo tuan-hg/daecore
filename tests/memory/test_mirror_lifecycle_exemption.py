@@ -21,6 +21,9 @@ from daecore.memory.lifecycle import TierMode, derive_lifecycle
 from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import imp_ref, mem_ref
+from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.records import make_record
 
 NOW = datetime(2026, 7, 27, tzinfo=UTC)
 ANCIENT = NOW - timedelta(days=400)
@@ -33,7 +36,7 @@ _SUBTYPE_FOR = {
     Origin.AUTHORED: 'agent',
     Origin.DERIVED: 'coactivation',
 }
-_MIRRORED = (Origin.IMPORTED, Origin.DECLARED, Origin.DISCOVERED)
+_MIRRORED = (Origin.IMPORTED,)
 
 
 @contextmanager
@@ -50,19 +53,22 @@ def _owned(store, content, *, now=ANCIENT):
 
 
 def _mirrored(store, content, *, now=ANCIENT):
-    return store.remember(
+    record = make_record(
         content,
-        producer_kind='native_import',
-        producer_id='claude-code',
-        now=now,
+        origin=Origin.IMPORTED,
+        origin_subtype='claude-code',
+        created_at=now,
+        updated_at=now,
     )
+    set_exact_record_state(store, [record])
+    return record
 
 
 def _bare(origin: Origin) -> MemoryRecord:
     """A record built directly, so the test pins construction itself rather
     than whatever a store write happens to stamp."""
     return MemoryRecord(
-        id=f'mem_{origin.value}',
+        id=(imp_ref(origin.value) if origin is Origin.IMPORTED else mem_ref(origin.value)),
         content='mirror content',
         tier_mode=TierMode.AUTO,
         origin=origin,
@@ -72,7 +78,7 @@ def _bare(origin: Origin) -> MemoryRecord:
 
 
 def test_lifecycle_eligibility_follows_governance_not_origin_spelling():
-    for origin in Origin:
+    for origin in (Origin.IMPORTED, Origin.AUTHORED, Origin.DERIVED):
         record = _bare(origin)
         expected = governance(origin) is not Governance.MIRRORED
         assert record.is_owned is expected, origin

@@ -16,6 +16,7 @@ from daecore.memory.facet_restamp import (
 )
 from daecore.memory.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.operation_authority import offline_store_operation
 
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
@@ -69,7 +70,7 @@ def _restamped_events(store, record_id: str) -> list:
     ]
 
 
-def test_stale_classifier_evidence_cannot_stamp_different_content(tmp_path):
+def test_tampered_content_is_quarantined_before_restamp(tmp_path):
     with _store(tmp_path) as store:
         record = store.remember('The original text.', now=NOW)
         change = restamp_from_stamps(record, _stamps())
@@ -85,12 +86,15 @@ def test_stale_classifier_evidence_cannot_stamp_different_content(tmp_path):
         )
         conn.commit()
 
-        with pytest.raises(ValueError, match='content changed after classification'):
+        with pytest.raises(ValueError, match='became unavailable during re-stamp'):
             store.apply_facet_restamps([change], now=NOW + timedelta(minutes=1))
 
-        current = store.get(record.id)
-        assert current is not None
-        assert current.content == 'Different text written after classification.'
+        assert store.get(record.id) is None
+        hold = conn.execute(
+            'SELECT reason_code FROM record_holds WHERE record_id = ?',
+            (record.id,),
+        ).fetchone()
+        assert hold is not None and hold['reason_code'] == 'record_identity_mismatch'
         assert _restamped_events(store, record.id) == []
 
 
@@ -140,7 +144,7 @@ def test_progress_reaches_complete_only_after_the_store_commit(
 
 def test_a_facet_restamp_requires_complete_identity() -> None:
     fields = {
-        'record_id': 'mem_x',
+        'record_id': mem_ref('x'),
         'classified_content_sha256': '0' * 64,
         'content_types': ('mechanism',),
         'posteriors': {'mechanism': 0.9},
@@ -158,7 +162,7 @@ def test_a_facet_restamp_requires_complete_identity() -> None:
 def test_a_facet_restamp_freezes_its_posterior_evidence() -> None:
     posteriors = {'mechanism': 0.9}
     change = FacetRestamp(
-        record_id='mem_x', classified_content_sha256='0' * 64,
+        record_id=mem_ref('x'), classified_content_sha256='0' * 64,
         content_types=('mechanism',), posteriors=posteriors,
         classifier_version='clf-v9', tau_version='tau-v9',
     )

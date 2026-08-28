@@ -45,7 +45,8 @@ class ChunkIdTests(unittest.TestCase):
         self.assertNotEqual(base, different_path)
         self.assertNotEqual(base, different_section)
         self.assertNotEqual(base, different_content)
-        self.assertEqual(len(base), 32)
+        self.assertTrue(base.startswith('corp_'))
+        self.assertEqual(len(base), len('corp_') + 64)
 
 
 class CountAndMetaTests(unittest.TestCase):

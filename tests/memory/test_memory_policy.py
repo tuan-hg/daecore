@@ -26,50 +26,37 @@ def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwarg
     )
 
 
-@pytest.mark.parametrize(
-    ("producer_kind", "producer_id", "origin", "subtype"),
-    [
-        ("agent_write", "Codex CLI", Origin.AUTHORED, "codex-cli"),
-        ("native_import", "Claude Code", Origin.IMPORTED, "claude-code"),
-    ],
-)
-def test_remember_stamps_trusted_entry_channel(
-    tmp_path,
-    producer_kind: str,
-    producer_id: str,
-    origin: Origin,
-    subtype: str,
-) -> None:
+def test_remember_stamps_the_authored_producer(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     record = store.remember(
-        f"origin policy for {producer_kind}",
-        producer_kind=producer_kind,
-        producer_id=producer_id,
+        "origin policy for ordinary memory",
+        producer_id="Codex CLI",
     )
-    assert (record.origin, record.origin_subtype) == (origin, subtype)
+    assert (record.origin, record.origin_subtype) == (Origin.AUTHORED, "codex-cli")
 
 
-def test_unknown_producer_kind_fails_closed(tmp_path) -> None:
-    with pytest.raises(ValueError, match="producer kind"):
-        MemoryStore(tmp_path).remember("unknown origin", producer_kind="other")
+def test_remember_has_no_origin_selection_switch(tmp_path) -> None:
+    with pytest.raises(TypeError, match="producer_kind"):
+        MemoryStore(tmp_path).remember(
+            "source-owned content cannot enter through remember",
+            producer_kind="native_import",
+        )
 
 
 def test_exact_duplicate_preserves_first_origin_and_audits_later_producer(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     first = store.remember(
         "One durable fact.",
-        producer_kind="agent_write",
         producer_id="codex",
     )
     duplicate = store.remember(
         "One durable fact.",
-        producer_kind="native_import",
         producer_id="claude",
     )
     assert duplicate.id == first.id
     assert duplicate.origin is Origin.AUTHORED
     assert duplicate.origin_subtype == "codex"
-    assert duplicate.metadata["producer_history"][-1]["origin"] == "imported"
+    assert duplicate.metadata["producer_history"][-1]["origin"] == "authored"
 
 def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     tmp_path,

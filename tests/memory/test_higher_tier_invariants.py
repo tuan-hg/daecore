@@ -24,6 +24,8 @@ import hypothesis.strategies as st
 import pytest
 from hypothesis import given, settings
 
+from tests._helpers.evidence_ids import mem_ref
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -57,10 +59,18 @@ def _config(root: Path) -> SimpleNamespace:
     )
 
 
+def _edge_coordinates() -> tuple[str, str, str]:
+    from daecore.memory.schema import memory_edge_id
+
+    source = mem_ref('src0000000000000001')
+    target = mem_ref('tgt0000000000000002')
+    return memory_edge_id(source, target), source, target
+
+
 def _minimal_record_dict(
     *,
     tier_mode: str = 'auto',
-    record_id: str = 'mem_aabbccddeeff00112233',
+    record_id: str | None = None,
 ) -> dict:
     """Build the minimum valid current record dict for round-trip tests.
 
@@ -68,11 +78,12 @@ def _minimal_record_dict(
     time from the mode and the deadlines, so neither appears here — a stored
     copy of a derived value is exactly the drift this schema removed.
     """
-    from daecore.memory.schema import MEMORY_SCHEMA_VERSION
+    from daecore.memory.schema import MEMORY_SCHEMA_VERSION, memory_id
+    content = 'test content for round-trip'
     return {
         'schema_version': MEMORY_SCHEMA_VERSION,
-        'id': record_id,
-        'content': 'test content for round-trip',
+        'id': record_id or memory_id(content),
+        'content': content,
         'tier_mode': tier_mode,
         'origin': 'authored',
         'origin_subtype': 'agent',
@@ -220,14 +231,15 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
 
     def _events(self, **delivery_metadata):
         from daecore.memory.schema import MemoryEvent, MemoryEventType
+        record_id = mem_ref('lifecycle-derivation')
         created = MemoryEvent(
-            record_id='m', event_type=MemoryEventType.CREATED,
+            record_id=record_id, event_type=MemoryEventType.CREATED,
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
         if not delivery_metadata:
             return [created]
         return [created, MemoryEvent(
-            record_id='m', event_type=MemoryEventType.DELIVERED,
+            record_id=record_id, event_type=MemoryEventType.DELIVERED,
             created_at=datetime(2026, 1, 2, tzinfo=UTC),
             metadata=delivery_metadata,
         )]
@@ -298,13 +310,13 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 MemoryEvent(
-                    record_id='m', event_type=event_type,
+                    record_id=mem_ref('tier-mode'), event_type=event_type,
                     created_at=created_at, metadata={'tier_mode': 'garbage'},
                 )
 
         # A mode this build DOES know is still honored.
         known = [MemoryEvent(
-            record_id='m', event_type=MemoryEventType.CREATED,
+            record_id=mem_ref('tier-mode'), event_type=MemoryEventType.CREATED,
             created_at=created_at, metadata={'tier_mode': 'pinned_long'},
         )]
         self.assertIs(
@@ -483,7 +495,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
             TierMode,
         )
         rec = MemoryRecord(
-            id='mem_aabbccddeeff00112233',
+            id=mem_ref('aabbccddeeff00112233'),
             content='test',
             tier_mode=TierMode.AUTO,
         )
@@ -492,10 +504,11 @@ class SchemaVersionStampingTests(unittest.TestCase):
 
     def test_edge_to_dict_stamps_schema_version(self) -> None:
         from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge, MemoryEdgeType
+        edge_id, source_id, target_id = _edge_coordinates()
         edge = MemoryEdge(
-            id='edge_aabbccddeeff001122',
-            source_id='mem_src0000000000000001',
-            target_id='mem_tgt0000000000000002',
+            id=edge_id,
+            source_id=source_id,
+            target_id=target_id,
             edge_type=MemoryEdgeType.COACTIVATED,
         )
         d = edge.to_dict()
@@ -504,7 +517,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
     def test_event_to_dict_stamps_schema_version(self) -> None:
         from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEvent, MemoryEventType
         event = MemoryEvent(
-            record_id='mem_aabbccddeeff00112233',
+            record_id=mem_ref('aabbccddeeff00112233'),
             event_type=MemoryEventType.CREATED,
         )
         d = event.to_dict()
@@ -521,11 +534,12 @@ class SchemaVersionStampingTests(unittest.TestCase):
 
     def test_edge_from_dict_round_trips_schema_version(self) -> None:
         from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
+        edge_id, source_id, target_id = _edge_coordinates()
         d = {
             'schema_version': MEMORY_SCHEMA_VERSION,
-            'id': 'edge_aabbccddeeff001122',
-            'source_id': 'mem_src0000000000000001',
-            'target_id': 'mem_tgt0000000000000002',
+            'id': edge_id,
+            'source_id': source_id,
+            'target_id': target_id,
             'edge_type': 'coactivated',
             'weight': 1.0,
             'activation_count': 1,
@@ -543,7 +557,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
         d = {
             'schema_version': MEMORY_SCHEMA_VERSION,
             'event_id': memory_event_id(),
-            'record_id': 'mem_aabbccddeeff00112233',
+            'record_id': mem_ref('aabbccddeeff00112233'),
             'event_type': MemoryEventType.CREATED.value,
         }
         event = MemoryEvent.from_dict(d)
@@ -561,11 +575,12 @@ class SchemaVersionStampingTests(unittest.TestCase):
 
     def test_edge_from_dict_rejects_future_schema_version(self) -> None:
         from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
+        edge_id, source_id, target_id = _edge_coordinates()
         d = {
             'schema_version': MEMORY_SCHEMA_VERSION + 1,
-            'id': 'edge_aabbccddeeff001122',
-            'source_id': 'mem_src0000000000000001',
-            'target_id': 'mem_tgt0000000000000002',
+            'id': edge_id,
+            'source_id': source_id,
+            'target_id': target_id,
             'edge_type': 'coactivated',
         }
         with self.assertRaises(ValueError):
@@ -573,11 +588,12 @@ class SchemaVersionStampingTests(unittest.TestCase):
 
     def test_edge_from_dict_rejects_retired_schema_version(self) -> None:
         from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
+        edge_id, source_id, target_id = _edge_coordinates()
         d = {
             'schema_version': MEMORY_SCHEMA_VERSION - 1,
-            'id': 'edge_aabbccddeeff001122',
-            'source_id': 'mem_src0000000000000001',
-            'target_id': 'mem_tgt0000000000000002',
+            'id': edge_id,
+            'source_id': source_id,
+            'target_id': target_id,
             'edge_type': 'coactivated',
         }
         with self.assertRaises(ValueError):
@@ -591,15 +607,16 @@ class SchemaVersionStampingTests(unittest.TestCase):
             MemoryRecord,
         )
 
+        edge_id, source_id, target_id = _edge_coordinates()
         payloads = (
             (MemoryRecord.from_dict, _minimal_record_dict()),
             (
                 MemoryEdge.from_dict,
                 {
                     'schema_version': MEMORY_SCHEMA_VERSION,
-                    'id': 'edge_aabbccddeeff001122',
-                    'source_id': 'mem_src0000000000000001',
-                    'target_id': 'mem_tgt0000000000000002',
+                    'id': edge_id,
+                    'source_id': source_id,
+                    'target_id': target_id,
                     'edge_type': 'coactivated',
                 },
             ),
@@ -607,7 +624,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
                 MemoryEvent.from_dict,
                 {
                     'schema_version': MEMORY_SCHEMA_VERSION,
-                    'record_id': 'mem_aabbccddeeff00112233',
+                    'record_id': mem_ref('aabbccddeeff00112233'),
                     'event_type': 'created',
                 },
             ),
@@ -642,21 +659,22 @@ class SchemaVersionStampingTests(unittest.TestCase):
             TierMode,
         )
 
+        edge_id, source_id, target_id = _edge_coordinates()
         constructors = (
             lambda token: MemoryRecord(
-                id='mem_aabbccddeeff00112233',
+                id=mem_ref('aabbccddeeff00112233'),
                 content='test',
                 tier_mode=TierMode.AUTO,
                 schema_version=token,
             ),
             lambda token: MemoryEdge(
-                id='edge_aabbccddeeff001122',
-                source_id='mem_src0000000000000001',
-                target_id='mem_tgt0000000000000002',
+                id=edge_id,
+                source_id=source_id,
+                target_id=target_id,
                 schema_version=token,
             ),
             lambda token: MemoryEvent(
-                record_id='mem_aabbccddeeff00112233',
+                record_id=mem_ref('aabbccddeeff00112233'),
                 event_type=MemoryEventType.CREATED,
                 schema_version=token,
             ),
@@ -698,7 +716,7 @@ class SchemaVersionStampingTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     MemoryRecord(
-                        id='mem_aabbccddeeff00112233',
+                        id=mem_ref('aabbccddeeff00112233'),
                         content='test',
                         tier_mode=TierMode.AUTO,
                         content_types=value,

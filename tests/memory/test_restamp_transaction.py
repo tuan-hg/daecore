@@ -24,6 +24,7 @@ from daecore.memory.facet_restamp import FacetRestamp, restamp_records
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.schema import MemoryEvent, MemoryEventType
 from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.operation_authority import offline_store_operation
 
@@ -232,7 +233,7 @@ def test_an_interrupt_inside_the_transaction_leaves_no_partial_state(
         assert store.backend._connection().in_transaction is False
         with store._locked():
             store.backend._append_event_unlocked(MemoryEvent(
-                ids[0], MemoryEventType.RECALLED,
+                ids[0], MemoryEventType.REINFORCED,
                 created_at=RESTAMP_AT + timedelta(seconds=1),
                 reason='live-handle rollback probe',
             ))
@@ -241,7 +242,7 @@ def test_an_interrupt_inside_the_transaction_leaves_no_partial_state(
     assert after['records'] == before['records']
     assert after['outbox'] == before['outbox']
     assert after['events'][:-1] == before['events']
-    assert after['events'][-1]['event_type'] == MemoryEventType.RECALLED.value
+    assert after['events'][-1]['event_type'] == MemoryEventType.REINFORCED.value
 
 
 # ---------------------------------------------------------------------------
@@ -345,7 +346,7 @@ def test_a_restamp_refuses_when_a_requested_record_is_unavailable(tmp_path) -> N
     with _store(tmp_path) as store:
         with pytest.raises(ValueError, match='became unavailable'):
             store.apply_facet_restamps(
-                _changes([*ids, 'mem_absent0000000000']), now=RESTAMP_AT,
+                _changes([*ids, mem_ref('absent0000000000')]), now=RESTAMP_AT,
             )
 
     assert _durable_state(tmp_path) == before

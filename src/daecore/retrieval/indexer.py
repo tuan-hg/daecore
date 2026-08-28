@@ -3407,7 +3407,7 @@ def _read_existing_memory_embeddings(
     """Read ``{record_content: embedding}`` for the existing memory rows, so a
     warm rebuild re-projects unchanged memories without re-embedding them.
 
-    Keyed by RAW content (not the `mem:<id>` row id): identical text always
+    Keyed by RAW content (not the row's memory reference): identical text always
     embeds identically, and a content edit is a cache miss by construction —
     no stale vector can survive an edit. Invalidated (empty) on an embedder
     model/dim/geometry change, exactly like `_read_existing_embeddings`

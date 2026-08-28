@@ -6,11 +6,15 @@ from pathlib import Path
 
 import pytest
 
+from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory import MemoryRecord
+from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import Origin
 from daecore.memory.inventory import filter_memory_records, memory_inventory_report
 from daecore.memory.lifecycle import TierMode
+from daecore.memory.schema import memory_id
 from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import imp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
@@ -27,7 +31,7 @@ def store(tmp_path: Path):
 
 
 def _record(
-    record_id: str,
+    identity_seed: str,
     *,
     content: str = "content",
     tier_mode: TierMode = TierMode.PINNED_LONG,
@@ -42,19 +46,27 @@ def _record(
     created_at: datetime = NOW,
 ) -> MemoryRecord:
     """One record. ``dormant_at`` in the past makes it read dormant at NOW."""
+    resolved_content = f"{content} [{identity_seed}]"
+    resolved_metadata = dict(metadata or {})
+    if origin is Origin.IMPORTED:
+        source_uid = f"test-inventory:{identity_seed}"
+        resolved_metadata[IMPORTED_SOURCE_UID_KEY] = source_uid
+        record_id = derive(EvidenceKind.IMPORTED, source_uid)
+    else:
+        record_id = memory_id(resolved_content)
     record = MemoryRecord(
         id=record_id,
-        content=content,
+        content=resolved_content,
         tier_mode=tier_mode,
         content_types=content_types or [content_type or "observation"],
         origin=origin,
         origin_subtype=origin_subtype,
         workspace_id=workspace_id,
         dormant_at=dormant_at,
-        metadata=metadata or {},
+        metadata=resolved_metadata,
         created_at=created_at,
         updated_at=created_at,
-        superseded_by=None if current else "replacement",
+        superseded_by=None if current else mem_ref("replacement"),
         superseded_at=None if current else created_at + timedelta(hours=1),
     )
     return record
@@ -62,13 +74,13 @@ def _record(
 def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> None:
     set_exact_record_state(store, [
         _record(
-            "m1",
+            mem_ref('m1'),
             content_type="trap",
             metadata={"content_budget": {"truncated": True}},
             created_at=NOW - timedelta(days=1),
         ),
         _record(
-            "m2",
+            imp_ref('m2'),
             content_type="decision",
             tier_mode=TierMode.AUTO,
             origin=Origin.IMPORTED,
@@ -77,7 +89,7 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
             created_at=NOW - timedelta(days=10),
         ),
         _record(
-            "m3",
+            mem_ref('m3'),
             content_type="trap",
             origin=Origin.DERIVED,
             origin_subtype="coactivation",
@@ -116,8 +128,7 @@ def test_inventory_aggregates_current_coordinate_axes(store: MemoryStore) -> Non
 
 
 def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
-    current = _record(
-        "current",
+    current = _record(mem_ref("current"),
         content_types=["mechanism", "trap"],
         tier_mode=TierMode.AUTO,
         origin=Origin.AUTHORED,
@@ -126,8 +137,7 @@ def test_inventory_adds_current_view_without_changing_lifetime_axes() -> None:
         metadata={"content_budget": {"truncated": True}},
         created_at=NOW - timedelta(days=1),
     )
-    retired = _record(
-        "retired",
+    retired = _record(mem_ref("retired"),
         content_type="decision",
         dormant_at=DORMANT_SINCE,
         current=False,
@@ -173,11 +183,11 @@ def test_lifecycle_block_reports_modes_and_promotion_not_counters() -> None:
     on is the tier-mode split (which records an operator has pinned) and the
     auto-promotion count (which the policy raised on delivery evidence).
     """
-    pinned = _record("pinned", tier_mode=TierMode.PINNED_LONG)
-    auto = _record("auto", tier_mode=TierMode.AUTO)
-    promoted = _record("promoted", tier_mode=TierMode.AUTO)
+    pinned = _record(mem_ref("pinned"), tier_mode=TierMode.PINNED_LONG)
+    auto = _record(mem_ref("auto"), tier_mode=TierMode.AUTO)
+    promoted = _record(mem_ref("promoted"), tier_mode=TierMode.AUTO)
     promoted.auto_long_until = NOW + timedelta(days=300)
-    retired = _record("retired", current=False)
+    retired = _record(mem_ref("retired"), current=False)
 
     report = memory_inventory_report(
         [pinned, auto, promoted, retired], now=NOW,
@@ -199,9 +209,9 @@ def test_a_long_pinned_record_is_not_counted_as_held_long_by_delivery() -> None:
     A pinned-long record can still carry old promotion evidence, but it is held
     long by the explicit choice rather than by delivery and must be excluded.
     """
-    pinned_long = _record("pinned-long", tier_mode=TierMode.PINNED_LONG)
+    pinned_long = _record(mem_ref("pinned-long"), tier_mode=TierMode.PINNED_LONG)
     pinned_long.auto_long_until = NOW + timedelta(days=300)
-    earned = _record("earned", tier_mode=TierMode.AUTO)
+    earned = _record(mem_ref("earned"), tier_mode=TierMode.AUTO)
     earned.auto_long_until = NOW + timedelta(days=300)
 
     report = memory_inventory_report(
@@ -213,11 +223,11 @@ def test_a_long_pinned_record_is_not_counted_as_held_long_by_delivery() -> None:
 
 def test_annotations_block_separates_assessed_records_from_untested_ones() -> None:
     """An unannotated record is untested, not wrong — the report must say so."""
-    assessed = _record("assessed")
+    assessed = _record(mem_ref("assessed"))
     assessed.metadata = {
         "annotations": [{"class": "confirmed", "note": "still true"}],
     }
-    untested = _record("untested")
+    untested = _record(mem_ref("untested"))
 
     annotations = memory_inventory_report(
         [assessed, untested], now=NOW,
@@ -231,12 +241,12 @@ def test_annotations_block_separates_assessed_records_from_untested_ones() -> No
 def test_classification_pending_excludes_a_completely_stamped_record() -> None:
     # The counter must discriminate, not just count rows: a record carrying a
     # complete attributable stamp is not pending a restamp.
-    stamped = _record("m1", content_type="decision")
+    stamped = _record(mem_ref('m1'), content_type="decision")
     stamped.facet_posteriors = {"decision": 0.91}
     stamped.classifier_version = "classifier-current"
     stamped.tau_version = "tau-current"
     stamped.facet_confidence = 0.91
-    unstamped = _record("m2", content_type="decision")
+    unstamped = _record(mem_ref('m2'), content_type="decision")
 
     report = memory_inventory_report([stamped, unstamped], now=NOW)
 
@@ -246,8 +256,8 @@ def test_classification_pending_excludes_a_completely_stamped_record() -> None:
 def test_inventory_workspace_residual_bucket_degrades_cleanly() -> None:
     report = memory_inventory_report(
         [
-            _record("m1", content_type="observation", workspace_id=None),
-            _record("m2", content_type="trap"),
+            _record(mem_ref('m1'), content_type="observation", workspace_id=None),
+            _record(mem_ref('m2'), content_type="trap"),
         ],
         now=NOW,
     )
@@ -258,23 +268,22 @@ def test_inventory_workspace_residual_bucket_degrades_cleanly() -> None:
 
 def test_inventory_counts_and_filters_every_multilabel_facet() -> None:
     records = [
-        _record("multi", content_types=["procedure", "trap"]),
-        _record("single", content_type="trap"),
+        _record(mem_ref("multi"), content_types=["procedure", "trap"]),
+        _record(mem_ref('single'), content_type="trap"),
     ]
 
     report = memory_inventory_report(records, now=NOW)
     procedure_rows = filter_memory_records(records, content_type="procedure")
 
     assert report["by_type"] == {"procedure": 1, "trap": 2}
-    assert [row["id"] for row in procedure_rows] == ["multi"]
+    assert [row["id"] for row in procedure_rows] == [records[0].id]
     assert procedure_rows[0]["content_types"] == ["procedure", "trap"]
     assert procedure_rows[0]["content_type"] == "trap"
 
 
 def test_retired_annotations_do_not_hide_untested_current_records() -> None:
-    current = _record("current")
-    retired = _record(
-        "retired",
+    current = _record(mem_ref("current"))
+    retired = _record(mem_ref("retired"),
         current=False,
         metadata={
             "annotations": [
@@ -303,9 +312,9 @@ def test_workspace_buckets_use_registry_display_names(tmp_path: Path) -> None:
         )
     )
     records = [
-        _record("m1", workspace_id="ws-daecore"),
-        _record("m2", workspace_id="ws-unregistered"),
-        _record("m3", workspace_id=None),
+        _record(mem_ref('m1'), workspace_id="ws-daecore"),
+        _record(mem_ref('m2'), workspace_id="ws-unregistered"),
+        _record(mem_ref('m3'), workspace_id=None),
     ]
     assert memory_inventory_report(records, now=NOW)["by_workspace"] == {
         "daecore": 1,
@@ -313,11 +322,11 @@ def test_workspace_buckets_use_registry_display_names(tmp_path: Path) -> None:
         "(unattributed)": 1,
     }
     assert {row["id"] for row in filter_memory_records(records, workspace="daecore")} == {
-        "m1"
+        records[0].id
     }
     assert {
         row["id"] for row in filter_memory_records(records, workspace="(unattributed)")
-    } == {"m3"}
+    } == {records[2].id}
 
 
 def test_duplicate_workspace_names_get_separate_qualified_buckets(tmp_path: Path) -> None:
@@ -331,8 +340,8 @@ def test_duplicate_workspace_names_get_separate_qualified_buckets(tmp_path: Path
     for entry in entries:
         register_workspace(entry)
     records = [
-        _record("m1", workspace_id=entries[0].workspace_id),
-        _record("m2", workspace_id=entries[1].workspace_id),
+        _record(mem_ref('m1'), workspace_id=entries[0].workspace_id),
+        _record(mem_ref('m2'), workspace_id=entries[1].workspace_id),
     ]
 
     report = memory_inventory_report(records, now=NOW)
@@ -347,10 +356,10 @@ def test_duplicate_workspace_names_get_separate_qualified_buckets(tmp_path: Path
 
 def test_filters_and_listing_shape_use_current_axes() -> None:
     records = [
-        _record("old", content_type="trap", created_at=NOW - timedelta(days=5)),
-        _record("newest", content_type="decision", created_at=NOW),
+        _record(mem_ref("old"), content_type="trap", created_at=NOW - timedelta(days=5)),
+        _record(mem_ref('newest'), content_type="decision", created_at=NOW),
         _record(
-            "mid",
+            mem_ref('mid'),
             content="x" * 500,
             content_type="trap",
             dormant_at=DORMANT_SINCE,
@@ -358,6 +367,6 @@ def test_filters_and_listing_shape_use_current_axes() -> None:
         ),
     ]
     trap_rows = filter_memory_records(records, content_type="trap", limit=2)
-    assert [row["id"] for row in trap_rows] == ["mid", "old"]
-    assert filter_memory_records(records, attention="dormant")[0]["id"] == "mid"
+    assert [row["id"] for row in trap_rows] == [records[2].id, records[0].id]
+    assert filter_memory_records(records, attention="dormant")[0]["id"] == records[2].id
     assert len(trap_rows[0]["summary"]) == 160

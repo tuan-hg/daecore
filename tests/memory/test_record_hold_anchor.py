@@ -5,7 +5,7 @@ import hashlib
 
 from daecore.memory.coordinates import Origin
 from daecore.memory.record_holds import payload_sha256
-from daecore.memory.schema import MemoryRecord, TierMode
+from daecore.memory.schema import MemoryRecord, TierMode, memory_id
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -15,9 +15,10 @@ from tests._helpers.records import make_created_event
 
 def test_releasing_a_currently_stamped_record_preserves_the_store_anchor(tmp_path):
     key = hashlib.sha256(b'current-record-hold-key').digest()
+    content = 'This record already has the current classifier evidence.'
     record = MemoryRecord(
-        id='mem_current_hold',
-        content='This record already has the current classifier evidence.',
+        id=memory_id(content),
+        content=content,
         tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype='pytest',

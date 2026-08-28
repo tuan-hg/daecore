@@ -10,6 +10,7 @@ from daecore.storage.encrypted_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
+from tests._helpers.evidence_ids import mem_ref
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -33,7 +34,7 @@ def test_records_table_accepts_only_current_tier_modes() -> None:
 
     def insert(mode: str, suffix: str) -> None:
         values = (
-            f'mem_{suffix}', 'content', 'authored', 'test',
+            mem_ref(str(suffix)), 'content', 'authored', 'test',
             '2026-08-25T00:00:00+00:00', '2026-08-25T00:00:00+00:00',
             None, 'a' * 64, 'observation', '["observation"]', None,
             'private', '2026-08-25T00:00:00+00:00', None,

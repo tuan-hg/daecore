@@ -13,7 +13,8 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
     from daecore.store import outbox
 
     backend = _backend(tmp_path)
-    backend.commit_remember(_record(), _event())
+    record = _record()
+    backend.commit_remember(record, _event(record))
     now = [100.0]
     monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
     projections = []
@@ -64,7 +65,8 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
     from daecore.store import outbox
 
     backend = _backend(tmp_path)
-    backend.commit_remember(_record(), _event())
+    record = _record()
+    backend.commit_remember(record, _event(record))
     now = [200.0]
     monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
     stale = [True]
@@ -94,7 +96,8 @@ def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> 
     from daecore.store.outbox import OutboxDrainer
 
     backend = _backend(tmp_path)
-    backend.commit_remember(_record(), _event())
+    record = _record()
+    backend.commit_remember(record, _event(record))
     drainer = OutboxDrainer(
         backend,
         project=lambda _record: (_ for _ in ()).throw(

@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
+from daecore.sqlite_identity import DatabaseIntegrityError
 from daecore.storage.encrypted_schema import (
     ENCRYPTED_SCHEMA_VERSION,
     EXPECTED_ENCRYPTED_INDEXES,
@@ -110,18 +111,190 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
     assert "\n".join(conn.iterdump()) == before
 
 
-def test_coactivation_and_typed_relations_are_distinct_storage_families() -> None:
+def test_retired_relation_tables_are_not_provisioned() -> None:
     conn = _connection()
     init_encrypted_schema(conn)
 
-    coactivation_columns = {
-        str(row[1]) for row in conn.execute("PRAGMA table_info(coactivation_edges)")
+    tables = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
     }
-    relation_columns = {
-        str(row[1]) for row in conn.execute("PRAGMA table_info(relations)")
-    }
+    assert "coactivation_edges" in tables
+    assert "relation_endpoints" not in tables
+    assert "relations" not in tables
 
-    assert {"activation_count", "weight", "payload"} <= coactivation_columns
-    assert {"relation_type", "provenance", "traversable"} <= relation_columns
-    assert "traversable" not in coactivation_columns
-    assert "activation_count" not in relation_columns
+
+_UNCONSTRAINED_EVENTS_DDL = """
+CREATE TABLE events (
+    rowid                INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id             TEXT NOT NULL UNIQUE,
+    record_id            TEXT NOT NULL,
+    event_type           TEXT NOT NULL,
+    created_at           TEXT NOT NULL,
+    reason               TEXT,
+    schema_version       INTEGER NOT NULL,
+    payload              TEXT NOT NULL
+)
+"""
+
+_UNCONSTRAINED_EDGES_DDL = """
+CREATE TABLE coactivation_edges (
+    edge_id               TEXT PRIMARY KEY,
+    source_id             TEXT NOT NULL,
+    target_id             TEXT NOT NULL,
+    edge_type             TEXT NOT NULL CHECK (edge_type = 'coactivated'),
+    weight                REAL NOT NULL CHECK (weight >= 0.0),
+    activation_count      INTEGER NOT NULL CHECK (activation_count >= 0),
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL,
+    last_activated_at     TEXT,
+    schema_version        INTEGER NOT NULL,
+    payload               TEXT NOT NULL
+)
+"""
+
+
+@pytest.mark.parametrize(
+    ("table", "legacy_ddl", "indexes"),
+    [
+        (
+            "events",
+            _UNCONSTRAINED_EVENTS_DDL,
+            (
+                "CREATE INDEX idx_events_record_id ON events(record_id)",
+                "CREATE INDEX idx_events_created_at ON events(created_at)",
+            ),
+        ),
+        (
+            "coactivation_edges",
+            _UNCONSTRAINED_EDGES_DDL,
+            (
+                "CREATE INDEX idx_coactivation_edges_source "
+                "ON coactivation_edges(source_id)",
+                "CREATE INDEX idx_coactivation_edges_target "
+                "ON coactivation_edges(target_id)",
+            ),
+        ),
+    ],
+)
+def test_one_unconstrained_identity_table_fails_validation_by_name(
+    table: str, legacy_ddl: str, indexes: tuple[str, ...]
+) -> None:
+    """A store stamped current cannot hide one table without identity checks.
+
+    The version gate is the primary fence, but a crash between table
+    conversions (or a hand-edited store) can leave the stamp right and one
+    table behind. Every identity-bearing contract is compared, so the refusal
+    names the exact table instead of validating records and stopping.
+    """
+    conn = _connection()
+    init_encrypted_schema(conn)
+    conn.execute(f"DROP TABLE {table}")
+    conn.execute(legacy_ddl)
+    for statement in indexes:
+        conn.execute(statement)
+    conn.commit()
+
+    with pytest.raises(EncryptedSchemaMismatchError, match=table):
+        validate_encrypted_schema(conn)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        (
+            "INSERT INTO memory_source_bindings VALUES "
+            "('b', 'untyped', 'source', NULL, 't', 't', 1, '{}')"
+        ),
+        (
+            "INSERT INTO projection_outbox "
+            "(record_id, op, enqueued_at) VALUES ('untyped', 'upsert', 't')"
+        ),
+        "INSERT INTO stamp_ledger (ts, record_id, payload) VALUES ('t', 'untyped', '{}')",
+        (
+            "INSERT INTO record_holds VALUES "
+            "('untyped', '" + "a" * 64 + "', 'quarantined', 'bad', 'v', 'r', "
+            "8, 't', 't')"
+        ),
+        (
+            "INSERT INTO query_result_links "
+            "(occurrence_id, memory_id, kind, final_rank, lifecycle_credit) "
+            "VALUES ('o', 'untyped', 'source_projection', 1, 0)"
+        ),
+        (
+            "INSERT INTO mirror_reconcile_state "
+            "(record_id, missing_readable_epochs, transient_unavailable) "
+            "VALUES ('untyped', 0, 0)"
+        ),
+    ],
+)
+def test_every_satellite_reference_column_rejects_untyped_rows(
+    statement: str,
+) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(statement)
+
+
+@pytest.mark.parametrize(
+    ("statement", "pattern"),
+    [
+        (
+            "CREATE TRIGGER hostile AFTER INSERT ON records BEGIN "
+            "DELETE FROM events; END",
+            "triggers.*hostile",
+        ),
+        ("CREATE VIEW leaked_records AS SELECT * FROM records", "views.*leaked_records"),
+        ("CREATE INDEX extra_zone ON records(zone)", "indexes.*extra_zone"),
+    ],
+)
+def test_store_refuses_unowned_schema_objects(
+    statement: str,
+    pattern: str,
+) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    conn.execute(statement)
+    conn.commit()
+
+    with pytest.raises(EncryptedSchemaMismatchError, match=pattern):
+        validate_encrypted_schema(conn)
+
+
+def test_validator_checks_existing_rows_not_only_table_text() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    conn.execute('PRAGMA ignore_check_constraints = ON')
+    conn.execute(
+        "INSERT INTO mirror_reconcile_state "
+        "(record_id, missing_readable_epochs, transient_unavailable) "
+        "VALUES ('untyped', 0, 0)"
+    )
+    conn.commit()
+    conn.execute('PRAGMA ignore_check_constraints = OFF')
+
+    with pytest.raises(DatabaseIntegrityError, match='CHECK constraint failed'):
+        validate_encrypted_schema(conn)
+
+
+@pytest.mark.parametrize("version", ["3", "7", "999"])
+def test_every_noncurrent_store_is_refused_by_the_single_version_gate(
+    version: str,
+) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    conn.execute(
+        "UPDATE daecore_meta SET value = ? WHERE key = 'encrypted_schema_version'",
+        (version,),
+    )
+    conn.commit()
+
+    with pytest.raises(EncryptedSchemaMismatchError) as caught:
+        validate_encrypted_schema(conn)
+    message = str(caught.value)
+    assert f"store={version}" in message
+    assert "only opens the current store schema" in message

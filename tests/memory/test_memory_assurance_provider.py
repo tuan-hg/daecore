@@ -3,6 +3,11 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC, datetime
 
+from daecore.memory.schema import memory_id
+
+_ASSURANCE_CONTENT = "memory lifecycle assurance"
+_ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
+
 
 def _connection_with_record(*, metadata: dict | None = None):
     from daecore.memory.coordinates import Origin
@@ -30,8 +35,8 @@ def _connection_with_record(*, metadata: dict | None = None):
         connection.execute(statement)
     now = datetime(2026, 8, 14, 12, tzinfo=UTC)
     record = MemoryRecord(
-        id="mem_assurance_1",
-        content="memory lifecycle assurance",
+        id=_ASSURANCE_ID,
+        content=_ASSURANCE_CONTENT,
         tier_mode=TierMode.PINNED_LONG,
         origin=Origin.AUTHORED,
         origin_subtype="test",
@@ -80,10 +85,11 @@ def test_memory_lifecycle_deep_validator_detects_event_and_projection_drift() ->
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record()
-    connection.execute("UPDATE events SET event_type='used'")
+    connection.execute("UPDATE events SET event_type='not_current'")
     connection.execute(
         "INSERT INTO projection_outbox(record_id, op, enqueued_at) "
-        "VALUES ('mem_assurance_1', 'delete', '2026-08-14T12:00:00Z')"
+        "VALUES (?, 'delete', '2026-08-14T12:00:00Z')",
+        (_ASSURANCE_ID,),
     )
 
     inspection = inspect_memory_connection(
@@ -95,53 +101,6 @@ def test_memory_lifecycle_deep_validator_detects_event_and_projection_drift() ->
     assert inspection.event_faults == 1
     assert inspection.projection_faults == 1
     assert inspection.consistency_faults == 2
-    connection.close()
-
-
-def test_a_retained_store_wide_audit_event_is_not_an_integrity_fault() -> None:
-    """Store-upgrade audits name the STORE, not a memory record.
-
-    Their `record_id` is a synthetic store-wide identifier that resolves to no
-    row in `records`. A referential check that treats every event as pointing
-    at a record would report a permanent fault on every inspection of a
-    correctly migrated store — one no operator action could ever clear.
-    """
-    from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.schema import (
-        STORE_WIDE_AUDIT_EVENT_TYPES,
-        MemoryEvent,
-        MemoryEventType,
-    )
-    from daecore.memory.sqlcipher_backend import _EVENT_INSERT_SQL, _event_row
-
-    connection = _connection_with_record()
-    for event_type in sorted(STORE_WIDE_AUDIT_EVENT_TYPES, key=lambda e: e.value):
-        connection.execute(_EVENT_INSERT_SQL, _event_row(MemoryEvent(
-            record_id="store_wide_migration",
-            event_type=event_type,
-            created_at=datetime(2026, 8, 14, 12, tzinfo=UTC),
-        )))
-
-    inspection = inspect_memory_connection(
-        connection,
-        record_count=1,
-        projection_outbox_count=0,
-    )
-
-    assert inspection.event_faults == 0
-    assert inspection.consistency_faults == 0
-    assert inspection.event_count == 1 + len(STORE_WIDE_AUDIT_EVENT_TYPES)
-
-    # The exemption is narrow: an ordinary event naming a missing record is
-    # still a fault, so the referential check has not simply been disarmed.
-    connection.execute(_EVENT_INSERT_SQL, _event_row(MemoryEvent(
-        record_id="mem_does_not_exist",
-        event_type=MemoryEventType.RECALLED,
-        created_at=datetime(2026, 8, 14, 12, tzinfo=UTC),
-    )))
-    assert inspect_memory_connection(
-        connection, record_count=1, projection_outbox_count=0,
-    ).event_faults == 1
     connection.close()
 
 

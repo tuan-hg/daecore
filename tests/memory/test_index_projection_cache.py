@@ -16,6 +16,7 @@ from daecore.memory import TierMode, index_projection
 from daecore.memory.coordinates import Attention
 from daecore.memory.schema import MemoryRecord, memory_id
 from daecore.time_utils import utc_now as _utc_now
+from tests._helpers.evidence_ids import mem_ref
 
 _DIM = 8
 
@@ -23,7 +24,7 @@ _DIM = 8
 def _rec(content: str) -> MemoryRecord:
     rid = memory_id(content)
     return MemoryRecord(
-        id=rid,
+        id=mem_ref(rid),
         content=content,
         tier_mode=TierMode.AUTO,
         content_types=["observation"],
@@ -138,7 +139,7 @@ class ProjectAllRecordsCacheTests(unittest.TestCase):
                 return {1}
 
             def hybrid_search(self, *_args, **_kwargs):
-                return [{"memory_id": "mem_missing", "score": 0.9}]
+                return [{"memory_id": mem_ref("missing"), "score": 0.9}]
 
         searcher = _LaggingSearcher()
         store = SimpleNamespace(get=lambda _record_id: None)

@@ -23,11 +23,10 @@ superseded". SAC emits ``SUPERSEDED`` with a revert snapshot.
 """
 from __future__ import annotations
 
-import hashlib
-import secrets
 from datetime import datetime
 from typing import Any
 
+from daecore.evidence_identity import EvidenceKind, mint
 from daecore.memory.action_preflight import (
     MemoryActionValidationError,
     ensure_evidence_refs_available,
@@ -43,7 +42,7 @@ from daecore.memory.schema import (
     utc_now,
 )
 
-# Authorship chain lives in metadata (no schema bump): no v1 reader filters on it
+# Authorship chain lives in metadata: no current reader filters on it.
 # — revert keys off `correction_id`, authority is trivial — so a first-class
 # column would be blast-radius with no consumer. Promote to a column if a future
 # reader needs to query by author.
@@ -111,13 +110,13 @@ class CorrectionError(ValueError):
 def _recheck_evidence_refs(
     records: dict[str, MemoryRecord],
     evidence_refs: list[str] | None,
-    evidence_ref_exists: Any | None,
+    evidence_ref_resolver: Any | None,
 ) -> None:
     try:
         ensure_evidence_refs_available(
             records,
             evidence_refs,
-            evidence_ref_exists,
+            evidence_ref_resolver,
         )
     except MemoryActionValidationError as exc:
         raise CorrectionError(str(exc)) from exc
@@ -128,7 +127,6 @@ def is_source_anchored(record: MemoryRecord) -> bool:
 
     supersede, _merge, _annotate = correction_rights(
         origin=record.origin.value,
-        is_corpus=False,
     )
     return not supersede
 
@@ -138,20 +136,18 @@ def is_annotate_denied(record: MemoryRecord) -> bool:
 
     _supersede, _merge, annotate = correction_rights(
         origin=record.origin.value,
-        is_corpus=False,
     )
     return not annotate
 
 
-def new_correction_id(target_id: str, now: datetime, reason: str) -> str:
+def new_correction_id() -> str:
     """Unique id for one correction event — a write-once handle, NOT a
     content-addressed id (corrections are never deduped by id, unlike `mem_`).
-    A random nonce is mixed in so two corrections of the same target with the
-    same reason at the same timestamp cannot collide: without it, a
-    supersede→revert→re-supersede with an identical injected ``now`` would reuse
-    the id and ``_already_reverted`` would then refuse the second revert."""
-    key = f'{target_id}|{format_time(now)}|{reason}|{secrets.token_hex(8)}'
-    return 'corr_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]
+    Identity is entropy rather than a digest over the target, timestamp, and
+    reason: those three can repeat exactly, and a supersede→revert→re-supersede
+    with an identical injected ``now`` would then reuse the id and
+    ``_already_reverted`` would refuse the second revert."""
+    return mint(EvidenceKind.CORRECTION)
 
 
 # --------------------------------------------------------------------------
@@ -309,7 +305,7 @@ def supersede_record(
     runtime: str | None = None,
     session: str | None = None,
     evidence_refs: list[str] | None = None,
-    evidence_ref_exists: Any | None = None,
+    evidence_ref_resolver: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Retire ``target_id`` from recall, losslessly and reversibly.
@@ -343,11 +339,11 @@ def supersede_record(
     if winner is not None and winner.id == target_id:
         raise CorrectionError('a record cannot supersede itself')
 
-    correction_id = new_correction_id(target_id, now, reason)
+    correction_id = new_correction_id()
     winner_id = winner.id if winner is not None else None
 
     def _mutate(records):
-        _recheck_evidence_refs(records, evidence_refs, evidence_ref_exists)
+        _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
         # Re-read + validate the target INSIDE the commit lock so the precondition
         # is authoritative against a concurrent supersede/forget, not stale.
         target = records.get(target_id)
@@ -459,7 +455,7 @@ def merge_records(
     runtime: str | None = None,
     session: str | None = None,
     evidence_refs: list[str] | None = None,
-    evidence_ref_exists: Any | None = None,
+    evidence_ref_resolver: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Merge ≥2 memories into one winner — supersede every target in favour of a
@@ -498,11 +494,11 @@ def merge_records(
     if winner.id in targets:
         raise CorrectionError('a record cannot be a merge target of itself')
 
-    correction_id = new_correction_id('+'.join(targets), now, reason)
+    correction_id = new_correction_id()
     winner_id = winner.id
 
     def _mutate(records):
-        _recheck_evidence_refs(records, evidence_refs, evidence_ref_exists)
+        _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
         # Mutate the winner object that lives in `records` so winner-side writes
         # (linked_memory_ids, activation, markers) persist; fall back to the passed
         # winner only if it vanished (concurrent forget) — its back-links then
@@ -977,7 +973,7 @@ def annotate_record(
     evidence_refs: list[str] | None = None,
     runtime: str | None = None,
     session: str | None = None,
-    evidence_ref_exists: Any | None = None,
+    evidence_ref_resolver: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Record a non-mutating signal against a memory record.
@@ -1007,7 +1003,7 @@ def annotate_record(
     content = content[:_ANNOTATION_CONTENT_MAX]
 
     def _mutate(records):
-        _recheck_evidence_refs(records, evidence_refs, evidence_ref_exists)
+        _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
         # Read + mutate the target under the commit lock so a concurrent supersede
         # (or another annotate) is never clobbered by a stale whole-record write —
         # the same hazard the supersede/revert atomic commit closes.

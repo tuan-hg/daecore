@@ -1,53 +1,39 @@
-"""Permanent coordinate producer and correction-rights policies."""
+"""Permanent memory-origin and correction-rights policies."""
 
 from __future__ import annotations
 
 from daecore.memory.coordinates import Origin, normalize_origin_subtype
 
-PRODUCER_KINDS = frozenset({
-    "agent_write",
-    "cascade_discovery",
-    "convention_discovery",
-    "declared_source",
-    "native_import",
-})
+IMPORTED_SOURCE_UID_KEY = '_daecore_source_uid'
+"""Metadata key carrying the source preimage of an ``imp_`` identity."""
 
 
-class CoordinateRuntimeError(ValueError):
-    """A coordinate producer or transition violates the current contract."""
+def authored_origin(producer: str | None) -> tuple[str, str]:
+    """Stamp one ordinary ``remember`` write as Daecore-owned memory.
 
-
-def stamp_origin(kind: str, *, producer: str | None = None) -> tuple[str, str | None]:
-    """Return the immutable entry channel for one trusted producer."""
-
-    if kind not in PRODUCER_KINDS:
-        raise CoordinateRuntimeError(f"unknown coordinate producer kind {kind!r}")
-    if kind == "declared_source":
-        return Origin.DECLARED.value, None
-    if kind == "cascade_discovery":
-        return Origin.DISCOVERED.value, "cascade"
-    if kind == "convention_discovery":
-        return Origin.DISCOVERED.value, "convention"
+    Source-owned imports use the native-import writer because their identity
+    derives from source provenance, not from content. Corpus evidence has its
+    own index writer. Keeping those channels out of ``remember`` prevents a
+    caller from selecting ownership with a string flag.
+    """
     if not str(producer or "").strip():
-        raise CoordinateRuntimeError(f"{kind} requires a trusted producer identity")
-    origin = Origin.AUTHORED if kind == "agent_write" else Origin.IMPORTED
+        raise ValueError("authored memory requires a trusted producer identity")
     try:
         subtype = normalize_origin_subtype(
-            origin,
+            Origin.AUTHORED,
             producer,
-            allow_reserved=(origin is Origin.AUTHORED),
+            allow_reserved=True,
         )
     except ValueError as exc:
-        raise CoordinateRuntimeError(str(exc)) from exc
-    return origin.value, subtype
+        raise ValueError(str(exc)) from exc
+    assert subtype is not None
+    return Origin.AUTHORED.value, subtype
 
 
-def correction_rights(*, origin: str, is_corpus: bool) -> tuple[bool, bool, bool]:
+def correction_rights(*, origin: str) -> tuple[bool, bool, bool]:
     """Return (supersede, merge, annotate) without conflating deny sets."""
 
     resolved = Origin(origin)
-    if is_corpus:
-        return False, False, False
     if resolved is Origin.IMPORTED:
         return False, False, True
     if resolved in {Origin.AUTHORED, Origin.DERIVED}:
@@ -56,8 +42,7 @@ def correction_rights(*, origin: str, is_corpus: bool) -> tuple[bool, bool, bool
 
 
 __all__ = [
-    "PRODUCER_KINDS",
-    "CoordinateRuntimeError",
+    "IMPORTED_SOURCE_UID_KEY",
+    "authored_origin",
     "correction_rights",
-    "stamp_origin",
 ]

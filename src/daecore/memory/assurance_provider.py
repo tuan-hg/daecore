@@ -22,7 +22,6 @@ class MemoryInspection:
     present: bool
     record_count: int = 0
     projection_outbox_count: int = 0
-    relation_count: int = 0
     consistency_faults: int = 0
     event_count: int = 0
     hold_count: int = 0
@@ -47,7 +46,6 @@ def inspect_memory_connection(
     )
     from daecore.memory.record_holds import decode_record, payload_sha256
     from daecore.memory.schema import (
-        STORE_WIDE_AUDIT_EVENT_TYPES,
         MemoryEvent,
         MemoryEventType,
         format_time,
@@ -107,12 +105,6 @@ def inspect_memory_connection(
 
     record_ids = {str(row["id"]) for row in record_rows}
     for _rowid, event in parsed_events:
-        # Store-wide upgrade audits carry a synthetic record id by design, so
-        # they are exempt from the referential check. Counting them would make
-        # a correctly migrated store report an integrity fault on every
-        # inspection, with no action that could ever clear it.
-        if event.event_type in STORE_WIDE_AUDIT_EVENT_TYPES:
-            continue
         if event.record_id not in record_ids:
             event_faults += 1
 
@@ -220,21 +212,6 @@ def inspect_memory_connection(
             "WHERE s.id IS NULL OR t.id IS NULL"
         ).fetchone()[0]
     )
-    dangling_relations = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM relations r "
-            "LEFT JOIN relation_endpoints s ON s.endpoint_id=r.source_endpoint_id "
-            "LEFT JOIN relation_endpoints t ON t.endpoint_id=r.target_endpoint_id "
-            "WHERE s.endpoint_id IS NULL OR t.endpoint_id IS NULL"
-        ).fetchone()[0]
-    )
-    dangling_memory_endpoints = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM relation_endpoints e "
-            "LEFT JOIN records r ON r.id=e.logical_identity "
-            "WHERE e.endpoint_type='memory' AND r.id IS NULL"
-        ).fetchone()[0]
-    )
     dangling_bindings = int(
         connection.execute(
             "SELECT COUNT(*) FROM memory_source_bindings b "
@@ -270,18 +247,15 @@ def inspect_memory_connection(
             "WHERE r.superseded_by IS NOT NULL AND successor.id IS NULL"
         ).fetchone()[0]
     )
-    relation_faults = sum(
+    reference_faults = sum(
         (
             dangling_edges,
-            dangling_relations,
-            dangling_memory_endpoints,
             dangling_bindings,
             dangling_result_links,
             unreceipted_occurrences,
             missing_superseders,
         )
     )
-    relation_count = int(connection.execute("SELECT COUNT(*) FROM relations").fetchone()[0])
     total_faults = sum(
         (
             payload_faults,
@@ -289,14 +263,13 @@ def inspect_memory_connection(
             projection_faults,
             hold_faults,
             correction_faults,
-            relation_faults,
+            reference_faults,
         )
     )
     return MemoryInspection(
         present=True,
         record_count=record_count,
         projection_outbox_count=projection_outbox_count,
-        relation_count=relation_count,
         consistency_faults=total_faults,
         event_count=len(parsed_events),
         hold_count=len(holds),
@@ -333,14 +306,6 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
                 "WHERE s.id IS NULL OR t.id IS NULL"
             ).fetchone()[0]
         )
-        dangling_relations = int(
-            connection.execute(
-                "SELECT COUNT(*) FROM relations r "
-                "LEFT JOIN relation_endpoints s ON s.endpoint_id=r.source_endpoint_id "
-                "LEFT JOIN relation_endpoints t ON t.endpoint_id=r.target_endpoint_id "
-                "WHERE s.endpoint_id IS NULL OR t.endpoint_id IS NULL"
-            ).fetchone()[0]
-        )
         missing_superseders = int(
             connection.execute(
                 "SELECT COUNT(*) FROM records r "
@@ -348,17 +313,11 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
                 "WHERE r.superseded_by IS NOT NULL AND successor.id IS NULL"
             ).fetchone()[0]
         )
-        relation_count = int(
-            connection.execute("SELECT COUNT(*) FROM relations").fetchone()[0]
-        )
         return MemoryInspection(
             present=True,
             record_count=int(identity["record_count"]),
             projection_outbox_count=int(identity["projection_outbox_count"]),
-            relation_count=relation_count,
-            consistency_faults=(
-                dangling_edges + dangling_relations + missing_superseders
-            ),
+            consistency_faults=(dangling_edges + missing_superseders),
         )
     finally:
         backend.close()
@@ -432,7 +391,6 @@ class MemoryLifecycleProvider:
             "projection_faults": inspection.projection_faults,
             "projection_backlog": inspection.projection_outbox_count,
             "records": inspection.record_count,
-            "relations": inspection.relation_count,
         }
         if inspection.consistency_faults:
             return self._result(

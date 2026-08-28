@@ -63,8 +63,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:mirror_reconcile_state",
             "authority:store:record_holds",
             "authority:store:records",
-            "authority:store:relation_endpoints",
-            "authority:store:relations",
         ),
     )
     health = HealthContract(

@@ -8,11 +8,12 @@ import pytest
 from daecore.memory import TierMode
 from daecore.memory.schema import MemoryRecord, derive_facet_confidence
 from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import mem_ref
 
 
 def test_primary_routing_facet_owns_confidence() -> None:
     record = MemoryRecord(
-        id="mem_derived_confidence",
+        id=mem_ref("derived_confidence"),
         content="Primary-facet posterior is the only score authority.",
         tier_mode=TierMode.PINNED_LONG,
         content_types=["constraint", "mechanism"],
@@ -45,7 +46,7 @@ def test_complete_observation_residual_has_no_synthetic_posterior() -> None:
     }
 
     record = MemoryRecord(
-        id="mem_observation_residual",
+        id=mem_ref("observation_residual"),
         content="No routed facet crossed its threshold.",
         tier_mode=TierMode.AUTO,
         content_types=["observation"],
@@ -61,7 +62,7 @@ def test_complete_observation_residual_has_no_synthetic_posterior() -> None:
 def test_invalid_posterior_is_rejected_at_schema_boundary(invalid: object) -> None:
     with pytest.raises(ValueError, match="facet posterior"):
         MemoryRecord(
-            id="mem_invalid_posterior",
+            id=mem_ref("invalid_posterior"),
             content="Malformed classifier output.",
             tier_mode=TierMode.AUTO,
             facet_posteriors={"constraint": invalid},

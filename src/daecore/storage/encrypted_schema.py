@@ -9,11 +9,19 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from daecore.evidence_identity import (
+    EvidenceKind,
+    sql_reference_check,
+)
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
-ENCRYPTED_SCHEMA_VERSION = 7
+# Version 8 is the typed-evidence-identity cut: every identity column carries
+# a namespace check, and the version is stamped only after every table has
+# been converted, so a partially converted store is refused by the version
+# gate rather than validated table by table.
+ENCRYPTED_SCHEMA_VERSION = 8
 
 _SQL_TOKEN = re.compile(
     r"""
@@ -101,23 +109,37 @@ RECORD_COLUMNS = (
     "payload",
 )
 
+_MEMORY_KINDS = (EvidenceKind.MEMORY, EvidenceKind.IMPORTED)
+"""Both namespaces that name a row in ``records``."""
+
+_RESULT_KINDS = (*_MEMORY_KINDS, EvidenceKind.CORPUS)
+"""Namespaces that may be delivered and settled as a query result."""
+
 
 def records_ddl(table: str = "records", *, if_not_exists: bool = True) -> str:
     """Render the checked current records table for a validated identifier."""
 
     table = _table_name(table)
     existence = "IF NOT EXISTS " if if_not_exists else ""
+    # Owned and imported memory share this table, so the row's own identity —
+    # not its placement — states which authority may change it.
+    _ID_CHECK = sql_reference_check("id", (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
+    _SUPERSEDED_CHECK = sql_reference_check("superseded_by", EvidenceKind.MEMORY)
     return f"""
 CREATE TABLE {existence}{table} (
-    id                           TEXT PRIMARY KEY,
+    id                           TEXT PRIMARY KEY CHECK (
+        {_ID_CHECK}
+    ),
     content                      TEXT NOT NULL,
     origin                       TEXT NOT NULL CHECK (
-        origin IN ('declared', 'discovered', 'authored', 'imported', 'derived')
+        origin IN ('authored', 'imported', 'derived')
     ),
     origin_subtype               TEXT,
     created_at                   TEXT NOT NULL,
     updated_at                   TEXT NOT NULL,
-    superseded_by                TEXT,
+    superseded_by                TEXT CHECK (
+        superseded_by IS NULL OR ({_SUPERSEDED_CHECK})
+    ),
     correction_revision_identity TEXT NOT NULL CHECK (
         length(correction_revision_identity) = 64
         AND correction_revision_identity NOT GLOB '*[^0-9a-f]*'
@@ -147,9 +169,7 @@ CREATE TABLE {existence}{table} (
     ),
     payload                      TEXT NOT NULL,
     CHECK (
-        (origin = 'declared' AND origin_subtype IS NULL)
-        OR (origin = 'discovered' AND origin_subtype IN ('cascade', 'convention'))
-        OR (origin = 'derived' AND origin_subtype = 'coactivation')
+        (origin = 'derived' AND origin_subtype = 'coactivation')
         OR (
             origin IN ('authored', 'imported')
             AND origin_subtype IS NOT NULL
@@ -157,6 +177,10 @@ CREATE TABLE {existence}{table} (
             AND origin_subtype NOT GLOB '*[^a-z0-9_-]*'
             AND substr(origin_subtype, 1, 1) GLOB '[a-z]'
         )
+    ),
+    CHECK (
+        (origin IN ('authored', 'derived') AND substr(id, 1, 4) = 'mem_')
+        OR (origin = 'imported' AND substr(id, 1, 4) = 'imp_')
     ),
     CHECK (
         (
@@ -182,11 +206,21 @@ CREATE TABLE {existence}{table} (
 
 RECORDS_DDL = records_ddl()
 
-EVENTS_DDL = """
-CREATE TABLE IF NOT EXISTS events (
+
+def events_ddl(table: str = "events", *, if_not_exists: bool = True) -> str:
+    """Render the checked current events table for a validated identifier."""
+
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
     rowid                INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id             TEXT NOT NULL UNIQUE,
-    record_id            TEXT NOT NULL,
+    event_id             TEXT NOT NULL UNIQUE CHECK (
+        {sql_reference_check("event_id", EvidenceKind.EVENT)}
+    ),
+    record_id            TEXT NOT NULL CHECK (
+        {sql_reference_check("record_id", (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))}
+    ),
     event_type           TEXT NOT NULL,
     created_at           TEXT NOT NULL,
     reason               TEXT,
@@ -195,10 +229,20 @@ CREATE TABLE IF NOT EXISTS events (
 )
 """
 
-BINDINGS_DDL = """
-CREATE TABLE IF NOT EXISTS memory_source_bindings (
+
+EVENTS_DDL = events_ddl()
+
+def bindings_ddl(
+    table: str = "memory_source_bindings", *, if_not_exists: bool = True
+) -> str:
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
     binding_id     TEXT PRIMARY KEY,
-    record_id      TEXT NOT NULL,
+    record_id      TEXT NOT NULL CHECK (
+        {sql_reference_check("record_id", _MEMORY_KINDS)}
+    ),
     source_path    TEXT NOT NULL,
     provider       TEXT,
     created_at     TEXT NOT NULL,
@@ -225,10 +269,17 @@ CREATE TABLE IF NOT EXISTS daecore_meta (
 )
 """
 
-PROJECTION_OUTBOX_DDL = """
-CREATE TABLE IF NOT EXISTS projection_outbox (
+def projection_outbox_ddl(
+    table: str = "projection_outbox", *, if_not_exists: bool = True
+) -> str:
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
     seq          INTEGER PRIMARY KEY AUTOINCREMENT,
-    record_id    TEXT NOT NULL UNIQUE,
+    record_id    TEXT NOT NULL UNIQUE CHECK (
+        {sql_reference_check("record_id", _MEMORY_KINDS)}
+    ),
     op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete')),
     enqueued_at  TEXT NOT NULL,
     attempts     INTEGER NOT NULL DEFAULT 0,
@@ -236,18 +287,32 @@ CREATE TABLE IF NOT EXISTS projection_outbox (
 )
 """
 
-STAMP_LEDGER_DDL = """
-CREATE TABLE IF NOT EXISTS stamp_ledger (
+def stamp_ledger_ddl(
+    table: str = "stamp_ledger", *, if_not_exists: bool = True
+) -> str:
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,
     ts         TEXT NOT NULL,
-    record_id  TEXT NOT NULL,
+    record_id  TEXT NOT NULL CHECK (
+        {sql_reference_check("record_id", _MEMORY_KINDS)}
+    ),
     payload    TEXT NOT NULL
 )
 """
 
-RECORD_HOLDS_DDL = """
-CREATE TABLE IF NOT EXISTS record_holds (
-    record_id               TEXT PRIMARY KEY,
+def record_holds_ddl(
+    table: str = "record_holds", *, if_not_exists: bool = True
+) -> str:
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
+    record_id               TEXT PRIMARY KEY CHECK (
+        {sql_reference_check("record_id", _MEMORY_KINDS)}
+    ),
     payload_sha256          TEXT NOT NULL CHECK (
         length(payload_sha256) = 64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'
     ),
@@ -261,11 +326,24 @@ CREATE TABLE IF NOT EXISTS record_holds (
 )
 """
 
-COACTIVATION_EDGES_DDL = """
-CREATE TABLE IF NOT EXISTS coactivation_edges (
-    edge_id               TEXT PRIMARY KEY,
-    source_id             TEXT NOT NULL,
-    target_id             TEXT NOT NULL,
+def coactivation_edges_ddl(
+    table: str = "coactivation_edges", *, if_not_exists: bool = True
+) -> str:
+    """Render the checked current edges table for a validated identifier."""
+
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
+    edge_id               TEXT PRIMARY KEY CHECK (
+        {sql_reference_check("edge_id", EvidenceKind.RELATION_EDGE)}
+    ),
+    source_id             TEXT NOT NULL CHECK (
+        {sql_reference_check("source_id", _MEMORY_KINDS)}
+    ),
+    target_id             TEXT NOT NULL CHECK (
+        {sql_reference_check("target_id", _MEMORY_KINDS)}
+    ),
     edge_type             TEXT NOT NULL CHECK (edge_type = 'coactivated'),
     weight                REAL NOT NULL CHECK (weight >= 0.0),
     activation_count      INTEGER NOT NULL CHECK (activation_count >= 0),
@@ -277,37 +355,8 @@ CREATE TABLE IF NOT EXISTS coactivation_edges (
 )
 """
 
-RELATION_ENDPOINTS_DDL = """
-CREATE TABLE IF NOT EXISTS relation_endpoints (
-    endpoint_id             TEXT PRIMARY KEY,
-    endpoint_type           TEXT NOT NULL CHECK (
-        endpoint_type IN ('memory', 'document_revision', 'section', 'atom')
-    ),
-    logical_identity        TEXT NOT NULL,
-    revision_occurrence_id  TEXT,
-    content_identity        TEXT,
-    created_at              TEXT NOT NULL,
-    UNIQUE(endpoint_type, logical_identity, revision_occurrence_id, content_identity)
-)
-"""
 
-RELATIONS_DDL = """
-CREATE TABLE IF NOT EXISTS relations (
-    relation_id             TEXT PRIMARY KEY,
-    source_endpoint_id      TEXT NOT NULL,
-    target_endpoint_id      TEXT NOT NULL,
-    relation_type           TEXT NOT NULL,
-    provenance              TEXT NOT NULL CHECK (
-        provenance IN ('deterministic', 'event', 'adaptive', 'legacy')
-    ),
-    evidence_ref            TEXT,
-    provisional             INTEGER NOT NULL CHECK (provisional IN (0, 1)),
-    traversable             INTEGER NOT NULL CHECK (traversable IN (0, 1)),
-    created_served_at       TEXT,
-    promoted_served_at      TEXT,
-    closed_served_at        TEXT
-)
-"""
+COACTIVATION_EDGES_DDL = coactivation_edges_ddl()
 
 # Trusted-delivery settlement ledger: one row per committed receipt. The
 # uniqueness constraint is what makes duplicate acknowledgement a successful
@@ -340,24 +389,63 @@ CREATE TABLE IF NOT EXISTS query_occurrences (
 # memory identity, kind, final visible rank, and score identity.
 # ``lifecycle_credit`` marks the rows that earned a qualifying DELIVERED
 # lifecycle event (exact owned current revisions at ranks 1-5).
-QUERY_RESULT_LINKS_DDL = """
-CREATE TABLE IF NOT EXISTS query_result_links (
+def query_result_links_ddl(
+    table: str = "query_result_links", *, if_not_exists: bool = True
+) -> str:
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
     link_id            INTEGER PRIMARY KEY AUTOINCREMENT,
     occurrence_id      TEXT NOT NULL,
-    memory_id          TEXT NOT NULL,
+    memory_id          TEXT NOT NULL CHECK (
+        {sql_reference_check("memory_id", _RESULT_KINDS)}
+    ),
     revision_identity  TEXT,
     kind               TEXT NOT NULL CHECK (
         kind IN ('owned_memory', 'source_projection')
     ),
     final_rank         INTEGER NOT NULL CHECK (final_rank >= 1),
     score_kind         TEXT,
-    lifecycle_credit   INTEGER NOT NULL CHECK (lifecycle_credit IN (0, 1))
+    lifecycle_credit   INTEGER NOT NULL CHECK (lifecycle_credit IN (0, 1)),
+    CHECK (
+        (kind = 'owned_memory' AND substr(memory_id, 1, 4) = 'mem_')
+        OR (
+            kind = 'source_projection'
+            AND (
+                substr(memory_id, 1, 4) = 'imp_'
+                OR substr(memory_id, 1, 5) = 'corp_'
+            )
+        )
+    )
 )
 """
 
-MIRROR_RECONCILE_STATE_DDL = """
-CREATE TABLE IF NOT EXISTS mirror_reconcile_state (
-    record_id                TEXT PRIMARY KEY,
+
+QUERY_RESULT_LINKS_DDL = query_result_links_ddl()
+
+
+RECORD_HOLDS_DDL = record_holds_ddl()
+
+
+STAMP_LEDGER_DDL = stamp_ledger_ddl()
+
+
+PROJECTION_OUTBOX_DDL = projection_outbox_ddl()
+
+
+BINDINGS_DDL = bindings_ddl()
+
+def mirror_reconcile_state_ddl(
+    table: str = "mirror_reconcile_state", *, if_not_exists: bool = True
+) -> str:
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
+    record_id                TEXT PRIMARY KEY CHECK (
+        {sql_reference_check("record_id", _MEMORY_KINDS)}
+    ),
     missing_readable_epochs  INTEGER NOT NULL DEFAULT 0 CHECK (
         missing_readable_epochs BETWEEN 0 AND 2
     ),
@@ -368,6 +456,9 @@ CREATE TABLE IF NOT EXISTS mirror_reconcile_state (
     )
 )
 """
+
+
+MIRROR_RECONCILE_STATE_DDL = mirror_reconcile_state_ddl()
 
 RUNTIME_STATE_DDL = """
 CREATE TABLE IF NOT EXISTS runtime_state (
@@ -385,8 +476,6 @@ CURRENT_DDL = (
     STAMP_LEDGER_DDL,
     RECORD_HOLDS_DDL,
     COACTIVATION_EDGES_DDL,
-    RELATION_ENDPOINTS_DDL,
-    RELATIONS_DDL,
     DELIVERY_RECEIPTS_DDL,
     QUERY_OCCURRENCES_DDL,
     QUERY_RESULT_LINKS_DDL,
@@ -403,8 +492,6 @@ INDEX_DDL = (
     "ON coactivation_edges(source_id)",
     "CREATE INDEX IF NOT EXISTS idx_coactivation_edges_target "
     "ON coactivation_edges(target_id)",
-    "CREATE INDEX IF NOT EXISTS idx_relations_source ON relations(source_endpoint_id)",
-    "CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target_endpoint_id)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)",
     "CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)",
     "CREATE INDEX IF NOT EXISTS idx_projection_outbox_enqueued ON projection_outbox(enqueued_at, seq)",
@@ -426,8 +513,6 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "stamp_ledger",
         "record_holds",
         "coactivation_edges",
-        "relation_endpoints",
-        "relations",
         "delivery_receipts",
         "query_occurrences",
         "query_result_links",
@@ -444,7 +529,9 @@ class EncryptedSchemaMismatchError(RuntimeError):
     """Existing encrypted store does not match the current runtime schema."""
 
 
-def _schema_inventory(conn: Any) -> tuple[set[str], set[str]]:
+def _schema_inventory(
+    conn: Any,
+) -> tuple[set[str], set[str], set[str], set[str]]:
     tables = {
         str(row[0])
         for row in conn.execute(
@@ -457,16 +544,32 @@ def _schema_inventory(conn: Any) -> tuple[set[str], set[str]]:
             "SELECT name FROM sqlite_master WHERE type = 'index'"
         ).fetchall()
     }
-    return tables, indexes
+    triggers = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+        ).fetchall()
+    }
+    views = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'view'"
+        ).fetchall()
+    }
+    return tables, indexes, triggers, views
 
 
 def validate_encrypted_schema(conn: Any) -> None:
     """Validate the exact current store without changing durable state."""
 
-    tables, indexes = _schema_inventory(conn)
-    # Version first. A predecessor store also fails the table and column
-    # checks, but those describe symptoms; the version names the actual
-    # condition. Store open never mutates or carries legacy migration logic.
+    tables, indexes, triggers, views = _schema_inventory(conn)
+    # Version first. A non-current store also fails later table checks, but
+    # those describe symptoms. Product code owns only the current contract;
+    # any one-time predecessor conversion remains outside the runtime.
+    if 'daecore_meta' not in tables:
+        raise EncryptedSchemaMismatchError(
+            'encrypted store is missing required table: daecore_meta'
+        )
     row = conn.execute(
         "SELECT value FROM daecore_meta WHERE key = 'encrypted_schema_version'"
     ).fetchone()
@@ -475,12 +578,31 @@ def validate_encrypted_schema(conn: Any) -> None:
         raise EncryptedSchemaMismatchError(
             "encrypted store schema version mismatch: "
             f"runtime={ENCRYPTED_SCHEMA_VERSION}, store={actual_version or 'missing'}"
-            "; this runtime only opens the current store schema"
+            "; this runtime only opens the current store schema. Convert the "
+            "store before starting this runtime; the failed open did not change it"
         )
     missing_tables = sorted(EXPECTED_ENCRYPTED_TABLES - tables)
     if missing_tables:
         raise EncryptedSchemaMismatchError(
             "encrypted store is missing required tables: " + ", ".join(missing_tables)
+        )
+    unexpected_tables = sorted(
+        tables - EXPECTED_ENCRYPTED_TABLES - {'sqlite_sequence'}
+    )
+    if unexpected_tables:
+        raise EncryptedSchemaMismatchError(
+            'encrypted store contains tables outside the current contract: '
+            + ', '.join(unexpected_tables)
+        )
+    if triggers:
+        raise EncryptedSchemaMismatchError(
+            'encrypted store contains triggers outside the current contract: '
+            + ', '.join(sorted(triggers))
+        )
+    if views:
+        raise EncryptedSchemaMismatchError(
+            'encrypted store contains views outside the current contract: '
+            + ', '.join(sorted(views))
         )
     columns = {
         str(row[1]) for row in conn.execute("PRAGMA table_info(records)").fetchall()
@@ -489,27 +611,65 @@ def validate_encrypted_schema(conn: Any) -> None:
         raise EncryptedSchemaMismatchError(
             "encrypted records table does not match the current coordinate schema"
         )
-    records_row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'"
-    ).fetchone()
-    actual_records_ddl = None if records_row is None else str(records_row[0])
-    try:
-        matches_checked_contract = (
-            actual_records_ddl is not None
-            and _sql_contract_tokens(actual_records_ddl)
-            == _sql_contract_tokens(records_ddl(if_not_exists=False))
-        )
-    except ValueError:
-        matches_checked_contract = False
-    if not matches_checked_contract:
-        raise EncryptedSchemaMismatchError(
-            "encrypted records table does not match the current checked contract"
-        )
+    # Every table whose contract carries identity checks is compared, not
+    # only records: the version gate above is the primary fence, and this is
+    # the defense behind it, so a store stamped current cannot smuggle one
+    # unconstrained identity table past a records-only comparison.
+    checked_contracts = (
+        ("records", records_ddl(if_not_exists=False)),
+        ("events", events_ddl(if_not_exists=False)),
+        ("memory_source_bindings", bindings_ddl(if_not_exists=False)),
+        ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
+        ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),
+        ("record_holds", record_holds_ddl(if_not_exists=False)),
+        ("coactivation_edges", coactivation_edges_ddl(if_not_exists=False)),
+        ("query_result_links", query_result_links_ddl(if_not_exists=False)),
+        (
+            "mirror_reconcile_state",
+            mirror_reconcile_state_ddl(if_not_exists=False),
+        ),
+    )
+    for name, expected_ddl in checked_contracts:
+        actual_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        ).fetchone()
+        actual_ddl = None if actual_row is None else str(actual_row[0])
+        try:
+            matches_checked_contract = (
+                actual_ddl is not None
+                and _sql_contract_tokens(actual_ddl)
+                == _sql_contract_tokens(expected_ddl)
+            )
+        except ValueError:
+            matches_checked_contract = False
+        if not matches_checked_contract:
+            raise EncryptedSchemaMismatchError(
+                f"encrypted {name} table does not match the current checked "
+                "contract"
+            )
     missing_indexes = sorted(EXPECTED_ENCRYPTED_INDEXES - indexes)
     if missing_indexes:
         raise EncryptedSchemaMismatchError(
             "encrypted store is missing required indexes: " + ", ".join(missing_indexes)
         )
+    unexpected_indexes = sorted(
+        index
+        for index in indexes - EXPECTED_ENCRYPTED_INDEXES
+        if not index.startswith('sqlite_autoindex_')
+    )
+    if unexpected_indexes:
+        raise EncryptedSchemaMismatchError(
+            'encrypted store contains indexes outside the current contract: '
+            + ', '.join(unexpected_indexes)
+        )
+    # This was historically called one line after schema validation by the
+    # backend. Keeping it inside the validator makes the public contract true:
+    # callers cannot accidentally prove only DDL while skipping existing rows
+    # that violate those exact CHECK constraints. It adds no store-open work.
+    from daecore.sqlite_identity import require_database_integrity
+
+    require_database_integrity(conn)
 
 
 def init_encrypted_schema(conn: Any) -> None:
@@ -519,7 +679,7 @@ def init_encrypted_schema(conn: Any) -> None:
     """
 
     require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-    tables, _indexes = _schema_inventory(conn)
+    tables, _indexes, _triggers, _views = _schema_inventory(conn)
     if "records" in tables:
         validate_encrypted_schema(conn)
         return
@@ -566,11 +726,17 @@ __all__ = [
     "RECORD_COLUMNS",
     "RECORD_HOLDS_DDL",
     "RECORDS_DDL",
-    "RELATION_ENDPOINTS_DDL",
-    "RELATIONS_DDL",
     "RUNTIME_STATE_DDL",
     "STAMP_LEDGER_DDL",
+    "bindings_ddl",
+    "coactivation_edges_ddl",
+    "events_ddl",
     "init_encrypted_schema",
+    "mirror_reconcile_state_ddl",
+    "projection_outbox_ddl",
+    "query_result_links_ddl",
+    "record_holds_ddl",
     "records_ddl",
+    "stamp_ledger_ddl",
     "validate_encrypted_schema",
 ]

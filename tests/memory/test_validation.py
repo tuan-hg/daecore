@@ -5,15 +5,18 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daecore.evidence_identity import abbreviate
+from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import Origin
 from daecore.memory.schema import MemoryRecord, TierMode
 from daecore.memory.validation import RecordValidationError, validate_record
+from tests._helpers.evidence_ids import evt_ref, imp_ref, mem_ref
 from tests._helpers.records import make_record
 
 
 def _base() -> MemoryRecord:
     return make_record(
-        'c', tier_mode=TierMode.PINNED_LONG, content_types=['trap'], id='mem_test', zone='api',
+        'c', tier_mode=TierMode.PINNED_LONG, content_types=['trap'], zone='api',
     )
 
 
@@ -76,6 +79,18 @@ def test_declared_origin_with_subtype_raises() -> None:
         validate_record(rec)
 
 
+def test_corpus_origins_never_enter_the_canonical_memory_store() -> None:
+    for origin, subtype in (
+        (Origin.DECLARED, None),
+        (Origin.DISCOVERED, 'cascade'),
+    ):
+        rec = _base()
+        rec.origin = origin
+        rec.origin_subtype = subtype
+        with pytest.raises(RecordValidationError, match='corpus projection'):
+            validate_record(rec)
+
+
 def test_types_outside_routing_facets_raise() -> None:
     # Construction folds/diverts unknown declared labels, so only a direct
     # mutation can produce a non-facet routing list — validation rejects it.
@@ -123,7 +138,7 @@ def test_superseded_by_requires_superseded_at() -> None:
     # Construction auto-stamps superseded_at; only a direct mutation can split
     # the pair, and validation enforces it.
     rec = _base()
-    rec.superseded_by = 'mem_other'
+    rec.superseded_by = mem_ref('other')
     with pytest.raises(RecordValidationError, match='superseded'):
         validate_record(rec)
 
@@ -132,6 +147,51 @@ def test_correction_revision_identity_must_be_sha256_hex() -> None:
     rec = _base()
     rec.correction_revision_identity = 'not-a-digest'
     with pytest.raises(RecordValidationError, match='correction_revision_identity'):
+        validate_record(rec)
+
+
+def test_every_direct_record_reference_is_full_width_and_correctly_typed() -> None:
+    rec = _base()
+    rec.linked_memory_ids = [abbreviate(mem_ref('linked'))]
+    with pytest.raises(RecordValidationError, match='abbreviation'):
+        validate_record(rec)
+
+
+def test_authored_identity_must_match_the_exact_content() -> None:
+    rec = _base()
+    rec.content = 'different content under the original identity'
+
+    with pytest.raises(RecordValidationError, match='record identity must derive'):
+        validate_record(rec)
+
+
+def test_imported_identity_requires_and_matches_its_source_identity() -> None:
+    rec = make_record('source-owned text', origin=Origin.IMPORTED, origin_subtype='claude')
+    del rec.metadata[IMPORTED_SOURCE_UID_KEY]
+    with pytest.raises(RecordValidationError, match='requires the source identity'):
+        validate_record(rec)
+
+    rec = make_record('source-owned text', origin=Origin.IMPORTED, origin_subtype='claude')
+    rec.metadata[IMPORTED_SOURCE_UID_KEY] = 'a different source identity'
+    with pytest.raises(RecordValidationError, match='record identity must derive'):
+        validate_record(rec)
+
+    rec = make_record('source-owned text', origin=Origin.IMPORTED, origin_subtype='claude')
+    rec.metadata[IMPORTED_SOURCE_UID_KEY] = (
+        ' ' + rec.metadata[IMPORTED_SOURCE_UID_KEY]
+    )
+    with pytest.raises(RecordValidationError, match='surrounding whitespace'):
+        validate_record(rec)
+
+    rec = _base()
+    rec.superseded_by = imp_ref('source-owned-winner')
+    rec.superseded_at = rec.updated_at
+    with pytest.raises(RecordValidationError, match='accepts mem_'):
+        validate_record(rec)
+
+    rec = _base()
+    rec.dormancy_basis_event_id = abbreviate(evt_ref('basis'))
+    with pytest.raises(RecordValidationError, match='abbreviation'):
         validate_record(rec)
 
 

@@ -11,6 +11,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from tests._helpers.evidence_ids import mem_ref
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -22,6 +24,7 @@ from daecore.memory.schema import (  # noqa: E402
     MemoryEventType,
     MemoryRecord,
     TierMode,
+    memory_id,
 )
 
 
@@ -32,7 +35,7 @@ class MemoryEventFutureVersionGuardTests(unittest.TestCase):
         from daecore.memory.schema import memory_event_id
         return {
             'event_id': memory_event_id(),
-            'record_id': 'rec-1',
+            'record_id': mem_ref('rec-1'),
             'event_type': next(iter(MemoryEventType)).value,
             'schema_version': version,
         }
@@ -61,8 +64,9 @@ class ContentTypeDerivationReadTests(unittest.TestCase):
         *,
         content_types: list[str] | None = None,
     ) -> dict:
+        content = 'some design-doc knowledge'
         rec = MemoryRecord(
-            id='mem_derived_field', content='some design-doc knowledge',
+            id=memory_id(content), content=content,
             tier_mode=TierMode.PINNED_LONG, content_types=content_types or ['observation'],
         )
         data = rec.to_dict()

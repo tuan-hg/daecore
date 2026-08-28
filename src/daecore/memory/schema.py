@@ -3,12 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import math
-import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, ClassVar
 
+from daecore.evidence_identity import (
+    EvidenceKind,
+    derive,
+    mint,
+    require_canonical_kind,
+)
 from daecore.memory.coordinates import (
     CLASSIFIER_FACETS,
     ROUTING_FACETS,
@@ -181,12 +186,7 @@ def origin_workspaces(record) -> frozenset:
 
 
 class MemoryEventType(str, Enum):
-    """Typed lifecycle and audit events for one memory revision.
-
-    Members below the ``historical`` markers remain readable ledger values for
-    events retained through the schema cutover; the current runtime no longer
-    emits them.
-    """
+    """Current typed lifecycle and audit events for one memory revision."""
 
     CREATED = 'created'
     # Receipt-backed actual delivery of this exact revision at its final
@@ -206,15 +206,6 @@ class MemoryEventType(str, Enum):
     TIER_MODE_CHANGED = 'tier_mode_changed'
     # Explicit revival: resets the attention deadline without changing tier.
     REVIVED = 'revived'
-    # Historical operator-assessment vocabulary. No current operation emits
-    # these values. VALIDATED remains qualifying when retained history is
-    # replayed; USED and CONTRADICTED never earned lifecycle credit.
-    USED = 'used'
-    VALIDATED = 'validated'
-    CONTRADICTED = 'contradicted'
-    SYNTHESIZED = 'synthesized'
-    RESOLVED = 'resolved'
-    BLOCKED = 'blocked'
     # Emitted by the content migration when an original record is replaced
     # by its rewritten successor(s) — the original survives with
     # a closed validity interval and a parent link; never deleted.
@@ -239,48 +230,10 @@ class MemoryEventType(str, Enum):
     HOLD_CREATED = 'hold_created'
     HOLD_RELEASED = 'hold_released'
     HOLD_REVALIDATION_FAILED = 'hold_revalidation_failed'
-    # --- historical members: readable ledger values with no current writer ---
-    # Strength-era activation telemetry (the retired continuous-decay model).
-    RECALLED = 'recalled'
-    BRIEF = 'brief'
-    STRENGTH_DECAYED = 'strength_decayed'
-    # Retired sweep-written dormancy. The current model derives dormancy from
-    # deadlines; a retained event still latches it in the derivation so
-    # legacy-dormant revisions remain dormant through the cutover.
+    # A stored dormancy occurrence is an authoritative transition. Current
+    # writers derive dormancy from deadlines and do not emit one, but removing
+    # an existing occurrence would silently move the recorded dormancy instant.
     DORMANCY = 'dormancy'
-    # Retired conflict tools (pre-SAC).
-    CONFLICT_WITH_CANONICAL = 'conflict_with_canonical'
-    CONFLICT_RESOLVED = 'conflict_resolved'
-    # Historical store-upgrade audit events. These audit the STORE, not one
-    # memory: their `record_id` is a synthetic store-wide identifier that never
-    # resolves to a row in `records` (see STORE_WIDE_AUDIT_EVENT_TYPES).
-    MIGRATION_TO_ENCRYPTED_SUCCEEDED = 'migration_to_encrypted_succeeded'
-    MIGRATION_TO_ENCRYPTED_FAILED = 'migration_to_encrypted_failed'
-    WORKSPACE_ATTRIBUTED = 'workspace_attributed'
-    # Per-record: the one-shot epistemic backfill re-stamped one mislabeled
-    # agent write, so this one does name an ordinary memory record.
-    EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
-
-
-RETIRED_ASSESSMENT_EVENT_TYPES = frozenset({
-    MemoryEventType.USED,
-    MemoryEventType.VALIDATED,
-    MemoryEventType.CONTRADICTED,
-})
-
-
-# Event types whose `record_id` identifies a store-wide upgrade rather than a
-# memory record — the encrypted-store migration wrote the literal synthetic id
-# `__migration_to_encrypted__`, and the workspace-attribution migration its own
-# equivalent. A referential check that treats every event as pointing at a row
-# in `records` counts each of these as an integrity fault on every single
-# inspection of a store that carries one — a permanent, unfixable fault report
-# for correctly retained history.
-STORE_WIDE_AUDIT_EVENT_TYPES = frozenset({
-    MemoryEventType.MIGRATION_TO_ENCRYPTED_SUCCEEDED,
-    MemoryEventType.MIGRATION_TO_ENCRYPTED_FAILED,
-    MemoryEventType.WORKSPACE_ATTRIBUTED,
-})
 
 
 class MemoryEdgeType(str, Enum):
@@ -328,6 +281,13 @@ def parse_time(value: str | datetime | None) -> datetime:
 
 
 def normalize_content(content: str) -> str:
+    """Return the canonical body used by durable owned-memory identity.
+
+    Changing this normalization changes every ``mem_`` derivation. Such a
+    change therefore requires a store schema cut and proven migration; it is
+    not a presentation-only cleanup.
+    """
+
     return ' '.join((content or '').split())
 
 
@@ -342,17 +302,22 @@ def memory_id(content: str) -> str:
     tier change.
     """
     key = normalize_content(content).lower()
-    return 'mem_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
+    return derive(EvidenceKind.MEMORY, key)
 
 
 def memory_event_id() -> str:
     """Mint one typed lifecycle-event identity."""
-    return 'evt_' + uuid.uuid4().hex[:24]
+    return mint(EvidenceKind.EVENT)
 
 
 def correction_revision_identity(record_id: str, content: str) -> str:
     """Stable identity for one logical memory body's correction revision."""
 
+    require_canonical_kind(
+        record_id,
+        (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
+        operation='correction revision identity',
+    )
     payload = (
         'correction_revision.v1\n'
         + str(record_id)
@@ -363,13 +328,19 @@ def correction_revision_identity(record_id: str, content: str) -> str:
 
 
 def memory_edge_id(source_id: str, target_id: str, edge_type: MemoryEdgeType | str = MemoryEdgeType.COACTIVATED) -> str:
+    for endpoint in (source_id, target_id):
+        require_canonical_kind(
+            endpoint,
+            (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
+            operation='relationship identity',
+        )
     edge_type = MemoryEdgeType(edge_type)
     if edge_type in MemoryEdge.SYMMETRIC_TYPES:
         left, right = sorted([source_id, target_id])
     else:
         left, right = source_id, target_id
     key = f'{edge_type.value}\n{left}\n{right}'
-    return 'edge_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
+    return derive(EvidenceKind.RELATION_EDGE, key)
 
 
 @dataclass(frozen=True)
@@ -411,8 +382,27 @@ class MemoryEdge:
             kind='edge',
         )
         self.edge_type = MemoryEdgeType(self.edge_type)
+        require_canonical_kind(
+            self.id,
+            EvidenceKind.RELATION_EDGE,
+            operation='durable relationship storage',
+        )
+        for endpoint in (self.source_id, self.target_id):
+            require_canonical_kind(
+                endpoint,
+                (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
+                operation='durable relationship storage',
+            )
         if self.edge_type in self.SYMMETRIC_TYPES and self.source_id > self.target_id:
             self.source_id, self.target_id = self.target_id, self.source_id
+        if self.id != memory_edge_id(
+            self.source_id,
+            self.target_id,
+            self.edge_type,
+        ):
+            raise ValueError(
+                'relationship identity must derive from its exact endpoints and type'
+            )
         self.weight = max(0.0, float(self.weight))
         self.activation_count = max(0, int(self.activation_count))
 
@@ -717,7 +707,6 @@ class MemoryEvent:
     event_type: MemoryEventType
     created_at: datetime = field(default_factory=utc_now)
     reason: str | None = None
-    coactivated_ids: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     event_id: str = field(default_factory=memory_event_id)
     schema_version: int = MEMORY_SCHEMA_VERSION
@@ -728,6 +717,16 @@ class MemoryEvent:
             kind='event',
         )
         self.event_type = MemoryEventType(self.event_type)
+        require_canonical_kind(
+            self.event_id,
+            EvidenceKind.EVENT,
+            operation='durable lifecycle-event storage',
+        )
+        require_canonical_kind(
+            self.record_id,
+            (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
+            operation='durable lifecycle-event storage',
+        )
         raw_tier_mode = self.metadata.get('tier_mode')
         if (
             self.event_type is MemoryEventType.TIER_MODE_CHANGED
@@ -736,8 +735,6 @@ class MemoryEvent:
             raise ValueError('tier_mode_changed event is missing tier_mode')
         if raw_tier_mode is not None:
             TierMode(str(raw_tier_mode))
-        if not str(self.event_id or '').strip():
-            self.event_id = memory_event_id()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -747,7 +744,6 @@ class MemoryEvent:
             'event_type': self.event_type.value,
             'created_at': format_time(self.created_at),
             'reason': self.reason,
-            'coactivated_ids': list(self.coactivated_ids),
             'metadata': dict(self.metadata),
         }
 
@@ -761,7 +757,6 @@ class MemoryEvent:
             event_type=MemoryEventType(data['event_type']),
             created_at=parse_time(data.get('created_at')),
             reason=data.get('reason'),
-            coactivated_ids=list(data.get('coactivated_ids') or []),
             metadata=dict(data.get('metadata') or {}),
             event_id=str(data['event_id']),
             schema_version=schema_version,

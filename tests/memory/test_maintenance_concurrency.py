@@ -34,7 +34,7 @@ def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
     record = store.get(record_id)
     state = derive_lifecycle(
         created_at=record.created_at,
-        events=store.events_for_record(record_id),
+        events=store.subject_events_for_record(record_id),
         now=now,
     )
     return (
@@ -124,7 +124,7 @@ def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
             thread.join()
 
         assert errors == []
-        events = store.events_for_record(record.id)
+        events = store.subject_events_for_record(record.id)
         confirmations = [
             event for event in events
             if event.event_type is MemoryEventType.ANNOTATED

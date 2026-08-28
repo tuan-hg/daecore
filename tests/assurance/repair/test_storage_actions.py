@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tests._helpers.evidence_ids import mem_ref
+
 
 def _write_queue(home: Path, records: list[dict]) -> Path:
     projects = home / 'projects'
@@ -39,17 +41,17 @@ def test_verify_lines_reports_blocking_ids_only(tmp_path):
     from daecore.assurance.repair.actions.storage import _verify_lines_served
 
     path = _write_queue(tmp_path, [
-        {'id': 'mem_served', 'content': 'secret body'},
-        {'id': 'mem_missing', 'content': 'other body'},
+        {'id': mem_ref('served'), 'content': 'secret body'},
+        {'id': mem_ref('missing'), 'content': 'other body'},
     ])
     path.write_text(
         path.read_text(encoding='utf-8') + 'not-json\n\n', encoding='utf-8',
     )
     verified, blocking = _verify_lines_served(
-        path, lambda record_id: record_id == 'mem_served',
+        path, lambda record_id: record_id == mem_ref('served'),
     )
     assert verified == 1
-    assert blocking == ['mem_missing', '<unparseable line>']
+    assert blocking == [mem_ref('missing'), '<unparseable line>']
     # Blocking output never carries record bodies.
     assert all('body' not in entry for entry in blocking)
 
@@ -61,10 +63,10 @@ def test_fully_served_queue_is_removed(monkeypatch, tmp_path):
     )
 
     path = _write_queue(tmp_path, [
-        {'id': 'mem_a', 'content': 'x'},
-        {'id': 'mem_b', 'content': 'y'},
+        {'id': mem_ref('a'), 'content': 'x'},
+        {'id': mem_ref('b'), 'content': 'y'},
     ])
-    _stub_store(monkeypatch, {'mem_a', 'mem_b'})
+    _stub_store(monkeypatch, {mem_ref('a'), mem_ref('b')})
     outcome = _remediate_plaintext_residue(_ctx(tmp_path))
     assert outcome.status == 'fixed'
     assert '2 record(s) verified served' in outcome.detail
@@ -78,16 +80,16 @@ def test_unserved_record_preserves_file_and_names_id(monkeypatch, tmp_path):
     )
 
     path = _write_queue(tmp_path, [
-        {'id': 'mem_a', 'content': 'x'},
-        {'id': 'mem_orphan', 'content': 'y'},
+        {'id': mem_ref('a'), 'content': 'x'},
+        {'id': mem_ref('orphan'), 'content': 'y'},
     ])
-    _stub_store(monkeypatch, {'mem_a'})
+    _stub_store(monkeypatch, {mem_ref('a')})
     outcome = _remediate_plaintext_residue(_ctx(tmp_path))
     assert outcome.status == 'skipped'
-    assert 'mem_orphan' in outcome.detail
+    assert mem_ref('orphan') in outcome.detail
     assert path.exists()
     # Preservation is verbatim: verification must never rewrite the file.
-    assert 'mem_orphan' in path.read_text(encoding='utf-8')
+    assert mem_ref('orphan') in path.read_text(encoding='utf-8')
 
 
 def test_dry_run_touches_nothing(monkeypatch, tmp_path):
@@ -96,7 +98,7 @@ def test_dry_run_touches_nothing(monkeypatch, tmp_path):
         _remediate_plaintext_residue,
     )
 
-    path = _write_queue(tmp_path, [{'id': 'mem_a', 'content': 'x'}])
+    path = _write_queue(tmp_path, [{'id': mem_ref('a'), 'content': 'x'}])
     outcome = _remediate_plaintext_residue(_ctx(tmp_path, dry_run=True))
     assert outcome.status == 'fixed'
     assert 'dry-run' in outcome.detail
@@ -121,7 +123,7 @@ def test_store_failure_removes_nothing(monkeypatch, tmp_path):
     )
     from daecore.memory import store as store_mod
 
-    path = _write_queue(tmp_path, [{'id': 'mem_a', 'content': 'x'}])
+    path = _write_queue(tmp_path, [{'id': mem_ref('a'), 'content': 'x'}])
 
     class _Broken:
         def __init__(self, _config, create=True):
@@ -145,7 +147,7 @@ def test_file_appended_during_verification_is_preserved(monkeypatch, tmp_path):
     )
     from daecore.memory import store as store_mod
 
-    path = _write_queue(tmp_path, [{'id': 'mem_a', 'content': 'x'}])
+    path = _write_queue(tmp_path, [{'id': mem_ref('a'), 'content': 'x'}])
 
     class _StoreAppendsMidVerify:
         def __init__(self, _config, create=True):
@@ -154,7 +156,7 @@ def test_file_appended_during_verification_is_preserved(monkeypatch, tmp_path):
         def get(self, record_id):
             del record_id
             with path.open('a', encoding='utf-8') as fh:
-                fh.write(json.dumps({'id': 'mem_late', 'content': 'z'}) + '\n')
+                fh.write(json.dumps({'id': mem_ref('late'), 'content': 'z'}) + '\n')
             return object()
 
     monkeypatch.setattr(store_mod, 'MemoryStore', _StoreAppendsMidVerify)
@@ -162,7 +164,7 @@ def test_file_appended_during_verification_is_preserved(monkeypatch, tmp_path):
     assert outcome.status == 'skipped'
     assert 'changed during verification' in outcome.detail
     assert path.exists()
-    assert 'mem_late' in path.read_text(encoding='utf-8')
+    assert mem_ref('late') in path.read_text(encoding='utf-8')
 
 
 def test_partial_heal_never_reports_fixed_while_exposure_remains(
@@ -178,8 +180,8 @@ def test_partial_heal_never_reports_fixed_while_exposure_remains(
     )
     from daecore.assurance.repair.probes import storage as check_mod
 
-    path = _write_queue(tmp_path, [{'id': 'mem_a', 'content': 'x'}])
-    _stub_store(monkeypatch, {'mem_a'})
+    path = _write_queue(tmp_path, [{'id': mem_ref('a'), 'content': 'x'}])
+    _stub_store(monkeypatch, {mem_ref('a')})
     monkeypatch.setattr(
         check_mod, '_serving_index_memory_probe',
         lambda _config: ('exposed', str(tmp_path / 'index.db')),

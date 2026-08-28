@@ -6,6 +6,7 @@ import pytest
 
 from daecore.storage.encrypted_schema import (
     ENCRYPTED_SCHEMA_VERSION,
+    EncryptedSchemaMismatchError,
     init_encrypted_schema,
     validate_encrypted_schema,
 )
@@ -13,8 +14,7 @@ from daecore.storage.encrypted_schema import (
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
-def test_retired_auxiliary_table_does_not_bump_store_schema() -> None:
-    """A current store stays current when only the unused controller table remains."""
+def test_a_retired_auxiliary_table_is_outside_the_current_store_contract() -> None:
     conn = sqlite3.connect(":memory:")
     init_encrypted_schema(conn)
     conn.execute(
@@ -28,8 +28,6 @@ def test_retired_auxiliary_table_does_not_bump_store_schema() -> None:
     )
     conn.commit()
 
-    # Pinned so that "still current" is asserted against a known version rather
-    # than against whatever the code happens to declare — if the constant moves,
-    # this test must be re-read, not silently carried forward.
-    assert ENCRYPTED_SCHEMA_VERSION == 7
-    validate_encrypted_schema(conn)
+    assert ENCRYPTED_SCHEMA_VERSION == 8
+    with pytest.raises(EncryptedSchemaMismatchError, match="archon_per_project"):
+        validate_encrypted_schema(conn)

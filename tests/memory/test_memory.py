@@ -10,8 +10,8 @@ import pytest
 
 from daecore.memory import Attention, MemoryEventType
 from daecore.memory.correction import annotate_record
-from daecore.memory.lifecycle import SHORT_DORMANCY, TierMode, derive_lifecycle
-from daecore.memory.schema import MemoryEvent, memory_id
+from daecore.memory.lifecycle import SHORT_DORMANCY, TierMode
+from daecore.memory.schema import memory_id
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -76,7 +76,7 @@ def test_duplicate_remember_reaffirms_and_resets_the_deadline(tmp_path) -> None:
         )
         kinds = [
             event.event_type
-            for event in store.events_for_record(first.id)
+            for event in store.subject_events_for_record(first.id)
         ]
         assert MemoryEventType.REAFFIRMED in kinds
 
@@ -218,30 +218,3 @@ def test_an_untouched_record_goes_dormant_while_a_confirmed_one_stays_active(
         assert store.get(weak.id).attention_state(now) is Attention.DORMANT
         assert store.get(strong.id).attention_state(now) is Attention.ACTIVE
         assert strong.dormant_at > weak.dormant_at
-
-
-def test_historical_validation_keeps_its_original_lifecycle_effect() -> None:
-    """Retained labels stay truthful even though no current writer emits them."""
-    now = datetime(2026, 5, 7, tzinfo=UTC)
-    later = now + timedelta(days=10)
-    used = MemoryEvent(
-        record_id='mem_history',
-        event_type=MemoryEventType.USED,
-        created_at=later,
-    )
-    validated = MemoryEvent(
-        record_id='mem_history',
-        event_type=MemoryEventType.VALIDATED,
-        created_at=later,
-    )
-
-    used_state = derive_lifecycle(created_at=now, events=[used], now=later)
-    validated_state = derive_lifecycle(
-        created_at=now,
-        events=[validated],
-        now=later,
-    )
-
-    assert used_state.dormant_at == now + SHORT_DORMANCY
-    assert validated_state.dormant_at == later + SHORT_DORMANCY
-    assert validated_state.dormancy_basis_event_type == 'validated'

@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.schema_versions import INDEX_SCHEMA_VERSION as SCHEMA_VERSION
 
 PROJECTION_IDENTITY_SCHEMA = "stable-projection-identity.v1"
@@ -229,9 +230,20 @@ def chunks_ddl(table: str = "chunks", *, if_not_exists: bool = True) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table) is None:
         raise ValueError(f"invalid chunks table name: {table!r}")
     existence = "IF NOT EXISTS " if if_not_exists else ""
+    # A corpus row is addressed as corpus evidence; a memory projection row
+    # keeps the reference it mirrors. Imported memory is projected exactly as
+    # owned memory is -- it is searchable evidence -- so both memory
+    # namespaces are admitted here, while WHO may change the record stays a
+    # question for the record's own authority, not for the index.
+    _MEMORY_KINDS = (EvidenceKind.MEMORY, EvidenceKind.IMPORTED)
+    _ID_CHECK = sql_reference_check("id", (EvidenceKind.CORPUS, *_MEMORY_KINDS))
+    _PARENT_CHECK = sql_reference_check("parent_id", EvidenceKind.CORPUS)
+    _MEMORY_CHECK = sql_reference_check("memory_id", _MEMORY_KINDS)
     return f"""
 CREATE TABLE {existence}{table} (
-    id                           TEXT PRIMARY KEY,
+    id                           TEXT PRIMARY KEY CHECK (
+        {_ID_CHECK}
+    ),
     qrel_target_id               TEXT NOT NULL UNIQUE CHECK (
         length(qrel_target_id) = 64 AND qrel_target_id NOT GLOB '*[^0-9a-f]*'
     ),
@@ -293,7 +305,9 @@ CREATE TABLE {existence}{table} (
     facet_posteriors             TEXT,
     classifier_version           TEXT,
     tau_version                  TEXT,
-    memory_id                    TEXT,
+    memory_id                    TEXT CHECK (
+        memory_id IS NULL OR ({_MEMORY_CHECK})
+    ),
     correction_revision_identity TEXT,
     workspace_id                 TEXT,
     origin                       TEXT NOT NULL CHECK (
@@ -352,8 +366,7 @@ CREATE TABLE {existence}{table} (
             AND clock_confidence IS NULL)
     ),
     CHECK (
-        (memory_id IS NULL AND length(parent_id) = 32
-         AND parent_id NOT GLOB '*[^0-9a-f]*')
+        (memory_id IS NULL AND ({_PARENT_CHECK}))
         OR (memory_id IS NOT NULL AND parent_id = id)
     ),
     CHECK (

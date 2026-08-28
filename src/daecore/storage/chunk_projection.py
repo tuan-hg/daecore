@@ -8,6 +8,7 @@ columns, schema initialization, and the insert/upsert/delete paths that keep
 import json
 import sqlite3
 
+from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.storage.model_policy import EMBED_DIM
 from daecore.storage.profiles import SchemaMismatchError
 from daecore.storage.schema import (
@@ -47,9 +48,14 @@ def memory_chunk_id(memory_id: str) -> str:
 
     Deliberately NOT content-addressed: a memory record keeps one index row
     across content edits and lifecycle transitions, so the outbox can upsert
-    in place instead of leaking stale rows.
+    in place instead of leaking stale rows. The typed memory reference already
+    states which authority owns the row, so the index carries it unwrapped.
     """
-    return f'mem:{memory_id}'
+    return require_canonical_kind(
+        memory_id,
+        (EvidenceKind.MEMORY, EvidenceKind.IMPORTED),
+        operation='memory index projection',
+    ).text
 
 
 def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
@@ -390,7 +396,7 @@ def _chunk_row_values(
         "provisional",
     }
     if not deferred_facets:
-        # content_types travels with content_type: the v17 DDL dropped its
+        # content_types travels with content_type: the current DDL has no
         # NOT NULL (the deferred-staging NULL window), so the strict staging
         # paths must pin the pair here instead.
         required = required | {"content_type", "content_types"}

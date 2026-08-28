@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from daecore.memory.backend_errors import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
     DEFAULT_LOCK_TIMEOUT_SECONDS,
+    MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
@@ -64,6 +65,7 @@ else:
 
 __all__ = [
     'MemoryStore',
+    'MemoryStoreIntegrityError',
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
@@ -420,15 +422,6 @@ class MemoryStore:
         """Index-served read of the events this record is the SUBJECT of."""
         return self._backend.subject_events_for_record(record_id)
 
-    def events_for_record(self, record_id: str) -> list[MemoryEvent]:
-        """One record's events including retained coactivation mentions.
-
-        Scans: the coactivation half lives in the payload and no index serves
-        it. Use :meth:`subject_events_for_record` when the caller filters
-        coactivation matches out anyway.
-        """
-        return self._backend.events_for_record(record_id)
-
     def edges_for_record(self, record_id: str) -> list[MemoryEdge]:
         """Indexed read of retained topology touching one record."""
         return self._backend.edges_for_record(record_id)
@@ -491,7 +484,6 @@ class MemoryStore:
         self,
         content: str,
         *,
-        producer_kind: str = 'agent_write',
         producer_id: str = 'agent',
         content_types: list[str] | None = None,
         tags: list[str] | None = None,
@@ -519,7 +511,6 @@ class MemoryStore:
     ):
         return self._engine.remember(
             content,
-            producer_kind=producer_kind,
             producer_id=producer_id, content_types=content_types,
             tags=tags, evidence=evidence,
             now=now,

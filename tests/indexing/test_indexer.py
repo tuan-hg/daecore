@@ -29,6 +29,7 @@ def _stub_sqlite_vec():
 _stub_sqlite_vec()
 from daecore.retrieval import indexer  # noqa: E402
 from daecore.storage import index_generations as gens  # noqa: E402
+from tests._helpers.evidence_ids import mem_ref  # noqa: E402
 
 
 def _build_index_with_chunks(db_path: Path, n: int) -> None:
@@ -253,10 +254,9 @@ class ReembedOnlyTests(unittest.TestCase):
             # preservation test proves reembed leaves ALL non-vector state
             # intact, not just the corpus facets.
             conn.execute(
-                "UPDATE chunks SET memory_id='mem-1', "
+                f"UPDATE chunks SET memory_id='{mem_ref('1')}', "
                 "correction_revision_identity='rev-1', "
-                "corpus_state=NULL, "
-                "corpus_state_reason=NULL, coverage_state=NULL, "
+                "corpus_state=NULL, corpus_state_reason=NULL, coverage_state=NULL, "
                 "coverage_gap_evidence=NULL, clock_confidence=NULL "
                 "WHERE source_path='lessons/1.md'"
             )
@@ -323,7 +323,7 @@ class ReembedOnlyTests(unittest.TestCase):
                 ).fetchone()
                 self.assertEqual(
                     (mem['memory_id'], mem['correction_revision_identity']),
-                    ('mem-1', 'rev-1'),
+                    (mem_ref('1'), 'rev-1'),
                 )
                 fts_n = conn.execute('SELECT COUNT(*) FROM chunks_fts').fetchone()[0]
                 self.assertEqual(fts_n, 5)
