@@ -155,7 +155,7 @@ The authority accepts these top-level tables:
 `maintenance.decay_enabled`, and
 `maintenance.synthesis_enabled` are retired and rejected. Package-data
 migrations are always explicit: the daemon and the affected commands report
-an owed `daecore refresh --all` or `daecore memory reclassify --all`, and
+an owed `daecore refresh --all` or `daecore memory reclassify`, and
 the operator runs it. The former
 `maintenance.interval_sec` setting is also rejected because no configurable
 periodic memory task remains. `daemon.idle_timeout_sec` is retired and
@@ -172,8 +172,10 @@ auto|cpu|dml|cuda`), which selects among release-registered profiles only.
 Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
 Owned-memory lifecycle is derived from creation, acknowledged delivery,
-reaffirmation, qualifying annotations, and revival against a dormancy
-deadline, so there is no decay sweep to arm or disarm.
+reaffirmation, and qualifying annotations against a dormancy deadline, so
+there is no decay sweep to arm or disarm. Qualifying evidence reactivates a
+dormant memory by moving its derived deadline; reactivation is part of the
+same lifecycle derivation, not a separate control.
 
 Generated/imported memory remains installation-global regardless of
 `[recall.cross_workspace]`; that setting scopes only canonical corpus recall.

@@ -199,18 +199,19 @@ the background. `daecore sync --status` reports `daecore refresh`; running that
 plain command automatically selects the required all-workspace cold build.
 The previous generation remains readable until the verified pointer flip.
 
-### Doctor reports stale classifier stamps
+### Doctor reports an owed classifier transition
 
 Run:
 
 ```bash
-daecore memory reclassify --all
+daecore memory reclassify
 ```
 
-This restamps corpus facets and generated-memory records under the active
-classifier contract. It does not rebuild source chunks or re-embed vectors.
-`refresh --all` is the wrong owner for classifier-only drift and can turn a
-bounded restamp into an unnecessary full generation build.
+Use this only for the journal-bound transition Doctor reports. The command
+refuses when no classifier transition is owed; it is not a general restamp
+control. An owed transition restamps corpus facets and generated-memory records
+under the active classifier contract without rebuilding source chunks or
+re-embedding vectors.
 
 ### `daecore refresh` reports `chunks: 0`
 

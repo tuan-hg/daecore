@@ -35,12 +35,6 @@ applies.
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_DISABLE_PROFILE_FILE` | bool | `False` | Suppress profile.log writes |
-| `DAECORE_EVAL_CANDIDATES` | bool | `True` | Enable eval-candidate mining |
-| `DAECORE_EVAL_CANDIDATES_PATH` | Path | _(unset)_ | Override eval_candidates.jsonl path |
-| `DAECORE_EVAL_CANDIDATE_AMBIGUITY_CEILING` | float | `0.05` | Max top-2 score delta to flag as ambiguous result |
-| `DAECORE_EVAL_CANDIDATE_AMBIGUITY_DELTA` | float | `0.02` | Min absolute score required between top-1 and top-2 to mark non-ambiguous |
-| `DAECORE_EVAL_CANDIDATE_LOW_SCORE` | float | `0.45` | Score below which a candidate is flagged as weak-recall |
-| `DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR` | int | `3` | Minimum chunk count below which the response is flagged underfilled |
 | `DAECORE_LIVE_REINDEX_DEBUG` | bool | `False` | Verbose live-reindex tracing |
 | `DAECORE_PROFILE_BUILD` | bool | `False` | Emit index-build stage profile events |
 | `DAECORE_PROFILE_LOG_PATH` | Path | _(unset)_ | Override profile.log path |

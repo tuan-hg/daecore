@@ -21,14 +21,14 @@ their own versions near their serializers. They are not aliases for the live
 storage schemas above.
 
 The current runtime declares retrieval-index `SCHEMA_VERSION` **20**,
-canonical-store `ENCRYPTED_SCHEMA_VERSION` **8**, memory-payload
+canonical-store `ENCRYPTED_SCHEMA_VERSION` **9**, memory-payload
 `MEMORY_SCHEMA_VERSION` **8**, and encrypted-meta
 `ENCRYPTED_META_SCHEMA_VERSION` **4**. These are independent equality tokens;
 their matching decimal values do not make them one version. Store/payload
-schema 8 and index schema 20 are the typed-evidence-identity cut: durable
-references carry their owning namespace and a full-width body, while retired
-tables and historical event vocabulary are absent from current canonical
-state.
+payload schema 8 and index schema 20 are the typed-evidence-identity cut: durable
+references carry their owning namespace and a full-width body, while removed
+tables are absent from current canonical state. Store schema 9 additionally
+fences lifecycle events to the exact vocabulary the runtime reads and writes.
 
 Record-hold validation has a separate validator revision. Changing parser or
 validator semantics can therefore recheck held rows without pretending the
