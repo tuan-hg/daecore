@@ -185,6 +185,45 @@ def test_authority_errors_are_designed_failures_without_a_crash_log(
     assert not (crash_home / 'cli-crash.log').exists()
 
 
+@pytest.mark.parametrize(
+    ('error_name', 'heading'),
+    [
+        ('generation', 'index control file uses an unsupported format'),
+        ('priority', 'index build priority could not be verified'),
+    ],
+)
+def test_unknown_index_control_schemas_fail_cleanly_without_mutation_advice(
+    crash_home,
+    monkeypatch,
+    capsys,
+    error_name,
+    heading,
+):
+    from daecore.storage.index_generations import (
+        BuildPriorityFenceError,
+        GenerationSchemaError,
+    )
+
+    error = (
+        GenerationSchemaError('future pointer schema')
+        if error_name == 'generation'
+        else BuildPriorityFenceError('future fence schema')
+    )
+
+    def _refuse(_args):
+        raise error
+
+    code = _run_main_with(_refuse, ['daecore', 'version'], monkeypatch)
+    err = capsys.readouterr().err
+
+    assert code == 1
+    assert heading in err
+    assert 'daecore doctor' in err
+    assert 'daecore refresh' not in err
+    assert 'unexpected error' not in err
+    assert not (crash_home / 'cli-crash.log').exists()
+
+
 def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
         crash_home, monkeypatch, capsys):
     from daecore.storage.fs_safety import StoreFsUnsafeError

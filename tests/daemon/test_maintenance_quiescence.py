@@ -210,3 +210,25 @@ def test_index_mutation_admission_defers_to_manual_priority(monkeypatch):
     # that contend for the generation lifecycle.
     with controller.mutation_unit('native-memory-sync') as admitted:
         assert admitted is True
+
+
+def test_index_mutation_admission_fails_closed_on_unknown_priority_fence(
+    monkeypatch,
+):
+    from daecore.daemon.maintenance import quiescence
+    from daecore.storage import index_generations as gens
+
+    monkeypatch.setattr(quiescence, '_durable_gate_closed', lambda: False)
+
+    def _unknown_fence():
+        raise gens.BuildPriorityFenceError('unsupported fence schema')
+
+    monkeypatch.setattr(
+        gens,
+        'manual_build_priority_requested_by_other',
+        _unknown_fence,
+    )
+    controller = quiescence.MaintenanceQuiescenceController()
+
+    with controller.mutation_unit('automatic-index-build') as admitted:
+        assert admitted is False

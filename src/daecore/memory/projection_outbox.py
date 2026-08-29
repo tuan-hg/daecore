@@ -23,6 +23,10 @@ the record itself remains canonical in the store.
 _SCHEMA_DRIFT_RETRY_SECONDS = 30.0
 """Minimum delay before retrying work against an outdated index schema."""
 
+QUERY_WITHDRAWAL_SCHEMA_VERSION = 1
+# Stable routing namespace. Payload versions change how an obligation is
+# decoded, never where it is discovered: changing this prefix on a schema bump
+# would orphan unacknowledged work in the previously served generation.
 _QUERY_WITHDRAWAL_META_PREFIX = 'query_result_withdrawal.v1.'
 _QUERY_WITHDRAWAL_BATCH_SIZE = 400
 _QUERY_WITHDRAWAL_POLL_SECONDS = 3.0
@@ -42,7 +46,10 @@ class QueryResultWithdrawal:
 
 def _withdrawal_payload(result_ids: tuple[str, ...]) -> str:
     return json.dumps(
-        {'schema_version': 1, 'result_ids': list(result_ids)},
+        {
+            'schema_version': QUERY_WITHDRAWAL_SCHEMA_VERSION,
+            'result_ids': list(result_ids),
+        },
         sort_keys=True,
         separators=(',', ':'),
     )
@@ -120,7 +127,8 @@ def _decode_query_withdrawal(key: str, value: str) -> QueryResultWithdrawal:
             f'malformed query-withdrawal obligation {key}'
         ) from exc
     if (
-        schema_version != 1
+        type(schema_version) is not int
+        or schema_version != QUERY_WITHDRAWAL_SCHEMA_VERSION
         or not isinstance(raw_ids, list)
         or not raw_ids
         or len(raw_ids) > _QUERY_WITHDRAWAL_BATCH_SIZE

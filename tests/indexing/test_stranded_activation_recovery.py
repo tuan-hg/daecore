@@ -22,6 +22,7 @@ the corresponding test dies with that error instead of reaching the fallback.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +41,10 @@ def _stranded_config(tmp_path):
         index_path=tmp_path / 'index.db',
     )
     base = Path(config.index_path)
-    gens.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    gens.generation_activation_marker(base).write_text(
+        json.dumps({'schema': gens._ACTIVATION_MARKER_SCHEMA, 'activated_at': 0.0}),
+        encoding='utf-8',
+    )
     with pytest.raises(gens.GenerationActivationError):
         gens.resolve_index_path(base)  # the state under test is really stranded
     return config

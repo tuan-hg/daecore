@@ -166,7 +166,11 @@ def test_generation_activation_marker_forbids_legacy_fallback(
     base = tmp_path / 'index.db'
     base.write_bytes(b'legacy')
     gens.generation_activation_marker(base).write_text(
-        json.dumps({'schema': 1, 'activated_at': 1}), encoding='utf-8',
+        json.dumps({
+            'schema': gens._ACTIVATION_MARKER_SCHEMA,
+            'activated_at': 1,
+        }),
+        encoding='utf-8',
     )
 
     with pytest.raises(gens.GenerationActivationError):
@@ -194,7 +198,10 @@ def test_encrypted_generation_commit_publishes_activation_marker(
     ptr = gens.commit_generation(base, built)
 
     assert ptr.path == built
-    assert gens.generation_activation_marker(base).is_file()
+    marker = json.loads(
+        gens.generation_activation_marker(base).read_text(encoding='utf-8')
+    )
+    assert marker['schema'] == gens._ACTIVATION_MARKER_SCHEMA
     logical = storage.open_db_readonly(base)
     try:
         assert logical.execute('SELECT value FROM proof').fetchone()[0] == 'encrypted'

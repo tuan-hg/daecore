@@ -79,8 +79,10 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
         from daecore.storage.fs_safety import StoreFsUnsafeError
         from daecore.storage.index_generations import (
+            BuildPriorityFenceError,
             GenerationActivationError,
             GenerationLeaseHeldError,
+            GenerationSchemaError,
         )
         from daecore.storage.index_key import IndexKeyUnavailable
     except Exception:  # noqa: BLE001 - never replace the original exception
@@ -135,6 +137,28 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             'index pointer unusable after generation cutover',
             detail=f'{exc}; run `daecore doctor` to inspect, then '
                    '`daecore refresh --all` to rebuild and heal the pointer',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore doctor', stream=sys.stderr)
+    elif isinstance(exc, GenerationSchemaError):
+        term.step(
+            'fail',
+            'index control file uses an unsupported format',
+            detail=(
+                f'{exc}; no index files were changed. Update Daecore if a '
+                'newer runtime wrote this state, then run `daecore doctor`'
+            ),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore doctor', stream=sys.stderr)
+    elif isinstance(exc, BuildPriorityFenceError):
+        term.step(
+            'fail',
+            'index build priority could not be verified',
+            detail=(
+                f'{exc}; the build did not start because another runtime may '
+                'own the index. Run `daecore doctor` before retrying'
+            ),
             stream=sys.stderr,
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)

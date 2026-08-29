@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sqlite3
 import subprocess
@@ -516,6 +518,44 @@ def test_query_withdrawal_journal_shares_the_source_transaction() -> None:
     conn.rollback()
 
     assert conn.execute('SELECT COUNT(*) FROM daecore_meta').fetchone()[0] == 0
+
+
+def test_future_withdrawal_schema_is_carried_then_refused_without_acknowledgement(
+) -> None:
+    from daecore.memory import projection_outbox
+
+    result_id = corp_ref('future-withdrawal')
+    payload = json.dumps({
+        'schema_version': projection_outbox.QUERY_WITHDRAWAL_SCHEMA_VERSION + 1,
+        'result_ids': [result_id],
+    }, sort_keys=True, separators=(',', ':'))
+    key = (
+        projection_outbox._QUERY_WITHDRAWAL_META_PREFIX
+        + hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    )
+
+    serving = sqlite3.connect(':memory:')
+    target = sqlite3.connect(':memory:')
+    for conn in (serving, target):
+        conn.execute(
+            'CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
+        )
+    serving.execute(
+        'INSERT INTO daecore_meta(key, value) VALUES (?, ?)',
+        (key, payload),
+    )
+
+    assert projection_outbox.carry_query_result_withdrawals(target, serving) == 1
+    carried = target.execute(
+        'SELECT key, value FROM daecore_meta'
+    ).fetchone()
+    assert carried == (key, payload)
+
+    with pytest.raises(projection_outbox.QueryWithdrawalJournalError):
+        projection_outbox._decode_query_withdrawal(*carried)
+    assert target.execute('SELECT COUNT(*) FROM daecore_meta').fetchone()[0] == 1
+    serving.close()
+    target.close()
 
 
 def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:

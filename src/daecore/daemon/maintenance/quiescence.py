@@ -44,18 +44,21 @@ def _manual_priority_blocks(name: str) -> bool:
 
     Refusal here rides the existing maintenance-refusal retry semantics: the
     deferred work retries after the fence clears — automatic synchronization
-    resumes by itself, nothing is toggled. NEVER raises: an unreadable fence
-    probe must not turn admission into an error path.
+    resumes by itself, nothing is toggled. An unreadable or future-schema
+    fence keeps admission closed: it may belong to a side-by-side runtime, so
+    uncertainty cannot authorize a competing mutation.
     """
     if name not in _INDEX_MUTATION_UNITS:
         return False
     try:
-        from daecore.storage.index_generations import (
-            manual_build_priority_requested_by_other,
-        )
-
-        return manual_build_priority_requested_by_other()
-    except Exception:  # noqa: BLE001 - admission probes fail open
+        from daecore.storage import index_generations as gens
+    except Exception:  # noqa: BLE001 - unavailable optional probe is no fence
+        return False
+    try:
+        return gens.manual_build_priority_requested_by_other()
+    except gens.BuildPriorityFenceError:
+        return True
+    except Exception:  # noqa: BLE001 - process probes remain best-effort
         return False
 
 

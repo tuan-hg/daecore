@@ -128,6 +128,71 @@ def _surviving_generations(base):
     return out
 
 
+def _write_activation_marker(base, *, schema=None):
+    selected = ig._ACTIVATION_MARKER_SCHEMA if schema is None else schema
+    ig.generation_activation_marker(base).write_text(
+        json.dumps({'schema': selected, 'activated_at': 0.0}),
+        encoding='utf-8',
+    )
+
+
+def test_unknown_pointer_schema_refuses_recovery_without_deleting_generations(
+    tmp_path,
+):
+    base = tmp_path / 'index.db'
+    first = generation_path(base, 1)
+    second = generation_path(base, 2)
+    first.write_bytes(b'first')
+    second.write_bytes(b'second')
+    _write_activation_marker(base)
+    pointer_path(base).write_text(
+        json.dumps({
+            'schema': 2,
+            'generation': 1,
+            'filename': first.name,
+            'created_at': 0.0,
+        }),
+        encoding='utf-8',
+    )
+
+    with pytest.raises(ig.GenerationSchemaError, match='unsupported schema'):
+        read_pointer(base)
+    with pytest.raises(ig.GenerationSchemaError, match='unsupported schema'):
+        ig.begin_generation(base)
+    with pytest.raises(ig.GenerationSchemaError, match='unsupported schema'):
+        ig.prune_generations(base)
+
+    assert first.read_bytes() == b'first'
+    assert second.read_bytes() == b'second'
+
+
+def test_unknown_activation_marker_schema_preserves_current_pointer_and_generation(
+    tmp_path,
+):
+    base = tmp_path / 'index.db'
+    target = generation_path(base, 1)
+    target.write_bytes(b'index')
+    _write_activation_marker(base, schema=2)
+    pointer_path(base).write_text(
+        json.dumps({
+            'schema': ig._POINTER_SCHEMA,
+            'generation': 1,
+            'filename': target.name,
+            'created_at': 0.0,
+        }),
+        encoding='utf-8',
+    )
+
+    with pytest.raises(ig.GenerationSchemaError, match='activation marker'):
+        read_pointer(base)
+    with pytest.raises(ig.GenerationSchemaError, match='activation marker'):
+        ig.begin_generation(base)
+    with pytest.raises(ig.GenerationSchemaError, match='activation marker'):
+        ig.prune_generations(base)
+
+    assert target.read_bytes() == b'index'
+
+
 # --- prune_generations: never evict the live generation --------------------
 
 def test_prune_keeps_pointer_generation_even_when_numerically_old(tmp_path):
@@ -588,7 +653,7 @@ def test_full_rebuild_can_heal_marker_before_pointer_crash(tmp_path):
     base = tmp_path / 'index.db'
     orphan = generation_path(base, 1)
     _valid_db(orphan)
-    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    _write_activation_marker(base)
 
     with pytest.raises(ig.GenerationActivationError):
         resolve_index_path(base)
@@ -605,7 +670,7 @@ def test_full_rebuild_can_heal_marker_before_pointer_crash(tmp_path):
 def test_full_rebuild_can_heal_corrupt_activated_pointer(tmp_path):
     base = tmp_path / 'index.db'
     _valid_db(generation_path(base, 4))
-    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    _write_activation_marker(base)
     pointer_path(base).write_text('{not-json}', encoding='utf-8')
 
     with ig.generation_lease(base):
@@ -626,7 +691,7 @@ def test_corrupt_pointer_recovery_reclaims_prior_orphans(tmp_path):
     base = tmp_path / 'index.db'
     orphan = generation_path(base, 4)
     _valid_db(orphan)
-    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    _write_activation_marker(base)
     pointer_path(base).write_text('{not-json}', encoding='utf-8')
 
     with ig.generation_lease(base):
@@ -652,7 +717,7 @@ def test_prune_reclaims_all_but_newest_while_pointer_is_corrupt(tmp_path):
     _valid_db(base)  # legacy bare file — forbidden once activated
     _touch_generations(base, [3, 4])
     in_flight = _valid_db(generation_path(base, 5))
-    ig.generation_activation_marker(base).write_text('{}', encoding='utf-8')
+    _write_activation_marker(base)
     pointer_path(base).write_text('{not-json}', encoding='utf-8')
 
     removed = prune_generations(base)
@@ -861,3 +926,29 @@ def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):
             gens.build_priority_path().read_text(encoding='utf-8')
         )
         assert payload['pid'] == _os.getpid()
+
+
+@pytest.mark.parametrize('payload', [
+    {'schema': 2, 'pid': 123, 'reason': 'future'},
+    {'schema': ig._BUILD_PRIORITY_SCHEMA, 'pid': 0},
+    'malformed',
+])
+def test_manual_build_priority_refuses_an_unreadable_fence(
+    monkeypatch,
+    tmp_path,
+    payload,
+):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.storage import index_generations as gens
+
+    gens.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
+    gens.build_priority_path().write_text(
+        json.dumps(payload) if isinstance(payload, dict) else payload,
+        encoding='utf-8',
+    )
+
+    with pytest.raises(gens.BuildPriorityFenceError):
+        gens.manual_build_priority_requested_by_other()
+    with pytest.raises(gens.BuildPriorityFenceError):
+        with gens.manual_build_priority():
+            pass

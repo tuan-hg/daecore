@@ -36,6 +36,8 @@ POINTER_SUFFIX = '.pointer.json'
 ACTIVATION_SUFFIX = '.generations-activated.json'
 _GEN_FMT = '.gen-{n:04d}'
 _POINTER_SCHEMA = 1
+_ACTIVATION_MARKER_SCHEMA = 1
+_BUILD_PRIORITY_SCHEMA = 1
 # Current + one predecessor: the predecessor survives one build cycle as the
 # instant-rollback artifact and to keep serving any process that opened it
 # just before a flip. Everything older is reclaimable.
@@ -50,12 +52,20 @@ class GenerationActivationError(RuntimeError):
     """Generation activation forbids fallback but the pointer is unusable."""
 
 
+class GenerationSchemaError(RuntimeError):
+    """A generation control file uses a schema this runtime cannot interpret."""
+
+
 class GenerationLeaseHeldError(RuntimeError):
     """Another process or thread owns the full generation lifecycle."""
 
 
 class GenerationSnapshotChangedError(RuntimeError):
     """The active generation did not stay stable long enough to capture."""
+
+
+class BuildPriorityFenceError(RuntimeError):
+    """The operator-priority fence cannot be interpreted safely."""
 
 
 class PointerDurabilityError(RuntimeError):
@@ -195,14 +205,40 @@ def build_priority_path() -> Path:
 
 
 def _read_build_priority_owner() -> int | None:
-    """The fence owner's pid, or ``None`` when no readable fence exists."""
+    """The fence owner's pid, or ``None`` when no fence exists.
+
+    A present fence that this runtime cannot interpret is a hard refusal. It
+    may belong to a live side-by-side runtime, so treating it as absent would
+    allow two builders to mutate the index concurrently.
+    """
+    path = build_priority_path()
     try:
-        payload = json.loads(
-            build_priority_path().read_text(encoding='utf-8')
-        )
-        return int(payload['pid'])
-    except (OSError, TypeError, ValueError, KeyError):
+        text = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise BuildPriorityFenceError(
+            f'cannot read manual build-priority fence at {path}'
+        ) from exc
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise BuildPriorityFenceError(
+            f'manual build-priority fence at {path} is malformed'
+        ) from exc
+    if (
+        not isinstance(payload, dict)
+        or type(payload.get('schema')) is not int
+        or payload['schema'] != _BUILD_PRIORITY_SCHEMA
+    ):
+        raise BuildPriorityFenceError(
+            f'manual build-priority fence at {path} uses an unsupported schema'
+        )
+    if type(payload.get('pid')) is not int or payload['pid'] <= 0:
+        raise BuildPriorityFenceError(
+            f'manual build-priority fence at {path} has no valid owner pid'
+        )
+    return payload['pid']
 
 
 def manual_build_priority_requested_by_other() -> bool:
@@ -238,15 +274,18 @@ def manual_build_priority(reason: str = 'manual refresh'):
         )
     path = build_priority_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({
-            'schema': 1,
+    from daecore._atomic_file import atomic_write_bytes
+
+    payload = json.dumps({
+            'schema': _BUILD_PRIORITY_SCHEMA,
             'pid': os.getpid(),
             'reason': str(reason),
             'created_at': time.time(),
-        }),
-        encoding='utf-8',
-    )
+    }, sort_keys=True).encode('utf-8') + b'\n'
+    if not atomic_write_bytes(path, payload):
+        raise BuildPriorityFenceError(
+            f'could not publish manual build-priority fence at {path}'
+        )
     try:
         yield
     finally:
@@ -256,9 +295,35 @@ def manual_build_priority(reason: str = 'manual refresh'):
             pass
 
 
-def _invalid_pointer(base: str | Path, detail: str) -> None:
+def _generation_activation_enabled(base: str | Path) -> bool:
     marker = generation_activation_marker(base)
-    if marker.exists():
+    try:
+        payload = json.loads(marker.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        raise GenerationSchemaError(
+            f'generation activation marker at {marker} is unreadable or malformed'
+        ) from exc
+    if (
+        not isinstance(payload, dict)
+        or type(payload.get('schema')) is not int
+        or payload['schema'] != _ACTIVATION_MARKER_SCHEMA
+    ):
+        raise GenerationSchemaError(
+            f'generation activation marker at {marker} uses an unsupported schema'
+        )
+    return True
+
+
+def _invalid_pointer(
+    base: str | Path,
+    detail: str,
+    *,
+    activated: bool,
+) -> None:
+    if activated:
+        marker = generation_activation_marker(base)
         raise GenerationActivationError(
             f'generations are activated at {marker}, but the generation '
             f'pointer is {detail}; refusing {Path(base)} base-file fallback.'
@@ -292,27 +357,39 @@ def read_pointer(base: str | Path) -> Pointer | None:
     raises :class:`GenerationActivationError`; base-file fallback is then
     permanently forbidden.
     """
+    activated = _generation_activation_enabled(base)
     pp = pointer_path(base)
     try:
         raw = json.loads(pp.read_text(encoding='utf-8'))
     except FileNotFoundError:
-        _invalid_pointer(base, 'missing')
+        _invalid_pointer(base, 'missing', activated=activated)
         return None
     except (OSError, ValueError):
-        _invalid_pointer(base, 'unreadable or malformed')
+        _invalid_pointer(base, 'unreadable or malformed', activated=activated)
         return None
     if not isinstance(raw, dict):
-        _invalid_pointer(base, 'malformed')
+        _invalid_pointer(base, 'malformed', activated=activated)
         return None
+    if 'schema' not in raw:
+        _invalid_pointer(base, 'malformed', activated=activated)
+        return None
+    if type(raw['schema']) is not int or raw['schema'] != _POINTER_SCHEMA:
+        raise GenerationSchemaError(
+            f'generation pointer at {pp} uses an unsupported schema'
+        )
     try:
         generation = int(raw['generation'])
         name = str(raw['filename'])
     except (KeyError, TypeError, ValueError):
-        _invalid_pointer(base, 'malformed')
+        _invalid_pointer(base, 'malformed', activated=activated)
         return None
     gen_file = Path(base).with_name(name)
     if not gen_file.exists():
-        _invalid_pointer(base, f'dangling (missing {gen_file.name})')
+        _invalid_pointer(
+            base,
+            f'dangling (missing {gen_file.name})',
+            activated=activated,
+        )
         return None
     return Pointer(
         generation=generation,
@@ -656,11 +733,11 @@ def commit_generation(
 
 def _write_activation_marker(base: Path) -> None:
     marker = generation_activation_marker(base)
-    if marker.exists():
+    if _generation_activation_enabled(base):
         return
     temp = marker.with_name(marker.name + f'.tmp.{os.getpid()}')
     payload = json.dumps({
-        'schema': 1,
+        'schema': _ACTIVATION_MARKER_SCHEMA,
         'activated_at': time.time(),
     }, sort_keys=True)
     with temp.open('w', encoding='utf-8', newline='\n') as handle:
