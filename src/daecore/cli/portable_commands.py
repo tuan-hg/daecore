@@ -654,6 +654,9 @@ def _read_confirmation_line() -> str:
 @dataclass(frozen=True)
 class _EncryptedImportReceipt:
     records_imported: int
+    # Archive records withheld because they matched a completed permanent
+    # erasure marker on this installation.
+    erasure_refused: int = 0
 
 
 class _EncryptedImportRecoveryRequired(PortableImportError):
@@ -911,6 +914,17 @@ def _cmd_import_encrypted(args, config, *, flow) -> int:
         'Projecting imported memory',
         detail=f'{receipt.records_imported} record(s)',
     )
+    if receipt.erasure_refused:
+        term.step(
+            'info',
+            'permanently erased memory withheld',
+            detail=(
+                f'{receipt.erasure_refused} archive record(s) matched '
+                'completed erasures and were not imported'
+            ),
+            persistent=True,
+            stream=sys.stdout,
+        )
     # Projection is a separate live operation after the canonical-store fence
     # has verified and reopened. It must never extend the destructive window.
     refresh_rc = _post_import_refresh(args)
@@ -1046,7 +1060,7 @@ def _apply_encrypted_import(
                         _safe_extract(tar, staging)
                     manifest = _read_archive_manifest(staging)
                     _verify_checksums(staging)
-                    record_count = _restore_projects(
+                    record_count, erasure_refused = _restore_projects(
                         staging=staging,
                         daecore_home=daecore_home,
                         dest_master=dest_master,
@@ -1083,7 +1097,10 @@ def _apply_encrypted_import(
         ) from exc
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    return _EncryptedImportReceipt(records_imported=record_count)
+    return _EncryptedImportReceipt(
+        records_imported=record_count,
+        erasure_refused=erasure_refused,
+    )
 
 
 def _global_memory_store_exists(daecore_home: Path) -> bool:
@@ -1405,8 +1422,17 @@ def _restore_projects(
     parse failure aborts with the destination pristine rather than after
     earlier projects were already replaced.
 
-    Returns the imported record count.
+    Returns the imported record count and the count of archive records the
+    permanent erasure authority withheld.
     """
+    from daecore.evidence_identity import EvidenceKind
+    from daecore.memory.erasure_ledger import erasure_admission
+    from daecore.memory.reference_cleanup import (
+        DROP_REFERENCE_VALUE,
+        owned_record_references,
+        owned_references,
+        scrub_owned_references,
+    )
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.keys import derive_memory_key
@@ -1451,11 +1477,10 @@ def _restore_projects(
                 f'from manifest.json projects list'
             )
         seen_projects.add(project_id)
-        records_map = {
-            r.id: r for r in _iter_jsonl(
-                project_dir / 'records.jsonl', MemoryRecord.from_dict,
-            )
-        }
+        # Records stay raw until erasure admission has checked the durable
+        # incarnation. Rehydration validates the current payload only after
+        # the permanent authority has had the first decision.
+        record_rows = list(_iter_jsonl(project_dir / 'records.jsonl', _identity))
         events = list(_iter_jsonl(project_dir / 'events.jsonl', MemoryEvent.from_dict))
         edges_map = {
             e.id: e for e in _iter_jsonl(
@@ -1467,7 +1492,7 @@ def _restore_projects(
             _iter_jsonl(project_dir / 'conversations.jsonl', _identity)
         )
         bundles.append(
-            (project_id, records_map, events, edges_map, bindings, conversations)
+            (project_id, record_rows, events, edges_map, bindings, conversations)
         )
     missing_projects = sorted(declared_projects - seen_projects)
     if missing_projects:
@@ -1483,23 +1508,133 @@ def _restore_projects(
         # A valid archive from an empty source home has no projects/ members.
         # It still represents an empty replacement, not a no-op over existing
         # destination data.
-        bundles.append((GLOBAL_MEMORY_STORE_ID, {}, [], {}, [], []))
-    for _project_id, records_map, events, edges_map, bindings, conversations in bundles:
+        bundles.append((GLOBAL_MEMORY_STORE_ID, [], [], {}, [], []))
+    total_erasure_refused = 0
+    for _project_id, record_rows, events, edges_map, bindings, conversations in bundles:
         dest_dir = memory_store_location_for_home(daecore_home).store_dir
         memory_key = derive_memory_key(dest_master)
         backend = SqlcipherBackend(dest_dir, memory_key)
         try:
+            # The permanent erasure authority outranks archive history: a
+            # bundle record matching a completed erasure marker is withheld,
+            # while a deliberately re-created incarnation is admitted,
+            # together with every event, edge, and binding that names it. An
+            # unreadable or rolled-back ledger fails the import before any
+            # destination byte changes. Admission reads the archive's RAW
+            # incarnation directly from the archive bytes, so rehydration
+            # cannot replace or blur the identity being checked.
+            snapshot = erasure_admission(
+                daecore_home,
+                generation_floor=backend.erasure_generation_floor(),
+                master_key=dest_master,
+            )
+            refused: dict[str, str] = {}
+            if snapshot.marker_count:
+                admitted_rows = []
+                for row in record_rows:
+                    record_id = str(row.get('id', ''))
+                    incarnation_id = row.get('incarnation_id')
+                    if snapshot.is_refused(
+                        record_id,
+                        None if incarnation_id is None else str(incarnation_id),
+                    ):
+                        refused[record_id] = str(incarnation_id or '')
+                    else:
+                        admitted_rows.append(row)
+                record_rows = admitted_rows
+                total_erasure_refused += len(refused)
+            records_map = {
+                record.id: record
+                for record in (
+                    MemoryRecord.from_dict(row) for row in record_rows
+                )
+            }
+            if snapshot.marker_count:
+                # A portable archive contains the complete installation-global
+                # record set. Any owned-memory reference whose target is not
+                # among the admitted records is therefore dangling. Removing
+                # all such references also covers a historical erased target
+                # that is absent from the archive, where its opaque
+                # incarnation is no longer available for marker lookup.
+                available_owned = {
+                    record_id for record_id in records_map
+                    if record_id.startswith(EvidenceKind.MEMORY.prefix)
+                }
+                unavailable_owned = set(refused)
+                for record in records_map.values():
+                    unavailable_owned.update(
+                        owned_record_references(record.to_dict()) - available_owned
+                    )
+                for event in events:
+                    unavailable_owned.update(
+                        owned_references(event.to_dict()) - available_owned
+                    )
+
+                def _pointer_refused(
+                    target_id: str,
+                    *,
+                    _refused=frozenset(unavailable_owned),
+                ) -> bool:
+                    return target_id in _refused
+
+                for record in records_map.values():
+                    if record.superseded_by and _pointer_refused(
+                        record.superseded_by
+                    ):
+                        record.superseded_by = None
+                        record.superseded_at = None
+                    if record.linked_memory_ids:
+                        linked = [
+                            value for value in record.linked_memory_ids
+                            if not _pointer_refused(value)
+                        ]
+                        if len(linked) != len(record.linked_memory_ids):
+                            record.linked_memory_ids = linked
+                    for field_name in ('tags', 'evidence', 'metadata', 'code_anchors'):
+                        value, changed = scrub_owned_references(
+                            getattr(record, field_name), unavailable_owned,
+                        )
+                        if changed:
+                            setattr(record, field_name, value)
+                events = [
+                    event for event in events
+                    if event.record_id in records_map
+                ]
+                for event in events:
+                    reason, reason_changed = scrub_owned_references(
+                        event.reason, unavailable_owned,
+                    )
+                    metadata, metadata_changed = scrub_owned_references(
+                        event.metadata, unavailable_owned,
+                    )
+                    if reason_changed:
+                        event.reason = (
+                            None if reason is DROP_REFERENCE_VALUE else reason
+                        )
+                    if metadata_changed:
+                        event.metadata = metadata
+                edges_map = {
+                    edge_id: edge
+                    for edge_id, edge in edges_map.items()
+                    if not _pointer_refused(edge.source_id)
+                    and not _pointer_refused(edge.target_id)
+                }
+                bindings = [
+                    binding for binding in bindings
+                    if not _pointer_refused(str(binding.get('record_id', '')))
+                ]
             backend.commit_portable_import(
                 records=records_map,
                 events=events,
                 edges=edges_map,
                 bindings=bindings,
                 conversations=conversations,
+                erasure_generation=snapshot.generation,
             )
         finally:
             backend.close()
         total_records += len(records_map)
-    return total_records
+    return total_records, total_erasure_refused
 
 
 def _iter_jsonl(path: Path, build):

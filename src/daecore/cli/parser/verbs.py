@@ -406,7 +406,7 @@ def _wire_daemon_verbs(sub):
 
 
 def _wire_memory_root_verbs(sub):
-    """Memory root verbs: remember."""
+    """Memory root verbs: remember, forget."""
     remember_p = sub.add_parser(
         'remember',
         help='Keep information available across future sessions',
@@ -420,4 +420,65 @@ def _wire_memory_root_verbs(sub):
     remember_p.add_argument(
         '--json', action='store_true',
         help='Emit one stable versioned JSON result',
+    )
+
+    forget_p = sub.add_parser(
+        'forget',
+        help='Permanently erase owned memory after a 24-hour undo window',
+        description=(
+            'Schedule permanent erasure of Daecore-owned memory: one exact '
+            'mem_ reference (with its superseded revision history), every '
+            'owned memory attributed to one workspace, or --all. Every '
+            'request waits a fixed 24 hours and can be undone until '
+            'execution begins; once executed, Daecore prevents its own '
+            'restore, import, replay, and rebuild paths from reviving the '
+            'erased memory, and no recovery command exists. Imported and '
+            'corpus evidence are source-owned and are refused here.'
+        ),
+    )
+    # `status` and `undo` are reserved action words on the same leaf; the
+    # typed mem_ namespace guarantees a memory reference can never collide
+    # with them.
+    forget_p.add_argument(
+        'target',
+        nargs='?',
+        metavar='MEM_REF|status|undo',
+        help=(
+            'an exact or abbreviated owned mem_ reference to erase, or the '
+            'action word `status` / `undo`'
+        ),
+    )
+    forget_p.add_argument(
+        'request',
+        nargs='?',
+        metavar='REQUEST',
+        help='request id: optional filter for `status`, required for `undo`',
+    )
+    forget_p.add_argument(
+        '--workspace',
+        help=(
+            'erase every owned memory attributed to this workspace '
+            '(name or NAME@SUFFIX)'
+        ),
+    )
+    forget_p.add_argument(
+        '--all',
+        action='store_true',
+        help='erase the complete owned-memory population',
+    )
+    forget_p.add_argument(
+        '--yes',
+        action='store_true',
+        help=(
+            'approve the displayed impact without the interactive typed '
+            'confirmation; the 24-hour wait still applies'
+        ),
+    )
+    forget_p.add_argument(
+        '--json',
+        action='store_true',
+        help=(
+            'emit one stable versioned JSON result; scheduling additionally '
+            'requires --yes because machine output never implies approval'
+        ),
     )

@@ -1096,7 +1096,6 @@ class InstallReadinessTests:
         assert outcome.ok is False
         assert 'marker is locked' in outcome.detail
 
-
 class HostActivationReceiptTests:
     """Install reports host-session activation separately from system readiness."""
 
@@ -1801,7 +1800,6 @@ class InstallPlanApprovalTests:
                 records_pending_removal=0,
                 transient_unavailable_sources=0,
                 skipped_unchanged=1,
-                skipped_tombstoned=0,
                 errors=[],
             ),
         )

@@ -27,11 +27,9 @@ _MUTATION_UNITS = {
         "automatic-index-build",
     },
     "src/daecore/server/tool_runtime.py": {
-        "due-forget-sweep",
         "mcp-tool-execution",
     },
     "src/daecore/server/transport.py": {
-        "due-forget-sweep",
         "memory-store-initialize",
     },
     "src/daecore/server/watcher.py": {
@@ -40,6 +38,9 @@ _MUTATION_UNITS = {
     },
     "src/daecore/memory/projection_outbox.py": {
         "projection-outbox",
+    },
+    "src/daecore/memory/forget.py": {
+        "due-forget-sweep",
     },
 }
 
@@ -62,6 +63,20 @@ def test_every_autonomous_mutation_lane_has_one_named_quiescence_unit():
             f"{relative_path} quiescence-unit names drifted: "
             f"found {sorted(found)}, expected {sorted(required_names)}"
         )
+
+
+def test_erasure_entrypoints_share_the_memory_owned_quiescence_unit():
+    for relative_path in (
+        'src/daecore/memory/store.py',
+        'src/daecore/server/tool_runtime.py',
+    ):
+        source = (ROOT / relative_path).read_text(encoding='utf-8')
+        assert 'due_forget_mutation_unit' in source
+    transport = (ROOT / 'src/daecore/server/transport.py').read_text(
+        encoding='utf-8'
+    )
+    assert 'erasure_startup_convergence' in transport
+    assert '_get_memory_store()' in transport
 
 
 def test_both_automatic_index_build_workers_use_the_guarded_runner():

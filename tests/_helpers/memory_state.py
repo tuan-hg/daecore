@@ -5,10 +5,11 @@ commits its lifecycle event in the same transaction. That is the right
 product contract and the wrong tool for building a fixture that must be
 dormant, superseded, mirrored, fixed-id, or stamped at a chosen time.
 
-This helper is the one place a test may install such a state. It goes through
-the same atomic snapshot-replacement transaction the forget protocol and
-portable import use, so a seeded store is a state the product could hold —
-not a half-written one no code path can produce.
+This helper is the one place a test may install such a state. It composes the
+same table-replacement cores portable import commits — one crash-atomic
+transaction, projection obligations rebuilt from the result — so a seeded
+store is a state the product could hold, not a half-written one no code path
+can produce.
 
 It is fixture construction, never evidence. A test that claims product
 behavior must still cross ``MemoryStore``'s interface after setup.
@@ -36,20 +37,43 @@ def seed_exact_state(
 ) -> None:
     """Replace ``store``'s complete owned state with exactly what is given.
 
-    Everything the snapshot owns is replaced, so anything omitted is gone:
-    pass the full intended record set, not a delta. Projection obligations are
-    rebuilt from the complete replacement. Use ``set_exact_record_state`` when
-    pending obligations must remain intact.
+    Everything is replaced, so anything omitted is gone: pass the full
+    intended record set, not a delta. Projection obligations are rebuilt from
+    the complete replacement, and delivered-query links naming a vanished
+    record disappear with their final occurrence. Use
+    ``set_exact_record_state`` when pending obligations must remain intact.
     """
     by_id = {record.id: record for record in records}
     edge_map = {edge.id: edge for edge in edges}
-    with _store_replacement_authority():
-        store.backend.replace_snapshot_contents(
-            records=by_id,
-            events=list(events),
-            edges=edge_map,
-            bindings=None,
-        )
+    backend = store.backend
+    with _store_replacement_authority(), store._locked():
+        conn = backend._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            old_ids = {
+                str(row['id'])
+                for row in conn.execute('SELECT id FROM records').fetchall()
+            }
+            backend._write_records_core(conn, by_id)
+            backend._write_events_core(conn, list(events))
+            backend._write_edges_core(conn, edge_map)
+            remaining_ids = {
+                str(row['id'])
+                for row in conn.execute('SELECT id FROM records').fetchall()
+            }
+            backend._rebuild_projection_outbox_core(
+                conn,
+                old_ids=old_ids,
+                remaining_ids=remaining_ids,
+            )
+            backend._delete_query_result_links_core(
+                conn,
+                memory_ids=sorted(old_ids - remaining_ids),
+            )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def set_exact_record_state(store, updated: Iterable[MemoryRecord]) -> None:

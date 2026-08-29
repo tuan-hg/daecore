@@ -40,7 +40,7 @@ class TestBareInvocations:
         assert result.returncode == 2
         assert 'daecore store' in result.stderr
         assert 'needs a subcommand' in result.stderr
-        for member in ('backup', 'restore', 'forget', 'relocate'):
+        for member in ('backup', 'restore', 'relocate'):
             assert member in result.stderr
         assert "'daecore store <subcommand> --help' for details" in result.stderr
         assert '{' not in result.stderr

@@ -122,8 +122,30 @@ def _finalize_orphaned_bundle(
     if manifest is None or not readiness.verified:
         return None
     try:
+        from daecore.config import load_config
+        from daecore.memory.erasure_ledger import (
+            daecore_home_for,
+            erasure_admission,
+        )
+        from daecore.memory.store import MemoryStore
         from daecore.setup.uninstall import delete_orphaned_manifest
 
+        config = load_config()
+        store = MemoryStore(config)
+        try:
+            floor = store.backend.erasure_generation_floor()
+            snapshot = erasure_admission(
+                daecore_home_for(config),
+                generation_floor=floor,
+                key_config=config,
+            )
+            if snapshot.generation != floor:
+                raise RuntimeError(
+                    'the restored store has not applied the current erasure '
+                    'generation'
+                )
+        finally:
+            store.close()
         delete_orphaned_manifest()
         term.step(
             'ok',
@@ -251,8 +273,7 @@ def _apply_native_memory_plan(
             f'{report.records_imported} new, {report.records_updated} updated, '
             f'{report.records_withdrawn} withdrawn, '
             f'{report.records_pending_removal} awaiting confirmation, '
-            f'{report.skipped_unchanged} unchanged, '
-            f'{report.skipped_tombstoned} tombstoned skip(s)'
+            f'{report.skipped_unchanged} unchanged'
         ),
         stream=sys.stdout,
     )

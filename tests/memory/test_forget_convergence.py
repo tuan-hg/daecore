@@ -1,0 +1,144 @@
+"""Targeted reference cleanup and independent request recovery."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory.forget import (
+    FORGET_DELAY,
+    ForgetSweepPartialError,
+    execute_due_forgets,
+    find_request,
+    plan_forget,
+    schedule_forget,
+)
+from daecore.memory.schema import MemoryEvent, MemoryEventType
+from daecore.memory.store import MemoryStore
+
+_NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
+_DUE = _NOW + FORGET_DELAY + timedelta(seconds=1)
+
+
+def _config(root):
+    return SimpleNamespace(
+        repo_root=root / 'project',
+        memory_root=root / 'home' / 'memory',
+    )
+
+
+def _remember(store, content, **kwargs):
+    return store.remember(content, now=_NOW, **kwargs).record
+
+
+def _schedule(config, record):
+    return schedule_forget(
+        config, plan_forget(config, reference=record.id), now=_NOW,
+    )
+
+
+def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    target = _remember(store, 'target')
+    survivor = _remember(
+        store,
+        'survivor',
+        linked_memory_ids=[target.id],
+        evidence={'related': target.id},
+        metadata={
+            'annotations': [{
+                'event_id': 'evt_' + 'a' * 64,
+                'content': f'note cites {target.id}',
+                'evidence_refs': [target.id],
+                'runtime': 'test',
+                'at': '2026-08-29T12:00:00Z',
+            }],
+        },
+    )
+    event = MemoryEvent(
+        record_id=survivor.id,
+        event_type=MemoryEventType.REAFFIRMED,
+        reason=f'operator cited {target.id}',
+        metadata={'merge_targets': [target.id]},
+    )
+    with store._locked():
+        store.backend._append_event_unlocked(event)
+    _schedule(config, target)
+
+    execute_due_forgets(config, now=_DUE, store=store)
+
+    restored = store.get(survivor.id)
+    assert target.id not in str(restored.to_dict())
+    assert '[erased-memory-reference]' in (
+        restored.metadata['annotations'][0]['content']
+    )
+    event_row = store.backend._connection().execute(
+        'SELECT reason, payload FROM events WHERE event_id = ?',
+        (event.event_id,),
+    ).fetchone()
+    assert target.id not in str(tuple(event_row))
+    assert store.backend._connection().execute(
+        'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?',
+        (target.id,),
+    ).fetchone()[0] == 0
+
+
+def test_erasure_does_not_scan_unrelated_record_payloads(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    target = _remember(store, 'bounded target')
+    for index in range(100):
+        _remember(store, f'unrelated {index}')
+    _schedule(config, target)
+    statements: list[str] = []
+    store.backend._connection().set_trace_callback(statements.append)
+
+    execute_due_forgets(config, now=_DUE, store=store)
+
+    store.backend._connection().set_trace_callback(None)
+    normalized = [' '.join(statement.lower().split()) for statement in statements]
+    assert not any(
+        statement.startswith('select id, payload from records')
+        and ' where ' not in statement
+        for statement in normalized
+    )
+
+
+def test_one_failed_request_does_not_starve_a_later_due_request(
+    tmp_path, monkeypatch,
+):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    first = _remember(store, 'first request')
+    second = _remember(store, 'second request')
+    first_request = _schedule(config, first)
+    second_request = _schedule(config, second)
+    original = store.backend.commit_erasure
+    def _fail_first(*args, **kwargs):
+        targets = args[0]
+        if first.id in targets:
+            raise OSError('first request failed')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store.backend, 'commit_erasure', _fail_first)
+    with pytest.raises(ForgetSweepPartialError):
+        execute_due_forgets(config, now=_DUE, store=store)
+
+    assert find_request(config, first_request.request_id).status == 'executing'
+    assert find_request(config, second_request.request_id).status == 'completed'
+    assert store.get(first.id) is not None
+    assert store.get(second.id) is None
+
+
+@pytest.fixture(autouse=True)
+def _ambient_operation_authority():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.background.due_forget_sweep',
+        initiator=Initiator.SCHEDULER,
+    ):
+        yield

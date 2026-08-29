@@ -55,7 +55,6 @@ _DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
     sys.argv = ['daecore', 'setup']
     with (
         mock.patch.object(parser, '_build_command_handlers', return_value=handlers),
-        mock.patch.object(parser, '_maybe_autonomous_forget_sweep'),
         mock.patch.object(parser, '_maybe_capture_drift'),
     ):
         result = parser._dispatch()

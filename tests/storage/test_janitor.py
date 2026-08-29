@@ -1,7 +1,7 @@
 """Tests for the artifact janitor (daecore.storage.janitor).
 
 Covers: family retention (keep-3/30d) for reclassify backups,
-pre-forget snapshot expiry (manifest-driven and mtime-fallback),
+the unowned status of legacy quarantine directories,
 crash-orphan pid-liveness gating, the
 hard-exclusion safety net, plan/execute purity, and execute_prune's
 partial-failure + audit-trail behavior.
@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from daecore.storage import janitor
-from daecore.time_utils import format_time
 
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
 
@@ -94,77 +93,28 @@ def test_reclassify_family_all_within_three_survives(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Pre-forget snapshot expiry
+# Quarantine directory: no prune policy claims its contents
 # ---------------------------------------------------------------------------
 
 
-def test_pre_forget_snapshot_kept_inside_recovery_window(tmp_path):
-    now = 1_800_000_000.0
-    qdir = tmp_path / 'projects' / 'proj1' / 'quarantine'
-    snap = qdir / 'pre-forget-20260101T000000Z-abc123'
-    future_expiry = format_time(datetime.fromtimestamp(now + 10 * janitor.SECONDS_PER_DAY, tz=UTC))
-    _write(snap / 'manifest.json', json.dumps({'expires_at': future_expiry}))
-    _write(snap / 'memory' / 'records.jsonl', 'r')
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    assert snap not in {a.path for a in actions}
-
-
-def test_pre_forget_snapshot_pruned_outside_recovery_window(tmp_path):
-    now = 1_800_000_000.0
-    qdir = tmp_path / 'projects' / 'proj1' / 'quarantine'
-    snap = qdir / 'pre-forget-20200101T000000Z-def456'
-    past_expiry = format_time(datetime.fromtimestamp(now - 10 * janitor.SECONDS_PER_DAY, tz=UTC))
-    _write(snap / 'manifest.json', json.dumps({'expires_at': past_expiry}))
-    _write(snap / 'memory' / 'records.jsonl', 'r')
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    matches = [a for a in actions if a.path == snap]
-    assert len(matches) == 1
-    assert matches[0].kind == 'pre_forget_snapshot'
-    assert 'recovery window ended' in matches[0].reason
-
-
-def test_pre_forget_snapshot_fallback_uses_mtime_and_env_recovery_days(tmp_path, monkeypatch):
-    monkeypatch.setenv('DAECORE_FORGET_RECOVERY_DAYS', '10')
-    now = 1_800_000_000.0
-    qdir = tmp_path / 'projects' / 'proj1' / 'quarantine'
-
-    within = qdir / 'pre-forget-20260101T000000Z-within'
-    _write(within / 'memory' / 'records.jsonl', 'r')
-    _age_mtime(within, now, age_days=5)  # inside a 10d fallback window
-
-    outside = qdir / 'pre-forget-20200101T000000Z-outside'
-    _write(outside / 'memory' / 'records.jsonl', 'r')
-    _age_mtime(outside, now, age_days=15)  # past a 10d fallback window
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    pruned_paths = {a.path for a in actions}
-    assert within not in pruned_paths
-    assert outside in pruned_paths
-
-
-# ---------------------------------------------------------------------------
-# Quarantine directory: pre-forget snapshots only
-# ---------------------------------------------------------------------------
-
-
-def test_expired_pre_forget_snapshot_in_shared_quarantine_dir_is_pruned(tmp_path):
-    """The quarantine directory holds recovery snapshots. An unrelated file
-    left beside one is not a janitor candidate: no policy claims it, so the
-    sweep must leave it alone."""
+def test_legacy_pre_forget_snapshot_directories_are_not_janitor_candidates(tmp_path):
+    """Final erasure keeps no recovery snapshots, and the retired pre-forget
+    snapshot family has no reader left. A directory in that legacy shape is
+    unowned operator residue: no policy claims it, so the sweep must leave it
+    alone rather than guess at deleting it — exactly the treatment any other
+    unrecognized quarantine entry gets."""
     now = 1_800_000_000.0
     qdir = tmp_path / 'quarantine'
+    legacy = qdir / 'pre-forget-20200101T000000Z-legacy'
+    _write(legacy / 'manifest.json', json.dumps({'expires_at': '2020-02-01T00:00:00Z'}))
+    _write(legacy / 'memory' / 'records.jsonl', 'r')
+    _age_mtime(legacy, now, age_days=365)
     stray = _write(qdir / f'{"d" * 64}.md', 'stray operator file')
     _age_mtime(stray, now, age_days=90)
 
-    snap = qdir / 'pre-forget-20200101T000000Z-shared'
-    past_expiry = format_time(datetime.fromtimestamp(now - 10 * janitor.SECONDS_PER_DAY, tz=UTC))
-    _write(snap / 'manifest.json', json.dumps({'expires_at': past_expiry}))
-
     actions = janitor.plan_prune(tmp_path, now=now)
     pruned_paths = {a.path for a in actions}
-    assert snap in pruned_paths
+    assert legacy not in pruned_paths
     assert stray not in pruned_paths
 
 
@@ -325,7 +275,9 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
     protected_names = [
         'queries.jsonl',
         'audit.jsonl',
-        'forget_operations.jsonl',
+        'erasure.enc',
+        'erasure.enc-wal',
+        'erasure.enc-shm',
         'store.enc',
         'store.enc-wal',
         'store.enc-shm',

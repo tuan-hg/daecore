@@ -932,8 +932,7 @@ def _apply_uninstall_plan(
             'system removal' if dry_run else 'system removed',
             detail=(
                 f'{"would remove " if dry_run else ""}{sys_removed} path(s) — '
-                'runtime, index, model caches, config/registry, '
-                'backups (incl. pre-forget snapshots)'
+                'runtime, index, model caches, config/registry, backups'
             ),
             stream=sys.stdout,
         )

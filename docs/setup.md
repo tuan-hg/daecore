@@ -152,7 +152,7 @@ file hash, and chunk hash metadata. Records also carry
 `_daecore_provenance` values such as `imported:claude-code` or
 `imported:codex` and the native-import type mapping. Stored chunk content is
 constrained to the target generated-memory tier budget before persistence;
-the raw file hash remains metadata for idempotency and tombstone checks. Claude Code imports discovered from `daecore install` resolve the
+the raw file hash remains metadata for idempotency checks. Claude Code imports discovered from `daecore install` resolve the
 `workspace_id` from the current project root, while Codex imports are
 unattributed (no workspace_id, visible everywhere). Claude Code consent is stored per project; Codex consent is
 user-wide in `~/.daecore/external_imports.json`.
@@ -185,11 +185,12 @@ sources. Generic `--yes` never answers that materially different selection,
 whether the command is local, scripted, or running in CI. Add
 `--confirm-detected` only when every newly detected source should be selected;
 otherwise new sources are shown and skipped while install continues.
-Previously consented sources remain selected. Import tombstones live at
-`~/.daecore/import_tombstones.jsonl` so imported content explicitly deleted by
-the operator is not re-imported unchanged. Use `daecore store import list` to
-inspect import families and `daecore store import detach FAMILY` to revoke one
-family's consent and remove its mirrored records.
+Previously consented sources remain selected. Imported memory follows source
+authority: to remove it, remove or exclude it at the source, or use
+`daecore store import list` to inspect import families and
+`daecore store import detach FAMILY` to revoke one family's consent and remove
+its mirrored records. A still-consented, still-present source re-imports its
+content on the next sync.
 
 Run setup from a non-editable Daecore install. Setup refuses to write host
 MCP configs from an editable/source checkout, because that would make normal

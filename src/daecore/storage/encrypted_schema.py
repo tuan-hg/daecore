@@ -16,28 +16,12 @@ from daecore.evidence_identity import (
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
+from daecore.sqlite_identity import sql_contract_tokens
 
-# Version 10 replaces classified annotations with one additive-note shape.
-# Record metadata links each note to its authoritative event, and annotations
-# no longer alter the independent lifecycle projection.
-ENCRYPTED_SCHEMA_VERSION = 10
-
-_SQL_TOKEN = re.compile(
-    r"""
-    (?P<space>\s+)
-    |(?P<line_comment>--[^\r\n]*)
-    |(?P<block_comment>/\*.*?\*/)
-    |(?P<string>'(?:''|[^'])*')
-    |(?P<double>"(?:""|[^"])*")
-    |(?P<backtick>`(?:``|[^`])*`)
-    |(?P<bracket>\[(?:\]\]|[^\]])*\])
-    |(?P<word>[A-Za-z_][A-Za-z0-9_$]*)
-    |(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)
-    |(?P<operator><>|!=|<=|>=|==|\|\||<<|>>|[-+*/%<>=~(),.;])
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-
+# Version 11 adds the record-incarnation coordinate used by final erasure.
+# The value is opaque, survives restore/import, and changes only when content
+# is deliberately remembered as a new record incarnation.
+ENCRYPTED_SCHEMA_VERSION = 11
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -45,47 +29,9 @@ def _table_name(value: str) -> str:
     return value
 
 
-def _sql_contract_tokens(sql: str) -> tuple[str, ...]:
-    """Return formatting-insensitive tokens for one SQLite schema statement.
-
-    ``sqlite_master.sql`` is normalized by SQLite, not preserved byte for
-    byte. In particular, the supported create/copy/rename table operation
-    stores the renamed table identifier in double quotes. The checked schema
-    contract therefore compares SQL tokens: whitespace, comments, identifier
-    quoting, and a trailing semicolon are irrelevant, while every constraint,
-    literal, operator, and token order remains exact.
-    """
-
-    tokens: list[str] = []
-    position = 0
-    while position < len(sql):
-        match = _SQL_TOKEN.match(sql, position)
-        if match is None:
-            raise ValueError(
-                f'unrecognized SQL contract text at offset {position}'
-            )
-        position = match.end()
-        kind = match.lastgroup
-        value = match.group(0)
-        if kind in {'space', 'line_comment', 'block_comment'}:
-            continue
-        if kind == 'word':
-            tokens.append(value.casefold())
-        elif kind == 'double':
-            tokens.append(value[1:-1].replace('""', '"').casefold())
-        elif kind == 'backtick':
-            tokens.append(value[1:-1].replace('``', '`').casefold())
-        elif kind == 'bracket':
-            tokens.append(value[1:-1].replace(']]', ']').casefold())
-        else:
-            tokens.append(value)
-    if tokens and tokens[-1] == ';':
-        tokens.pop()
-    return tuple(tokens)
-
-
 RECORD_COLUMNS = (
     "id",
+    "incarnation_id",
     "content",
     "origin",
     "origin_subtype",
@@ -128,6 +74,10 @@ def records_ddl(table: str = "records", *, if_not_exists: bool = True) -> str:
 CREATE TABLE {existence}{table} (
     id                           TEXT PRIMARY KEY CHECK (
         {_ID_CHECK}
+    ),
+    incarnation_id               TEXT NOT NULL UNIQUE CHECK (
+        length(incarnation_id) = 64
+        AND incarnation_id NOT GLOB '*[^0-9a-f]*'
     ),
     content                      TEXT NOT NULL,
     origin                       TEXT NOT NULL CHECK (
@@ -470,6 +420,42 @@ CREATE TABLE {existence}{table} (
 
 MIRROR_RECONCILE_STATE_DDL = mirror_reconcile_state_ddl()
 
+
+def durable_reference_index_ddl(
+    table: str = "durable_reference_index", *, if_not_exists: bool = True
+) -> str:
+    """Render the reverse index for structured owned-memory references.
+
+    Record and event payloads can name another owned memory in metadata,
+    lineage, annotation evidence, or merge state. Permanent erasure uses this
+    index to find only affected survivors instead of decoding the whole store
+    while holding the writer transaction.
+    """
+
+    table = _table_name(table)
+    existence = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+CREATE TABLE {existence}{table} (
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event')),
+    owner_id   TEXT NOT NULL,
+    target_id  TEXT NOT NULL CHECK (
+        {sql_reference_check("target_id", EvidenceKind.MEMORY)}
+    ),
+    PRIMARY KEY (owner_kind, owner_id, target_id),
+    CHECK (
+        (owner_kind = 'record' AND (
+            {sql_reference_check("owner_id", _MEMORY_KINDS)}
+        ))
+        OR (owner_kind = 'event' AND (
+            {sql_reference_check("owner_id", EvidenceKind.EVENT)}
+        ))
+    )
+)
+"""
+
+
+DURABLE_REFERENCE_INDEX_DDL = durable_reference_index_ddl()
+
 RUNTIME_STATE_DDL = """
 CREATE TABLE IF NOT EXISTS runtime_state (
     key                      TEXT PRIMARY KEY,
@@ -490,6 +476,7 @@ CURRENT_DDL = (
     QUERY_OCCURRENCES_DDL,
     QUERY_RESULT_LINKS_DDL,
     MIRROR_RECONCILE_STATE_DDL,
+    DURABLE_REFERENCE_INDEX_DDL,
     RUNTIME_STATE_DDL,
 )
 
@@ -510,6 +497,8 @@ INDEX_DDL = (
     "ON query_result_links(occurrence_id)",
     "CREATE INDEX IF NOT EXISTS idx_query_result_links_memory "
     "ON query_result_links(memory_id)",
+    "CREATE INDEX IF NOT EXISTS idx_durable_reference_target "
+    "ON durable_reference_index(target_id, owner_kind, owner_id)",
 )
 
 EXPECTED_ENCRYPTED_TABLES = frozenset(
@@ -527,6 +516,7 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "query_occurrences",
         "query_result_links",
         "mirror_reconcile_state",
+        "durable_reference_index",
         "runtime_state",
     }
 )
@@ -638,6 +628,10 @@ def validate_encrypted_schema(conn: Any) -> None:
             "mirror_reconcile_state",
             mirror_reconcile_state_ddl(if_not_exists=False),
         ),
+        (
+            "durable_reference_index",
+            durable_reference_index_ddl(if_not_exists=False),
+        ),
     )
     for name, expected_ddl in checked_contracts:
         actual_row = conn.execute(
@@ -648,8 +642,8 @@ def validate_encrypted_schema(conn: Any) -> None:
         try:
             matches_checked_contract = (
                 actual_ddl is not None
-                and _sql_contract_tokens(actual_ddl)
-                == _sql_contract_tokens(expected_ddl)
+                and sql_contract_tokens(actual_ddl)
+                == sql_contract_tokens(expected_ddl)
             )
         except ValueError:
             matches_checked_contract = False
@@ -722,6 +716,7 @@ __all__ = [
     "COACTIVATION_EDGES_DDL",
     "CURRENT_DDL",
     "DELIVERY_RECEIPTS_DDL",
+    "DURABLE_REFERENCE_INDEX_DDL",
     "ENCRYPTED_SCHEMA_VERSION",
     "EVENTS_DDL",
     "EXPECTED_ENCRYPTED_INDEXES",
@@ -739,6 +734,7 @@ __all__ = [
     "RUNTIME_STATE_DDL",
     "STAMP_LEDGER_DDL",
     "bindings_ddl",
+    "durable_reference_index_ddl",
     "coactivation_edges_ddl",
     "events_ddl",
     "init_encrypted_schema",

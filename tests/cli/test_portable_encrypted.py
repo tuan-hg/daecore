@@ -646,15 +646,10 @@ class PortableEncryptedExportTests(unittest.TestCase):
 
     # ---- Private-surface exclusions ----------------------------------------
 
-    def test_export_excludes_recovery_snapshots(self) -> None:
-        """quarantine/pre-forget-*/ snapshots are never exported."""
-        snapshot_dir = (
-            self._home / 'quarantine' / 'pre-forget-2026-05-26T12-00-00'
-        )
-        snapshot_dir.mkdir(parents=True, exist_ok=True)
-        (snapshot_dir / 'records.jsonl').write_text(
-            '{"recovered": true}\n', encoding='utf-8',
-        )
+    def test_export_excludes_erasure_state(self) -> None:
+        """The installation-bound erasure authority is never exported."""
+        (self._home / 'erasure.enc').write_bytes(b'installation-bound ledger')
+        (self._home / 'erasure.enc-wal').write_bytes(b'ledger sidecar')
         args = self._build_args()
         with _patched_resolve(self.MASTER_KEY):
             rc = self._run_export(args)
@@ -663,8 +658,8 @@ class PortableEncryptedExportTests(unittest.TestCase):
             names = tar.getnames()
         for name in names:
             self.assertNotIn(
-                'quarantine', name,
-                'recovery snapshots must never appear in any archive path',
+                'erasure.enc', name,
+                'erasure state must never appear in any archive path',
             )
 
     # ---- Import path -------------------------------------------------------
@@ -711,7 +706,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
         _seed_project_store(dest_dir, self.MASTER_KEY, 'default', n_records=2)
 
         with _replace_authority():
-            restored = portable_commands._restore_projects(
+            restored, erasure_refused = portable_commands._restore_projects(
                 staging=staging,
                 daecore_home=dest_home,
                 dest_master=self.MASTER_KEY,
@@ -720,6 +715,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
             )
 
         self.assertEqual(restored, 0)
+        self.assertEqual(erasure_refused, 0)
         backend = SqlcipherBackend(dest_dir, derive_memory_key(self.MASTER_KEY))
         try:
             self.assertEqual(backend.read_records(), {})

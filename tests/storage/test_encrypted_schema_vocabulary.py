@@ -10,7 +10,7 @@ from daecore.storage.encrypted_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import evt_ref, mem_ref
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -25,7 +25,8 @@ def test_records_table_accepts_only_current_tier_modes() -> None:
     conn = _connection()
     init_encrypted_schema(conn)
     columns = (
-        'id', 'content', 'origin', 'origin_subtype', 'created_at', 'updated_at',
+        'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
+        'created_at', 'updated_at',
         'superseded_by', 'correction_revision_identity', 'content_type',
         'content_types', 'facet_confidence', 'zone', 'valid_at', 'invalid_at',
         'observed_at', 'superseded_at', 'tier_mode', 'dormant_at',
@@ -34,7 +35,8 @@ def test_records_table_accepts_only_current_tier_modes() -> None:
 
     def insert(mode: str, suffix: str) -> None:
         values = (
-            mem_ref(str(suffix)), 'content', 'authored', 'test',
+            mem_ref(str(suffix)), str(suffix).encode().hex().ljust(64, '0')[:64],
+            'content', 'authored', 'test',
             '2026-08-25T00:00:00+00:00', '2026-08-25T00:00:00+00:00',
             None, 'a' * 64, 'observation', '["observation"]', None,
             'private', '2026-08-25T00:00:00+00:00', None,
@@ -84,3 +86,24 @@ def test_same_columns_with_an_obsolete_constraint_are_refused() -> None:
         match='current checked contract',
     ):
         validate_encrypted_schema(conn)
+
+
+@pytest.mark.parametrize(
+    ('owner_kind', 'owner_id'),
+    [
+        ('record', evt_ref('wrong record owner')),
+        ('event', mem_ref('wrong event owner')),
+    ],
+)
+def test_reverse_reference_index_checks_owner_identity(
+    owner_kind: str, owner_id: str,
+) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            'INSERT INTO durable_reference_index('
+            'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
+            (owner_kind, owner_id, mem_ref('target')),
+        )

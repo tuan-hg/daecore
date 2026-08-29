@@ -63,10 +63,6 @@ def _import_file(
 
     content_hash = 'sha256:' + hashlib.sha256(raw).hexdigest()
     source_path = str(item.path)
-    if _pkg.is_import_tombstoned(source_path, content_hash):
-        report.skipped_tombstoned += 1
-        return set()
-
     seen: set[str] = set()
     chunks = _parse_native_chunks(source, item, content)
     for chunk in chunks:

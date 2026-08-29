@@ -196,6 +196,24 @@ def test_memory_lifecycle_validator_allows_extension_metadata() -> None:
     connection.close()
 
 
+def test_memory_lifecycle_validator_recomputes_the_reverse_reference_index() -> None:
+    from daecore.memory.assurance_provider import inspect_memory_connection
+
+    connection = _connection_with_record(
+        metadata={'related_memory': _ASSURANCE_ID},
+    )
+
+    inspection = inspect_memory_connection(
+        connection,
+        record_count=1,
+        projection_outbox_count=0,
+    )
+
+    assert inspection.reference_index_faults == 1
+    assert inspection.consistency_faults == 1
+    connection.close()
+
+
 def _memory_health():
     from daecore.memory.assurance import assurance_declarations
 

@@ -12,6 +12,7 @@ from daecore import storage, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.inference.accelerator import probe_memory_snapshot
+from daecore.memory.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval.build.cancellation import defer_first_sigint
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
@@ -198,6 +199,33 @@ def _carry_classifier_anchor(conn, serving) -> None:
         storage.set_meta(conn, 'classifier_version', anchor)
 
 
+def _erasure_admitted_batches(root_config: Config, store, batches):
+    """Drop records the permanent erasure authority fences from projection.
+
+    A projection built from an intact canonical store never sees a refusal —
+    completed erasures already deleted their rows — so this seam exists for
+    the state it must make impossible: a canonical store replaced or replayed
+    around the ordinary admission gates must still fail to republish erased
+    memory through the index. An unreadable or rolled-back ledger fails the
+    build rather than serving markers as absent.
+    """
+    from daecore.memory.erasure_ledger import (
+        daecore_home_for,
+        erasure_admission,
+    )
+
+    snapshot = erasure_admission(
+        daecore_home_for(root_config),
+        generation_floor=store.backend.erasure_generation_floor(),
+        key_config=root_config,
+    )
+    for batch in batches:
+        if snapshot.marker_count == 0:
+            yield batch
+            continue
+        yield list(snapshot.filter_records(batch).admitted)
+
+
 def _project_memories(
     conn,
     *,
@@ -231,8 +259,12 @@ def _project_memories(
             # through `include_dormant=True`, so filtering them out here left
             # that flag pointing at rows the index no longer carried. Retired
             # revisions are still excluded — by `_projectable`, one layer down.
-            record_batches=store.iter_record_batches(
-                include_inactive=True, batch_size=256,
+            record_batches=_erasure_admitted_batches(
+                root_config,
+                store,
+                store.iter_record_batches(
+                    include_inactive=True, batch_size=256,
+                ),
             ),
             embedder=embedder,
             embedder_factory=lambda: ix.make_embedder(
@@ -245,6 +277,13 @@ def _project_memories(
     except MemoryProjectionCleanupError:
         # Publishing an older projection is less safe than omitting memory
         # rows. If cleanup itself failed, the candidate must not advance.
+        raise
+    except ErasureAuthorityError:
+        # The erasure-admission gate refusing is the tamper signal it exists
+        # to raise (rolled-back ledger, unreadable erasure state). Degrading
+        # to a memory-less publish would hide exactly that signal and report
+        # a successful refresh over a store that cannot prove its erasures —
+        # the build must fail instead.
         raise
     except Exception as exc:  # noqa: BLE001 - fail-soft only after stale rows clear
         clear_projected_memory_rows(conn)

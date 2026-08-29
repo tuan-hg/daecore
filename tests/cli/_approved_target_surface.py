@@ -3,9 +3,10 @@
 This is NOT the as-built census — the live parser owns that, and
 ``test_cli_surface_contract`` asserts against it. This record exists so a
 command cannot be added, kept, or renamed without someone deciding which class
-it belongs to. Spellings listed here may not exist yet (``forget``,
-``reports memory``, ``reports sources``); spellings in
-:data:`APPROVED_RETIREMENTS` still parse until the phase that removes them.
+it belongs to. Spellings listed here may not exist yet (``reports memory``,
+``reports sources``); spellings in :data:`APPROVED_RETIREMENTS` still parse
+until the phase that removes them, and rows retired by a completed phase are
+deleted here rather than accumulating.
 
 The single enforced rule is coverage: every live invocable route must appear
 in one of these four sets. Nothing here makes an unbuilt command required or
@@ -19,13 +20,14 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     'install',
     'setup',
     'absorb',
-    # Find and preserve continuity
+    # Find and preserve continuity. `forget` is one leaf whose positional
+    # action words carry `forget status [REQUEST]` and `forget undo REQUEST`;
+    # the typed mem_ namespace keeps a memory reference from colliding with
+    # those words.
     'search',
     'remember',
     'sync',
     'forget',
-    'forget status',
-    'forget undo',
     # Check and operate Daecore
     'status',
     'doctor',
@@ -79,9 +81,7 @@ APPROVED_RETIREMENTS: frozenset[str] = frozenset({
     'memory search',
     'memory map',
     'memory sync-native',
-    # Storage: forget moves to the top level, transfer replaces archives
-    'store recover',
-    'store forget',
+    # Storage: transfer replaces archives
     'store import archive',
     'store import list',
     'store import detach',

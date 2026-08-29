@@ -7,8 +7,6 @@ order is independent of where its members were wired historically.
 """
 from __future__ import annotations
 
-import argparse
-
 from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import _unstable_json_help
 
@@ -22,7 +20,7 @@ def _wire_group_parents(sub):
     """
     store_p = sub.add_parser(
         'store',
-        help='Back up, restore, export/import, forget, and prune the memory store',
+        help='Back up, restore, export/import, and prune the memory store',
     )
     store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
     reports_p = sub.add_parser(
@@ -94,7 +92,7 @@ def _wire_group_parents(sub):
 
 def _wire_store(store_sub):
     """Store group, internal order: prune, export, import, backup, restore,
-    forget, recover, relocate."""
+    relocate."""
     prune_p = store_sub.add_parser(
         'prune',
         help='Reclaim superseded backup/staging artifacts (dry-run by default)',
@@ -223,45 +221,6 @@ def _wire_store(store_sub):
         help='Replace existing canonical state',
     )
     restore_p.set_defaults(store_func=lazy('backup_commands', 'cmd_restore'))
-    forget_p = store_sub.add_parser(
-        'forget',
-        help='Schedule or manage generated-memory forget operations',
-    )
-    forget_group = forget_p.add_mutually_exclusive_group(required=True)
-    forget_group.add_argument(
-        '--workspace',
-        help='Forget records attributed to this workspace (name or NAME@SUFFIX)',
-    )
-    forget_group.add_argument('--before', help='Forget records before this ISO-8601 date')
-    forget_group.add_argument(
-        '--all',
-        action='store_true',
-        help='Schedule a full generated-memory reset',
-    )
-    forget_group.add_argument(
-        '--status',
-        nargs='?',
-        const='',
-        help='List pending forget operations, optionally restricted to one forget id',
-    )
-    forget_group.add_argument('--cancel', help='Cancel a pending forget id')
-    forget_group.add_argument(
-        '--execute-due',
-        action='store_true',
-        help=argparse.SUPPRESS,
-    )
-    forget_p.set_defaults(store_func=lazy('forget_commands', 'cmd_forget'))
-    recover_p = store_sub.add_parser(
-        'recover',
-        help='Recover generated memory from a pre-forget snapshot',
-    )
-    recover_p.add_argument(
-        '--from',
-        dest='snapshot',
-        required=True,
-        help='Path to a pre-forget recovery snapshot directory',
-    )
-    recover_p.set_defaults(store_func=lazy('forget_commands', 'cmd_recover'))
     relocate_p = store_sub.add_parser('relocate', help='Move DAECORE_HOME to a local-only path')
     relocate_p.add_argument('--to', required=True, help='New DAECORE_HOME path')
     relocate_p.add_argument('--from-path', help='Override current Daecore home path')

@@ -282,6 +282,60 @@ def _verify_live_state(
     return record_count
 
 
+def _enforce_erasure_authority(
+    config: Any,
+    home: Path,
+    master_key: bytes | None,
+) -> int:
+    """Delete restored records the permanent erasure authority fences.
+
+    Runs after the restored state is verified against its checkpoint and
+    before the derived index is rebuilt, so a checkpoint predating a completed
+    erasure can never republish the erased memory. The pass is fail-closed: an
+    unreadable or rolled-back erasure ledger fails the restore, which then
+    rolls back to the predecessor state. A deliberately re-created record has
+    a new incarnation and is preserved without relying on wall-clock order.
+    """
+    from daecore.memory.erasure_ledger import erasure_admission
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.security.keys import derive_memory_key
+    if master_key is None:
+        return 0
+    try:
+        store = MemoryStore(
+            config,
+            encryption_key=derive_memory_key(master_key),
+            create=False,
+        )
+    except StoreNotProvisionedError:
+        return 0
+    try:
+        snapshot = erasure_admission(
+            home,
+            generation_floor=store.backend.erasure_generation_floor(),
+            master_key=master_key,
+        )
+        if snapshot.marker_count == 0:
+            return 0
+        refused: dict[str, str] = {}
+        for record_id, incarnation_id in (
+            store.backend.record_erasure_target_rows()
+        ):
+            if snapshot.is_refused(record_id, incarnation_id):
+                refused[record_id] = incarnation_id
+        # The checkpoint's projects/ replacement reverted daecore_meta to the
+        # checkpoint's epoch, so the store's monotone floor must be re-armed
+        # from the ledger even when nothing is refused — otherwise deleting
+        # the ledger afterwards would read as a genuinely fresh installation
+        # and disarm the rollback detector.
+        counts = store.backend.commit_erasure(
+            refused, erasure_generation=snapshot.generation,
+        )
+        return counts.records_deleted
+    finally:
+        store.close()
+
+
 def _derived_index_artifacts_exist(config: Any) -> bool:
     value = getattr(config, "index_path", None)
     if value is None:
@@ -388,6 +442,10 @@ def _restore_checkpoint_owned(
                 # as a completed restore.
                 crashpoint('restore-published-pre-verify')
                 record_count = _verify_live_state(home, manifest, master_key)
+                erasure_refused_count = _enforce_erasure_authority(
+                    config, home, master_key,
+                )
+                record_count -= erasure_refused_count
                 index_chunk_count = _rebuild_derived_index(
                     config,
                     required=(
@@ -435,6 +493,7 @@ def _restore_checkpoint_owned(
         replaced_existing=replaced_existing,
         index_rebuilt=index_chunk_count is not None,
         index_chunk_count=index_chunk_count or 0,
+        erasure_refused_count=erasure_refused_count,
     )
 
 

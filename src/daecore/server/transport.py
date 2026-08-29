@@ -88,7 +88,7 @@ def _background_boot(*, start_lifecycle_services: bool = True) -> None:
 
 
 def _run_boot_housekeeping(profile) -> None:
-    """Catch up due forgets and drift evidence off the listener bind path.
+    """Converge erasure and drift evidence off the listener bind path.
 
     The MCP guard independently checks due forgets before every tool body, so
     moving this startup sweep to the background does not let an overdue record
@@ -96,29 +96,24 @@ def _run_boot_housekeeping(profile) -> None:
     relay look dead before the HTTP listener exists.
     """
     try:
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
-        from daecore.memory.forget import maybe_sweep_due
+        from daecore.memory.erasure_ledger import (
+            daecore_home_for,
+            erasure_ledger_path,
+        )
         from daecore.server import _get_config, _get_memory_store
 
         t = time.perf_counter()
-        with background_mutation_unit("due-forget-sweep") as admitted:
-            swept = (
-                maybe_sweep_due(
-                    _get_config(),
-                    trigger='autonomous',
-                    store_factory=_get_memory_store,
-                )
-                if admitted
-                else []
-            )
-        profile('forget_startup_sweep', (time.perf_counter() - t) * 1000)
-        if swept:
-            print(
-                f"daecore: executed {len(swept)} due forget operation(s) on startup",
-                file=sys.stderr,
-            )
-    except Exception as exc:  # noqa: BLE001 — boot must survive a forget hiccup
-        print(f"daecore: startup forget sweep skipped ({exc})", file=sys.stderr)
+        config = _get_config()
+        if erasure_ledger_path(daecore_home_for(config)).exists():
+            # MemoryStore owns the one synchronous due-request + generation
+            # convergence gate. Boot only activates that same boundary early.
+            _get_memory_store()
+        profile('erasure_startup_convergence', (time.perf_counter() - t) * 1000)
+    except Exception as exc:  # noqa: BLE001 — tool entry remains fail-closed
+        print(
+            f"daecore: startup erasure convergence deferred ({exc})",
+            file=sys.stderr,
+        )
 
     try:
         from daecore.daemon.drift_state import capture as _capture_drift

@@ -43,3 +43,23 @@ def test_plaintext_census_never_treats_unknown_as_clean(tmp_path) -> None:
 
     assert report.exposure_count == 0
     assert report.unverified_reasons == ("index locked",)
+
+
+def test_plaintext_census_reports_historical_pre_forget_snapshots(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from daecore.storage.integrity import inspect_plaintext_residue
+
+    residue = (
+        tmp_path / 'quarantine' / 'pre-forget-old' / 'memory' / 'records.jsonl'
+    )
+    residue.parent.mkdir(parents=True)
+    residue.write_text('private historical body', encoding='utf-8')
+
+    report = inspect_plaintext_residue(
+        tmp_path,
+        SimpleNamespace(index_path=None),
+        serving_probe=lambda _config: ('clean', None),
+    )
+
+    assert residue in report.exposed_paths

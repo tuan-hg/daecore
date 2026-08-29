@@ -288,9 +288,17 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='forget',
-        test_owner=None, rows={
-            'src/daecore/memory/forget.py:FORGET_SCHEMA_VERSION': 'memory.forget-operation',
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_erasure_ledger.py', rows={
+            'src/daecore/memory/erasure_ledger.py:ERASURE_LEDGER_SCHEMA_VERSION':
+                'memory.erasure-ledger',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_cli_forget.py', rows={
+            'src/daecore/cli/forget_commands.py:FORGET_RESULT_SCHEMA_VERSION':
+                'cli.forget-result',
         },
     ),
     **_group(
@@ -587,9 +595,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='cli-finalization', rows={
         'src/daecore/cli/parser/dispatch.py:constructor:schema_version=1': 1,
     }),
-    **_literal_group(disposition='forget', rows={
-        'src/daecore/cli/forget_commands.py:writer:schema_version=1': 2,
-    }),
     **_literal_group(disposition='query-surfaces', rows={
         'src/daecore/cli/inspect_commands.py:writer:schema_version=1': 1,
         'src/daecore/cli/memory_commands/inventory.py:constructor:schema_version=1': 2,
@@ -658,7 +663,6 @@ ALLOWED_DISPOSITIONS = frozenset({
     'current',
     'current-digest-input',
     'external',
-    'forget',
     'native-free-mirrors',
     'query-surfaces',
     'retrieval-evaluation',

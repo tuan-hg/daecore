@@ -226,3 +226,177 @@ def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> 
     finally:
         operation.close()
     assert not rollback.exists()
+
+
+def test_checkpoint_restore_cannot_resurrect_completed_erasures(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Checkpoint history predating a completed erasure is withheld on restore.
+
+    A record deliberately re-created with a new incarnation is restored
+    normally.
+    """
+    from datetime import UTC, datetime
+
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint import restore as restore_module
+    from daecore.memory.erasure_ledger import ErasureAuthority, ErasureTarget
+    from tests._helpers.erasure import seal_erasure
+
+    destination_home = tmp_path / "destination"
+    checkpoint = tmp_path / "checkpoint"
+    erased = seeded_reference("erased before checkpoint restore")
+    recreated = seeded_reference("re-created after its erasure")
+    with _canonical_mutation():
+        _seed_project(destination_home, "erased", "erased before checkpoint restore")
+        _seed_project(destination_home, "recreated", "re-created after its erasure")
+        _seed_project(destination_home, "kept", "never erased")
+        _seed_governed_state(destination_home)
+        CanonicalCheckpointEngine(
+            destination_home, MASTER_KEY,
+        ).create_explicit(checkpoint)
+        checkpoint_records = _read_project(destination_home)
+        # Completed erasures after the checkpoint: markers + generation,
+        # exactly as the executor commits them. The `recreated` marker belongs
+        # to a different incarnation of the same content identity.
+        with ErasureAuthority.open(
+            destination_home, master_key=MASTER_KEY, create=True,
+        ) as authority:
+            seal_erasure(
+                authority,
+                [ErasureTarget(
+                    erased, checkpoint_records[erased].incarnation_id,
+                )],
+                request_id='fg_' + 'a' * 32,
+                at=datetime(2026, 8, 20, tzinfo=UTC),
+            )
+            seal_erasure(
+                authority,
+                [ErasureTarget(recreated, 'f' * 64)],
+                request_id='fg_' + 'b' * 32,
+                at=datetime(2026, 8, 1, tzinfo=UTC),
+            )
+    monkeypatch.setattr(
+        restore_module, "_rebuild_derived_index", lambda *_a, **_k: 0,
+    )
+
+    result = CanonicalCheckpointEngine(
+        destination_home,
+        MASTER_KEY,
+    ).restore_explicit(
+        _config(destination_home),
+        checkpoint,
+        force=True,
+    )
+
+    records = _read_project(destination_home)
+    assert erased not in records
+    assert recreated in records
+    assert seeded_reference("never erased") in records
+    assert result.erasure_refused_count == 1
+    assert result.record_count == 2
+
+    # The checkpoint's projects/ replacement reverted the store's meta, so
+    # the enforcement pass must re-arm the monotone floor from the ledger —
+    # otherwise deleting the ledger afterwards would read as a fresh
+    # installation and disarm the rollback detector.
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
+
+    backend = SqlcipherBackend(
+        destination_home / "projects" / "default",
+        derive_project_key(MASTER_KEY, "default"),
+        mode="recovery-ro",
+    )
+    try:
+        assert backend.erasure_generation_floor() == 2
+    finally:
+        backend.close()
+
+
+def test_restore_uses_incarnation_identity_not_creation_time(
+    tmp_path,
+) -> None:
+    """A matching historical incarnation is refused even with a bad clock."""
+    from datetime import UTC, datetime
+
+    from daecore.backup.checkpoint.restore import _enforce_erasure_authority
+    from daecore.memory.erasure_ledger import ErasureAuthority, ErasureTarget
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
+    from tests._helpers.erasure import seal_erasure
+
+    home = tmp_path / "home"
+    blank_time = seeded_reference("blank creation time")
+    with _canonical_mutation():
+        _seed_project(home, "blank", "blank creation time")
+        _seed_project(home, "kept", "unmarked stays regardless")
+        marked = _read_project(home)[blank_time]
+        with ErasureAuthority.open(
+            home, master_key=MASTER_KEY, create=True,
+        ) as authority:
+            seal_erasure(
+                authority,
+                [ErasureTarget(blank_time, marked.incarnation_id)],
+                request_id='fg_' + 'c' * 32,
+                at=datetime(2026, 8, 20, tzinfo=UTC),
+            )
+        backend = SqlcipherBackend(
+            home / "projects" / "default",
+            derive_project_key(MASTER_KEY, "default"),
+        )
+        try:
+            conn = backend._connection()
+            conn.execute(
+                "UPDATE records SET created_at = '' WHERE id = ?",
+                (blank_time,),
+            )
+            conn.commit()
+        finally:
+            backend.close()
+
+        refused = _enforce_erasure_authority(
+            _config(home), home, MASTER_KEY,
+        )
+
+    assert refused == 1
+    records = _read_project(home)
+    assert blank_time not in records
+    assert seeded_reference("unmarked stays regardless") in records
+
+
+def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine, CheckpointError
+    from daecore.backup.checkpoint import restore as restore_module
+    from daecore.memory.erasure_ledger import erasure_ledger_path
+
+    destination_home = tmp_path / "destination"
+    checkpoint = tmp_path / "checkpoint"
+    with _canonical_mutation():
+        _seed_project(destination_home, "seed", "restore fail closed")
+        _seed_governed_state(destination_home)
+        CanonicalCheckpointEngine(
+            destination_home, MASTER_KEY,
+        ).create_explicit(checkpoint)
+    erasure_ledger_path(destination_home).write_bytes(b"not an encrypted ledger")
+    monkeypatch.setattr(
+        restore_module, "_rebuild_derived_index", lambda *_a, **_k: 0,
+    )
+
+    with pytest.raises(CheckpointError, match="rolled back"):
+        CanonicalCheckpointEngine(
+            destination_home,
+            MASTER_KEY,
+        ).restore_explicit(
+            _config(destination_home),
+            checkpoint,
+            force=True,
+        )
+
+    # The failed restore left the predecessor state coherent.
+    records = _read_project(destination_home)
+    assert seeded_reference("restore fail closed") in records

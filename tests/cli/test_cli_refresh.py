@@ -499,7 +499,7 @@ def test_hard_refresh_detection_uses_served_authority_geometry(
     assert retrieval._hard_refresh_required(config) is True
 
 
-def test_refresh_cold_usage_error_precedes_autonomous_housekeeping(
+def test_refresh_cold_usage_error_precedes_autonomous_drift_capture(
     monkeypatch,
     capsys,
 ):
@@ -510,11 +510,6 @@ def test_refresh_cold_usage_error_precedes_autonomous_housekeeping(
         cli_parser.sys,
         "argv",
         ["daecore", "refresh", "--cold"],
-    )
-    monkeypatch.setattr(
-        cli_parser,
-        "_maybe_autonomous_forget_sweep",
-        lambda _args: pytest.fail("usage error reached autonomous housekeeping"),
     )
     monkeypatch.setattr(
         cli_parser,

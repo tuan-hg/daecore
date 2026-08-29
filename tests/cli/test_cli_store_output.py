@@ -68,41 +68,39 @@ def test_owned_store_modules_have_no_direct_output_calls():
     )
 
 
+def _forget_args(**overrides):
+    base = {
+        'cmd': 'forget', 'target': None, 'request': None,
+        'workspace': None, 'all': False, 'yes': False, 'json': False,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
 def test_forget_exact_phrase_is_collected_by_term_prompt(monkeypatch):
     from daecore.cli import forget_commands
     from daecore.memory.forget import ForgetPlan, required_confirmation_phrase
 
     phrase = required_confirmation_phrase(2)
     plan = ForgetPlan(
-        selector={"type": "workspace", "workspace_id": "repo"},
-        record_ids=[mem_ref("1"), mem_ref("2")],
-        record_count=2,
+        scope={'kind': 'workspace', 'workspace_id': 'repo'},
+        record_ids=(mem_ref('1'), mem_ref('2')),
+        incarnation_ids=('1' * 64, '2' * 64),
         confirmation_phrase=phrase,
     )
     calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(forget_commands, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr(forget_commands, "plan_forget", lambda *_args: plan)
-    monkeypatch.setattr("builtins.input", lambda *_args: "wrong")
+    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(forget_commands, 'plan_forget', lambda *_a, **_k: plan)
     monkeypatch.setattr(
         forget_commands.term,
-        "typed_confirm",
+        'typed_confirm',
         lambda prompt, expected, **_kwargs: calls.append((prompt, expected)) or False,
     )
 
-    rc = forget_commands.cmd_forget(
-        SimpleNamespace(
-            workspace="repo",
-            before=None,
-            by="created_at",
-            all=False,
-            status=None,
-            cancel=None,
-            execute_due=False,
-        )
-    )
+    rc = forget_commands.cmd_forget(_forget_args(workspace='repo'))
 
     assert rc == exit_codes.FAILED
-    assert calls == [("Confirm scheduled destruction", phrase)]
+    assert calls == [('Confirm permanent erasure', phrase)]
 
 
 def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
@@ -111,37 +109,27 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
 
     phrase = required_confirmation_phrase(1)
     plan = ForgetPlan(
-        selector={"type": "workspace", "workspace_id": "repo"},
-        record_ids=[mem_ref("1")],
-        record_count=1,
+        scope={'kind': 'workspace', 'workspace_id': 'repo'},
+        record_ids=(mem_ref('1'),),
+        incarnation_ids=('1' * 64,),
         confirmation_phrase=phrase,
     )
     scheduled: list[object] = []
-    monkeypatch.setattr(forget_commands, "_load_config", lambda _args: SimpleNamespace())
-    monkeypatch.setattr(forget_commands, "plan_forget", lambda *_args: plan)
+    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(forget_commands, 'plan_forget', lambda *_a, **_k: plan)
     monkeypatch.setattr(
         forget_commands,
-        "schedule_forget",
+        'schedule_forget',
         lambda *_args, **_kwargs: scheduled.append(object()),
     )
     monkeypatch.setattr(
         forget_commands.term,
-        "typed_confirm",
+        'typed_confirm',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(KeyboardInterrupt),
     )
 
     with pytest.raises(KeyboardInterrupt):
-        forget_commands.cmd_forget(
-            SimpleNamespace(
-                workspace="repo",
-                before=None,
-                by="created_at",
-                all=False,
-                status=None,
-                cancel=None,
-                execute_due=False,
-            )
-        )
+        forget_commands.cmd_forget(_forget_args(workspace='repo'))
 
     assert scheduled == []
 

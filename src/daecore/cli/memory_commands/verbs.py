@@ -285,7 +285,6 @@ def cmd_memory_sync_native(args):
             'records_pending_removal': report.records_pending_removal,
             'transient_unavailable_sources': report.transient_unavailable_sources,
             'skipped_unchanged': report.skipped_unchanged,
-            'skipped_tombstoned': report.skipped_tombstoned,
             'skipped_oversize': report.skipped_oversize,
             'errors': list(report.errors),
         }
@@ -346,11 +345,6 @@ def cmd_memory_sync_native(args):
                     'records retained for re-check'
                 ),
                 stream=sys.stdout,
-            )
-        if report.skipped_tombstoned:
-            term.step(
-                'info', 'tombstoned skips',
-                detail=str(report.skipped_tombstoned), stream=sys.stdout,
             )
         if report.skipped_oversize:
             term.step(

@@ -106,19 +106,29 @@ def test_build_projects_dormant_records_into_the_index(tmp_path):
     assert retired.id not in indexed
 
 
-def test_pipeline_requests_every_record_from_the_store(monkeypatch):
+def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
     """The call site must not pre-filter — `_projectable` owns membership.
 
     The store's reader drops dormant records unless `include_inactive=True`;
     asking for the default stream is exactly how the dormant population went
     missing from a published generation.
     """
+    from types import SimpleNamespace
+
     from daecore.memory import store as memory_store
     from daecore.retrieval.build import pipeline
 
     seen: dict = {}
 
+    class _Backend:
+        @staticmethod
+        def erasure_generation_floor() -> int:
+            # No erasure history: the admission wrapper's fast path applies.
+            return 0
+
     class _Store:
+        backend = _Backend()
+
         def iter_record_batches(self, *, include_inactive=False, batch_size=256):
             del batch_size
             seen['include_inactive'] = include_inactive
@@ -141,7 +151,7 @@ def test_pipeline_requests_every_record_from_the_store(monkeypatch):
     pipeline._project_memories(
         None,
         serving=None,
-        root_config=object(),
+        root_config=SimpleNamespace(memory_root=tmp_path / 'projects'),
         contract=object(),
         embedder=None,
         now_epoch=1,

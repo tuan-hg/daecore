@@ -187,12 +187,17 @@ def plaintext_auxiliary_residue_paths(home: Path | str) -> tuple[Path, ...]:
     from daecore.paths import retired_plaintext_memory_residues
 
     root = Path(home)
-    out = retired_plaintext_memory_residues(root)
-    quarantine = root / "quarantine"
-    if quarantine.is_dir():
-        for snapshot in quarantine.glob("pre-forget-*"):
-            out.extend((snapshot / "memory").glob("*.jsonl"))
-    return tuple(out)
+    historical_forget_files = tuple(
+        path
+        for snapshot in (root / 'quarantine').glob('pre-forget-*')
+        if snapshot.is_dir()
+        for path in snapshot.rglob('*')
+        if path.is_file()
+    )
+    return tuple((
+        *retired_plaintext_memory_residues(root),
+        *historical_forget_files,
+    ))
 
 
 def plaintext_index_residue_paths(config: Any) -> tuple[Path, ...]:

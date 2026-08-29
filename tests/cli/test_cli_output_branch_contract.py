@@ -206,7 +206,6 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         records_pending_removal=0,
         transient_unavailable_sources=0,
         skipped_unchanged=1,
-        skipped_tombstoned=0,
         skipped_oversize=0,
         errors=(),
     )
@@ -249,7 +248,6 @@ def test_memory_sync_native_reports_chunks_refused_for_size(monkeypatch, capsys,
         records_pending_removal=0,
         transient_unavailable_sources=0,
         skipped_unchanged=0,
-        skipped_tombstoned=0,
         skipped_oversize=4,
         errors=(),
     )

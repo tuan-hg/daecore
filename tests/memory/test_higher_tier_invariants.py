@@ -12,17 +12,14 @@ Defect classes covered:
 """
 from __future__ import annotations
 
-import shutil
 import sys
-import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-import hypothesis.strategies as st
 import pytest
-from hypothesis import given, settings
+from hypothesis import settings
 
 from tests._helpers.evidence_ids import mem_ref
 
@@ -83,6 +80,7 @@ def _minimal_record_dict(
     return {
         'schema_version': MEMORY_SCHEMA_VERSION,
         'id': record_id or memory_id(content),
+        'incarnation_id': '1' * 64,
         'content': content,
         'tier_mode': tier_mode,
         'origin': 'authored',
@@ -323,161 +321,6 @@ class LifecycleDerivationRobustnessTests(unittest.TestCase):
             derive_lifecycle(created_at=created_at, events=known, now=now).tier_mode,
             TierMode.PINNED_LONG,
         )
-
-
-class ForgetSelectorContractTests(unittest.TestCase):
-    """_selector_to_dict enforces exactly-one invariant and rejects bad 'by'."""
-
-    def test_workspace_selector_produces_correct_type(self) -> None:
-        # The workspace selector resolves its token against the registry
-        # (unknown tokens fail loud), so register the workspace first — the
-        # conftest autouse fixture isolates DAECORE_HOME per test.
-        from daecore.memory.forget import ForgetSelector, _selector_to_dict
-        from daecore.workspace.registry import WorkspaceEntry, register_workspace
-        register_workspace(WorkspaceEntry(
-            workspace_id='ws-myproject', display_name='my-project',
-            root_path='C:/tmp/my-project',
-        ))
-        d = _selector_to_dict(ForgetSelector(workspace='ws-myproject'))
-        self.assertEqual(d['type'], 'workspace')
-        self.assertEqual(d['workspace_id'], 'ws-myproject')
-
-    def test_before_selector_produces_correct_type(self) -> None:
-        from daecore.memory.forget import ForgetSelector, _selector_to_dict
-        d = _selector_to_dict(ForgetSelector(before='2026-01-01T00:00:00Z'))
-        self.assertEqual(d['type'], 'before')
-        self.assertNotIn('by', d)
-
-    def test_all_selector_produces_all_type(self) -> None:
-        from daecore.memory.forget import ForgetSelector, _selector_to_dict
-        d = _selector_to_dict(ForgetSelector(all_records=True))
-        self.assertEqual(d['type'], 'all')
-
-    def test_zero_active_selectors_raises(self) -> None:
-        from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict
-        with self.assertRaises(ForgetError):
-            _selector_to_dict(ForgetSelector())  # all fields at default (None/False)
-
-    def test_two_active_selectors_raises(self) -> None:
-        from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict
-        with self.assertRaises(ForgetError):
-            _selector_to_dict(ForgetSelector(workspace='x', all_records=True))
-
-
-@pytest.mark.property
-class ForgetDelayClampTests(unittest.TestCase):
-    """_delay_hours and _recovery_days enforce minimum floors deterministically."""
-
-    @_PROFILE
-    @given(hours=st.floats(min_value=0.0, max_value=1000.0, allow_nan=False))
-    def test_delay_hours_never_below_minimum(self, hours: float) -> None:
-        from daecore.memory.forget import FORGET_DELAY_MIN_HOURS, _delay_hours
-        self.assertGreaterEqual(_delay_hours(hours), FORGET_DELAY_MIN_HOURS)
-
-    @_PROFILE
-    @given(hours=st.floats(min_value=0.0, max_value=1000.0, allow_nan=False))
-    def test_delay_hours_is_deterministic(self, hours: float) -> None:
-        from daecore.memory.forget import _delay_hours
-        self.assertEqual(_delay_hours(hours), _delay_hours(hours))
-
-    @_PROFILE
-    @given(days=st.integers(min_value=0, max_value=365))
-    def test_recovery_days_never_below_minimum(self, days: int) -> None:
-        from daecore.memory.forget import FORGET_RECOVERY_MIN_DAYS, _recovery_days
-        self.assertGreaterEqual(_recovery_days(days), FORGET_RECOVERY_MIN_DAYS)
-
-    @_PROFILE
-    @given(days=st.integers(min_value=0, max_value=365))
-    def test_recovery_days_is_deterministic(self, days: int) -> None:
-        from daecore.memory.forget import _recovery_days
-        self.assertEqual(_recovery_days(days), _recovery_days(days))
-
-
-@pytest.mark.contract
-class ForgetDelayClampExactValueTests(unittest.TestCase):
-    """Exact-value pins for _delay_hours / _recovery_days.
-
-    The Hypothesis properties above only assert `>= FLOOR`, which is
-    true-by-construction of `max()` -- a defect that ignores `value` and
-    always returns the floor would still satisfy `>= FLOOR` for every
-    generated input. These pin the actual clamp/pass-through values so an
-    "ignores input" or "returns a constant" defect is caught.
-    """
-
-    def test_delay_hours_below_floor_clamps_to_floor(self) -> None:
-        from daecore.memory.forget import FORGET_DELAY_MIN_HOURS, _delay_hours
-        self.assertEqual(_delay_hours(0.5), FORGET_DELAY_MIN_HOURS)
-
-    def test_delay_hours_above_floor_passes_through_unchanged(self) -> None:
-        from daecore.memory.forget import _delay_hours
-        self.assertEqual(_delay_hours(5.0), 5.0)
-
-    def test_delay_hours_exactly_at_floor_returns_floor(self) -> None:
-        from daecore.memory.forget import FORGET_DELAY_MIN_HOURS, _delay_hours
-        self.assertEqual(_delay_hours(FORGET_DELAY_MIN_HOURS), FORGET_DELAY_MIN_HOURS)
-
-    def test_recovery_days_below_floor_clamps_to_floor(self) -> None:
-        from daecore.memory.forget import FORGET_RECOVERY_MIN_DAYS, _recovery_days
-        self.assertEqual(_recovery_days(3), FORGET_RECOVERY_MIN_DAYS)
-
-    def test_recovery_days_above_floor_passes_through_unchanged(self) -> None:
-        from daecore.memory.forget import _recovery_days
-        self.assertEqual(_recovery_days(10), 10)
-
-    def test_recovery_days_exactly_at_floor_returns_floor(self) -> None:
-        from daecore.memory.forget import FORGET_RECOVERY_MIN_DAYS, _recovery_days
-        self.assertEqual(_recovery_days(FORGET_RECOVERY_MIN_DAYS), FORGET_RECOVERY_MIN_DAYS)
-
-
-@pytest.mark.contract
-class ForgetCancelAfterExecutedTests(unittest.TestCase):
-    """cancel_forget raises when operation is already executed (state-machine monotonicity).
-
-    Existing tests cover cancel-of-pending and resume-of-interrupted. This
-    test covers the 'executed -> cancel raises' branch (ForgetError path),
-    which is the forget state-machine's "executed stays executed" invariant.
-    """
-
-    def test_cancel_after_executed_raises_forget_error(self) -> None:
-        from datetime import timedelta
-
-        from daecore.memory.forget import (
-            ForgetError,
-            ForgetSelector,
-            cancel_forget,
-            execute_due_forgets,
-            required_confirmation_phrase,
-            schedule_forget,
-        )
-        from daecore.memory.store import MemoryStore
-
-        root = Path(tempfile.mkdtemp(prefix='dc-fg-cancel-'))
-        try:
-            config = _config(root)
-            store = MemoryStore(config)
-            now = datetime(2026, 5, 1, tzinfo=UTC)
-            _remember_typed(store, 'some content', ['observation'], now=now)
-
-            plan_confirmation = required_confirmation_phrase(1)
-            result = schedule_forget(
-                config,
-                ForgetSelector(before='2026-06-01'),
-                confirmation=plan_confirmation,
-                now=now,
-                delay_hours=1.0,
-            )
-            forget_id = result.forget_id
-
-            # Advance past execute_after so execute_due_forgets picks it up.
-            execute_time = now + timedelta(hours=2)
-            executed = execute_due_forgets(config, now=execute_time)
-            self.assertEqual(len(executed), 1)
-
-            # Now attempt cancel — must raise because status is 'executed'.
-            with self.assertRaises(ForgetError):
-                cancel_forget(config, forget_id, now=execute_time)
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------

@@ -33,7 +33,7 @@ _TAGLINE = 'local context infrastructure for AI agents'
 # parser commands missing here are appended under the last non-group section
 # so a new verb can never silently vanish from help.
 _ROOT_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ('core', ('search', 'remember')),
+    ('core', ('search', 'remember', 'forget')),
     ('workspace', ('absorb', 'sync', 'refresh')),
     ('machine', (
         'install', 'setup', 'update', 'doctor', 'status',

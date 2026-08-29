@@ -65,7 +65,7 @@ def _stub_doctor_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: handlers)
 
 
-def test_dispatch_admits_before_autonomous_preambles_and_handler(
+def test_dispatch_admits_before_preambles_and_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     order: list[str] = []
@@ -86,11 +86,6 @@ def test_dispatch_admits_before_autonomous_preambles_and_handler(
     )
     monkeypatch.setattr(
         cli_parser,
-        "_maybe_autonomous_forget_sweep",
-        lambda _args: order.append("forget"),
-    )
-    monkeypatch.setattr(
-        cli_parser,
         "_maybe_capture_drift",
         lambda _args: order.append("drift"),
     )
@@ -99,10 +94,12 @@ def test_dispatch_admits_before_autonomous_preambles_and_handler(
     monkeypatch.setattr(cli_parser, "_build_command_handlers", lambda: handlers)
 
     assert cli_parser._dispatch() == 0
-    assert order == ["admit", "release", "forget", "drift", "handler"]
+    assert order == ["admit", "release", "drift", "handler"]
 
 
-def test_delegated_dispatch_is_admitted_before_forget_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_delegated_dispatch_is_admitted_before_its_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     order: list[str] = []
 
     @contextmanager
@@ -119,14 +116,10 @@ def test_delegated_dispatch_is_admitted_before_forget_sweep(monkeypatch: pytest.
         "_maybe_release_notice",
         lambda _args: order.append("release"),
     )
-    monkeypatch.setattr(
-        cli_parser, "_maybe_autonomous_forget_sweep",
-        lambda _args: order.append("forget"),
-    )
     monkeypatch.setattr(setup_commands, "cmd_setup", lambda _args: order.append("handler") or 0)
 
     assert cli_parser._dispatch() == 0
-    assert order == ["admit", "release", "forget", "handler"]
+    assert order == ["admit", "release", "handler"]
 
 
 def test_deep_dispatch_waits_for_active_work_and_explains_delay(

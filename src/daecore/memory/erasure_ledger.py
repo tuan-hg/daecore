@@ -1,0 +1,1070 @@
+"""Encrypted authority for delayed requests and permanent memory erasure.
+
+One SQLCipher database owns the whole protocol: pending request targets,
+deadlines, execution state, bounded completed receipts, and permanent
+markers. No editable plaintext plan or journal participates in a decision.
+
+Owned memory uses a content-derived public reference and a random durable
+``incarnation_id``. A marker fingerprints both. Restoring the historical row
+therefore remains refused, while deliberately remembering the same content
+again mints a new incarnation and is admitted without comparing clocks.
+
+Every execution also advances one installation-wide generation. The canonical
+store records the greatest generation it has applied; an older ledger cannot
+masquerade as current merely because it happens to contain the same number of
+distinct fingerprints.
+"""
+from __future__ import annotations
+
+import hmac
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+from daecore.memory.schema import format_time
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+from daecore.paths import home as default_home
+from daecore.sqlite_identity import require_database_integrity, sql_contract_tokens
+from daecore.time_utils import parse_time
+
+if TYPE_CHECKING:
+    from daecore.memory.schema import MemoryRecord
+
+ERASURE_LEDGER_SCHEMA_VERSION = 2
+ERASURE_LEDGER_FILENAME = 'erasure.enc'
+ERASURE_GENERATION_FLOOR_META_KEY = 'erasure_generation_floor'
+ERASURE_REQUEST_ID_PATTERN = re.compile(r'fg_[0-9a-f]{32}')
+CLOSED_REQUEST_RETENTION = 256
+FORGET_DELAY = timedelta(hours=24)
+
+_FINGERPRINT_DOMAIN = b'daecore-owned-erasure-incarnation-v1:'
+_REQUEST_STATUSES = frozenset({'pending', 'undone', 'executing', 'completed'})
+
+_META_DDL = """
+CREATE TABLE erasure_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)
+"""
+
+_REQUESTS_DDL = """
+CREATE TABLE erasure_requests (
+    request_id                TEXT PRIMARY KEY CHECK (
+        length(request_id) = 35
+        AND substr(request_id, 1, 3) = 'fg_'
+        AND substr(request_id, 4) NOT GLOB '*[^0-9a-f]*'
+    ),
+    scope_kind                TEXT NOT NULL CHECK (
+        scope_kind IN ('record', 'workspace', 'all')
+    ),
+    scope_label               TEXT,
+    record_count              INTEGER NOT NULL CHECK (record_count > 0),
+    quarantined_count         INTEGER NOT NULL CHECK (quarantined_count >= 0),
+    unattributable_held_count INTEGER NOT NULL CHECK (
+        unattributable_held_count >= 0
+    ),
+    status                    TEXT NOT NULL CHECK (
+        status IN ('pending', 'undone', 'executing', 'completed')
+    ),
+    created_at                TEXT NOT NULL,
+    execute_after             TEXT NOT NULL,
+    started_at                TEXT,
+    completed_at              TEXT,
+    undone_at                 TEXT,
+    generation                INTEGER CHECK (generation IS NULL OR generation > 0),
+    last_error                TEXT,
+    CHECK (
+        (status = 'pending' AND started_at IS NULL AND completed_at IS NULL
+            AND undone_at IS NULL AND generation IS NULL)
+        OR (status = 'undone' AND started_at IS NULL AND completed_at IS NULL
+            AND undone_at IS NOT NULL AND generation IS NULL)
+        OR (status = 'executing' AND started_at IS NOT NULL
+            AND completed_at IS NULL AND undone_at IS NULL
+            AND generation IS NOT NULL)
+        OR (status = 'completed' AND started_at IS NOT NULL
+            AND completed_at IS NOT NULL AND undone_at IS NULL
+            AND generation IS NOT NULL)
+    )
+)
+"""
+
+_ITEMS_DDL = """
+CREATE TABLE erasure_request_items (
+    request_id     TEXT NOT NULL,
+    ordinal        INTEGER NOT NULL CHECK (ordinal >= 0),
+    record_id      TEXT NOT NULL CHECK (
+        length(record_id) = 68
+        AND substr(record_id, 1, 4) = 'mem_'
+        AND substr(record_id, 5) NOT GLOB '*[^0-9a-f]*'
+    ),
+    incarnation_id TEXT NOT NULL CHECK (
+        length(incarnation_id) = 64
+        AND incarnation_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    PRIMARY KEY (request_id, record_id),
+    UNIQUE (request_id, ordinal)
+)
+"""
+
+_MARKERS_DDL = """
+CREATE TABLE erasure_markers (
+    fingerprint TEXT PRIMARY KEY CHECK (
+        length(fingerprint) = 64
+        AND fingerprint NOT GLOB '*[^0-9a-f]*'
+    ),
+    generation   INTEGER NOT NULL CHECK (generation > 0),
+    committed_at TEXT NOT NULL,
+    request_id   TEXT NOT NULL CHECK (
+        length(request_id) = 35
+        AND substr(request_id, 1, 3) = 'fg_'
+        AND substr(request_id, 4) NOT GLOB '*[^0-9a-f]*'
+    )
+)
+"""
+
+_INDEX_DDL = (
+    'CREATE INDEX idx_erasure_requests_due '
+    'ON erasure_requests(status, execute_after, request_id)',
+    'CREATE UNIQUE INDEX idx_erasure_requests_generation '
+    'ON erasure_requests(generation)',
+    'CREATE INDEX idx_erasure_items_request '
+    'ON erasure_request_items(request_id, ordinal)',
+    'CREATE INDEX idx_erasure_items_target '
+    'ON erasure_request_items(record_id, incarnation_id, request_id)',
+    'CREATE INDEX idx_erasure_markers_generation '
+    'ON erasure_markers(generation, fingerprint)',
+)
+
+_TABLE_DDL = {
+    'erasure_meta': _META_DDL,
+    'erasure_requests': _REQUESTS_DDL,
+    'erasure_request_items': _ITEMS_DDL,
+    'erasure_markers': _MARKERS_DDL,
+}
+_INDEX_NAMES = frozenset(
+    statement.split(' ON ', 1)[0].rsplit(' ', 1)[-1]
+    for statement in _INDEX_DDL
+)
+
+
+class ErasureAuthorityError(RuntimeError):
+    """Erasure state cannot be proved; callers must fail closed."""
+
+
+class ErasureRequestCollisionError(ErasureAuthorityError):
+    """A freshly minted request id already exists."""
+
+
+@dataclass(frozen=True)
+class ErasureTarget:
+    record_id: str
+    incarnation_id: str
+
+    def __post_init__(self) -> None:
+        require_canonical_kind(
+            self.record_id,
+            EvidenceKind.MEMORY,
+            operation='permanent erasure target',
+        )
+        if re.fullmatch(r'[0-9a-f]{64}', self.incarnation_id) is None:
+            raise ValueError(
+                'erasure target incarnation must be 64 lowercase hex characters'
+            )
+
+
+@dataclass(frozen=True)
+class ErasureRequest:
+    request_id: str
+    scope_kind: str
+    scope_label: str | None
+    record_count: int
+    quarantined_count: int
+    unattributable_held_count: int
+    status: str
+    created_at: datetime
+    execute_after: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    undone_at: datetime | None = None
+    generation: int | None = None
+    last_error: str | None = None
+
+    @property
+    def scope(self) -> dict[str, str]:
+        if self.scope_kind == 'all':
+            return {'kind': 'all'}
+        if self.scope_kind == 'record':
+            return {'kind': 'record', 'reference': str(self.scope_label)}
+        return {
+            'kind': 'workspace',
+            'workspace_label': str(self.scope_label),
+        }
+
+
+@dataclass(frozen=True)
+class ErasureAdmissionResult:
+    admitted: tuple[Any, ...]
+    refused: tuple[str, ...]
+
+
+def daecore_home_for(config) -> Path:
+    memory_root = getattr(config, 'memory_root', None)
+    if memory_root is not None:
+        return Path(memory_root).parent
+    return default_home()
+
+
+def erasure_ledger_path(home: Path) -> Path:
+    return Path(home) / ERASURE_LEDGER_FILENAME
+
+
+def _resolve_master_key(config) -> bytes:
+    from daecore.security import sqlcipher_keystore as _keystore
+
+    try:
+        verdict = _keystore.resolve_key(
+            config=config,
+            encryption_required=True,
+            create=False,
+            existing_store=True,
+        )
+    except Exception as exc:
+        raise ErasureAuthorityError(
+            'the erasure authority cannot resolve the installation key '
+            f'({type(exc).__name__}: {exc}); refusing to treat erasure state '
+            'as empty'
+        ) from exc
+    if verdict.key is None:
+        raise ErasureAuthorityError(
+            'the erasure authority received no installation key '
+            f'(backend={verdict.backend.value}); refusing to treat erasure '
+            'state as empty'
+        )
+    return verdict.key
+
+
+@lru_cache(maxsize=4)
+def _fingerprint_key(master_key: bytes) -> bytes:
+    from daecore.security.keys import derive_erasure_fingerprint_key
+
+    return derive_erasure_fingerprint_key(master_key)
+
+
+def marker_fingerprint(
+    master_key: bytes,
+    record_id: str,
+    incarnation_id: str,
+) -> str:
+    reference = require_canonical_kind(
+        record_id,
+        EvidenceKind.MEMORY,
+        operation='permanent erasure',
+    )
+    if re.fullmatch(r'[0-9a-f]{64}', incarnation_id) is None:
+        raise ValueError(
+            'erasure marker incarnation must be 64 lowercase hex characters'
+        )
+    framed = (
+        _FINGERPRINT_DOMAIN
+        + reference.text.encode('ascii')
+        + b':'
+        + incarnation_id.encode('ascii')
+    )
+    return hmac.new(_fingerprint_key(master_key), framed, 'sha256').hexdigest()
+
+
+def _strict_time(value: Any, *, field: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ErasureAuthorityError(
+            f'the erasure ledger has an unreadable {field} timestamp'
+        )
+    try:
+        parsed = parse_time(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ErasureAuthorityError(
+            f'the erasure ledger has an unreadable {field} timestamp'
+        ) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ErasureAuthorityError(
+            f'the erasure ledger has a timezone-naive {field} timestamp'
+        )
+    return parsed
+
+
+class ErasureAuthority:
+    """One validated handle over ``erasure.enc``."""
+
+    def __init__(self, *, conn: Any | None, master_key: bytes, path: Path) -> None:
+        self._conn = conn
+        self._master_key = master_key
+        self._path = path
+
+    @classmethod
+    def open(
+        cls,
+        home: Path,
+        *,
+        master_key: bytes | None = None,
+        key_config: Any | None = None,
+        create: bool = False,
+    ) -> ErasureAuthority:
+        path = erasure_ledger_path(home)
+        if master_key is not None:
+            key = master_key
+        elif key_config is not None:
+            key = _resolve_master_key(key_config)
+        else:
+            raise ErasureAuthorityError(
+                'the erasure authority needs the master key or a key-resolving '
+                'config'
+            )
+        exists = path.exists()
+        if not exists and not create:
+            return cls(conn=None, master_key=key, path=path)
+        if not exists:
+            require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+        from daecore.security.keys import derive_erasure_ledger_key
+        from daecore.storage.encrypted import open_encrypted_db
+
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = open_encrypted_db(
+                path,
+                derive_erasure_ledger_key(key),
+                mode='active',
+                durability='full',
+            )
+        except Exception as exc:
+            raise ErasureAuthorityError(
+                f'the erasure ledger at {path} cannot be opened '
+                f'({type(exc).__name__}: {exc}); refusing to treat erasure '
+                'state as empty'
+            ) from exc
+        try:
+            user_tables = {
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+            if not user_tables and create:
+                cls._provision(conn)
+            cls._validate(conn)
+        except Exception as exc:
+            conn.close()
+            if isinstance(exc, ErasureAuthorityError):
+                raise
+            raise ErasureAuthorityError(
+                f'the erasure ledger at {path} is unreadable '
+                f'({type(exc).__name__}: {exc}); refusing to treat erasure '
+                'state as empty'
+            ) from exc
+        return cls(conn=conn, master_key=key, path=path)
+
+    @staticmethod
+    def _provision(conn: Any) -> None:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            for ddl in _TABLE_DDL.values():
+                conn.execute(ddl)
+            for ddl in _INDEX_DDL:
+                conn.execute(ddl)
+            conn.executemany(
+                'INSERT INTO erasure_meta(key, value) VALUES (?, ?)',
+                (
+                    ('schema_version', str(ERASURE_LEDGER_SCHEMA_VERSION)),
+                    ('generation', '0'),
+                    ('marker_count', '0'),
+                ),
+            )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+    @staticmethod
+    def _validate(conn: Any) -> None:
+        objects = conn.execute(
+            "SELECT type, name, sql FROM sqlite_master "
+            "WHERE name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        tables = {str(row[1]): row[2] for row in objects if row[0] == 'table'}
+        indexes = {str(row[1]) for row in objects if row[0] == 'index'}
+        triggers = {str(row[1]) for row in objects if row[0] == 'trigger'}
+        views = {str(row[1]) for row in objects if row[0] == 'view'}
+        if set(tables) != set(_TABLE_DDL):
+            raise ErasureAuthorityError(
+                'the erasure ledger table inventory does not match the current '
+                'contract'
+            )
+        if indexes != _INDEX_NAMES:
+            raise ErasureAuthorityError(
+                'the erasure ledger index inventory does not match the current '
+                'contract'
+            )
+        if triggers or views:
+            raise ErasureAuthorityError(
+                'the erasure ledger contains unsupported triggers or views'
+            )
+        for name, expected in _TABLE_DDL.items():
+            actual = str(tables[name] or '')
+            try:
+                matches = sql_contract_tokens(actual) == sql_contract_tokens(expected)
+            except ValueError:
+                matches = False
+            if not matches:
+                raise ErasureAuthorityError(
+                    f'the erasure ledger table {name!r} does not match the '
+                    'current checked contract'
+                )
+        meta = {
+            str(row[0]): str(row[1])
+            for row in conn.execute('SELECT key, value FROM erasure_meta')
+        }
+        if set(meta) != {'schema_version', 'generation', 'marker_count'}:
+            raise ErasureAuthorityError(
+                'the erasure ledger metadata inventory is incomplete or unknown'
+            )
+        if meta['schema_version'] != str(ERASURE_LEDGER_SCHEMA_VERSION):
+            raise ErasureAuthorityError(
+                f'the erasure ledger schema version {meta["schema_version"]!r} '
+                f'is not the supported version {ERASURE_LEDGER_SCHEMA_VERSION}'
+            )
+        try:
+            generation = int(meta['generation'])
+            declared_count = int(meta['marker_count'])
+        except ValueError as exc:
+            raise ErasureAuthorityError(
+                'the erasure ledger generation metadata is malformed'
+            ) from exc
+        if generation < 0 or declared_count < 0:
+            raise ErasureAuthorityError(
+                'the erasure ledger generation metadata cannot be negative'
+            )
+        actual_count = int(
+            conn.execute('SELECT COUNT(*) FROM erasure_markers').fetchone()[0]
+        )
+        if actual_count != declared_count:
+            raise ErasureAuthorityError(
+                'the erasure ledger marker count does not match its sealed '
+                'high-water value'
+            )
+        max_marker_generation = conn.execute(
+            'SELECT COALESCE(MAX(generation), 0) FROM erasure_markers'
+        ).fetchone()[0]
+        if int(max_marker_generation) != generation:
+            raise ErasureAuthorityError(
+                'the erasure ledger marker generation does not match its '
+                'sealed high-water value'
+            )
+        requests = {
+            request.request_id: request
+            for request in (
+                _request_from_row(row)
+                for row in conn.execute('SELECT * FROM erasure_requests')
+            )
+        }
+        orphan_items = int(conn.execute(
+            'SELECT COUNT(*) FROM erasure_request_items AS item '
+            'LEFT JOIN erasure_requests AS request '
+            'ON request.request_id = item.request_id '
+            'WHERE request.request_id IS NULL'
+        ).fetchone()[0])
+        if orphan_items:
+            raise ErasureAuthorityError(
+                'the erasure ledger contains request items without a request'
+            )
+        item_counts = {
+            str(row[0]): int(row[1])
+            for row in conn.execute(
+                'SELECT request_id, COUNT(*) FROM erasure_request_items '
+                'GROUP BY request_id'
+            )
+        }
+        marker_counts = {
+            (str(row[0]), int(row[1])): int(row[2])
+            for row in conn.execute(
+                'SELECT request_id, generation, COUNT(*) '
+                'FROM erasure_markers GROUP BY request_id, generation'
+            )
+        }
+        for request in requests.values():
+            items = item_counts.get(request.request_id, 0)
+            if request.status in {'pending', 'executing'}:
+                if items != request.record_count:
+                    raise ErasureAuthorityError(
+                        f'forget request {request.request_id} does not retain '
+                        'its exact approved target set'
+                    )
+            elif items:
+                raise ErasureAuthorityError(
+                    f'closed forget request {request.request_id} still carries '
+                    'raw target identities'
+                )
+            if request.status in {'executing', 'completed'}:
+                marker_count = marker_counts.get(
+                    (request.request_id, int(request.generation or 0)), 0,
+                )
+                if marker_count != request.record_count:
+                    raise ErasureAuthorityError(
+                        f'forget request {request.request_id} does not own one '
+                        'permanent marker per approved target'
+                    )
+            elif any(key[0] == request.request_id for key in marker_counts):
+                raise ErasureAuthorityError(
+                    f'non-executing forget request {request.request_id} owns '
+                    'permanent markers'
+                )
+        for row in conn.execute(
+            'SELECT committed_at FROM erasure_markers'
+        ):
+            _strict_time(row[0], field='marker committed_at')
+        require_database_integrity(conn)
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            finally:
+                self._conn = None
+
+    def __enter__(self) -> ErasureAuthority:
+        return self
+
+    def __exit__(self, *_exc_info) -> None:
+        self.close()
+
+    @property
+    def ledger_exists(self) -> bool:
+        return self._conn is not None
+
+    def generation(self) -> int:
+        if self._conn is None:
+            return 0
+        return int(self._meta_value('generation'))
+
+    def marker_count(self) -> int:
+        if self._conn is None:
+            return 0
+        return int(self._meta_value('marker_count'))
+
+    def _meta_value(self, key: str) -> str:
+        row = self._conn.execute(
+            'SELECT value FROM erasure_meta WHERE key = ?', (key,),
+        ).fetchone()
+        if row is None:
+            raise ErasureAuthorityError(
+                f'the erasure ledger metadata key {key!r} is missing'
+            )
+        return str(row[0])
+
+    def markers(self) -> dict[str, int]:
+        if self._conn is None:
+            return {}
+        return {
+            str(row[0]): int(row[1])
+            for row in self._conn.execute(
+                'SELECT fingerprint, generation FROM erasure_markers'
+            )
+        }
+
+    def requests(self, *, include_closed: bool = False) -> list[ErasureRequest]:
+        if self._conn is None:
+            return []
+        where = '' if include_closed else "WHERE status IN ('pending', 'executing')"
+        return [
+            _request_from_row(row)
+            for row in self._conn.execute(
+                'SELECT * FROM erasure_requests '
+                f'{where} ORDER BY created_at, request_id'
+            )
+        ]
+
+    def request(self, request_id: str) -> ErasureRequest:
+        _validate_request_id(request_id)
+        if self._conn is None:
+            raise ErasureAuthorityError(f'no forget request matches {request_id}')
+        row = self._conn.execute(
+            'SELECT * FROM erasure_requests WHERE request_id = ?',
+            (request_id,),
+        ).fetchone()
+        if row is None:
+            raise ErasureAuthorityError(f'no forget request matches {request_id}')
+        return _request_from_row(row)
+
+    def targets(self, request_id: str) -> tuple[ErasureTarget, ...]:
+        _validate_request_id(request_id)
+        if self._conn is None:
+            return ()
+        return tuple(
+            ErasureTarget(str(row[0]), str(row[1]))
+            for row in self._conn.execute(
+                'SELECT record_id, incarnation_id FROM erasure_request_items '
+                'WHERE request_id = ? ORDER BY ordinal',
+                (request_id,),
+            )
+        )
+
+    def create_request(
+        self,
+        request: ErasureRequest,
+        targets: Iterable[ErasureTarget],
+    ) -> None:
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+        if self._conn is None:
+            raise ErasureAuthorityError('the erasure ledger is not open for writing')
+        _validate_request(request)
+        ordered = tuple(targets)
+        if len(ordered) != request.record_count or not ordered:
+            raise ValueError('forget request count does not match its exact targets')
+        if len({target.record_id for target in ordered}) != len(ordered):
+            raise ValueError('forget request contains duplicate record targets')
+        self._conn.execute('BEGIN IMMEDIATE')
+        try:
+            if self._conn.execute(
+                'SELECT 1 FROM erasure_requests WHERE request_id = ?',
+                (request.request_id,),
+            ).fetchone() is not None:
+                raise ErasureRequestCollisionError(
+                    f'forget request id collision: {request.request_id}'
+                )
+            for offset in range(0, len(ordered), 400):
+                batch = ordered[offset:offset + 400]
+                overlapping = self._conn.execute(
+                    'SELECT item.record_id, existing.request_id '
+                    'FROM erasure_request_items AS item '
+                    'JOIN erasure_requests AS existing '
+                    'ON existing.request_id = item.request_id '
+                    "WHERE existing.status IN ('pending', 'executing') "
+                    'AND ('
+                    + ' OR '.join(
+                        '(item.record_id = ? AND item.incarnation_id = ?)'
+                        for _target in batch
+                    )
+                    + ') LIMIT 1',
+                    tuple(
+                        value
+                        for target in batch
+                        for value in (target.record_id, target.incarnation_id)
+                    ),
+                ).fetchone()
+                if overlapping is not None:
+                    raise ErasureAuthorityError(
+                        f'forget request {overlapping[1]} already owns the '
+                        f'approved target {overlapping[0]}'
+                    )
+            self._conn.execute(
+                'INSERT INTO erasure_requests('
+                'request_id, scope_kind, scope_label, record_count, '
+                'quarantined_count, unattributable_held_count, status, '
+                'created_at, execute_after, started_at, completed_at, undone_at, '
+                'generation, last_error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                _request_row(request),
+            )
+            self._conn.executemany(
+                'INSERT INTO erasure_request_items('
+                'request_id, ordinal, record_id, incarnation_id) '
+                'VALUES (?, ?, ?, ?)',
+                [
+                    (request.request_id, ordinal, target.record_id, target.incarnation_id)
+                    for ordinal, target in enumerate(ordered)
+                ],
+            )
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+
+    def undo_request(self, request_id: str, *, at: datetime) -> ErasureRequest:
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+        target = self.request(request_id)
+        if target.status == 'undone':
+            return target
+        if target.status == 'executing':
+            raise ErasureAuthorityError(
+                f'{request_id} can no longer be undone: execution has begun'
+            )
+        if target.status == 'completed':
+            raise ErasureAuthorityError(
+                f'{request_id} was already executed and permanent erasure '
+                'cannot be undone'
+            )
+        self._conn.execute('BEGIN IMMEDIATE')
+        try:
+            cursor = self._conn.execute(
+                "UPDATE erasure_requests SET status = 'undone', undone_at = ?, "
+                "last_error = NULL WHERE request_id = ? AND status = 'pending'",
+                (format_time(at), request_id),
+            )
+            if cursor.rowcount != 1:
+                raise ErasureAuthorityError(
+                    f'{request_id} changed while undo was being applied; retry'
+                )
+            self._conn.execute(
+                'DELETE FROM erasure_request_items WHERE request_id = ?',
+                (request_id,),
+            )
+            self._prune_closed_core(protected_request_id=request_id)
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        return self.request(request_id)
+
+    def due_requests(self, *, at: datetime) -> list[ErasureRequest]:
+        if self._conn is None:
+            return []
+        out: list[ErasureRequest] = []
+        for request in self.requests():
+            if request.status == 'executing' or (
+                request.status == 'pending'
+                and request.created_at <= at
+                and request.execute_after <= at
+            ):
+                out.append(request)
+        return out
+
+    def begin_execution(
+        self,
+        request_id: str,
+        *,
+        at: datetime,
+    ) -> tuple[ErasureRequest, tuple[ErasureTarget, ...]]:
+        """Atomically cross the irreversible boundary for one request."""
+
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+        request = self.request(request_id)
+        targets = self.targets(request_id)
+        if request.status == 'executing':
+            if not targets:
+                raise ErasureAuthorityError(
+                    f'executing request {request_id} has no durable targets'
+                )
+            return request, targets
+        if request.status != 'pending':
+            raise ErasureAuthorityError(
+                f'forget request {request_id} is {request.status}, not pending'
+            )
+        if request.created_at > at or request.execute_after > at:
+            raise ErasureAuthorityError(
+                f'forget request {request_id} has not reached its fixed deadline'
+            )
+        if len(targets) != request.record_count:
+            raise ErasureAuthorityError(
+                f'forget request {request_id} target set is incomplete'
+            )
+        self._conn.execute('BEGIN IMMEDIATE')
+        try:
+            generation = int(self._meta_value('generation')) + 1
+            cursor = self._conn.execute(
+                "UPDATE erasure_requests SET status = 'executing', "
+                "started_at = ?, generation = ?, last_error = NULL "
+                "WHERE request_id = ? AND status = 'pending'",
+                (format_time(at), generation, request_id),
+            )
+            if cursor.rowcount != 1:
+                raise ErasureAuthorityError(
+                    f'forget request {request_id} changed before execution; retry'
+                )
+            inserted = 0
+            for target in targets:
+                cursor = self._conn.execute(
+                    'INSERT OR IGNORE INTO erasure_markers('
+                    'fingerprint, generation, committed_at, request_id) '
+                    'VALUES (?, ?, ?, ?)',
+                    (
+                        marker_fingerprint(
+                            self._master_key,
+                            target.record_id,
+                            target.incarnation_id,
+                        ),
+                        generation,
+                        format_time(at),
+                        request_id,
+                    ),
+                )
+                inserted += max(0, cursor.rowcount)
+            if inserted != len(targets):
+                raise ErasureAuthorityError(
+                    f'forget request {request_id} could not seal one permanent '
+                    'marker per approved target'
+                )
+            self._conn.execute(
+                "UPDATE erasure_meta SET value = ? WHERE key = 'generation'",
+                (str(generation),),
+            )
+            self._conn.execute(
+                "UPDATE erasure_meta SET value = CAST(value AS INTEGER) + ? "
+                "WHERE key = 'marker_count'",
+                (inserted,),
+            )
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        return self.request(request_id), targets
+
+    def complete_request(self, request_id: str, *, at: datetime) -> ErasureRequest:
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+        self._conn.execute('BEGIN IMMEDIATE')
+        try:
+            cursor = self._conn.execute(
+                "UPDATE erasure_requests SET status = 'completed', "
+                "completed_at = ?, last_error = NULL "
+                "WHERE request_id = ? AND status = 'executing'",
+                (format_time(at), request_id),
+            )
+            if cursor.rowcount != 1:
+                existing = self.request(request_id)
+                if existing.status == 'completed':
+                    self._conn.rollback()
+                    return existing
+                raise ErasureAuthorityError(
+                    f'forget request {request_id} is not executing'
+                )
+            self._conn.execute(
+                'DELETE FROM erasure_request_items WHERE request_id = ?',
+                (request_id,),
+            )
+            self._prune_closed_core(protected_request_id=request_id)
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        return self.request(request_id)
+
+    def set_request_error(self, request_id: str, exc: BaseException) -> None:
+        if self._conn is None:
+            return
+        detail = f'{type(exc).__name__}: {exc}'[:1000]
+        self._conn.execute(
+            'UPDATE erasure_requests SET last_error = ? WHERE request_id = ?',
+            (detail, request_id),
+        )
+        self._conn.commit()
+
+    def _prune_closed_core(self, *, protected_request_id: str) -> None:
+        self._conn.execute(
+            'DELETE FROM erasure_requests WHERE request_id IN ('
+            'SELECT request_id FROM erasure_requests '
+            "WHERE status IN ('completed', 'undone') "
+            'AND request_id <> ? '
+            'ORDER BY COALESCE(completed_at, undone_at) DESC, request_id DESC '
+            'LIMIT -1 OFFSET ?)',
+            (protected_request_id, CLOSED_REQUEST_RETENTION - 1),
+        )
+
+class ErasureAdmissionSnapshot:
+    def __init__(
+        self,
+        *,
+        markers: set[str],
+        master_key: bytes,
+        generation: int,
+    ) -> None:
+        self._markers = markers
+        self._master_key = master_key
+        self.generation = generation
+
+    @property
+    def marker_count(self) -> int:
+        return len(self._markers)
+
+    def is_refused(self, record_id: str, incarnation_id: str | None) -> bool:
+        if not self._markers or not str(record_id).startswith(
+            EvidenceKind.MEMORY.prefix
+        ):
+            return False
+        if incarnation_id is None:
+            return True
+        try:
+            fingerprint = marker_fingerprint(
+                self._master_key, record_id, incarnation_id,
+            )
+        except (TypeError, ValueError):
+            return True
+        return fingerprint in self._markers
+
+    def filter_records(self, records: Iterable[MemoryRecord]) -> ErasureAdmissionResult:
+        admitted: list[Any] = []
+        refused: list[str] = []
+        for record in records:
+            if self.is_refused(record.id, getattr(record, 'incarnation_id', None)):
+                refused.append(record.id)
+            else:
+                admitted.append(record)
+        return ErasureAdmissionResult(tuple(admitted), tuple(refused))
+
+
+def erasure_admission(
+    home: Path,
+    *,
+    generation_floor: int,
+    master_key: bytes | None = None,
+    key_config: Any | None = None,
+) -> ErasureAdmissionSnapshot:
+    floor = max(0, int(generation_floor))
+    path = erasure_ledger_path(home)
+    if floor == 0 and not path.exists():
+        return ErasureAdmissionSnapshot(
+            markers=set(), master_key=b'', generation=0,
+        )
+    with ErasureAuthority.open(
+        home, master_key=master_key, key_config=key_config,
+    ) as authority:
+        if not authority.ledger_exists:
+            if floor > 0:
+                raise ErasureAuthorityError(
+                    f'the canonical store proves erasure generation {floor} '
+                    f'but the ledger at {path} is missing'
+                )
+            return ErasureAdmissionSnapshot(
+                markers=set(), master_key=authority._master_key, generation=0,
+            )
+        generation = authority.generation()
+        if generation < floor:
+            raise ErasureAuthorityError(
+                f'the erasure ledger is at generation {generation}, but the '
+                f'canonical store proves generation {floor}; the ledger has '
+                'been rolled back or replaced'
+            )
+        return ErasureAdmissionSnapshot(
+            markers=set(authority.markers()),
+            master_key=authority._master_key,
+            generation=generation,
+        )
+
+
+def _validate_request_id(request_id: str) -> None:
+    if ERASURE_REQUEST_ID_PATTERN.fullmatch(str(request_id)) is None:
+        raise ErasureAuthorityError(f'invalid forget request id: {request_id!r}')
+
+
+def _validate_request(request: ErasureRequest) -> None:
+    _validate_request_id(request.request_id)
+    if request.scope_kind not in {'record', 'workspace', 'all'}:
+        raise ErasureAuthorityError('forget request has an unknown scope')
+    if request.scope_kind == 'all':
+        if request.scope_label is not None:
+            raise ErasureAuthorityError('all-memory scope cannot carry a label')
+    elif not isinstance(request.scope_label, str) or not request.scope_label:
+        raise ErasureAuthorityError('forget request scope label is missing')
+    if request.status not in _REQUEST_STATUSES:
+        raise ErasureAuthorityError('forget request has an unknown status')
+    if request.record_count <= 0:
+        raise ErasureAuthorityError('forget request must contain at least one record')
+    if request.execute_after - request.created_at != FORGET_DELAY:
+        raise ErasureAuthorityError(
+            'forget request does not carry the fixed 24-hour delay'
+        )
+    if request.status == 'pending' and any((
+        request.started_at,
+        request.completed_at,
+        request.undone_at,
+        request.generation,
+    )):
+        raise ErasureAuthorityError('pending forget request has terminal state')
+    if request.status == 'undone' and (
+        request.undone_at is None
+        or request.started_at is not None
+        or request.generation is not None
+    ):
+        raise ErasureAuthorityError('undone forget request state is inconsistent')
+    if request.status in {'executing', 'completed'} and (
+        request.started_at is None or request.generation is None
+    ):
+        raise ErasureAuthorityError('executing forget request lacks its generation')
+    if (
+        request.started_at is not None
+        and request.started_at < request.execute_after
+    ):
+        raise ErasureAuthorityError(
+            'forget request execution began before its fixed deadline'
+        )
+    if request.status == 'completed' and request.completed_at is None:
+        raise ErasureAuthorityError('completed forget request lacks completion time')
+    if (
+        request.completed_at is not None
+        and request.started_at is not None
+        and request.completed_at < request.started_at
+    ):
+        raise ErasureAuthorityError(
+            'forget request completion precedes execution'
+        )
+
+
+def _request_from_row(row: Any) -> ErasureRequest:
+    request = ErasureRequest(
+        request_id=str(row['request_id']),
+        scope_kind=str(row['scope_kind']),
+        scope_label=(None if row['scope_label'] is None else str(row['scope_label'])),
+        record_count=int(row['record_count']),
+        quarantined_count=int(row['quarantined_count']),
+        unattributable_held_count=int(row['unattributable_held_count']),
+        status=str(row['status']),
+        created_at=_strict_time(row['created_at'], field='created_at'),
+        execute_after=_strict_time(row['execute_after'], field='execute_after'),
+        started_at=(
+            None if row['started_at'] is None
+            else _strict_time(row['started_at'], field='started_at')
+        ),
+        completed_at=(
+            None if row['completed_at'] is None
+            else _strict_time(row['completed_at'], field='completed_at')
+        ),
+        undone_at=(
+            None if row['undone_at'] is None
+            else _strict_time(row['undone_at'], field='undone_at')
+        ),
+        generation=(None if row['generation'] is None else int(row['generation'])),
+        last_error=(None if row['last_error'] is None else str(row['last_error'])),
+    )
+    _validate_request(request)
+    return request
+
+
+def _request_row(request: ErasureRequest) -> tuple[Any, ...]:
+    return (
+        request.request_id,
+        request.scope_kind,
+        request.scope_label,
+        request.record_count,
+        request.quarantined_count,
+        request.unattributable_held_count,
+        request.status,
+        format_time(request.created_at),
+        format_time(request.execute_after),
+        format_time(request.started_at) if request.started_at else None,
+        format_time(request.completed_at) if request.completed_at else None,
+        format_time(request.undone_at) if request.undone_at else None,
+        request.generation,
+        request.last_error,
+    )
+
+
+__all__ = [
+    'CLOSED_REQUEST_RETENTION',
+    'ERASURE_LEDGER_FILENAME',
+    'ERASURE_LEDGER_SCHEMA_VERSION',
+    'ERASURE_GENERATION_FLOOR_META_KEY',
+    'ERASURE_REQUEST_ID_PATTERN',
+    'FORGET_DELAY',
+    'ErasureAdmissionResult',
+    'ErasureAdmissionSnapshot',
+    'ErasureAuthority',
+    'ErasureAuthorityError',
+    'ErasureRequest',
+    'ErasureRequestCollisionError',
+    'ErasureTarget',
+    'daecore_home_for',
+    'erasure_admission',
+    'erasure_ledger_path',
+    'marker_fingerprint',
+]

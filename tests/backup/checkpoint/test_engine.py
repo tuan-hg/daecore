@@ -565,7 +565,7 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
     assert inventory[0].path.is_dir()
 
 
-def test_pre_mutation_checkpoint_keeps_expiry_and_privacy_erase_creates_none(
+def test_pre_mutation_checkpoint_keeps_expiry(
     tmp_path,
 ) -> None:
     from daecore.backup.checkpoint import CanonicalCheckpointEngine
@@ -584,9 +584,6 @@ def test_pre_mutation_checkpoint_keeps_expiry_and_privacy_erase_creates_none(
     assert manifest["trigger"] == "pre-mutation"
     assert manifest["expires_at"] == "2026-01-31T00:00:00Z"
 
-    before = engine.managed_inventory()
-    assert engine.ensure_pre_mutation(privacy_erase=True) is None
-    assert engine.managed_inventory() == before
 
 
 def test_verifier_rejects_an_undeclared_derived_file(tmp_path) -> None:

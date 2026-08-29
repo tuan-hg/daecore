@@ -487,55 +487,29 @@ def _staging_refusal_error(
 
 
 def _dispatch_autonomous_forget_sweep() -> None:
-    """Fire a throttled due-forget sweep off the MCP request path.
+    """Converge due erasure before the current MCP tool may read content."""
 
-    Every MCP tool call is an activation opportunity: a forget that came
-    due while the daemon was idle (or down) should execute on the next
-    daecore activity of any kind. The watermark read + store lock + delete
-    must NOT block the recall, so the sweep runs in a daemon thread. The
-    helper is throttled (one real check per window per home) and idempotent;
-    a concurrent recall and a concurrent sweep serialize on the store lock.
-    Wrapped fail-soft so a forget hiccup never disturbs the tool call.
-    """
-    try:
-        import daecore.server as _server
-        from daecore.memory.forget import (
-            ENTRY_SWEEP_THROTTLE_SECONDS,
-            maybe_sweep_due,
-        )
+    import daecore.server as _server
+    from daecore.memory.forget import (
+        due_forget_mutation_unit,
+        forget_watermark,
+        maybe_sweep_due,
+    )
 
-        config = _server._get_config()
-
-        def _run() -> None:
-            from daecore.daemon.maintenance.quiescence import (
-                background_mutation_unit,
+    config = _server._get_config()
+    if not forget_watermark(config):
+        return
+    with due_forget_mutation_unit() as admitted:
+        if not admitted:
+            raise RuntimeError(
+                'permanent erasure cannot converge while content mutation is paused'
             )
-
-            try:
-                with background_mutation_unit("due-forget-sweep") as admitted:
-                    if not admitted:
-                        return
-                    # Sweep on the daemon's own store so deletions enqueue their
-                    # projection obligations where the drainer reads them. Passed
-                    # as a factory: this fires on every tool call, and the store
-                    # must not be opened unless a forget is actually due.
-                    maybe_sweep_due(
-                        config,
-                        trigger='autonomous',
-                        throttle_seconds=ENTRY_SWEEP_THROTTLE_SECONDS,
-                        store_factory=_server._get_memory_store,
-                    )
-                    _server._notify_projection_drainer()
-            except Exception:  # noqa: BLE001 — best-effort background sweep
-                pass
-
-        threading.Thread(
-            target=_run,
-            name='daecore-forget-entry-sweep',
-            daemon=True,
-        ).start()
-    except Exception:  # noqa: BLE001 — never disturb the tool path
-        pass
+        swept = maybe_sweep_due(
+            config,
+            store_factory=_server._get_memory_store,
+        )
+    if swept:
+        _server._notify_projection_drainer()
 
 
 def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:

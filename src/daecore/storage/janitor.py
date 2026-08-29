@@ -27,22 +27,6 @@ Policies (kind -> what is pruned and when):
       (the copy primitive both producers use) preserves the SOURCE file's
       mtime, not the moment the backup was taken.
 
-  pre_forget_snapshot
-      Recovery snapshots ``daecore store forget`` writes before a delayed
-      deletion executes (memory/forget.py:_create_snapshot, under
-      ``<home>/.../quarantine/pre-forget-<stamp>-<forget_id>/``). Pruned
-      only once the snapshot's own recovery window has closed -- the same
-      condition ``recover_forget_snapshot`` (memory/forget.py) checks
-      before it will restore a snapshot. The window end is read straight
-      from the snapshot's ``manifest.json`` (``expires_at``, fixed at
-      snapshot-creation time) so this module never disagrees with the
-      restore path about whether a given snapshot is still recoverable.
-      A missing/corrupt manifest falls back to directory mtime plus the
-      current ``DAECORE_FORGET_RECOVERY_DAYS`` clamp -- see
-      ``_recovery_days`` below, which mirrors (without importing, to
-      avoid forget.py's MemoryStore import chain) ``forget.py``'s
-      ``_recovery_days``.
-
   quarantined_generation
       Rejected resumable index candidates moved out of the numeric generation
       namespace as ``*.gen-NNNN.quarantined-<time_ns>`` sets. Older complete
@@ -70,11 +54,11 @@ path, ``_is_hard_excluded`` is the single choke point every planned action
 funnels through before being returned from ``plan_prune``. It blocks the
 named telemetry/event logs and rotation siblings, the write-ahead-log
 family (including the dead-letter queue, which is unbounded by design),
-the encrypted store and its SQLite sidecars, the daemon/update/spawn
-locks, the operator config, the scheduler state file, and every path under
-``models/staged/``. None of the policies above are broad enough to reach
-these paths on their own; the exclusion list is defense-in-depth, not the
-primary mechanism.
+the encrypted store and its SQLite sidecars, the permanent erasure ledger
+and the forget request state, the daemon/update/spawn locks, the operator
+config, the scheduler state file, and every path under ``models/staged/``.
+None of the policies above are broad enough to reach these paths on their
+own; the exclusion list is defense-in-depth, not the primary mechanism.
 """
 from __future__ import annotations
 
@@ -86,13 +70,12 @@ import re
 import shutil
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
-from daecore.time_utils import format_time
 
 SECONDS_PER_DAY: float = 86400.0
 
@@ -111,11 +94,6 @@ _QUARANTINED_GENERATION_MAX_RETENTION_DAYS = 30.0
 _CRASH_ORPHAN_PID_DEAD_AGE_DAYS = 1.0
 _CRASH_ORPHAN_NO_PID_AGE_DAYS = 7.0
 
-# Mirrors memory/forget.py's FORGET_RECOVERY_MIN_DAYS / _DEFAULT_DAYS and the
-# DAECORE_FORGET_RECOVERY_DAYS env var it reads -- see _recovery_days below.
-_FORGET_RECOVERY_MIN_DAYS = 7
-_FORGET_RECOVERY_DEFAULT_DAYS = 30
-
 
 @dataclasses.dataclass(frozen=True)
 class PruneAction:
@@ -127,8 +105,7 @@ class PruneAction:
     """
 
     path: Path
-    kind: str  # 'reclassify_backup' | 'pre_forget_snapshot'
-    #           | 'quarantined_generation' | 'crash_orphan'
+    kind: str  # 'reclassify_backup' | 'quarantined_generation' | 'crash_orphan'
     reason: str
     bytes: int
 
@@ -141,7 +118,11 @@ _NEVER_TOUCH_NAMES = frozenset({
     # Telemetry/event logs -- retention belongs to the owning subsystem.
     'queries.jsonl',
     'audit.jsonl',
-    'forget_operations.jsonl',
+    # Encrypted final-erasure authority. It owns pending requests, receipts,
+    # and permanent markers as one database.
+    'erasure.enc',
+    'erasure.enc-wal',
+    'erasure.enc-shm',
     # Encrypted store + sidecars, cross-process locks, operator config.
     'store.enc',
     'store.enc-wal',
@@ -276,25 +257,6 @@ def _retained_indices_to_prune(ages_days: Sequence[float]) -> list[int]:
     return to_prune
 
 
-def _parse_iso_z(value: str) -> datetime:
-    """Parse an ISO-8601 timestamp in daecore's ``format_time`` shape (a 'Z'
-    suffix instead of '+00:00'), mirroring memory/schema.py's ``parse_time``.
-    """
-    parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-
-def _recovery_days() -> int:
-    """Mirror memory/forget.py's ``_recovery_days`` clamp: same env var,
-    same default/floor. Reimplemented locally rather than imported so this
-    module does not pull in forget.py's MemoryStore import chain just to
-    read one environment variable.
-    """
-    raw = os.environ.get('DAECORE_FORGET_RECOVERY_DAYS', '').strip()
-    value = int(raw) if raw else _FORGET_RECOVERY_DEFAULT_DAYS
-    return max(_FORGET_RECOVERY_MIN_DAYS, value)
-
-
 # ---------------------------------------------------------------------------
 # Family retention: reclassify-* backups
 # ---------------------------------------------------------------------------
@@ -329,59 +291,6 @@ def _plan_reclassify_family(backups_dir: Path, now: float) -> list[PruneAction]:
                 f'(keep {_FAMILY_KEEP_CONDITIONAL} / {_FAMILY_AGE_PRUNE_DAYS:.0f}d)'
             ),
             bytes=_dir_size(set_path),
-        ))
-    return actions
-
-
-# ---------------------------------------------------------------------------
-# Pre-forget recovery snapshots
-# ---------------------------------------------------------------------------
-
-_PRE_FORGET_DIR_RE = re.compile(r'^pre-forget-.+$')
-
-
-def _snapshot_expiry(snapshot_dir: Path, now: float) -> datetime | None:
-    """Resolve the recovery-window end for one pre-forget snapshot.
-
-    Prefers the manifest's own ``expires_at`` -- the exact value
-    ``recover_forget_snapshot`` (memory/forget.py) checks against, fixed at
-    snapshot-creation time. Falls back to directory mtime plus the current
-    ``_recovery_days()`` clamp only when the manifest is missing or
-    corrupt; returns None (never prunable) if even the fallback mtime is
-    unreadable, rather than guessing.
-    """
-    manifest_path = snapshot_dir / 'manifest.json'
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        return _parse_iso_z(str(manifest['expires_at']))
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    try:
-        mtime = snapshot_dir.stat().st_mtime
-    except OSError:
-        return None
-    return datetime.fromtimestamp(mtime, tz=UTC) + timedelta(days=_recovery_days())
-
-
-def _plan_pre_forget_snapshots(
-    qdir: Path, now: float, now_dt: datetime,
-) -> list[PruneAction]:
-    actions = []
-    for child in qdir.iterdir():
-        if not child.is_dir() or not _PRE_FORGET_DIR_RE.match(child.name):
-            continue
-        expires_at = _snapshot_expiry(child, now)
-        if expires_at is None or now_dt <= expires_at:
-            continue  # unknown or still inside the recovery window
-        age_past = now_dt - expires_at
-        actions.append(PruneAction(
-            path=child,
-            kind='pre_forget_snapshot',
-            reason=(
-                f'recovery window ended {age_past.days}d ago '
-                f'(expires_at={format_time(expires_at)})'
-            ),
-            bytes=_dir_size(child),
         ))
     return actions
 
@@ -521,7 +430,6 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
     home = Path(home)
     if now is None:
         now = time.time()
-    now_dt = datetime.fromtimestamp(now, tz=UTC)
     actions: list[PruneAction] = []
     quarantined_families: dict[
         tuple[Path, str],
@@ -543,13 +451,6 @@ def plan_prune(home: Path, *, now: float | None = None) -> list[PruneAction]:
             # walking into them -- skip descent so the crash-orphan scan below
             # never re-examines their encrypted backup payloads.
             dirnames[:] = [d for d in dirnames if not _RECLASSIFY_DIR_RE.match(d)]
-
-        if root_path.name == 'quarantine':
-            # Pre-forget snapshots (memory/forget.py) live here; the
-            # directory is fully handled by that one policy.
-            actions.extend(_plan_pre_forget_snapshots(root_path, now, now_dt))
-            dirnames[:] = []  # fully handled -- never independently walked
-            continue
 
         for d in list(dirnames):
             pid, is_whole = _match_crash_orphan_dir(d)

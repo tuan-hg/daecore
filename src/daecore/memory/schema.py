@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -571,6 +572,12 @@ class MemoryEdge:
 class MemoryRecord:
     id: str
     content: str
+    # Opaque identity of this exact stored incarnation. Content-derived
+    # ``mem_`` ids intentionally repeat when a user remembers the same text
+    # again; this token does not. Permanent erasure can therefore fence the
+    # historical row while admitting a later, deliberate re-creation without
+    # trusting wall-clock ordering.
+    incarnation_id: str = field(default_factory=lambda: secrets.token_hex(32))
     origin: Origin = Origin.AUTHORED
     origin_subtype: str | None = 'agent'
     content_types: list[str] = field(default_factory=lambda: ['observation'])
@@ -719,6 +726,7 @@ class MemoryRecord:
         return {
             'schema_version': self.schema_version,
             'id': self.id,
+            'incarnation_id': self.incarnation_id,
             'content': self.content,
             'origin': self.origin.value,
             'origin_subtype': self.origin_subtype,
@@ -766,6 +774,7 @@ class MemoryRecord:
         content_types = _require_content_types(data)
         record = cls(
             id=data['id'],
+            incarnation_id=data['incarnation_id'],
             content=data['content'],
             origin=Origin(data['origin']),
             origin_subtype=data.get('origin_subtype'),

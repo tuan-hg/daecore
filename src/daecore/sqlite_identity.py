@@ -2,12 +2,61 @@
 
 from __future__ import annotations
 
+import re
 from hashlib import sha256
 from typing import Any
 
 
 class DatabaseIntegrityError(RuntimeError):
     """SQLite reported structural corruption during identity capture."""
+
+
+_SQL_TOKEN = re.compile(
+    r"""
+    (?P<space>\s+)
+    |(?P<line_comment>--[^\r\n]*)
+    |(?P<block_comment>/\*.*?\*/)
+    |(?P<string>'(?:''|[^'])*')
+    |(?P<double>"(?:""|[^"])*")
+    |(?P<backtick>`(?:``|[^`])*`)
+    |(?P<bracket>\[(?:\]\]|[^\]])*\])
+    |(?P<word>[A-Za-z_][A-Za-z0-9_$]*)
+    |(?P<number>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)
+    |(?P<operator><>|!=|<=|>=|==|\|\||<<|>>|[-+*/%<>=~(),.;])
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+
+def sql_contract_tokens(sql: str) -> tuple[str, ...]:
+    """Return formatting-insensitive tokens for one SQLite statement."""
+
+    tokens: list[str] = []
+    position = 0
+    while position < len(sql):
+        match = _SQL_TOKEN.match(sql, position)
+        if match is None:
+            raise ValueError(
+                f'unrecognized SQL contract text at offset {position}'
+            )
+        position = match.end()
+        kind = match.lastgroup
+        value = match.group(0)
+        if kind in {'space', 'line_comment', 'block_comment'}:
+            continue
+        if kind == 'word':
+            tokens.append(value.casefold())
+        elif kind == 'double':
+            tokens.append(value[1:-1].replace('""', '"').casefold())
+        elif kind == 'backtick':
+            tokens.append(value[1:-1].replace('``', '`').casefold())
+        elif kind == 'bracket':
+            tokens.append(value[1:-1].replace(']]', ']').casefold())
+        else:
+            tokens.append(value)
+    if tokens and tokens[-1] == ';':
+        tokens.pop()
+    return tuple(tokens)
 
 
 def require_database_integrity(conn: Any) -> None:
@@ -70,4 +119,5 @@ __all__ = [
     "DatabaseIntegrityError",
     "require_database_integrity",
     "semantic_database_digest",
+    "sql_contract_tokens",
 ]

@@ -30,6 +30,8 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.doctor.deep',
     'daecore.cli.update',
     'daecore.cli.models.prepare',
+    'daecore.cli.forget.status',
+    'daecore.cli.forget.undo',
     'daecore.cli.uninstall.preview',
     'daecore.cli.uninstall.host',
     'daecore.cli.uninstall.system',
@@ -63,6 +65,8 @@ _EXEMPT_ARGV = [
     ['daecore', 'doctor', '--fix', '--dry-run'],
     ['daecore', 'update', '--source', 'C:\\candidate'],
     ['daecore', 'models', 'prepare'],
+    ['daecore', 'forget', 'status'],
+    ['daecore', 'forget', 'undo', 'fg_' + '0' * 32],
     ['daecore', 'uninstall', '--dry-run'],
     ['daecore', 'uninstall', '--scope', 'user', '--yes'],
     ['daecore', 'uninstall', '--yes'],
@@ -102,7 +106,6 @@ def _run(argv, monkeypatch, *, handlers=None):
     """Drive _dispatch() with argv, optionally overriding the handler map."""
     monkeypatch.setattr(sys, 'argv', list(argv))
     stack = [
-        mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'),
         mock.patch.object(_parser, '_maybe_capture_drift'),
     ]
     if handlers is not None:
@@ -611,38 +614,30 @@ def test_indeterminate_json_refusal_carries_a_distinct_code(
 
 def _dispatch_observing_housekeeping(argv, monkeypatch, *, command):
     """Run _dispatch with the command's handler stubbed, returning the
-    passive/background mocks so a test can assert whether any hidden write
-    path ran."""
+    passive/background mocks so a test can assert whether hidden writes ran."""
     handlers = _parser._build_command_handlers()
     handlers[command] = lambda _args: exit_codes.OK
     monkeypatch.setattr(sys, 'argv', list(argv))
     with mock.patch(
             'daecore.cli.parser.dispatch._maybe_release_notice',
         ) as release_notice, \
-            mock.patch.object(_parser, '_maybe_autonomous_forget_sweep') as sweep, \
             mock.patch.object(_parser, '_maybe_capture_drift') as drift, \
             mock.patch.object(
                 _parser, '_build_command_handlers', return_value=handlers,
             ):
         code = _parser._dispatch()
-    return code, sweep, drift, release_notice
+    return code, drift, release_notice
 
 
 def test_fenced_dispatch_suppresses_autonomous_housekeeping(
     disabled_home, monkeypatch,
 ):
-    """An exempt operation on a fenced workspace must not run the sweep.
-
-    The forget sweep executes durable record deletions and rides on any
-    invocation; an operator running `daecore status` to INSPECT the fence
-    did not ask for deletions on the workspace they just fenced.
-    """
-    code, sweep, drift, release_notice = _dispatch_observing_housekeeping(
+    """An exempt operation on a fence must not run hidden writes."""
+    code, drift, release_notice = _dispatch_observing_housekeeping(
         ['daecore', 'status'], monkeypatch, command='status',
     )
 
     assert code == exit_codes.OK
-    sweep.assert_not_called()
     drift.assert_not_called()
     release_notice.assert_not_called()
 
@@ -654,24 +649,22 @@ def test_indeterminate_fence_also_suppresses_housekeeping(
         'daecore.sentinel.lifecycle.sentinel_state_any',
         lambda **_kwargs: 'indeterminate',
     )
-    code, sweep, _drift, release_notice = _dispatch_observing_housekeeping(
+    code, _drift, release_notice = _dispatch_observing_housekeeping(
         ['daecore', 'status'], monkeypatch, command='status',
     )
 
     assert code == exit_codes.OK
-    sweep.assert_not_called()
     release_notice.assert_not_called()
 
 
 def test_unfenced_dispatch_still_runs_housekeeping(enabled_home, monkeypatch):
     # Kills a mutant that suppresses housekeeping unconditionally: on an
     # enabled workspace the activation-opportunity contract stands.
-    code, sweep, drift, release_notice = _dispatch_observing_housekeeping(
+    code, drift, release_notice = _dispatch_observing_housekeeping(
         ['daecore', 'status'], monkeypatch, command='status',
     )
 
     assert code == exit_codes.OK
-    sweep.assert_called_once()
     drift.assert_called_once()
     release_notice.assert_called_once()
 

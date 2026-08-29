@@ -173,10 +173,6 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
         "portable-encrypted-import-v1",
     ): ("daecore.cli.portable_commands", "ENCRYPTED_IMPORT_RECOVERY_ADAPTER"),
     (
-        "daecore.cli.store.recover",
-        "forget-snapshot-recovery-v1",
-    ): _CONTINUATION_ADAPTER,
-    (
         "daecore.cli.memory.reclassify.apply",
         "classifier-restamp-v1",
     ): _CONTINUATION_ADAPTER,

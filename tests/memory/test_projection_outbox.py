@@ -690,17 +690,18 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_snapshot_replacement_rebuilds_outbox_from_current_records(tmp_path) -> None:
+def test_portable_replacement_rebuilds_outbox_from_current_records(tmp_path) -> None:
     backend = _backend(tmp_path)
     old = _record('old body')
     new = _record('replacement body')
     backend.commit_remember(old, _event(old))
 
-    backend.replace_snapshot_contents(
+    backend.commit_portable_import(
         records={new.id: new},
         events=[],
         edges={},
         bindings=[],
+        conversations=[],
     )
 
     assert backend.get_record(old.id) is None
@@ -711,14 +712,13 @@ def test_snapshot_replacement_rebuilds_outbox_from_current_records(tmp_path) -> 
     ]
 
 
-@pytest.mark.parametrize('replacement', ['snapshot', 'portable'])
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_full_replacement_requeues_a_delete_for_each_held_survivor(
-    tmp_path, replacement,
+    tmp_path,
 ) -> None:
     backend = _backend(tmp_path)
-    held = _record(f'{replacement} held body')
-    replacement_record = _record(f'{replacement} visible replacement')
+    held = _record('portable held body')
+    replacement_record = _record('portable visible replacement')
     backend.commit_remember(held, _event(held))
     conn = backend._connection()
     raw_payload = conn.execute(
@@ -736,21 +736,13 @@ def test_full_replacement_requeues_a_delete_for_each_held_survivor(
     )
     conn.commit()
 
-    if replacement == 'snapshot':
-        backend.replace_snapshot_contents(
-            records={replacement_record.id: replacement_record},
-            events=[],
-            edges={},
-            bindings=[],
-        )
-    else:
-        backend.commit_portable_import(
-            records={replacement_record.id: replacement_record},
-            events=[],
-            edges={},
-            bindings=[],
-            conversations=[],
-        )
+    backend.commit_portable_import(
+        records={replacement_record.id: replacement_record},
+        events=[],
+        edges={},
+        bindings=[],
+        conversations=[],
+    )
 
     pending = {
         item.record_id: item.op for item in backend.pending_projection()
@@ -759,45 +751,3 @@ def test_full_replacement_requeues_a_delete_for_each_held_survivor(
         held.id: 'delete',
         replacement_record.id: 'upsert',
     }
-
-
-@pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_snapshot_restore_keeps_an_undrained_forget_delete_obligation(
-    tmp_path,
-) -> None:
-    """A restore must not cancel an earlier forget's pending delete.
-
-    The forgotten record is already out of the records table, so a
-    rebuild-from-current-records would drop its
-    `delete` obligation entirely and the forgotten content keeps being
-    served from the retrieval index.
-    """
-    backend = _backend(tmp_path)
-    forgotten = _record('forgotten body')
-    survivor = _record('survivor body')
-    backend.commit_remember(forgotten, _event(forgotten))
-    backend.commit_remember(survivor, _event(survivor))
-    # Forget `forgotten`: row gone, delete obligation queued and undrained.
-    backend.commit_forget_state(records={survivor.id: survivor}, edges={})
-    # Drain everything the setup queued, so the only pending obligation left
-    # is the forget delete this test is about.
-    for item in backend.pending_projection():
-        if item.record_id != forgotten.id:
-            backend.complete_projection(item.seq)
-
-    restored = _record('restored body')
-    backend.commit_snapshot_restore(
-        records={survivor.id: survivor, restored.id: restored},
-        events=backend.list_events(),
-        edges={},
-        restored_ids={restored.id},
-    )
-
-    pending = {item.record_id: item.op for item in backend.pending_projection()}
-    assert pending.get(forgotten.id) == 'delete', (
-        'the undrained forget delete must survive an unrelated restore'
-    )
-    assert pending.get(restored.id) == 'upsert'
-    # An additive restore must not re-project records it never touched.
-    assert survivor.id not in pending
-    assert backend.get_record(restored.id) is not None

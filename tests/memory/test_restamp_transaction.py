@@ -196,10 +196,10 @@ def test_a_fault_between_record_and_event_rows_leaves_no_partial_state(
 
     original = sqlcipher_backend._event_row
 
-    def fault(event):
+    def fault(event, *, payload=None):
         if event.event_type is MemoryEventType.RESTAMPED:
             raise RuntimeError('injected event write failure')
-        return original(event)
+        return original(event, payload=payload)
 
     monkeypatch.setattr(sqlcipher_backend, '_event_row', fault)
     with _store(tmp_path) as store:

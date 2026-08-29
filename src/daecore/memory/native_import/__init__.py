@@ -15,7 +15,7 @@ chunks, but they are not embedded into the canonical corpus SQLite index
 during import; recall consumes them through the generated-memory store.
 
 The implementation lives in this package's modules — `intake` (source
-discovery, scanning, workspace mapping), `consent` (consent and tombstone
+discovery, scanning, workspace mapping), `consent` (consent
 state), `mapping` (file parsing and record creation), and `reconcile`
 (record reconciliation) — while this `__init__` remains the sole import
 and patch surface: it re-exports every function those modules define, and
@@ -37,20 +37,14 @@ from typing import Any
 
 from daecore.memory.coordinates import Origin
 from daecore.memory.native_import.consent import (  # noqa: F401
-    _append_import_tombstones,
     _consent_path,
     _consent_write_guard,
-    _import_tombstone_path,
     _save_consent_entries,
     _state_write_guard,
     consent_state,
     has_consent,
-    is_import_tombstoned,
-    read_import_tombstones,
     record_consent,
     record_import_complete,
-    write_import_tombstone,
-    write_import_tombstones_for_records,
 )
 from daecore.memory.native_import.intake import (  # noqa: F401
     _claude_project_workspaces,
@@ -96,7 +90,6 @@ SOURCE_CLAUDE = 'claude-code'
 SOURCE_CODEX = 'codex'
 CONSENT_FILENAME = 'external_imports.json'
 CONSENT_SCHEMA_VERSION = 1
-IMPORT_TOMBSTONES_FILENAME = 'import_tombstones.jsonl'
 # Source-FILE intake ceiling. A separate policy from the per-record content
 # ceiling, bounded by it: admitting a file larger than one record could hold
 # would guarantee refused chunks. Section parsing can still amplify an admitted
@@ -113,7 +106,6 @@ _TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
 # or `None` (force the observation-residual degraded path) is used verbatim.
 _AUTO_CLASSIFIER: Any = object()
 _CONSENT_WRITE_LOCK = threading.RLock()
-_TOMBSTONE_WRITE_LOCK = threading.RLock()
 _CONSENT_LOCK_TIMEOUT_SECONDS = 5.0
 
 
@@ -178,7 +170,6 @@ class NativeImportReport:
     records_imported: int = 0
     records_updated: int = 0
     skipped_unchanged: int = 0
-    skipped_tombstoned: int = 0
     skipped_oversize: int = 0
     records_withdrawn: int = 0
     records_pending_removal: int = 0
@@ -601,7 +592,6 @@ def _utc_now() -> str:
 __all__ = [
     'CONSENT_FILENAME',
     'CONSENT_SCHEMA_VERSION',
-    'IMPORT_TOMBSTONES_FILENAME',
     'MAX_NATIVE_MEMORY_BYTES',
     'NativeDetachPlan',
     'NativeImportFamily',
@@ -620,14 +610,10 @@ __all__ = [
     'has_consent',
     'import_native_memory_sources',
     'is_importable_native_memory_file',
-    'is_import_tombstoned',
     'list_native_import_families',
     'plan_native_import_detach',
-    'read_import_tombstones',
     'record_consent',
     'record_import_complete',
     'refresh_native_memory_source',
     'sync_native_memory_sources',
-    'write_import_tombstone',
-    'write_import_tombstones_for_records',
 ]

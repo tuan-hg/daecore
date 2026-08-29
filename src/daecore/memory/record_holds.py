@@ -82,9 +82,9 @@ def _insert_event(conn: Any, event: MemoryEvent) -> None:
     byte-comparable. Imported at call time because the backend reaches back
     into this module for hold decisions.
     """
-    from daecore.memory.sqlcipher_backend import _EVENT_INSERT_SQL, _event_row
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
 
-    conn.execute(_EVENT_INSERT_SQL, _event_row(event))
+    SqlcipherBackend._insert_event_core(conn, event)
 
 
 def create_hold(

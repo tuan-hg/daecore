@@ -1,7 +1,7 @@
 """Encrypted canonical generated-memory backend.
 
 Public API matches the public surface used by :class:`MemoryStore` and
-the forget protocol:
+the final-erasure engine:
 
   - ``read_records()`` / ``read_events()`` / ``read_edges()``
   - ``read_bindings()`` / ``write_bindings(bindings)``  (Memory Anchors)
@@ -12,12 +12,10 @@ the forget protocol:
   - ``commit_lifecycle_state(record, event=None)`` — an event-free repair or
     audited tier change whose fields do not enter the retrieval projection
   - the specialized atomic transactions (remember, correction, delivery
-    settlement, mirror reconciliation, import detach, forget state, portable
-    import, snapshot replacement/restore), each of which touches additional
-    tables or carries its own idempotency and recovery contract
+    settlement, mirror reconciliation, import detach, permanent erasure,
+    portable import), each of which touches additional tables or carries its
+    own idempotency and recovery contract
   - ``list_events()`` / ``list_edges()`` / ``last_observed_at()``
-  - ``_append_event_unlocked(event)`` (forget protocol calls this inside
-    its own ``MemoryStore._locked`` context)
 
 There is no general whole-table record, event, or edge writer: a semantic
 record change commits its lifecycle event in the same transaction. The sole
@@ -32,7 +30,7 @@ rehydration boundary.
 Lock semantics: the SQLCipher database has its own SQLite WAL coordinator,
 but the operator-facing ``MemoryStoreLockTimeout`` / ``MemoryStoreWriteError``
 exceptions remain authoritative — :class:`MemoryStore._locked` is the
-mutex callers acquire around multi-write transactions (forget snapshots,
+mutex callers acquire around multi-write transactions (erasure execution,
 multi-record activation). The backend does not duplicate that lock; it
 delegates to the store-level lock and lets SQLite WAL handle low-level
 serialization.
@@ -42,6 +40,7 @@ from __future__ import annotations
 import hmac
 import json
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import wraps
@@ -53,7 +52,15 @@ from daecore.memory.backend_errors import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
+from daecore.memory.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
+from daecore.memory.reference_cleanup import (
+    DROP_REFERENCE_VALUE,
+    owned_record_references,
+    owned_references,
+    scrub_owned_references,
+    scrub_record_references,
+)
 from daecore.memory.schema import (
     MemoryEdge,
     MemoryEvent,
@@ -94,6 +101,15 @@ _EVENT_INSERT_SQL = (
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 _RECORD_REVISION_KEY = 'record_revision'
+_ERASURE_FLOOR_KEY = ERASURE_GENERATION_FLOOR_META_KEY
+
+@dataclass
+class ErasureCommitCounts:
+    """What one committed erasure transaction actually removed."""
+
+    records_deleted: int = 0
+    events_deleted: int = 0
+    edges_deleted: int = 0
 
 
 @dataclass(frozen=True)
@@ -109,17 +125,7 @@ def _requires_store_effect(effect: Effect):
     def decorate(method):
         @wraps(method)
         def guarded(self, *args, **kwargs):
-            if getattr(self, '_recovery_artifact_peer', False):
-                # A snapshot peer writes a recovery artifact beside the
-                # canonical store; its writes are artifact mutations, never
-                # canonical-store effects, so operations that may take
-                # recovery snapshots (forget, its background sweep) need
-                # only the recovery-artifact claim.
-                require_operation_authority(
-                    Authority.RECOVERY_ARTIFACT, Effect.MUTATE,
-                )
-            else:
-                require_operation_authority(Authority.CANONICAL_STORE, effect)
+            require_operation_authority(Authority.CANONICAL_STORE, effect)
             return method(self, *args, **kwargs)
 
         return guarded
@@ -430,24 +436,6 @@ class SqlcipherBackend:
         self._connection()
         return type(self)(self.memory_dir, self._key, mode=self._mode)
 
-    def snapshot_backend(
-        self, memory_dir: Path | str, *, recovery_ro: bool = False,
-    ) -> SqlcipherBackend:
-        """Create a same-key peer for forget recovery snapshots.
-
-        Key bytes remain encapsulated by the encrypted backend; callers only
-        choose the snapshot directory and read-only posture. The peer is
-        marked as a recovery-artifact writer so its guarded methods demand
-        the recovery-artifact claim instead of canonical-store effects.
-        """
-        peer = type(self)(
-            memory_dir,
-            self._key,
-            mode='recovery-ro' if recovery_ro else 'active',
-        )
-        peer._recovery_artifact_peer = True
-        return peer
-
     def backup_to(self, destination: Path | str) -> Path:
         """Create a consistent same-key encrypted snapshot."""
 
@@ -554,6 +542,42 @@ class SqlcipherBackend:
             decoded = [self._decode_or_hold(row) for row in rows]
             yield [record for record in decoded if record is not None]
 
+    def record_erasure_target_rows(self) -> list[tuple[str, str]]:
+        """Every record's public id and authoritative incarnation id.
+
+        Held rows are included and no payload is decoded. Ordering remains
+        stable for approval output without making wall time part of erasure
+        identity.
+        """
+
+        return [
+            (str(row['id']), str(row['incarnation_id']))
+            for row in self._connection().execute(
+                'SELECT id, incarnation_id FROM records '
+                'ORDER BY created_at, id'
+            ).fetchall()
+        ]
+
+    def record_incarnations(self, record_ids: Iterable[str]) -> dict[str, str]:
+        """Indexed incarnation lookup for an exact planning set."""
+
+        ordered = tuple(dict.fromkeys(str(value) for value in record_ids))
+        out: dict[str, str] = {}
+        for offset in range(0, len(ordered), 400):
+            batch = ordered[offset:offset + 400]
+            if not batch:
+                continue
+            placeholders = ','.join('?' for _ in batch)
+            out.update({
+                str(row['id']): str(row['incarnation_id'])
+                for row in self._connection().execute(
+                    'SELECT id, incarnation_id FROM records '
+                    f'WHERE id IN ({placeholders})',
+                    batch,
+                ).fetchall()
+            })
+        return out
+
     def get_record(self, record_id: str) -> MemoryRecord | None:
         """O(1) single-record read by primary key — NOT a full-store scan.
 
@@ -593,6 +617,62 @@ class SqlcipherBackend:
         decoded = [self._decode_or_hold(row) for row in rows]
         return [record for record in decoded if record is not None]
 
+    def record_exists(self, record_id: str) -> bool:
+        """Identity-level presence check — held rows included.
+
+        Erasure planning must be able to seal a quarantined record: its
+        payload is unreadable, but its identity row is exactly what the
+        erasure transaction deletes, so existence here is decided without
+        decoding anything and without the hold exclusion serving reads apply.
+        """
+        row = self._connection().execute(
+            'SELECT 1 FROM records WHERE id = ?', (record_id,),
+        ).fetchone()
+        return row is not None
+
+    def held_record_ids(self) -> set[str]:
+        """Ids of every quarantined record row."""
+        return {
+            str(row['record_id'])
+            for row in self._connection().execute(
+                'SELECT record_id FROM record_holds'
+            ).fetchall()
+        }
+
+    def held_record_erasure_rows(self) -> list[tuple[str, str, str]]:
+        """Held identity, incarnation, and raw payload for scope planning.
+
+        Workspace erasure must include quarantined rows when their retained
+        payload still proves workspace attribution. It never treats a failed
+        decode as absence, and it reports rows whose attribution cannot be
+        read instead of guessing.
+        """
+
+        return [
+            (str(row['id']), str(row['incarnation_id']), str(row['payload']))
+            for row in self._connection().execute(
+                'SELECT record.id, record.incarnation_id, record.payload '
+                'FROM records AS record JOIN record_holds AS hold '
+                'ON hold.record_id = record.id ORDER BY record.id'
+            ).fetchall()
+        ]
+
+    def predecessor_ids_of(self, record_id: str) -> list[str]:
+        """Reverse supersession edge over the indexed column — held included.
+
+        ``predecessors_of`` serves recall and excludes quarantined rows; this
+        identity-level variant exists for erasure planning, where a held
+        predecessor revision must still enter the sealed record set. No
+        payload is decoded.
+        """
+        return [
+            str(row['id'])
+            for row in self._connection().execute(
+                'SELECT id FROM records WHERE superseded_by = ?',
+                (record_id,),
+            ).fetchall()
+        ]
+
     def _write_records_core(
         self, conn: Any, records: dict[str, MemoryRecord]
     ) -> None:
@@ -606,16 +686,85 @@ class SqlcipherBackend:
         ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
         for record in ordered:
             validate_record(record)
+        payloads = [(record, record.to_dict()) for record in ordered]
+        conn.execute(
+            "DELETE FROM durable_reference_index WHERE owner_kind = 'record' "
+            'AND owner_id NOT IN (SELECT record_id FROM record_holds)'
+        )
         conn.execute(
             'DELETE FROM records '
             'WHERE id NOT IN (SELECT record_id FROM record_holds)'
         )
         conn.executemany(
             _RECORD_INSERT_SQL,
-            [_record_row(record) for record in ordered],
+            (_record_row(record, payload=payload) for record, payload in payloads),
         )
+        reference_rows = [
+            ('record', record.id, target_id)
+            for record, payload in payloads
+            for target_id in sorted(owned_record_references(payload))
+        ]
+        if reference_rows:
+            conn.executemany(
+                'INSERT INTO durable_reference_index('
+                'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
+                reference_rows,
+            )
         self._invalidate_classifier_anchor_for_incomplete_records(conn, ordered)
         self._advance_record_revision_core(conn)
+
+    @staticmethod
+    def _record_references(record: MemoryRecord) -> set[str]:
+        return owned_record_references(record.to_dict())
+
+    @staticmethod
+    def _event_references(event: MemoryEvent) -> set[str]:
+        return SqlcipherBackend._event_references_from_payload(event.to_dict())
+
+    @staticmethod
+    def _event_references_from_payload(payload: dict[str, Any]) -> set[str]:
+        payload = dict(payload)
+        payload.pop('event_id', None)
+        payload.pop('record_id', None)
+        return owned_references(payload)
+
+    @staticmethod
+    def _replace_reference_index_core(
+        conn: Any,
+        *,
+        owner_kind: str,
+        owner_id: str,
+        references: set[str],
+    ) -> None:
+        conn.execute(
+            'DELETE FROM durable_reference_index '
+            'WHERE owner_kind = ? AND owner_id = ?',
+            (owner_kind, owner_id),
+        )
+        if references:
+            conn.executemany(
+                'INSERT INTO durable_reference_index('
+                'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
+                [
+                    (owner_kind, owner_id, target_id)
+                    for target_id in sorted(references)
+                ],
+            )
+
+    @staticmethod
+    def _insert_event_core(conn: Any, event: MemoryEvent) -> None:
+        payload = event.to_dict()
+        conn.execute(_EVENT_INSERT_SQL, _event_row(event, payload=payload))
+        SqlcipherBackend._replace_reference_index_core(
+            conn,
+            owner_kind='event',
+            owner_id=event.event_id,
+            references=SqlcipherBackend._event_references_from_payload(payload),
+        )
+
+    def _insert_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
+        for event in events:
+            self._insert_event_core(conn, event)
 
     def _upsert_record_core(self, conn: Any, record: MemoryRecord) -> None:
         from daecore.memory.validation import validate_record
@@ -626,7 +775,14 @@ class SqlcipherBackend:
         ).fetchone()
         if held is not None:
             raise ValueError(f'record {record.id!r} is held and cannot be mutated')
-        conn.execute(_RECORD_INSERT_SQL, _record_row(record))
+        payload = record.to_dict()
+        conn.execute(_RECORD_INSERT_SQL, _record_row(record, payload=payload))
+        self._replace_reference_index_core(
+            conn,
+            owner_kind='record',
+            owner_id=record.id,
+            references=owned_record_references(payload),
+        )
         self._invalidate_classifier_anchor_for_incomplete_records(conn, (record,))
         self._advance_record_revision_core(conn)
 
@@ -689,7 +845,7 @@ class SqlcipherBackend:
         try:
             conn.execute('BEGIN IMMEDIATE')
             self._upsert_record_core(conn, record)
-            conn.execute(_EVENT_INSERT_SQL, _event_row(event))
+            self._insert_event_core(conn, event)
             self._enqueue_projection_core(conn, record.id, 'upsert')
             if stamp_entry is not None:
                 self._append_stamp_core(conn, stamp_entry)
@@ -747,10 +903,7 @@ class SqlcipherBackend:
             conn.execute('BEGIN IMMEDIATE')
             for record in records:
                 self._upsert_record_core(conn, record)
-            conn.executemany(
-                _EVENT_INSERT_SQL,
-                [_event_row(event) for event in events],
-            )
+            self._insert_events_core(conn, events)
             if edges is not None:
                 self._write_edges_core(conn, edges)
             for record in records:
@@ -781,7 +934,7 @@ class SqlcipherBackend:
             conn.execute('BEGIN IMMEDIATE')
             self._upsert_record_core(conn, record)
             if event is not None:
-                conn.execute(_EVENT_INSERT_SQL, _event_row(event))
+                self._insert_event_core(conn, event)
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -807,10 +960,7 @@ class SqlcipherBackend:
             conn.execute('BEGIN IMMEDIATE')
             for record in records:
                 self._upsert_record_core(conn, record)
-            conn.executemany(
-                _EVENT_INSERT_SQL,
-                [_event_row(event) for event in events],
-            )
+            self._insert_events_core(conn, events)
             if enqueue_projection:
                 for record in records:
                     self._enqueue_projection_core(conn, record.id, 'upsert')
@@ -862,10 +1012,7 @@ class SqlcipherBackend:
             for record in records:
                 self._upsert_record_core(conn, record)
             if events:
-                conn.executemany(
-                    _EVENT_INSERT_SQL,
-                    [_event_row(event) for event in events],
-                )
+                self._insert_events_core(conn, events)
             for record_id, state in states.items():
                 if state is None:
                     conn.execute(
@@ -924,6 +1071,17 @@ class SqlcipherBackend:
                 raise ValueError(
                     'native import family changed after detach planning; re-run the plan'
                 )
+            conn.execute(
+                "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
+                'AND owner_id IN (SELECT event_id FROM events '
+                f'WHERE record_id IN ({placeholders}))',
+                ordered,
+            )
+            conn.execute(
+                "DELETE FROM durable_reference_index WHERE owner_kind = 'record' "
+                f'AND owner_id IN ({placeholders})',
+                ordered,
+            )
             for table in (
                 'events',
                 'memory_source_bindings',
@@ -958,49 +1116,294 @@ class SqlcipherBackend:
             raise
 
     @_requires_store_effect(Effect.MUTATE)
-    def commit_forget_state(
+    def commit_erasure(
         self,
+        targets: dict[str, str],
         *,
-        records: dict[str, MemoryRecord],
-        edges: dict[str, MemoryEdge],
-    ) -> None:
-        """Persist a forget's record and topology state as one transaction.
+        erasure_generation: int | None = None,
+    ) -> ErasureCommitCounts:
+        """Delete exact historical incarnations and indexed surviving refs.
 
-        Forgetting removes the record's lifecycle events and every delivered-
-        query link naming it; an occurrence those deletions orphaned is
-        deleted too. The receipt-settlement ledger survives so a replayed
-        acknowledgement can never recreate the erased evidence.
+        ``targets`` binds every public content-derived identity to the opaque
+        incarnation that the user approved. A crash retry therefore skips a
+        newly remembered incarnation of the same content. The reverse
+        reference index bounds survivor work to rows and events that actually
+        name an erased identity; the writer transaction never scans unrelated
+        payloads.
         """
+
+        target_map = {str(key): str(value) for key, value in targets.items()}
+        ordered_targets = sorted(target_map)
+        counts = ErasureCommitCounts()
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            old_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
+            current_incarnations: dict[str, str] = {}
+            for offset in range(0, len(ordered_targets), 400):
+                batch = ordered_targets[offset:offset + 400]
+                if not batch:
+                    continue
+                placeholders = ','.join('?' for _ in batch)
+                current_incarnations.update({
+                    str(row['id']): str(row['incarnation_id'])
+                    for row in conn.execute(
+                        'SELECT id, incarnation_id FROM records '
+                        f'WHERE id IN ({placeholders})',
+                        batch,
+                    ).fetchall()
+                })
+            # An absent row still owns stale durable references that must be
+            # scrubbed. A present row with a DIFFERENT incarnation is a later
+            # deliberate re-creation; preserve both it and its references.
+            erased = {
+                record_id
+                for record_id, incarnation_id in target_map.items()
+                if current_incarnations.get(record_id) in {None, incarnation_id}
             }
-            self._write_records_core(conn, records)
-            self._write_edges_core(conn, edges)
-            remaining_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
+            present = {
+                record_id
+                for record_id in erased
+                if current_incarnations.get(record_id) == target_map[record_id]
             }
-            removed = sorted(old_ids - remaining_ids)
-            for record_id in removed:
-                self._enqueue_projection_core(conn, record_id, 'delete')
-            if removed:
-                placeholders = ','.join('?' for _ in removed)
+
+            affected_records: set[str] = set()
+            affected_events: set[str] = set()
+            ordered_erased = sorted(erased)
+            for offset in range(0, len(ordered_erased), 400):
+                batch = ordered_erased[offset:offset + 400]
+                if not batch:
+                    continue
+                placeholders = ','.join('?' for _ in batch)
+                for row in conn.execute(
+                    'SELECT owner_kind, owner_id FROM durable_reference_index '
+                    f'WHERE target_id IN ({placeholders})',
+                    batch,
+                ).fetchall():
+                    if row['owner_kind'] == 'record':
+                        affected_records.add(str(row['owner_id']))
+                    else:
+                        affected_events.add(str(row['owner_id']))
+
+            held_ids: set[str] = set()
+            ordered_affected_records = sorted(affected_records)
+            for offset in range(0, len(ordered_affected_records), 400):
+                batch = ordered_affected_records[offset:offset + 400]
+                if not batch:
+                    continue
+                placeholders = ','.join('?' for _ in batch)
+                held_ids.update(
+                    str(row['record_id'])
+                    for row in conn.execute(
+                        'SELECT record_id FROM record_holds '
+                        f'WHERE record_id IN ({placeholders})',
+                        batch,
+                    ).fetchall()
+                )
+            from daecore.memory.record_holds import decode_record, payload_sha256
+
+            for survivor_id in sorted(affected_records - erased):
+                row = conn.execute(
+                    'SELECT payload FROM records WHERE id = ?',
+                    (survivor_id,),
+                ).fetchone()
+                if row is None:
+                    continue
+                if survivor_id in held_ids:
+                    try:
+                        payload = json.loads(row['payload'])
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    rewritten, changed = scrub_record_references(payload, erased)
+                    if not changed or not isinstance(rewritten, dict):
+                        continue
+                    if rewritten.get('superseded_by') is None:
+                        rewritten['superseded_at'] = None
+                    raw = json.dumps(rewritten, sort_keys=True)
+                    conn.execute(
+                        'UPDATE records SET payload = ?, superseded_by = ?, '
+                        'superseded_at = ? WHERE id = ?',
+                        (
+                            raw,
+                            rewritten.get('superseded_by'),
+                            rewritten.get('superseded_at'),
+                            survivor_id,
+                        ),
+                    )
+                    conn.execute(
+                        'UPDATE record_holds SET payload_sha256 = ? '
+                        'WHERE record_id = ?',
+                        (payload_sha256(raw), survivor_id),
+                    )
+                    self._replace_reference_index_core(
+                        conn,
+                        owner_kind='record',
+                        owner_id=survivor_id,
+                        references=owned_record_references(rewritten),
+                    )
+                    continue
+                record, failure = decode_record(survivor_id, row['payload'])
+                if failure is not None or record is None:
+                    raise MemoryStoreIntegrityError(
+                        f'reference-indexed survivor {survivor_id!r} cannot '
+                        'be decoded for erasure convergence'
+                    )
+                changed = False
+                if record.superseded_by in erased:
+                    record.superseded_by = None
+                    record.superseded_at = None
+                    changed = True
+                for field_name in (
+                    'linked_memory_ids',
+                    'tags',
+                    'evidence',
+                    'metadata',
+                    'code_anchors',
+                ):
+                    value = getattr(record, field_name)
+                    rewritten, field_changed = scrub_owned_references(
+                        value, erased,
+                    )
+                    if field_changed:
+                        setattr(record, field_name, rewritten)
+                        changed = True
+                if changed:
+                    record.updated_at = utc_now()
+                    self._upsert_record_core(conn, record)
+                    self._enqueue_projection_core(conn, survivor_id, 'upsert')
+
+            for event_id in sorted(affected_events):
+                row = conn.execute(
+                    'SELECT record_id, payload FROM events WHERE event_id = ?',
+                    (event_id,),
+                ).fetchone()
+                if row is None or str(row['record_id']) in erased:
+                    continue
+                try:
+                    event = MemoryEvent.from_dict(json.loads(row['payload']))
+                except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                    raise MemoryStoreIntegrityError(
+                        f'reference-indexed event {event_id!r} cannot be '
+                        'decoded for erasure convergence'
+                    ) from exc
+                reason, reason_changed = scrub_owned_references(
+                    event.reason, erased,
+                )
+                metadata, metadata_changed = scrub_owned_references(
+                    event.metadata, erased,
+                )
+                if reason_changed:
+                    event.reason = None if reason is DROP_REFERENCE_VALUE else reason
+                if metadata_changed:
+                    event.metadata = metadata
+                if reason_changed or metadata_changed:
+                    conn.execute('DELETE FROM events WHERE event_id = ?', (event_id,))
+                    self._insert_event_core(conn, event)
+
+            for offset in range(0, len(ordered_erased), 400):
+                batch = ordered_erased[offset:offset + 400]
+                if not batch:
+                    continue
+                placeholders = ','.join('?' for _ in batch)
+                event_ids = [
+                    str(row['event_id'])
+                    for row in conn.execute(
+                        f'SELECT event_id FROM events WHERE record_id IN ({placeholders})',
+                        batch,
+                    ).fetchall()
+                ]
+                for table in (
+                    'events',
+                    'memory_source_bindings',
+                    'mirror_reconcile_state',
+                    'record_holds',
+                    'stamp_ledger',
+                ):
+                    cursor = conn.execute(
+                        f'DELETE FROM "{table}" WHERE record_id IN ({placeholders})',
+                        batch,
+                    )
+                    if table == 'events':
+                        counts.events_deleted += max(0, cursor.rowcount)
+                cursor = conn.execute(
+                    f'DELETE FROM coactivation_edges WHERE source_id IN ({placeholders}) '
+                    f'OR target_id IN ({placeholders})',
+                    (*batch, *batch),
+                )
+                counts.edges_deleted += max(0, cursor.rowcount)
+                if event_ids:
+                    event_placeholders = ','.join('?' for _ in event_ids)
+                    conn.execute(
+                        "DELETE FROM durable_reference_index "
+                        "WHERE owner_kind = 'event' "
+                        f'AND owner_id IN ({event_placeholders})',
+                        event_ids,
+                    )
+                present_batch = [value for value in batch if value in present]
+                if present_batch:
+                    present_placeholders = ','.join('?' for _ in present_batch)
+                    conn.execute(
+                        'DELETE FROM records '
+                        f'WHERE id IN ({present_placeholders}) AND ('
+                        + ' OR '.join('id = ? AND incarnation_id = ?' for _ in present_batch)
+                        + ')',
+                        (
+                            *present_batch,
+                            *(
+                                item
+                                for record_id in present_batch
+                                for item in (record_id, target_map[record_id])
+                            ),
+                        ),
+                    )
+                    conn.execute(
+                        "DELETE FROM durable_reference_index "
+                        "WHERE owner_kind = 'record' "
+                        f'AND owner_id IN ({present_placeholders})',
+                        present_batch,
+                    )
+                counts.records_deleted += len(present_batch)
+                for record_id in present_batch:
+                    self._enqueue_projection_core(conn, record_id, 'delete')
                 conn.execute(
-                    f'DELETE FROM events WHERE record_id IN ({placeholders})',
-                    removed,
+                    'DELETE FROM durable_reference_index '
+                    f'WHERE target_id IN ({placeholders})',
+                    batch,
                 )
-                self._delete_query_result_links_core(
-                    conn,
-                    memory_ids=removed,
+            self._delete_query_result_links_core(
+                conn, memory_ids=ordered_erased,
+            )
+            if erasure_generation is not None:
+                conn.execute(
+                    'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
+                    'ON CONFLICT(key) DO UPDATE SET value = excluded.value '
+                    'WHERE CAST(excluded.value AS INTEGER) > '
+                    'CAST(daecore_meta.value AS INTEGER)',
+                    (_ERASURE_FLOOR_KEY, str(max(0, int(erasure_generation)))),
                 )
+            if erased:
+                self._advance_record_revision_core(conn)
             conn.commit()
+            return counts
         except BaseException:
             conn.rollback()
             raise
+
+    def erasure_generation_floor(self) -> int:
+        """The monotone completed-erasure floor this store proves existed."""
+        row = self._connection().execute(
+            'SELECT value FROM daecore_meta WHERE key = ?',
+            (_ERASURE_FLOOR_KEY,),
+        ).fetchone()
+        if row is None:
+            return 0
+        try:
+            return max(0, int(str(row['value']).strip()))
+        except (TypeError, ValueError) as exc:
+            raise MemoryStoreIntegrityError(
+                'the stored erasure-generation floor is malformed'
+            ) from exc
 
     # ------------------------------------------------------------------
     # Trusted-delivery settlement and encrypted query history
@@ -1174,10 +1577,7 @@ class SqlcipherBackend:
             for record in records:
                 self._upsert_record_core(conn, record)
             if events:
-                conn.executemany(
-                    _EVENT_INSERT_SQL,
-                    [_event_row(event) for event in events],
-                )
+                self._insert_events_core(conn, events)
             # Deliberately NO projection obligation. Settlement mutates only
             # lifecycle fields and `updated_at`, and the current projection
             # carries neither — `record_to_chunk` projects `observed_at`, not
@@ -1547,16 +1947,16 @@ class SqlcipherBackend:
     def _write_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
         """Replace exact current event state inside a larger transaction.
 
-        Portable import, recovery, and fixture snapshot replacement preserve
-        every current event supplied by their already-validated payloads.
-        Non-current vocabulary cannot construct ``MemoryEvent`` and therefore
-        never reaches this writer.
+        Portable import and exact fixture seeding preserve every current event
+        supplied by their already-validated payloads. Non-current vocabulary
+        cannot construct ``MemoryEvent`` and therefore never reaches this
+        writer.
         """
-        conn.execute('DELETE FROM events')
-        conn.executemany(
-            _EVENT_INSERT_SQL,
-            [_event_row(event) for event in events],
+        conn.execute(
+            "DELETE FROM durable_reference_index WHERE owner_kind = 'event'"
         )
+        conn.execute('DELETE FROM events')
+        self._insert_events_core(conn, events)
 
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
         """Return recent events for the engine's intake-pressure check.
@@ -1665,11 +2065,10 @@ class SqlcipherBackend:
     def _append_event_unlocked(self, event: MemoryEvent) -> None:
         """Append a single event without acquiring the store-level lock.
 
-        The forget protocol and engine call this inside a
-        ``MemoryStore._locked`` context.
+        Callers invoke this inside their own ``MemoryStore._locked`` context.
         """
         conn = self._connection()
-        conn.execute(_EVENT_INSERT_SQL, _event_row(event))
+        self._insert_event_core(conn, event)
         conn.commit()
 
     # ------------------------------------------------------------------
@@ -1807,6 +2206,7 @@ class SqlcipherBackend:
         edges: dict[str, MemoryEdge],
         bindings: list[dict[str, Any]],
         conversations: list[dict[str, Any]],
+        erasure_generation: int = 0,
     ) -> None:
         """Replace every portable memory table as one crash-atomic unit.
 
@@ -1844,8 +2244,19 @@ class SqlcipherBackend:
             # against the imported dataset.
             self._delete_query_result_links_core(conn, all_links=True)
             conn.execute('DELETE FROM delivery_receipts')
+            # The erasure generation survives replacement. It proves which
+            # permanent authority generation this store has applied; a fresh
+            # dataset cannot move that proof backward.
             conn.execute(
-                "DELETE FROM daecore_meta WHERE key != 'encrypted_schema_version'"
+                'DELETE FROM daecore_meta WHERE key NOT IN (?, ?)',
+                ('encrypted_schema_version', _ERASURE_FLOOR_KEY),
+            )
+            conn.execute(
+                'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value = excluded.value '
+                'WHERE CAST(excluded.value AS INTEGER) > '
+                'CAST(daecore_meta.value AS INTEGER)',
+                (_ERASURE_FLOOR_KEY, str(max(0, int(erasure_generation)))),
             )
             conn.commit()
         except BaseException:
@@ -1858,105 +2269,6 @@ class SqlcipherBackend:
 
     def _ensure_dir(self) -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
-
-    # ------------------------------------------------------------------
-    # Atomic snapshot seeding and recovery
-    # ------------------------------------------------------------------
-
-    @_requires_store_effect(Effect.REPLACE)
-    def replace_snapshot_contents(
-        self,
-        *,
-        records: dict[str, MemoryRecord],
-        events: list[MemoryEvent],
-        edges: dict[str, MemoryEdge],
-        bindings: list[dict[str, Any]] | None,
-    ) -> None:
-        """Replace snapshot-owned tables as one crash-atomic transaction.
-
-        ``bindings=None`` leaves the existing binding table untouched.
-        Projection obligations are rebuilt from the resulting record set.
-        """
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            old_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
-            }
-            self._write_records_core(conn, records)
-            self._write_events_core(conn, events)
-            self._write_edges_core(conn, edges)
-            if bindings is not None:
-                self._write_bindings_core(conn, bindings)
-            remaining_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
-            }
-            removed_ids = old_ids - remaining_ids
-            self._rebuild_projection_outbox_core(
-                conn,
-                old_ids=old_ids,
-                remaining_ids=remaining_ids,
-            )
-            self._delete_query_result_links_core(
-                conn,
-                memory_ids=sorted(removed_ids),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-
-    @_requires_store_effect(Effect.REPLACE)
-    def commit_snapshot_restore(
-        self,
-        *,
-        records: dict[str, MemoryRecord],
-        events: list[MemoryEvent] | None,
-        edges: dict[str, MemoryEdge],
-        restored_ids: set[str],
-    ) -> None:
-        """Persist a snapshot restore's records+events+edges ATOMICALLY.
-
-        Uses one ``BEGIN IMMEDIATE`` (a crash rolls the whole restore back) but
-        does not reset the projection outbox. A restore is additive, and
-        clearing the outbox would discard
-        pending obligations for records this restore never touched — a
-        `delete` queued by an earlier forget would be silently dropped and
-        the forgotten content would keep being served from the index. Only
-        the restored ids get an obligation, so an unrelated restore cannot
-        re-project the whole store either.
-
-        ``events=None`` leaves the event history exactly as it is; the
-        caller appends instead. It exists for a caller that could not read
-        the current history and therefore must not rewrite it.
-        """
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            old_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
-            }
-            self._write_records_core(conn, records)
-            if events is not None:
-                self._write_events_core(conn, events)
-            self._write_edges_core(conn, edges)
-            for record_id in sorted(restored_ids):
-                self._enqueue_projection_core(conn, record_id, 'upsert')
-            remaining_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
-            }
-            self._delete_query_result_links_core(
-                conn,
-                memory_ids=sorted(old_ids - remaining_ids),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
 
     # ------------------------------------------------------------------
     # Store-wide meta k/v (inside store.enc)
@@ -2002,7 +2314,11 @@ class SqlcipherBackend:
 # ----------------------------------------------------------------------
 
 
-def _record_row(record: MemoryRecord) -> tuple:
+def _record_row(
+    record: MemoryRecord,
+    *,
+    payload: dict[str, Any] | None = None,
+) -> tuple:
     """Build the explicit-column tuple for the records INSERT.
 
     The payload column stores the full to_dict() JSON; explicit columns
@@ -2010,9 +2326,10 @@ def _record_row(record: MemoryRecord) -> tuple:
     from payload so any future field added to MemoryRecord without a
     column update still survives round-trip.
     """
-    d = record.to_dict()
+    d = record.to_dict() if payload is None else payload
     return (
         d['id'],
+        d['incarnation_id'],
         d['content'],
         d['origin'],
         d.get('origin_subtype'),
@@ -2039,8 +2356,12 @@ def _record_row(record: MemoryRecord) -> tuple:
     )
 
 
-def _event_row(event: MemoryEvent) -> tuple:
-    d = event.to_dict()
+def _event_row(
+    event: MemoryEvent,
+    *,
+    payload: dict[str, Any] | None = None,
+) -> tuple:
+    d = event.to_dict() if payload is None else payload
     return (
         d['event_id'],
         d['record_id'],

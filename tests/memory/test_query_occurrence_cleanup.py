@@ -42,11 +42,10 @@ def _settle(store: MemoryStore, occurrence_id: str, records) -> None:
     )
 
 
-def _forget_backend_state(store: MemoryStore, survivors) -> None:
-    store.backend.commit_forget_state(
-        records={record.id: record for record in survivors},
-        edges={},
-    )
+def _erase(store: MemoryStore, records) -> None:
+    store.backend.commit_erasure({
+        record.id: record.incarnation_id for record in records
+    })
 
 
 def test_occurrence_survives_until_its_final_result_link_is_deleted(tmp_path) -> None:
@@ -55,15 +54,15 @@ def test_occurrence_survives_until_its_final_result_link_is_deleted(tmp_path) ->
     second = _remember(store, 'second delivered memory')
     _settle(store, 'occ-shared', [first, second])
 
-    _forget_backend_state(store, [second])
+    _erase(store, [first])
     occurrence = store.delivered_query('occ-shared')
     assert occurrence is not None
     assert [link['memory_id'] for link in occurrence['links']] == [second.id]
 
-    _forget_backend_state(store, [])
+    _erase(store, [second])
     assert store.delivered_query('occ-shared') is None
     # Retrying an already-completed removal changes nothing and does not fail.
-    _forget_backend_state(store, [])
+    _erase(store, [second])
     assert store.delivered_query('occ-shared') is None
 
 
@@ -99,7 +98,7 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
         now=at,
     )
 
-    _forget_backend_state(store, [])
+    _erase(store, [record])
 
     occurrence = store.delivered_query('occ-corpus-history')
     assert occurrence is not None
@@ -168,7 +167,7 @@ def test_link_and_final_occurrence_deletion_roll_back_together(tmp_path) -> None
     conn.commit()
 
     with pytest.raises(Exception, match='injected occurrence failure'):
-        _forget_backend_state(store, [])
+        _erase(store, [record])
 
     assert store.get(record.id) is not None
     occurrence = store.delivered_query('occ-rollback')
@@ -177,7 +176,7 @@ def test_link_and_final_occurrence_deletion_roll_back_together(tmp_path) -> None
 
     conn.execute('DROP TRIGGER refuse_occurrence_delete')
     conn.commit()
-    _forget_backend_state(store, [])
+    _erase(store, [record])
     assert store.delivered_query('occ-rollback') is None
 
 
@@ -202,38 +201,17 @@ def test_reading_an_existing_orphan_never_performs_cleanup(tmp_path) -> None:
     ).fetchone() is not None
 
 
-@pytest.mark.parametrize('mutation', ['detach', 'snapshot-replace', 'snapshot-restore'])
+@pytest.mark.parametrize('mutation', ['detach', 'erasure'])
 def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation) -> None:
     store = MemoryStore(tmp_path)
     removed = _remember(store, f'{mutation} removed record')
     survivor = _remember(store, f'{mutation} survivor record')
     _settle(store, f'occ-{mutation}', [removed, survivor])
-    records = {survivor.id: survivor}
 
     if mutation == 'detach':
         store.backend.commit_import_detach({removed.id})
-    elif mutation == 'snapshot-replace':
-        with offline_store_operation('daecore.cli.store.restore'):
-            store.backend.replace_snapshot_contents(
-                records=records,
-                events=[
-                    event for event in store.list_events()
-                    if event.record_id == survivor.id
-                ],
-                edges={},
-                bindings=None,
-            )
     else:
-        with offline_store_operation('daecore.cli.store.restore'):
-            store.backend.commit_snapshot_restore(
-                records=records,
-                events=[
-                    event for event in store.list_events()
-                    if event.record_id == survivor.id
-                ],
-                edges={},
-                restored_ids={survivor.id},
-            )
+        store.backend.commit_erasure({removed.id: removed.incarnation_id})
 
     occurrence = store.delivered_query(f'occ-{mutation}')
     assert occurrence is not None
@@ -257,14 +235,13 @@ def test_portable_replacement_clears_query_links_and_occurrences_together(tmp_pa
     assert store.delivered_query('occ-portable') is None
 
 
-@pytest.mark.parametrize('mutation', ['snapshot-replace', 'snapshot-restore'])
-def test_snapshot_mutation_preserves_links_to_held_records_that_still_exist(
-    tmp_path, mutation,
+def test_erasing_other_records_preserves_links_to_held_records_that_still_exist(
+    tmp_path,
 ) -> None:
     store = MemoryStore(tmp_path)
-    held = _remember(store, f'{mutation} held record')
-    survivor = _remember(store, f'{mutation} readable record')
-    _settle(store, f'occ-held-{mutation}', [held])
+    held = _remember(store, 'held record with delivered evidence')
+    other = _remember(store, 'independently erased record')
+    _settle(store, 'occ-held', [held])
     conn = store.backend._connection()
     raw_payload = conn.execute(
         'SELECT payload FROM records WHERE id = ?', (held.id,),
@@ -280,27 +257,12 @@ def test_snapshot_mutation_preserves_links_to_held_records_that_still_exist(
         (held.id, payload_sha256(raw_payload)),
     )
     conn.commit()
-    records = {survivor.id: survivor}
 
-    with offline_store_operation('daecore.cli.store.restore'):
-        if mutation == 'snapshot-replace':
-            store.backend.replace_snapshot_contents(
-                records=records,
-                events=store.list_events(),
-                edges={},
-                bindings=None,
-            )
-        else:
-            store.backend.commit_snapshot_restore(
-                records=records,
-                events=None,
-                edges={},
-                restored_ids={survivor.id},
-            )
+    store.backend.commit_erasure({other.id: other.incarnation_id})
 
     assert conn.execute(
         'SELECT 1 FROM records WHERE id = ?', (held.id,),
     ).fetchone() is not None
-    occurrence = store.delivered_query(f'occ-held-{mutation}')
+    occurrence = store.delivered_query('occ-held')
     assert occurrence is not None
     assert [link['memory_id'] for link in occurrence['links']] == [held.id]

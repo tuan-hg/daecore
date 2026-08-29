@@ -523,40 +523,6 @@ _AUDIT_EVENTS = {
         'operator': STR,
         'cwd': STR,
     }),
-    'forget_requested': _schema({
-        'forget_id': STR,
-        'selector': DICT,
-        'record_count': INT,
-        'operator': STR,
-    }),
-    'forget_confirmed': _schema({
-        'forget_id': STR,
-        'execute_after': STR,
-        'recovery_expires_at': STR,
-        'operator': STR,
-    }),
-    'forget_aborted': _schema({
-        'forget_id': STR,
-        'operator': STR,
-    }),
-    'forget_executed': _schema({
-        'forget_id': STR,
-        'record_count': INT,
-        'snapshot_path': NULLABLE_STR,
-        'operator': STR,
-    }, optional={
-        # Discriminates an autonomous startup/entry-path sweep
-        # ('autonomous') from an operator `forget --execute-due'
-        # ('operator'). Optional so historical rows without it still
-        # validate; the executor always emits it going forward.
-        'trigger': STR,
-    }),
-    'forget_recovered': _schema({
-        'forget_id': STR,
-        'snapshot_path': STR,
-        'record_count': INT,
-        'operator': STR,
-    }),
 }
 
 _LEGACY_NATIVE_PRUNE_EVENT = _schema({

@@ -59,6 +59,9 @@ class CheckpointRestoreResult:
     replaced_existing: bool
     index_rebuilt: bool
     index_chunk_count: int
+    # Records the permanent erasure authority removed after verification:
+    # checkpoint history predating a completed erasure cannot republish it.
+    erasure_refused_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

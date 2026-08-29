@@ -232,6 +232,11 @@ def background_mutation_unit(
     initiator = next(iter(descriptor.initiators))
     if initiator not in {Initiator.SCHEDULER, Initiator.WATCHER, Initiator.CONVERGENCE}:
         raise RuntimeError(f"background operation initiator is invalid: {operation_type}")
+    current = current_operation_context()
+    if current is not None and current.descriptor.operation_type == operation_type:
+        with get_quiescence_controller().mutation_unit(name) as admitted:
+            yield admitted
+        return
     entered = False
     try:
         # Cadence deferral is expected control flow, not an operator-facing

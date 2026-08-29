@@ -1,364 +1,390 @@
-"""Operator forget and recovery CLI commands."""
+"""The `daecore forget` command: schedule, inspect, and undo final erasure.
+
+One leaf owns three actions. A ``mem_`` reference, ``--workspace``, or
+``--all`` schedules permanent erasure after the fixed 24-hour wait; ``forget
+status [REQUEST]`` reads encrypted request state without executing anything;
+``forget undo REQUEST`` cancels a still-pending request. The handler is an
+adapter: resolution, approval, the delay, and the state machine live in
+:mod:`daecore.memory.forget`.
+
+Approval rules are strict. Interactive scheduling renders the complete
+bounded impact and requires the exact typed confirmation phrase; ``--yes``
+approves that same displayed impact for explicitly unattended use and never
+shortens the wait; ``--json`` never implies approval, so scheduling with
+``--json`` and no ``--yes`` refuses before anything is written.
+"""
 from __future__ import annotations
 
 import sys
-import uuid
-from pathlib import Path
 
 from daecore import term
-from daecore.cli import exit_codes
+from daecore.cli import exit_codes, machine
 from daecore.cli.common import _load_config
+from daecore.evidence_identity import (
+    EvidenceIdentityError,
+    abbreviate_many,
+)
 from daecore.memory.forget import (
+    FORGET_DELAY,
     ForgetError,
-    ForgetSelector,
-    cancel_forget,
-    execute_due_forgets,
-    list_forgets,
+    ForgetPlan,
+    ForgetRequest,
+    find_request,
+    list_requests,
     plan_forget,
-    recover_forget_snapshot,
     schedule_forget,
+    undo_forget,
 )
 from daecore.time_utils import format_time
 
+FORGET_RESULT_SCHEMA_VERSION = 1
+"""Stable machine-output schema for every `forget` action's --json result."""
 
-def _selector_from_args(args) -> ForgetSelector:
-    return ForgetSelector(
-        workspace=args.workspace,
-        before=args.before,
-        all_records=bool(args.all),
-    )
+_PERMANENCE_DISCLOSURE = (
+    'Execution is permanent: Daecore prevents its own restore, import, '
+    'replay, and rebuild paths from reviving erased memory, and no recovery '
+    'snapshot is kept. Copies managed outside Daecore are not affected.'
+)
 
 
-def _print_plan_warning(plan, *, connected: bool = False) -> None:
-    selector_type = plan.selector['type']
-    if not connected:
-        term.header('Forget request', 'scheduled destruction', stream=sys.stdout)
-    if selector_type == 'all':
-        term.step(
-            'warn',
-            'Full generated-memory reset',
-            detail=(
-                f'will erase all {plan.record_count} generated-memory '
-                'record(s) under this Daecore install'
-            ),
-            stream=sys.stdout,
+def _usage_error(message: str, *, json_mode: bool = False) -> int:
+    if json_mode:
+        # `forget` is a CONTRACTED machine surface: with --json even a shape
+        # error must arrive as the stable envelope, not loose stderr text.
+        machine.emit_error(
+            message,
+            schema_version=FORGET_RESULT_SCHEMA_VERSION,
+            code='usage',
         )
+    else:
+        term.step('fail', message, stream=sys.stderr)
+        term.fix_hint('daecore forget --help', stream=sys.stderr)
+    return exit_codes.USAGE
+
+
+def _render_failure(label: str, exc: Exception, *, fix: str, json_mode: bool) -> int:
+    if json_mode:
+        machine.emit_error(
+            f'{label}: {exc}',
+            schema_version=FORGET_RESULT_SCHEMA_VERSION,
+        )
+    else:
+        term.step('fail', label, detail=str(exc), stream=sys.stderr)
+        term.fix_hint(fix, stream=sys.stderr)
+    return exit_codes.FAILED
+
+
+def _scope_label(scope: dict) -> str:
+    kind = scope.get('kind')
+    if kind == 'record':
+        return f'memory {scope.get("reference", "")}'
+    if kind == 'workspace':
+        return (
+            f'workspace {scope.get("workspace_label") or scope.get("workspace_id")}'
+        )
+    return 'ALL owned memory'
+
+
+def _request_payload(request: ForgetRequest) -> dict:
+    return {
+        'request_id': request.request_id,
+        'status': request.status,
+        'scope': dict(request.scope),
+        'record_count': request.record_count,
+        'created_at': format_time(request.created_at),
+        'execute_after': format_time(request.execute_after),
+        'undone_at': (
+            format_time(request.undone_at) if request.undone_at else None
+        ),
+        'completed_at': (
+            format_time(request.completed_at) if request.completed_at else None
+        ),
+        'last_error': request.last_error,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Scheduling
+# ---------------------------------------------------------------------------
+
+
+def _render_impact(plan: ForgetPlan) -> None:
+    count = plan.record_count
+    noun = 'memory record' if count == 1 else 'memory records'
+    term.step(
+        'warn',
+        'Permanent erasure request',
+        detail=f'{count} {noun} · {_scope_label(plan.scope)}',
+        stream=sys.stdout,
+    )
+    sample = abbreviate_many(plan.record_ids[:5])
+    if sample:
+        remainder = count - len(sample)
+        listed = ', '.join(sample)
+        if remainder > 0:
+            listed += f', and {remainder} more'
+        term.step('info', 'Selected records', detail=listed, stream=sys.stdout)
+    if plan.quarantined_count:
+        noun_q = 'record' if plan.quarantined_count == 1 else 'records'
         term.step(
             'info',
-            'OS keychain re-authentication is not available yet; '
-            'exact typed confirmation is required.',
+            f'{plan.quarantined_count} quarantined {noun_q} included',
+            detail='content is unreadable but will be permanently erased',
+            stream=sys.stdout,
+        )
+    if plan.unattributable_held_count:
+        noun_q = (
+            'record' if plan.unattributable_held_count == 1 else 'records'
+        )
+        term.step(
+            'warn',
+            f'{plan.unattributable_held_count} quarantined {noun_q} NOT included',
+            detail=(
+                'quarantined content cannot be attributed to a workspace; '
+                'erase it with an exact reference or --all'
+            ),
             persistent=True,
             stream=sys.stdout,
         )
-    elif selector_type == 'workspace':
-        workspace_label = plan.selector["workspace_id"]
-        try:
-            from daecore.workspace.registry import load_registry
-            from daecore.workspace.scope import display_label
+    term.step(
+        'info',
+        f'Erasure waits {int(FORGET_DELAY.total_seconds() // 3600)} hours',
+        detail='undo is available until execution begins',
+        persistent=True,
+        stream=sys.stdout,
+    )
+    term.step(
+        'info',
+        _PERMANENCE_DISCLOSURE,
+        persistent=True,
+        stream=sys.stdout,
+    )
 
-            registry = load_registry()
-            entry = registry.get(workspace_label)
-            if entry is not None:
-                workspace_label = display_label(entry, registry)
-        except (OSError, ValueError):
-            pass
-        term.step(
-            'warn',
-            'Workspace-selected generated-memory reset',
-            detail=(
-                f'will erase {plan.record_count} generated-memory record(s) '
-                f'attributed to {workspace_label}'
-            ),
-            stream=sys.stdout,
+
+def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
+    if json_mode:
+        machine.emit_success(
+            {'action': 'scheduled', **_request_payload(request)},
+            schema_version=FORGET_RESULT_SCHEMA_VERSION,
         )
-    else:
-        term.step(
-            'warn',
-            'Time-bounded generated-memory reset',
-            detail=(
-                f'will erase {plan.record_count} generated-memory record(s) '
-                f'created before {plan.selector["before"]}'
-            ),
-            stream=sys.stdout,
-        )
-
-
-def _render_failure(label: str, exc: Exception, *, fix: str) -> None:
-    term.step('fail', label, detail=str(exc), stream=sys.stderr)
-    term.fix_hint(fix, stream=sys.stderr)
+        return
+    term.panel(
+        'forget request',
+        [
+            ('request_id', request.request_id),
+            ('records', str(request.record_count)),
+            ('erases_after', format_time(request.execute_after)),
+        ],
+        stream=sys.stdout,
+    )
+    term.step(
+        'info',
+        'undo before the deadline',
+        detail=f'daecore forget undo {request.request_id}',
+        persistent=True,
+        stream=sys.stdout,
+    )
 
 
 def _schedule(args) -> int:
+    json_mode = bool(args.json)
+    reference = args.target
+    if args.request is not None:
+        return _usage_error(
+            'a scheduling request takes one scope only; '
+            f'unexpected extra argument {args.request!r}',
+            json_mode=json_mode,
+        )
+    selectors = sum(
+        1 for chosen in (reference, args.workspace, args.all) if chosen
+    )
+    if selectors != 1:
+        return _usage_error(
+            'choose exactly one erasure scope: a mem_ reference, '
+            '--workspace WORKSPACE, or --all',
+            json_mode=json_mode,
+        )
+    if json_mode and not args.yes:
+        machine.emit_error(
+            'scheduling erasure with --json requires --yes: machine output '
+            'never implies approval, so nothing was scheduled',
+            schema_version=FORGET_RESULT_SCHEMA_VERSION,
+            code='approval-required',
+        )
+        return exit_codes.FAILED
     config = _load_config(args)
-    with term.lifecycle('Forget request', stream=sys.stdout) as flow:
-        selector = _selector_from_args(args)
-        flow.stage('resolved', 'Resolving destructive plan', detail='generated memory')
+    try:
+        plan = plan_forget(
+            config,
+            reference=reference,
+            workspace=args.workspace,
+            all_records=bool(args.all),
+        )
+    except (ForgetError, EvidenceIdentityError, OSError) as exc:
+        return _render_failure(
+            'erasure planning failed', exc,
+            fix='daecore forget --help', json_mode=json_mode,
+        )
+    if not json_mode:
+        _render_impact(plan)
+    if not args.yes:
         try:
-            plan = plan_forget(config, selector)
-        except (ForgetError, OSError) as exc:
-            _render_failure(
-                'forget planning failed',
-                exc,
-                fix='daecore store forget --help',
+            # No injected reader: the shared prompt refuses on a
+            # non-interactive stdin, so piped automation can never satisfy
+            # the typed phrase — unattended approval is exactly what --yes
+            # exists to make explicit.
+            confirmed = term.typed_confirm(
+                'Confirm permanent erasure',
+                plan.confirmation_phrase,
             )
-            flow.finish(
-                'failed',
-                detail='requested forget intent is ambiguous or unsafe; nothing changed',
+        except RuntimeError as exc:
+            term.step(
+                'fail',
+                'erasure not scheduled',
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+            term.fix_hint(
+                'run in an interactive terminal, or approve the same displayed '
+                'impact explicitly with --yes',
+                stream=sys.stderr,
             )
             return exit_codes.FAILED
-        flow.stage(
-            'preflight',
-            'Reviewing blast radius',
-            detail=f'{plan.record_count} record(s)',
-        )
-        _print_plan_warning(plan, connected=True)
-        flow.stage('approval', 'Typed confirmation', detail='exact phrase required')
-        confirmed = term.typed_confirm(
-            'Confirm scheduled destruction',
-            plan.confirmation_phrase,
-            input_fn=input,
-        )
         if not confirmed:
             term.step(
                 'warn',
-                'forget scheduling canceled',
+                'erasure not scheduled',
                 detail='confirmation did not match the required phrase',
                 stream=sys.stderr,
             )
-            flow.finish('interrupted', detail='no forget operation was scheduled')
             return exit_codes.FAILED
-        flow.approval_granted(detail='typed confirmation matched')
-        flow.stage('apply', 'Scheduling delayed destruction', detail='with recovery snapshot')
-        try:
-            result = schedule_forget(
-                config,
-                selector,
-                confirmation=plan.confirmation_phrase,
-            )
-        except (ForgetError, OSError) as exc:
-            _render_failure(
-                'forget scheduling failed',
-                exc,
-                fix='daecore store forget --help',
-            )
-            flow.finish('failed', detail='forget operation was not scheduled')
-            return exit_codes.FAILED
-        flow.stage('verify', 'Schedule receipt', detail=result.forget_id)
-        term.panel(
-            'forget operation',
-            [
-                ('forget_id', result.forget_id),
-                ('destruction_scheduled_for', format_time(result.execute_after)),
-                ('recovery_snapshot_expires_at', format_time(result.recovery_expires_at)),
-            ],
-            stream=sys.stdout,
+    try:
+        request = schedule_forget(config, plan)
+    except (ForgetError, OSError) as exc:
+        return _render_failure(
+            'erasure scheduling failed', exc,
+            fix='daecore forget status', json_mode=json_mode,
         )
-        term.step(
-            'info',
-            'cancel within the delay window',
-            detail=f'daecore store forget --cancel {result.forget_id}',
-            persistent=True,
-            stream=sys.stdout,
+    _emit_schedule_receipt(request, json_mode=json_mode)
+    return exit_codes.OK
+
+
+# ---------------------------------------------------------------------------
+# Status (read-only) and undo
+# ---------------------------------------------------------------------------
+
+
+def _reject_schedule_flags(args, action: str) -> int | None:
+    json_mode = bool(args.json)
+    if args.workspace or args.all:
+        return _usage_error(
+            f'`forget {action}` takes no scope flags; '
+            'they belong to scheduling',
+            json_mode=json_mode,
         )
-        flow.finish('complete', detail=f'Forget scheduled · {result.forget_id}')
-        return exit_codes.OK
+    if args.yes:
+        return _usage_error(
+            f'`forget {action}` takes no --yes; nothing needs approval',
+            json_mode=json_mode,
+        )
+    return None
 
 
 def _status(args) -> int:
+    rejected = _reject_schedule_flags(args, 'status')
+    if rejected is not None:
+        return rejected
+    json_mode = bool(args.json)
     config = _load_config(args)
-    operations = list_forgets(config)
-    target = args.status or None
-    if target:
-        operations = [
-            operation for operation in operations
-            if operation.forget_id == target
-        ]
-    if not operations:
-        term.step('info', 'No pending forget operations.', stream=sys.stdout)
-        term.summary('no forget operations pending', stream=sys.stdout)
-        return 0
-    term.header('Pending forget requests', stream=sys.stdout)
-    for operation in operations:
+    try:
+        if args.request:
+            requests = [find_request(config, args.request)]
+        else:
+            requests = list_requests(config)
+    except (ForgetError, OSError) as exc:
+        return _render_failure(
+            'forget status failed', exc,
+            fix='daecore forget status', json_mode=json_mode,
+        )
+    if json_mode:
+        machine.emit_success(
+            {
+                'action': 'status',
+                'requests': [_request_payload(request) for request in requests],
+            },
+            schema_version=FORGET_RESULT_SCHEMA_VERSION,
+        )
+        return exit_codes.OK
+    if not requests:
+        term.step('info', 'No open forget requests.', stream=sys.stdout)
+        term.summary('no forget requests open', stream=sys.stdout)
+        return exit_codes.OK
+    term.header('Forget requests', stream=sys.stdout)
+    for request in requests:
+        moment = (
+            f'completed_at={format_time(request.completed_at)}'
+            if request.completed_at
+            else f'undone_at={format_time(request.undone_at)}'
+            if request.undone_at
+            else f'erases_after={format_time(request.execute_after)}'
+        )
         term.step(
             'info',
-            f'{operation.forget_id} {operation.status}',
+            f'{request.request_id} {request.status}',
             detail=(
-                f'records={operation.record_count} '
-                f'execute_after={format_time(operation.execute_after)}'
+                f'{_scope_label(request.scope)} · '
+                f'records={request.record_count} {moment}'
             ),
             stream=sys.stdout,
         )
-    term.summary(
-        f'{len(operations)} forget operation(s) pending', stream=sys.stdout,
-    )
-    return 0
+        if request.last_error:
+            term.step(
+                'warn',
+                f'{request.request_id} last attempt failed',
+                detail=request.last_error,
+                stream=sys.stdout,
+            )
+    term.summary(f'{len(requests)} forget request(s)', stream=sys.stdout)
+    return exit_codes.OK
 
 
-def _cancel(args) -> int:
+def _undo(args) -> int:
+    rejected = _reject_schedule_flags(args, 'undo')
+    if rejected is not None:
+        return rejected
+    if not args.request:
+        return _usage_error(
+            '`forget undo` requires the request id to cancel',
+            json_mode=bool(args.json),
+        )
+    json_mode = bool(args.json)
     config = _load_config(args)
     try:
-        operation = cancel_forget(config, args.cancel)
+        request = undo_forget(config, args.request)
     except (ForgetError, OSError) as exc:
-        _render_failure(
-            'forget cancellation failed',
-            exc,
-            fix='daecore store forget --status',
+        return _render_failure(
+            'forget undo failed', exc,
+            fix='daecore forget status', json_mode=json_mode,
         )
-        return exit_codes.FAILED
-    term.step('ok', f'canceled {operation.forget_id}', stream=sys.stdout)
-    term.summary('forget operation cancelled', stream=sys.stdout)
-    return 0
-
-
-def _execute_due(args) -> int:
-    config = _load_config(args)
-    try:
-        results = execute_due_forgets(config)
-    except (ForgetError, OSError) as exc:
-        _render_failure(
-            'forget execution failed',
-            exc,
-            fix='daecore store forget --status',
+    if json_mode:
+        machine.emit_success(
+            {'action': 'undone', **_request_payload(request)},
+            schema_version=FORGET_RESULT_SCHEMA_VERSION,
         )
-        return exit_codes.FAILED
-    if not results:
-        term.step('info', 'No due forget operations.', stream=sys.stdout)
-        term.summary('no forget operations due', stream=sys.stdout)
-        return 0
-    for result in results:
-        term.step(
-            'ok',
-            f'executed {result.forget_id}',
-            detail=(
-                f'records={result.record_count} '
-                f'snapshot={result.snapshot_path}'
-            ),
-            stream=sys.stdout,
-        )
-    term.summary(
-        f'executed {len(results)} forget operation(s)', stream=sys.stdout,
+        return exit_codes.OK
+    term.step(
+        'ok',
+        f'undone {request.request_id}',
+        detail=f'{request.record_count} record(s) remain untouched',
+        stream=sys.stdout,
     )
-    return 0
+    term.summary('forget request undone', stream=sys.stdout)
+    return exit_codes.OK
 
 
 def cmd_forget(args) -> int:
-    if args.status is not None:
+    if args.target == 'status':
         return _status(args)
-    if args.cancel:
-        return _cancel(args)
-    if args.execute_due:
-        return _execute_due(args)
+    if args.target == 'undo':
+        return _undo(args)
     return _schedule(args)
-
-
-def cmd_recover(args) -> int:
-    config = _load_config(args)
-    # Snapshot recovery is a bulk restore: it loads the whole pre-forget
-    # snapshot, reads every existing record/edge, merges, and rewrites the
-    # store under lock — indeterminate blocking work proportional to store
-    # size, so it spins while it runs.
-    with term.lifecycle('Memory recovery', stream=sys.stdout) as flow:
-        flow.stage(
-            'resolved',
-            'Resolving recovery snapshot',
-            detail=str(Path(args.snapshot)),
-        )
-        flow.stage(
-            'apply',
-            'Restoring forgotten records',
-            detail='lock-protected merge and rewrite',
-        )
-        try:
-            result, rc = _recover_snapshot_fenced(
-                config,
-                Path(args.snapshot),
-                flow=flow,
-            )
-        except (ForgetError, OSError, RuntimeError) as exc:
-            _render_failure(
-                'forget recovery failed',
-                exc,
-                fix='daecore status',
-            )
-            flow.finish('failed', detail='recovery did not produce a receipt')
-            return exit_codes.FAILED
-        if rc != exit_codes.OK or result is None:
-            flow.finish('failed', detail='recovery did not produce a receipt')
-            return rc
-        flow.stage(
-            'verify',
-            'Verifying recovery receipt',
-            detail=f'{result.records_recovered} record(s)',
-        )
-        term.step(
-            'ok',
-            f'recovered {result.records_recovered} record(s)',
-            detail=f'from {result.snapshot_path}',
-            stream=sys.stdout,
-        )
-        record_label = (
-            f'{result.records_recovered} record'
-            f'{"" if result.records_recovered == 1 else "s"}'
-        )
-        flow.finish(
-            'complete',
-            detail=f'forget snapshot recovered · {record_label}',
-        )
-        return exit_codes.OK
-
-
-def _recover_snapshot_fenced(config, snapshot: Path, *, flow):
-    from daecore.daemon.maintenance.fence import enter_offline_maintenance
-    from daecore.daemon.maintenance.manifest import MaintenancePhase
-    from daecore.operations.runtime import domain_operation_scope
-
-    operation_type = 'daecore.cli.store.recover'
-    journal_id = uuid.uuid4().hex
-    with domain_operation_scope(operation_type) as operation:
-        fence = enter_offline_maintenance(
-            config,
-            operation_context=operation,
-            operation_journal_kind='forget-snapshot-recovery-v1',
-            operation_journal_id=journal_id,
-        )
-        with fence:
-            cutover_started = False
-
-            def before_commit() -> None:
-                nonlocal cutover_started
-                fence.mark_cutover()
-                from daecore.operations.contract import Authority, Effect
-
-                fence.operation_context.require(
-                    Authority.CANONICAL_STORE,
-                    Effect.REPLACE,
-                )
-                cutover_started = True
-
-            try:
-                with term.task('Recovering snapshot', stream=sys.stdout) as task:
-                    result = recover_forget_snapshot(
-                        config,
-                        snapshot,
-                        before_commit=before_commit,
-                    )
-                    task.stop(detail=f'{result.records_recovered} record(s)')
-            except BaseException as exc:
-                if not cutover_started and fence.manifest.phase is MaintenancePhase.FENCED:
-                    fence.verify_frozen_and_reopen(evidence={
-                        'schema_version': 1,
-                        'operation_type': operation_type,
-                        'journal_id': journal_id,
-                        'outcome': 'preflight-refused',
-                        'error_type': type(exc).__name__,
-                    })
-                raise
-            fence.verify_current_and_reopen(evidence={
-                'schema_version': 1,
-                'operation_type': operation_type,
-                'journal_id': journal_id,
-                'outcome': 'forget-snapshot-recovered',
-                'records_recovered': result.records_recovered,
-                'edges_recovered': result.edges_recovered,
-            })
-            return result, exit_codes.OK

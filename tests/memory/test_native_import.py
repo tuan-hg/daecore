@@ -7,7 +7,6 @@ historic false skips in native-import audit runs.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -30,10 +29,8 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
     list_native_import_families,
     plan_native_import_detach,
-    read_import_tombstones,
     record_consent,
     sync_native_memory_sources,
-    write_import_tombstone,
 )
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION
 from daecore.memory.store import MemoryStore
@@ -842,55 +839,6 @@ def test_import_uses_universal_parser_chunks(tmp_path, monkeypatch):
     assert records[0].metadata['_daecore_source_uid'].startswith('native:')
     assert 'Native Memory' in records[0].content
     assert '## Second' in records[1].content
-
-
-def test_import_tombstone_skips_same_content_but_allows_edited_file(tmp_path, monkeypatch):
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    codex_memory = fake_home / '.codex' / 'memories'
-    codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'raw_memories.md'
-    source_file.write_text('Dropped raw memory.', encoding='utf-8')
-    content_hash = 'sha256:' + hashlib.sha256(source_file.read_bytes()).hexdigest()
-    write_import_tombstone(
-        source_path=str(source_file.resolve()),
-        content_hash=content_hash,
-        provenance='imported:codex',
-        reason='adaptive-decay',
-    )
-    source = discover_native_memory_sources(fake_home)[0]
-    cfg = _config(tmp_path)
-
-    skipped = import_native_memory_sources(cfg, [source])
-    source_file.write_text('Curator edited raw memory.', encoding='utf-8')
-    edited_source = discover_native_memory_sources(fake_home)[0]
-    imported = import_native_memory_sources(cfg, [edited_source])
-
-    records = MemoryStore(cfg).list_records(include_inactive=True)
-    assert skipped.skipped_tombstoned == 1
-    assert imported.records_imported == 1
-    assert len(records) == 1
-    assert records[0].content == 'Curator edited raw memory.'
-
-
-def test_import_tombstone_reader_preserves_historical_rolls(tmp_path, monkeypatch):
-    _wire_home(monkeypatch, tmp_path)
-    path = tmp_path / 'home' / '.daecore' / 'import_tombstones.jsonl'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    historical = {
-        'source_path': 'C:/old.md',
-        'content_hash': 'sha256:old',
-    }
-    current = {
-        'source_path': 'C:/new.md',
-        'content_hash': 'sha256:new',
-    }
-    path.with_suffix('.jsonl.1').write_text(
-        json.dumps(historical) + '\n',
-        encoding='utf-8',
-    )
-    path.write_text(json.dumps(current) + '\n', encoding='utf-8')
-
-    assert read_import_tombstones() == [historical, current]
 
 
 def test_marker_like_import_is_admitted_without_mediation(tmp_path, monkeypatch):

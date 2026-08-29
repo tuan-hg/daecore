@@ -281,18 +281,18 @@ def index_and_store_write_authority():
 
 @pytest.fixture
 def forget_executor_authority():
-    """Run forget-protocol tests under the registered forget policy.
+    """Run erasure-executor tests under the registered sweep capability.
 
-    The executor mutates the canonical store AND writes the pre-forget
-    recovery snapshot (a recovery-artifact mutation), so the CLI forget
-    descriptor is the exact production capability set.
+    Due erasure executes only as the admitted `due-forget-sweep` background
+    operation, whose canonical-store mutation claim is the exact production
+    capability the executor and its guarded writes run under.
     """
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
     with operation_scope(
-        'daecore.cli.store.forget',
-        initiator=Initiator.CLI,
+        'daecore.background.due_forget_sweep',
+        initiator=Initiator.SCHEDULER,
     ):
         yield
 

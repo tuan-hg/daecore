@@ -984,35 +984,31 @@ def _exercise_forget(drive: runner.Runner) -> None:
     refuses and leaves the store exactly as it was. Execution and cancellation
     stay open rather than mocked.
     """
-    # 'pending' is the vocabulary both the empty and the populated status
-    # summaries answer with; matching the verb's own name would pass on
-    # any output that merely echoed the command.
-    listed = drive.run('store', 'forget', '--status')
-    answered = 'pending' in (listed.stdout + listed.stderr).lower()
+    listed = drive.run('forget', 'status', '--json')
+    answered = '"requests":[]' in ''.join(
+        (listed.stdout + listed.stderr).split()
+    ).lower()
     if not (listed.accepted and answered):
         drive.retain_for_diagnosis(listed)
     drive.record(
         'forget_status_is_readable',
         status=STATUS_PASSED if listed.accepted and answered else STATUS_FAILED,
         detail=(
-            'the forget status surface answered with its pending-operations '
-            'summary'
+            'the forget status surface returned an empty request list'
             if listed.accepted and answered
-            else 'expected the pending-operations summary; '
+            else 'expected an empty forget request list; '
                  f'{listed.failure_summary()}'
         ),
         data=listed.receipt_evidence(),
     )
-    attempted = drive.run(
-        'store', 'forget', '--before', '2099-01-01', accept=(1,),
-    )
+    attempted = drive.run('forget', '--all', '--json', accept=(1,))
     # The refusal is one exit code AND its own sentence. A timeout (124), a
     # usage error from a renamed flag (2), or a crash are all non-zero too,
     # and reading any of them as 'refused' would bank a safety claim the
     # run never established.
     refused = (
         attempted.returncode == 1
-        and 'confirmation' in (attempted.stdout + attempted.stderr).lower()
+        and 'approval-required' in (attempted.stdout + attempted.stderr).lower()
     )
     if not refused:
         drive.retain_for_diagnosis(attempted)
@@ -1035,8 +1031,8 @@ def _exercise_forget(drive: runner.Runner) -> None:
     )
     drive.assert_names(
         'a_refused_forget_schedules_nothing',
-        drive.run('store', 'forget', '--status'),
-        'no pending forget operations',
+        drive.run('forget', 'status', '--json'),
+        '"requests":[]',
         why='a refused forget left an operation pending',
     )
 

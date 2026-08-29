@@ -6,6 +6,59 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: forgetting owned memory is now final, delayed, and
+  non-resurrecting (2026-08-29).** The top-level `daecore forget` command
+  replaces `daecore store forget` and `daecore store recover`. One exact
+  owned `mem_` reference (erased together with its superseded revision
+  history), one workspace's attributed owned memory, or `--all` schedules
+  permanent erasure: the resolved impact is rendered before the
+  exact typed confirmation, `--yes` approves that same impact for
+  unattended use, `--json` never implies approval, and every request waits a
+  fixed 24 hours during which `daecore forget undo REQUEST` cancels it
+  completely. `daecore forget status [REQUEST]` is read-only. Due requests
+  execute automatically at the next activation — daemon startup, an MCP
+  call, or another operation that opens canonical memory — and a deadline
+  reached while the daemon was absent simply executes at the next content
+  boundary; a clock moved backward can only lengthen the wait, never shorten
+  it.
+
+  Request targets, deadlines, state, and bounded completion receipts share one
+  encrypted authority; no editable plaintext request file participates in
+  execution. Once execution begins, recovery is forward-only. A permanent
+  keyed marker for the exact stored incarnation is durable before canonical
+  deletion begins, and
+  every supported rehydration path (checkpoint restore, portable import,
+  canonical replacement, projection/index rebuild) consults it before
+  publishing owned memory: the erased incarnation is withheld, memory
+  deliberately re-created under a new incarnation is preserved, and an
+  unreadable or rolled-back marker ledger fails those paths closed. One
+  erasure transaction converges the record rows (quarantined bytes
+  included), lifecycle events, correction-lineage pointers, relationship
+  edges, holds, bindings, classifier stamps, delivered-query result links
+  with their final orphaned occurrences, and the projection-delete
+  obligations, and leaves one encrypted completion receipt whose count is
+  the approved scope (idempotent across crash retries). A monotonic erasure
+  generation detects ledger rollback even when marker counts match. Surviving records shed
+  every reference at erased identities — supersession pointers take the
+  established retire shape, linked ids and the correction-provenance markers
+  corrections denormalize onto a winner are scrubbed, quarantined survivors
+  are scrubbed at the payload level with their hold re-bound, and rewritten
+  survivors re-project. Quarantined rows are reachable by `--all` and exact
+  references (a workspace scope discloses the quarantined rows it cannot
+  attribute), one request's failure never starves another and a partially
+  failed sweep still reports the erasures that completed, the memory-
+  preserving uninstall keeps the encrypted erasure authority with the bundle,
+  and daemon startup reconciles a canonical store file swapped in
+  out-of-band against the ledger. Copies managed outside Daecore remain
+  outside this command.
+
+  Retired without aliases: `store forget`, `store recover`, the `--before`
+  age selector, the old `--status`/`--cancel` flags, the hidden
+  `--execute-due` route, pre-forget recovery snapshots and their pruning,
+  native-import tombstones, and the `DAECORE_FORGET_DELAY_HOURS` /
+  `DAECORE_FORGET_RECOVERY_DAYS` environment variables. The delay is fixed;
+  there is no immediate mode, no force flag, and no MCP erasure tool.
+
 - **Changed: every durable evidence reference now states what owns it
   (2026-08-28).** Owned memory, imported memory, corpus evidence, lifecycle
   events, correction operations, and retained relationship edges now use one

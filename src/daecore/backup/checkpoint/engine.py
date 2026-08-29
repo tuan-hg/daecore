@@ -1131,12 +1131,12 @@ class CanonicalCheckpointEngine:
         self,
         *,
         expires_at: datetime | None = None,
-        privacy_erase: bool = False,
     ) -> CheckpointResult | None:
         """Seal the current state before a high-risk canonical mutation.
 
-        Privacy erase is deliberately checkpoint-free; ordinary expiring
-        recovery material keeps its exact expiry and can never become an anchor.
+        Expiring recovery material keeps its exact expiry and can never
+        become an anchor. Permanent erasure never calls this: a completed
+        forget deliberately leaves no recovery material at all.
         """
         with domain_authority_scope(
             internal_operation_type=_CREATE_OPERATION,
@@ -1144,8 +1144,6 @@ class CanonicalCheckpointEngine:
             effect=Effect.MUTATE,
         ):
             self.refresh_applicability()
-            if privacy_erase:
-                return None
             with self._home_lease():
                 now = self._now()
                 source = _inspect_source(self.home, self.master_key)

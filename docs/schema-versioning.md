@@ -52,16 +52,18 @@ their own versions near their serializers. They are not aliases for the live
 storage schemas above.
 
 The current runtime declares retrieval-index `SCHEMA_VERSION` **20**,
-canonical-store `ENCRYPTED_SCHEMA_VERSION` **10**, memory-payload
-`MEMORY_SCHEMA_VERSION` **9**, and encrypted-meta
+canonical-store `ENCRYPTED_SCHEMA_VERSION` **11**, memory-payload
+`MEMORY_SCHEMA_VERSION` **10**, and encrypted-meta
 `ENCRYPTED_META_SCHEMA_VERSION` **4**. These are independent equality tokens;
 their matching decimal values do not make them one version. Payload schema 8
 and index schema 20 are the typed-evidence-identity cut: durable
 references carry their owning namespace and a full-width body, while removed
 tables are absent from current canonical state. Store schema 9 fenced lifecycle
 events to the exact vocabulary the runtime reads and writes. Store schema 10
-and payload schema 9 replace classified annotations with one event-linked
-additive-note shape and remove annotation-driven lifecycle changes.
+and payload schema 9 replaced classified annotations with one event-linked
+additive-note shape. Store schema 11 and payload schema 10 add an opaque
+record-incarnation identity plus the reverse reference index used by final
+erasure; the public content-derived identity is unchanged.
 
 Record-hold validation has a separate validator revision. Changing parser or
 validator semantics can therefore recheck held rows without pretending the

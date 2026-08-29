@@ -1,8 +1,7 @@
-"""The forget gate must stay reachable without opening the store.
+"""The forget watermark must stay reachable without opening the store.
 
-``_maybe_autonomous_forget_sweep`` runs on EVERY CLI dispatch, and its whole
-design is that a tiny journal read answers "is anything due?" before anything
-expensive happens. That only holds if reaching the gate is cheap too: while
+Daemon boot and MCP entry consult the watermark before opening the canonical
+store. That only stays cheap if reaching the gate is cheap too: while
 ``daecore.memory.__init__`` used to re-export ``MemoryStore`` and
 ``daecore.memory.forget`` imported it at module level. Consulting the gate
 therefore imported the SQLCipher backend, sqlite-vec and NumPy before it could

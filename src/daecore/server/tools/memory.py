@@ -125,8 +125,9 @@ def remember(
     receipt-backed delivery in the top five results on three distinct UTC
     dates inside a rolling 30-day window. Agents do not operate lifecycle
     controls. Nothing is deleted or hidden by storage pressure; dormant memory
-    stays fully searchable and only the operator's forget workflow removes
-    content.
+    stays fully searchable, and only the user's terminal `daecore forget`
+    command removes content — permanently, after a fixed delay, and never
+    through an MCP tool.
 
     **Lazy-loaded tool discovery:** if a client exposes only matched tools and
     `remember` is not visible, discover/search for "Daecore remember write

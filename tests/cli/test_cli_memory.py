@@ -80,14 +80,27 @@ def test_visible_revert_correction_command_restores_the_exact_target(
         store.close()
 
 
-@pytest.mark.parametrize('by_value', ['created_at', 'valid_at', 'observed_at'])
-def test_forget_by_flag_is_rejected(by_value: str) -> None:
-    # The `forget --by` selector was removed: --before now compares created_at
-    # only, so argparse must reject every --by form at parse time.
+@pytest.mark.parametrize('argv', [
+    ['store', 'forget', 'mem_' + '1' * 64],
+    ['store', 'forget', '--workspace', 'repo'],
+    ['store', 'forget', '--before', '2025-01-01'],
+    ['store', 'forget', '--status'],
+    ['store', 'forget', '--cancel', 'fg_1'],
+    ['store', 'forget', '--execute-due'],
+    ['store', 'recover', '--from', 'snapshot-dir'],
+    ['forget', '--before', '2025-01-01'],
+    ['forget', '--now', 'mem_' + '1' * 64],
+    ['forget', '--force', 'mem_' + '1' * 64],
+    ['forget', '--privacy-erase'],
+])
+def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
+    # The recoverable forget/recover surface is fully retired: no store-group
+    # spelling, no time-scoped --before, no status/cancel flag forms, no
+    # hidden executor flag, and none of the old force/now/privacy switches
+    # parse anywhere. `daecore forget` with its positional action words is
+    # the only erasure surface.
     with pytest.raises(SystemExit):
-        build_parser().parse_args(
-            ['store', 'forget', '--before', '2025-01-01', '--by', by_value]
-        )
+        build_parser().parse_args(argv)
 
 
 @pytest.mark.parametrize(('argv', 'expected_tier'), [
@@ -180,67 +193,68 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str |
             },
         ),
         (
-            ['daecore', 'store', 'forget', '--workspace', 'repo'],
+            ['daecore', 'forget', 'mem_' + '1' * 64],
             'cmd_forget',
             {
-                'cmd': 'store',
-                'store_cmd': 'forget',
-                'workspace': 'repo',
-                'before': None,
-                'all': False,
-                'status': None,
-                'cancel': None,
-                'execute_due': False,
-            },
-        ),
-        (
-            ['daecore', 'store', 'forget', '--before', '2025-01-01'],
-            'cmd_forget',
-            {
-                'cmd': 'store',
-                'store_cmd': 'forget',
+                'cmd': 'forget',
+                'target': 'mem_' + '1' * 64,
+                'request': None,
                 'workspace': None,
-                'before': '2025-01-01',
                 'all': False,
-                'status': None,
-                'cancel': None,
-                'execute_due': False,
+                'yes': False,
+                'json': False,
             },
         ),
         (
-            ['daecore', 'store', 'forget', '--status'],
+            ['daecore', 'forget', '--workspace', 'repo', '--yes'],
             'cmd_forget',
             {
-                'cmd': 'store',
-                'store_cmd': 'forget',
-                'status': '',
+                'cmd': 'forget',
+                'target': None,
+                'workspace': 'repo',
+                'all': False,
+                'yes': True,
             },
         ),
         (
-            ['daecore', 'store', 'forget', '--cancel', 'fg_123'],
+            ['daecore', 'forget', '--all'],
             'cmd_forget',
             {
-                'cmd': 'store',
-                'store_cmd': 'forget',
-                'cancel': 'fg_123',
-            },
-        ),
-        (
-            ['daecore', 'store', 'forget', '--all'],
-            'cmd_forget',
-            {
-                'cmd': 'store',
-                'store_cmd': 'forget',
+                'cmd': 'forget',
+                'target': None,
                 'all': True,
             },
         ),
         (
-            ['daecore', 'store', 'recover', '--from', 'snapshot-dir'],
-            'cmd_recover',
+            ['daecore', 'forget', 'status'],
+            'cmd_forget',
             {
-                'cmd': 'store',
-                'store_cmd': 'recover',
-                'snapshot': 'snapshot-dir',
+                'cmd': 'forget',
+                'target': 'status',
+                'request': None,
+            },
+        ),
+        (
+            ['daecore', 'forget', 'undo', 'fg_123'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'target': 'undo',
+                'request': 'fg_123',
+            },
+        ),
+        (
+            # A flag between the two positionals must not eat the request id:
+            # dispatch reorders forget tokens before parsing, so the one
+            # command that cancels a permanent erasure parses in every
+            # documented order.
+            ['daecore', 'forget', 'undo', '--json', 'fg_123'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'target': 'undo',
+                'request': 'fg_123',
+                'json': True,
             },
         ),
         (
@@ -267,7 +281,12 @@ def test_cli_commands_dispatch_to_expected_handler(
         seen.append(args)
         return 0
 
-    parsed = build_parser().parse_args(argv[1:])
+    from daecore.cli.parser.dispatch import _forget_ordered_argv
+
+    # Handler selection mirrors dispatch, including the forget token
+    # normalization dispatch applies before parsing.
+    tokens = argv[1:]
+    parsed = build_parser().parse_args(_forget_ordered_argv(tokens) or tokens)
     selected = _selected_handler(parsed)
     assert selected.name == handler_name
     owner = importlib.import_module(f'daecore.cli.{selected.module}')

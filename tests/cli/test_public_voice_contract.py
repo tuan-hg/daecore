@@ -88,12 +88,16 @@ def test_destructive_confirmation_phrases_are_explicit_operator_acknowledgements
         'foreign content under my master key'
     )
     assert required_confirmation_phrase(3) == (
-        'I understand I am erasing 3 records and this cannot be undone after '
-        '30 days'
+        'I understand Daecore will permanently erase 3 memories and cannot '
+        'restore them'
+    )
+    assert required_confirmation_phrase(1) == (
+        'I understand Daecore will permanently erase 1 memory and cannot '
+        'restore them'
     )
     assert required_confirmation_phrase(3, all_records=True) == (
-        'I understand I am erasing ALL my Daecore memory and this cannot be '
-        'undone after 30 days'
+        'I understand Daecore will permanently erase ALL 3 of my memories '
+        'and cannot restore them'
     )
 
 

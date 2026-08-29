@@ -1,259 +1,367 @@
-"""CLI behavior for operator forget commands."""
+"""CLI behavior for `daecore forget`: approval, JSON truth, status, undo."""
 from __future__ import annotations
 
+import json
+import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import forget_commands
+from daecore.cli import exit_codes, forget_commands
+from daecore.cli.forget_commands import FORGET_RESULT_SCHEMA_VERSION, cmd_forget
 from daecore.memory.forget import (
-    ForgetError,
-    ForgetPlan,
-    ForgetScheduleResult,
+    FORGET_DELAY,
+    find_request,
+    list_requests,
     required_confirmation_phrase,
 )
-from tests._helpers.evidence_ids import mem_ref
+from daecore.memory.store import MemoryStore
+from tests._helpers.evidence_ids import imp_ref
+
+_NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def _isolate_daemon_endpoint(monkeypatch):
-    from daecore.scripts import mcp_launcher
+def _isolate_daecore_home(monkeypatch, tmp_path):
+    from daecore import paths
 
-    monkeypatch.setattr(
-        mcp_launcher,
-        'daemon_endpoint_alive',
-        lambda *_args, **_kwargs: False,
+    home = tmp_path / 'daecore_home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    resolved = paths.home()
+    assert paths.paths_equal(resolved, home), (
+        'DAECORE_HOME isolation failed; a test would have touched the live install'
     )
+    yield home
 
 
-def _plan(record_count: int = 2) -> ForgetPlan:
-    return ForgetPlan(
-        selector={'type': 'workspace', 'workspace_id': 'repo'},
-        record_ids=[mem_ref(str(idx)) for idx in range(record_count)],
-        record_count=record_count,
-        confirmation_phrase=required_confirmation_phrase(record_count),
-    )
+@pytest.fixture(autouse=True)
+def _forget_operation_authority():
+    with _sweep_authority():
+        yield
 
 
-def test_cmd_forget_workspace_requires_exact_confirmation(monkeypatch, capsys):
-    config = SimpleNamespace()
-    calls: dict[str, object] = {}
-    now = datetime(2026, 5, 22, tzinfo=UTC)
-    result = ForgetScheduleResult(
-        forget_id='fg_123',
-        record_count=2,
-        execute_after=now + timedelta(hours=24),
-        recovery_expires_at=now + timedelta(days=31),
+@pytest.fixture()
+def cli(monkeypatch, tmp_path):
+    """One isolated config + store wired into the real command handler."""
+    config = SimpleNamespace(
+        repo_root=tmp_path / 'project',
+        memory_root=tmp_path / 'daecore_home' / 'memory',
     )
     monkeypatch.setattr(forget_commands, '_load_config', lambda _args: config)
-    monkeypatch.setattr(forget_commands, 'plan_forget', lambda _config, _selector: _plan())
-    monkeypatch.setattr('builtins.input', lambda _prompt='': 'wrong')
-
-    args = SimpleNamespace(
-        workspace='repo',
-        before=None,
-        by='created_at',
-        all=False,
-        status=None,
-        cancel=None,
-        execute_due=False,
-    )
-
-    assert forget_commands.cmd_forget(args) == 1
-    assert 'confirmation did not match' in capsys.readouterr().err
-
-    monkeypatch.setattr('builtins.input', lambda _prompt='': required_confirmation_phrase(2))
-
-    def _schedule(config_arg, selector, *, confirmation):
-        calls['schedule'] = (config_arg, selector, confirmation)
-        return result
-
-    monkeypatch.setattr(forget_commands, 'schedule_forget', _schedule)
-
-    assert forget_commands.cmd_forget(args) == 0
-    assert calls['schedule'][0] is config
-    assert calls['schedule'][1].workspace == 'repo'
-    assert calls['schedule'][2] == required_confirmation_phrase(2)
-    out = capsys.readouterr().out
-    assert 'Forget scheduled' in out
-    assert 'fg_123' in out
-    assert 'daecore store forget --cancel fg_123' in out
-    assert out.count('lifecycle: Forget request') == 1
-    assert out.count('  Success! —') == 1
+    store = MemoryStore(config)
+    return SimpleNamespace(config=config, store=store)
 
 
-def test_full_reset_disclosure_survives_the_connected_lifecycle(monkeypatch, capsys):
-    config = SimpleNamespace()
-    now = datetime(2026, 5, 22, tzinfo=UTC)
-    plan = ForgetPlan(
-        selector={'type': 'all'},
-        record_ids=[mem_ref('0'), mem_ref('1')],
-        record_count=2,
-        confirmation_phrase=required_confirmation_phrase(2),
-    )
-    result = ForgetScheduleResult(
-        forget_id='fg_full',
-        record_count=2,
-        execute_after=now + timedelta(hours=24),
-        recovery_expires_at=now + timedelta(days=31),
-    )
-    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: config)
-    monkeypatch.setattr(forget_commands, 'plan_forget', lambda _config, _selector: plan)
-    monkeypatch.setattr(forget_commands, 'schedule_forget', lambda *_args, **_kwargs: result)
-    monkeypatch.setattr('builtins.input', lambda _prompt='': plan.confirmation_phrase)
-    args = SimpleNamespace(
-        workspace=None,
-        before=None,
-        by='created_at',
-        all=True,
-        status=None,
-        cancel=None,
-        execute_due=False,
-    )
-
-    assert forget_commands.cmd_forget(args) == 0
-    rendered = capsys.readouterr().out
-    assert 'OS keychain re-authentication is not available yet' in rendered
-    assert 'typed confirmation matched' in rendered
+def _remember(store, content, *, now=_NOW):
+    return store.remember(content, content_types=['observation'], now=now).record
 
 
-def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, tmp_path):
-    config = SimpleNamespace()
-    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: config)
-    monkeypatch.setattr(
-        forget_commands,
-        'list_forgets',
-        lambda _config: [
-            SimpleNamespace(
-                forget_id='fg_1',
-                status='pending',
-                record_count=3,
-                execute_after=datetime(2026, 5, 23, tzinfo=UTC),
-            )
-        ],
-    )
-    monkeypatch.setattr(
-        forget_commands,
-        'cancel_forget',
-        lambda _config, forget_id: SimpleNamespace(
-            forget_id=forget_id,
-            status='canceled',
-        ),
-    )
-    monkeypatch.setattr(
-        forget_commands,
-        'execute_due_forgets',
-        lambda _config: [
-            SimpleNamespace(
-                forget_id='fg_2',
-                record_count=1,
-                snapshot_path=tmp_path / 'snapshot',
-            )
-        ],
-    )
-    monkeypatch.setattr(
-        forget_commands,
-        'recover_forget_snapshot',
-        lambda _config, snapshot, before_commit: (
-            before_commit(),
-            SimpleNamespace(
-                snapshot_path=Path(snapshot),
-                records_recovered=4,
-                edges_recovered=0,
-            ),
-        )[1],
-    )
-
-    assert forget_commands.cmd_forget(SimpleNamespace(
-        workspace=None,
-        before=None,
-        by='created_at',
-        all=False,
-        status='',
-        cancel=None,
-        execute_due=False,
-    )) == 0
-    out = capsys.readouterr().out
-    assert 'fg_1' in out
-    assert '1 forget operation(s) pending' in out
-    assert '0.0s' in out
-
-    assert forget_commands.cmd_forget(SimpleNamespace(
-        workspace=None,
-        before=None,
-        by='created_at',
-        all=False,
-        status=None,
-        cancel='fg_1',
-        execute_due=False,
-    )) == 0
-    out = capsys.readouterr().out
-    assert 'canceled fg_1' in out
-    assert 'forget operation cancelled' in out
-
-    assert forget_commands.cmd_forget(SimpleNamespace(
-        workspace=None,
-        before=None,
-        by='created_at',
-        all=False,
-        status=None,
-        cancel=None,
-        execute_due=True,
-    )) == 0
-    out = capsys.readouterr().out
-    assert 'executed fg_2' in out
-    assert 'executed 1 forget operation(s)' in out
-
-    assert forget_commands.cmd_recover(SimpleNamespace(snapshot=str(tmp_path / 'snapshot'))) == 0
-    out = capsys.readouterr().out
-    assert 'forget snapshot recovered · 4 records' in out
-    assert out.count('lifecycle: Memory recovery') == 1
-    assert out.count('  Success! —') == 1
+def _args(**overrides):
+    base = {
+        'cmd': 'forget',
+        'target': None,
+        'request': None,
+        'workspace': None,
+        'all': False,
+        'yes': False,
+        'json': False,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
 
 
-def test_cmd_forget_reports_core_errors(monkeypatch, capsys):
-    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
-    monkeypatch.setattr(
-        forget_commands,
-        'plan_forget',
-        lambda _config, _selector: (_ for _ in ()).throw(ForgetError('no matching records')),
-    )
+@contextmanager
+def _sweep_authority():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
 
-    args = SimpleNamespace(
-        workspace='repo',
-        before=None,
-        by='created_at',
-        all=False,
-        status=None,
-        cancel=None,
-        execute_due=False,
-    )
+    with operation_scope(
+        'daecore.background.due_forget_sweep', initiator=Initiator.SCHEDULER,
+    ):
+        yield
 
-    assert forget_commands.cmd_forget(args) == 1
+
+def _stdout_json(capsys) -> dict:
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['schema_version'] == FORGET_RESULT_SCHEMA_VERSION
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# Scheduling approval
+# ---------------------------------------------------------------------------
+
+
+def _interactive_typed_phrase(monkeypatch, phrase_fn):
+    """Simulate an operator at a real terminal typing the phrase.
+
+    The prompt refuses any non-interactive stdin outright, so tests present a
+    TTY-shaped stdin and answer through ``builtins.input`` — the same reader
+    the prompt binds for a genuine terminal.
+    """
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True, raising=False)
+    monkeypatch.setattr('builtins.input', phrase_fn)
+
+
+def test_wrong_typed_confirmation_schedules_nothing(cli, monkeypatch, capsys):
+    record = _remember(cli.store, 'confirm me exactly')
+    _interactive_typed_phrase(monkeypatch, lambda _prompt='': 'wrong phrase')
+
+    rc = cmd_forget(_args(target=record.id))
+
+    assert rc == exit_codes.FAILED
+    assert list_requests(cli.config) == []
     err = capsys.readouterr().err
-    assert 'no matching records' in err
-    assert 'fix: daecore store forget --help' in err
+    assert 'confirmation did not match' in err
 
 
-def test_cmd_forget_execute_due_reports_io_failures(monkeypatch, capsys):
-    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
-    monkeypatch.setattr(
-        forget_commands,
-        'execute_due_forgets',
-        lambda _config: (_ for _ in ()).throw(OSError('operation log locked')),
+def test_exact_typed_confirmation_schedules_with_permanence_disclosure(
+    cli, monkeypatch, capsys,
+):
+    record = _remember(cli.store, 'typed approval target')
+    _interactive_typed_phrase(
+        monkeypatch, lambda _prompt='': required_confirmation_phrase(1),
     )
 
-    result = forget_commands.cmd_forget(SimpleNamespace(
-        workspace=None,
-        before=None,
-        by='created_at',
-        all=False,
-        status=None,
-        cancel=None,
-        execute_due=True,
-    ))
+    rc = cmd_forget(_args(target=record.id))
 
-    assert result == 1
-    assert 'operation log locked' in capsys.readouterr().err
+    assert rc == exit_codes.OK
+    requests = list_requests(cli.config)
+    assert len(requests) == 1
+    assert requests[0].execute_after == requests[0].created_at + FORGET_DELAY
+    out = capsys.readouterr().out
+    assert 'permanent' in out.lower()
+    assert 'restore, import, replay, and rebuild' in out
+    assert f'daecore forget undo {requests[0].request_id}' in out
+
+
+def test_all_scope_requires_the_stronger_phrase(cli, monkeypatch, capsys):
+    _remember(cli.store, 'a')
+    _remember(cli.store, 'b')
+    # The scoped phrase must NOT approve --all.
+    _interactive_typed_phrase(
+        monkeypatch, lambda _prompt='': required_confirmation_phrase(2),
+    )
+    assert cmd_forget(_args(all=True)) == exit_codes.FAILED
+    assert list_requests(cli.config) == []
+    capsys.readouterr()
+
+    _interactive_typed_phrase(
+        monkeypatch,
+        lambda _prompt='': required_confirmation_phrase(2, all_records=True),
+    )
+    assert cmd_forget(_args(all=True)) == exit_codes.OK
+    assert list_requests(cli.config)[0].scope == {'kind': 'all'}
+
+
+def test_yes_approves_the_same_sealed_plan_without_shortening_the_wait(
+    cli, monkeypatch, capsys,
+):
+    record = _remember(cli.store, 'unattended approval')
+
+    def _no_prompt(_prompt=''):
+        raise AssertionError('unattended scheduling must not prompt')
+
+    monkeypatch.setattr('builtins.input', _no_prompt)
+    rc = cmd_forget(_args(target=record.id, yes=True))
+
+    assert rc == exit_codes.OK
+    request = list_requests(cli.config)[0]
+    assert request.execute_after == request.created_at + FORGET_DELAY
+    assert request.record_count == 1
+
+
+def test_forget_result_schema_version_is_pinned():
+    # Version-contract literal pin (cli.forget-result): bumping the constant
+    # must force a deliberate edit here, with the compatibility story told in
+    # tests/architecture/_version_contracts.py.
+    assert FORGET_RESULT_SCHEMA_VERSION == 1
+
+
+def test_piped_stdin_cannot_satisfy_the_typed_confirmation(
+    cli, monkeypatch, capsys,
+):
+    """Automation echoing the exact phrase into stdin is not approval.
+
+    A non-interactive stdin must refuse the prompt outright — unattended
+    approval is what --yes exists to make explicit — and the refusal must be
+    a clean failure, not a traceback, including for a closed/empty pipe.
+    """
+    record = _remember(cli.store, 'piped approval attempt')
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: False, raising=False)
+    monkeypatch.setattr(
+        'builtins.input',
+        lambda _prompt='': required_confirmation_phrase(1),
+    )
+
+    rc = cmd_forget(_args(target=record.id))
+
+    assert rc == exit_codes.FAILED
+    assert list_requests(cli.config) == []
+    err = capsys.readouterr().err
+    assert 'non-interactive' in err
+    assert '--yes' in err
+
+    def _closed_pipe(_prompt=''):
+        raise EOFError
+
+    monkeypatch.setattr('builtins.input', _closed_pipe)
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True, raising=False)
+    rc = cmd_forget(_args(target=record.id))
+    assert rc == exit_codes.FAILED
+    assert list_requests(cli.config) == []
+    assert 'input stream closed' in capsys.readouterr().err
+
+
+def test_json_without_yes_refuses_before_any_mutation(cli, capsys):
+    record = _remember(cli.store, 'json needs yes')
+
+    rc = cmd_forget(_args(target=record.id, json=True))
+
+    assert rc == exit_codes.FAILED
+    payload = _stdout_json(capsys)
+    assert payload['ok'] is False
+    assert payload['code'] == 'approval-required'
+    assert list_requests(cli.config) == []
+
+
+def test_json_with_yes_returns_the_versioned_receipt(cli, capsys):
+    record = _remember(cli.store, 'json receipt')
+
+    rc = cmd_forget(_args(target=record.id, yes=True, json=True))
+
+    assert rc == exit_codes.OK
+    payload = _stdout_json(capsys)
+    assert payload['ok'] is True
+    assert payload['action'] == 'scheduled'
+    assert payload['record_count'] == 1
+    assert payload['scope'] == {'kind': 'record', 'reference': record.id}
+    assert payload['request_id'] == list_requests(cli.config)[0].request_id
+
+
+def test_imported_reference_refuses_with_source_owned_remedy(cli, capsys):
+    rc = cmd_forget(_args(target=imp_ref('native'), yes=True))
+
+    assert rc == exit_codes.FAILED
+    err = capsys.readouterr().err
+    assert 'imported source-owned memory' in err
+    assert 'source agent' in err
+
+
+def test_scope_shape_usage_errors(cli, capsys):
+    record = _remember(cli.store, 'usage shapes')
+    # No scope at all.
+    assert cmd_forget(_args()) == exit_codes.USAGE
+    # Two scopes at once.
+    assert cmd_forget(_args(target=record.id, all=True)) == exit_codes.USAGE
+    # A stray positional beside a scheduling scope.
+    assert cmd_forget(_args(target=record.id, request='fg_x')) == exit_codes.USAGE
+    # Scope flags on the read/undo actions.
+    assert cmd_forget(_args(target='status', workspace='x')) == exit_codes.USAGE
+    assert cmd_forget(_args(target='undo')) == exit_codes.USAGE
+    assert list_requests(cli.config) == []
+
+
+# ---------------------------------------------------------------------------
+# Status is read-only
+# ---------------------------------------------------------------------------
+
+
+def test_status_reports_without_executing_a_due_request(
+    cli, monkeypatch, capsys,
+):
+    import daecore.memory.forget as forget_mod
+
+    monkeypatch.setattr(
+        forget_mod, '_utc_now', lambda: _NOW - timedelta(days=2),
+    )
+    record = _remember(cli.store, 'due but unexecuted by status')
+    assert cmd_forget(_args(target=record.id, yes=True)) == exit_codes.OK
+    request_id = list_requests(cli.config)[0].request_id
+    capsys.readouterr()
+
+    from daecore.memory.erasure_ledger import ErasureAuthority
+    from daecore.sqlite_identity import semantic_database_digest
+
+    with ErasureAuthority.open(
+        cli.config.memory_root.parent, key_config=cli.config,
+    ) as authority:
+        before = semantic_database_digest(authority._conn)
+
+    rc = cmd_forget(_args(target='status'))
+
+    assert rc == exit_codes.OK
+    out = capsys.readouterr().out
+    assert request_id in out
+    assert 'pending' in out
+    assert cli.store.get(record.id) is not None
+    assert find_request(cli.config, request_id).status == 'pending'
+    with ErasureAuthority.open(
+        cli.config.memory_root.parent, key_config=cli.config,
+    ) as authority:
+        assert semantic_database_digest(authority._conn) == before
+
+
+def test_status_json_lists_requests_and_named_lookup(cli, capsys):
+    record = _remember(cli.store, 'status json')
+    assert cmd_forget(_args(target=record.id, yes=True)) == exit_codes.OK
+    request_id = list_requests(cli.config)[0].request_id
+    capsys.readouterr()
+
+    assert cmd_forget(_args(target='status', json=True)) == exit_codes.OK
+    payload = _stdout_json(capsys)
+    assert payload['ok'] is True
+    assert payload['action'] == 'status'
+    assert [row['request_id'] for row in payload['requests']] == [request_id]
+    assert payload['requests'][0]['status'] == 'pending'
+
+    assert cmd_forget(
+        _args(target='status', request=request_id, json=True),
+    ) == exit_codes.OK
+    named = _stdout_json(capsys)
+    assert [row['request_id'] for row in named['requests']] == [request_id]
+
+    assert cmd_forget(
+        _args(target='status', request='fg_' + '0' * 32, json=True),
+    ) == exit_codes.FAILED
+    missing = _stdout_json(capsys)
+    assert missing['ok'] is False
+    assert 'no forget request matches' in missing['error']
+
+
+# ---------------------------------------------------------------------------
+# Undo
+# ---------------------------------------------------------------------------
+
+
+def test_undo_before_deadline_and_refusal_after_execution(cli, capsys):
+    first = _remember(cli.store, 'undone in time')
+    assert cmd_forget(_args(target=first.id, yes=True)) == exit_codes.OK
+    first_request = list_requests(cli.config)[0].request_id
+    capsys.readouterr()
+
+    assert cmd_forget(_args(target='undo', request=first_request)) == exit_codes.OK
+    assert find_request(cli.config, first_request).status == 'undone'
+    assert MemoryStore(cli.config).get(first.id) is not None
+    capsys.readouterr()
+
+    second = _remember(cli.store, 'executed before undo')
+    assert cmd_forget(_args(target=second.id, yes=True)) == exit_codes.OK
+    second_request = list_requests(cli.config)[0].request_id
+    capsys.readouterr()
+    from daecore.memory.forget import execute_due_forgets
+
+    with _sweep_authority():
+        executed = execute_due_forgets(
+            cli.config, now=datetime.now(tz=UTC) + FORGET_DELAY + timedelta(minutes=1),
+        )
+    assert [item.request_id for item in executed] == [second_request]
+
+    rc = cmd_forget(_args(target='undo', request=second_request, json=True))
+    assert rc == exit_codes.FAILED
+    payload = _stdout_json(capsys)
+    assert payload['ok'] is False
+    assert 'cannot be undone' in payload['error']

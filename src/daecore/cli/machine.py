@@ -93,6 +93,7 @@ def guard_json_call(
 
 CONTRACTED: frozenset[str] = frozenset({
     'remember',
+    'forget',
     'memory reclassify',
     'memory tier',
     'status',

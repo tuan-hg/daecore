@@ -1,10 +1,12 @@
 """MCP tools for correction, consolidation, additive notes, and reversal.
 
 Supersession-as-Correction (SAC) — the agent-facing, per-record hard-correction
-surface that pairs with `forget` as the only two ways a memory leaves recall.
-These tools replace the soft confidence-nudge of `resolve_conflict`: instead of
-leaving a wrong record live with lowered confidence, the agent retires or
-replaces it outright (losslessly, reversibly).
+surface. Correction and the user's terminal `daecore forget` command are the
+only two ways a memory leaves recall; only the latter erases content, and it
+is permanent, delayed, and never exposed as an MCP tool. These tools replace
+the soft confidence-nudge of `resolve_conflict`: instead of leaving a wrong
+record live with lowered confidence, the agent retires or replaces it outright
+(losslessly, reversibly).
 
 Writes are synchronous against `MemoryStore` — the same pattern as the admin
 conflict tools and the content migration, not the WAL path `remember` uses
@@ -82,9 +84,10 @@ def supersede_memory(
     change their source instead of superseding them here.
 
     **Trust model — supersede, don't delete.** The target's validity interval
-    closes (hiding it from default recall) but it is never erased; only
-    `forget` removes content. Every correction is audited (authorship chain +
-    a `superseded` event carrying the correction id) and reversible at any
+    closes (hiding it from default recall) but it is never erased; only the
+    user's terminal `daecore forget` command removes content, permanently and
+    after a fixed delay. Every correction is audited (authorship chain + a
+    `superseded` event carrying the correction id) and reversible at any
     time. A wrong correction is always recoverable.
 
     Args:

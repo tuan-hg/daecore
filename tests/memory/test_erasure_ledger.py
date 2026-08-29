@@ -1,0 +1,218 @@
+"""Encrypted erasure authority: exact incarnations and rollback fencing."""
+from __future__ import annotations
+
+import shutil
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from daecore.memory.erasure_ledger import (
+    ErasureAuthority,
+    ErasureAuthorityError,
+    ErasureRequest,
+    ErasureTarget,
+    erasure_admission,
+    erasure_ledger_path,
+    marker_fingerprint,
+)
+from tests._helpers.erasure import seal_erasure
+from tests._helpers.evidence_ids import mem_ref
+
+_MASTER = b'k' * 32
+_NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
+
+
+@contextmanager
+def _write_authority():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        'daecore.background.due_forget_sweep',
+        initiator=Initiator.SCHEDULER,
+    ):
+        yield
+
+
+def _target(label: str, incarnation: str) -> ErasureTarget:
+    return ErasureTarget(mem_ref(label), incarnation * 64)
+
+
+def _mark(home, *targets: ErasureTarget) -> int:
+    request_id = 'fg_' + targets[0].incarnation_id[:32]
+    with _write_authority():
+        with ErasureAuthority.open(home, master_key=_MASTER, create=True) as authority:
+            return seal_erasure(
+                authority,
+                targets,
+                request_id=request_id,
+                at=_NOW,
+            )
+
+
+def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    snapshot = erasure_admission(home, generation_floor=0, master_key=_MASTER)
+    assert snapshot.generation == 0
+
+    with pytest.raises(ErasureAuthorityError, match='ledger .* missing'):
+        erasure_admission(home, generation_floor=1, master_key=_MASTER)
+
+
+def test_marker_fences_one_incarnation_not_a_later_recreation(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    historical = _target('same content', '1')
+    _mark(home, historical)
+
+    snapshot = erasure_admission(home, generation_floor=1, master_key=_MASTER)
+    assert snapshot.is_refused(
+        historical.record_id, historical.incarnation_id,
+    )
+    assert not snapshot.is_refused(historical.record_id, '2' * 64)
+    assert snapshot.is_refused(historical.record_id, None)
+
+
+def test_ledger_bytes_do_not_expose_record_or_incarnation(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    target = _target('private marker', '3')
+    _mark(home, target)
+
+    raw = erasure_ledger_path(home).read_bytes()
+    assert target.record_id.encode() not in raw
+    assert target.incarnation_id.encode() not in raw
+    assert marker_fingerprint(
+        _MASTER, target.record_id, target.incarnation_id,
+    ).encode() not in raw
+
+
+def test_generation_detects_same_count_ledger_rollback(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    first = _target('re-erased content', '4')
+    assert _mark(home, first) == 1
+    old = tmp_path / 'generation-one.enc'
+    shutil.copy2(erasure_ledger_path(home), old)
+
+    second = ErasureTarget(first.record_id, '5' * 64)
+    assert _mark(home, second) == 2
+    shutil.copy2(old, erasure_ledger_path(home))
+
+    with pytest.raises(ErasureAuthorityError, match='rolled back or replaced'):
+        erasure_admission(home, generation_floor=2, master_key=_MASTER)
+
+
+def test_exact_schema_rejects_a_trigger_even_when_rows_look_valid(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    _mark(home, _target('trigger guard', '6'))
+    with _write_authority():
+        with ErasureAuthority.open(home, master_key=_MASTER) as authority:
+            authority._conn.execute(
+                'CREATE TRIGGER erase_markers AFTER INSERT ON erasure_markers '
+                'BEGIN DELETE FROM erasure_markers; END'
+            )
+            authority._conn.commit()
+
+    with pytest.raises(ErasureAuthorityError, match='triggers or views'):
+        ErasureAuthority.open(home, master_key=_MASTER)
+
+
+def test_declared_marker_count_detects_row_deletion(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    _mark(home, _target('count guard', '7'))
+    with _write_authority():
+        with ErasureAuthority.open(home, master_key=_MASTER) as authority:
+            authority._conn.execute('DELETE FROM erasure_markers')
+            authority._conn.commit()
+
+    with pytest.raises(ErasureAuthorityError, match='marker count'):
+        ErasureAuthority.open(home, master_key=_MASTER)
+
+
+def test_active_requests_cannot_claim_the_same_incarnation(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    target = _target('one irreversible owner', '8')
+
+    def _request(request_id: str) -> ErasureRequest:
+        return ErasureRequest(
+            request_id=request_id,
+            scope_kind='record',
+            scope_label=target.record_id,
+            record_count=1,
+            quarantined_count=0,
+            unattributable_held_count=0,
+            status='pending',
+            created_at=_NOW,
+            execute_after=_NOW + timedelta(hours=24),
+        )
+
+    with _write_authority():
+        with ErasureAuthority.open(
+            home, master_key=_MASTER, create=True,
+        ) as authority:
+            authority.create_request(_request('fg_' + '8' * 32), [target])
+            with pytest.raises(ErasureAuthorityError, match='already owns'):
+                authority.create_request(_request('fg_' + '9' * 32), [target])
+
+
+def test_changed_deadline_is_rejected_when_the_ledger_reopens(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    target = _target('fixed delay', 'a')
+    request = ErasureRequest(
+        request_id='fg_' + 'a' * 32,
+        scope_kind='record',
+        scope_label=target.record_id,
+        record_count=1,
+        quarantined_count=0,
+        unattributable_held_count=0,
+        status='pending',
+        created_at=_NOW,
+        execute_after=_NOW + timedelta(hours=24),
+    )
+    with _write_authority():
+        with ErasureAuthority.open(
+            home, master_key=_MASTER, create=True,
+        ) as authority:
+            authority.create_request(request, [target])
+            authority._conn.execute(
+                'UPDATE erasure_requests SET execute_after = ? '
+                'WHERE request_id = ?',
+                ((_NOW + timedelta(hours=1)).isoformat(), request.request_id),
+            )
+            authority._conn.commit()
+
+    with pytest.raises(ErasureAuthorityError, match='fixed 24-hour delay'):
+        ErasureAuthority.open(home, master_key=_MASTER)
+
+
+def test_closed_request_receipts_are_bounded_and_drop_raw_targets(
+    tmp_path, monkeypatch,
+):
+    from daecore.memory import erasure_ledger
+
+    monkeypatch.setattr(erasure_ledger, 'CLOSED_REQUEST_RETENTION', 2)
+    home = tmp_path / 'home'
+    home.mkdir()
+    with _write_authority():
+        with ErasureAuthority.open(
+            home, master_key=_MASTER, create=True,
+        ) as authority:
+            for value in ('b', 'c', 'd'):
+                target = _target(f'closed {value}', value)
+                seal_erasure(
+                    authority,
+                    [target],
+                    request_id='fg_' + value * 32,
+                    at=_NOW,
+                )
+            assert len(authority.requests(include_closed=True)) == 2
+            assert authority._conn.execute(
+                'SELECT COUNT(*) FROM erasure_request_items'
+            ).fetchone()[0] == 0

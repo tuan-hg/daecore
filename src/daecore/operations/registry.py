@@ -40,7 +40,6 @@ REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 _CLI_PATHS = (
     "store prune", "store export", "store import archive", "store import list",
     "store import detach", "store backup", "store restore",
-    "store forget", "store recover",
     "store relocate",
     "reports stats", "reports audit", "reports monitoring",
     "reports ingestion", "reports telemetry",
@@ -48,7 +47,7 @@ _CLI_PATHS = (
     "models prepare",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor",
-    "sync", "refresh", "absorb",
+    "sync", "refresh", "absorb", "forget",
     "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover",
@@ -67,6 +66,11 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     # Telemetry views read the query log; `--reset` truncates it.
     "reports telemetry": ("view", "reset"),
     "sync": ("manual", "auto", "off", "status"),
+    # One leaf, three authorities: scheduling seals a pending erasure,
+    # status is a pure journal read, and undo cancels a pending request.
+    # Due execution never runs under these types; it is the registered
+    # `due-forget-sweep` background operation.
+    "forget": ("schedule", "status", "undo"),
 }
 
 
@@ -458,10 +462,8 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     },
     "memory revert-correction": _STORE_WRITE,
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
-    # superseded generations, pre-forget snapshots, and crash orphans:
-    # recovery-artifact destruction is the command's entire purpose,
-    # alongside the store-side expiry sweep. Executing a due forget writes
-    # the pre-forget recovery snapshot before touching the canonical store.
+    # superseded generations and crash orphans: recovery-artifact destruction
+    # is the command's entire purpose, alongside the store-side expiry sweep.
     "store prune": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -470,13 +472,33 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
     },
-    "store forget": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.OBSERVE),
-            (Authority.CANONICAL_STORE, Effect.MUTATE),
-            (Authority.INDEX_GENERATION, Effect.OBSERVE),
-            (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
-        ),
+    # Final erasure. Scheduling resolves the approved impact (a store read) and
+    # writes encrypted request state; undo mutates only that authority.
+    # Neither deletes anything — canonical deletion belongs exclusively to
+    # the admitted `due-forget-sweep` background operation after the fixed
+    # delay. Status is encrypted request observation and stays available
+    # while maintenance is fenced.
+    "forget": {
+        "schedule": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+            ),
+        },
+        "status": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            ),
+            "safe": True,
+            "idempotency": Idempotency.READ_ONLY,
+        },
+        "undo": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+            ),
+        },
     },
     # Index writers. The post-refresh hygiene sweep reclaims superseded
     # index generations and crash-orphaned staging artifacts, so refresh
@@ -586,7 +608,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Offline fenced operations.
     "store import archive": _offline_spec("store import archive"),
     "store restore": _offline_spec("store restore", resource="model-heavy"),
-    "store recover": _offline_spec("store recover"),
     "store relocate": {
         "preview": _READ,
         "apply": _offline_spec(
@@ -771,11 +792,14 @@ def _build_registry() -> dict[str, OperationDescriptor]:
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
             )
             if name == "artifact-prune"
+            # The erasure executor: reads the encrypted request authority, commits the
+            # permanent erasure markers, and deletes canonical rows plus their
+            # projection obligations. It writes no recovery artifact — a
+            # completed erasure deliberately has none.
             else _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
                 (Authority.CANONICAL_STORE, Effect.MUTATE),
-                (Authority.INDEX_GENERATION, Effect.OBSERVE),
-                (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
+                (Authority.CONTROL_PLANE, Effect.MUTATE),
             )
             if name == "due-forget-sweep"
             else
@@ -1039,6 +1063,14 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         # Reporting the state the fence put the installation in.
         "daecore.cli.status": WhileDisabledRule(_OBSERVE_PERMITTED),
         "daecore.cli.version": WhileDisabledRule(_OBSERVE_PERMITTED),
+        "daecore.cli.forget.status": WhileDisabledRule(_permits(
+            (Authority.CONFIGURATION, Effect.OBSERVE),
+            (Authority.CANONICAL_STORE, Effect.OBSERVE),
+        )),
+        "daecore.cli.forget.undo": WhileDisabledRule(_permits(
+            (Authority.CONFIGURATION, Effect.OBSERVE),
+            (Authority.CANONICAL_STORE, Effect.MUTATE),
+        )),
         "daecore.cli.sync.status": WhileDisabledRule(
             _permits(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -1223,6 +1255,13 @@ def operation_type_for_cli(args: Any) -> str:
     if path == "sync":
         mode = str(getattr(args, "sync_mode", "manual") or "manual")
         return f"{base}.{mode}"
+    if path == "forget":
+        target = getattr(args, "target", None)
+        if target == "status":
+            return f"{base}.status"
+        if target == "undo":
+            return f"{base}.undo"
+        return f"{base}.schedule"
     if path == "reports telemetry":
         return f"{base}.reset" if bool(getattr(args, "reset", False)) else f"{base}.view"
     if path == "memory reclassify":

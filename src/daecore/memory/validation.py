@@ -40,6 +40,11 @@ class RecordIdentityMismatchError(RecordValidationError):
 def validate_record(record: MemoryRecord) -> None:
     """Validate one current record without coercion or legacy fallbacks."""
 
+    if re.fullmatch(r'[0-9a-f]{64}', str(record.incarnation_id)) is None:
+        raise RecordValidationError(
+            'incarnation_id must be a 256-bit lowercase hexadecimal token'
+        )
+
     try:
         origin = Origin(record.origin)
         normalize_origin_subtype(

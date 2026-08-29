@@ -56,6 +56,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Retrieval & memory core
     'search': VisibilityClass.OPERATOR,
     'remember': VisibilityClass.OPERATOR,
+    'forget': VisibilityClass.OPERATOR,
     # Install lifecycle & kill-switch
     'setup': VisibilityClass.OPERATOR,
     'install': VisibilityClass.OPERATOR,
@@ -103,8 +104,6 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'restore': VisibilityClass.OPERATOR,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
-    'forget': VisibilityClass.OPERATOR,
-    'recover': VisibilityClass.OPERATOR,
     'prune': VisibilityClass.OPERATOR,
     'relocate': VisibilityClass.OPERATOR,
 }

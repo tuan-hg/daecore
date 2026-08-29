@@ -859,11 +859,24 @@ def reduce_home_to_bundle(
             detail=refusal,
         )]
 
+    from daecore.memory.erasure_ledger import ERASURE_LEDGER_FILENAME
+
     physical_home = target.resolve()
     store_dirs = {d.resolve() for d in memory_store_dirs(target)}
     keystore = (target / _KEYSTORE_DIRNAME).resolve()
     manifest = (target / BUNDLE_MANIFEST_FILENAME).resolve()
     runtime_root = (target / _RUNTIME_DIRNAME).resolve()
+    # The erasure authority travels with the memory it fences. The preserved
+    # store carries a monotone erasure-generation floor; deleting the ledger here
+    # would hand re-adoption a store that proves erasures happened next to an
+    # installation that cannot, and every owned-memory publication path would
+    # then fail closed forever. Pending requests live in this same encrypted
+    # authority and therefore survive the orphan interval with it.
+    erasure_spine = {
+        (target / ERASURE_LEDGER_FILENAME).resolve(),
+        (target / f'{ERASURE_LEDGER_FILENAME}-wal').resolve(),
+        (target / f'{ERASURE_LEDGER_FILENAME}-shm').resolve(),
+    }
     # Resolve the projects root too — comparing resolved paths (not the raw
     # name) keeps this branch case-robust on Windows, matching every other
     # compare here so the reducer can't diverge from memory_store_dirs under a
@@ -872,8 +885,8 @@ def reduce_home_to_bundle(
 
     for entry in sorted(target.iterdir()):
         resolved = entry.resolve()
-        if resolved in (keystore, manifest):
-            continue  # sealed key material + manifest — the bundle's spine
+        if resolved in (keystore, manifest) or resolved in erasure_spine:
+            continue  # sealed key material, manifest, erasure authority — the bundle's spine
         if resolved == runtime_root:
             reports.append(
                 remove_runtime(entry) if remove_runtime is not None
@@ -954,7 +967,18 @@ def remove_bundle(
     reports: list[UninstallReport] = []
     if not target.exists():
         return reports
+    from daecore.memory.erasure_ledger import ERASURE_LEDGER_FILENAME
+
     targets: list[Path] = list(memory_store_dirs(target))
+    # The encrypted erasure authority was preserved with the memory spine;
+    # purge means nothing of this home survives.
+    targets.extend(
+        path for path in (
+            target / ERASURE_LEDGER_FILENAME,
+            target / f'{ERASURE_LEDGER_FILENAME}-wal',
+            target / f'{ERASURE_LEDGER_FILENAME}-shm',
+        ) if path.exists()
+    )
     keystore = target / _KEYSTORE_DIRNAME
     if keystore.exists() and _is_daecore_keystore(keystore):
         targets.append(keystore)

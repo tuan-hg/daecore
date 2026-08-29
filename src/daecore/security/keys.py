@@ -300,6 +300,37 @@ def derive_delivery_receipt_key(master_key: bytes) -> bytes:
     )
 
 
+def derive_erasure_ledger_key(master_key: bytes) -> bytes:
+    """Derive the installation-bound key encrypting the erasure ledger.
+
+    The ledger records that owned memory was permanently erased. It must be
+    unreadable outside this installation and must never share a key with the
+    stores whose content it fences, so it gets its own cryptographic domain.
+    """
+    return _derive_key32(
+        master_key,
+        salt=b'daecore-installation-erasure-ledger-v1',
+        info=b'daecore-erasure-ledger-store-key-v1',
+    )
+
+
+def derive_erasure_fingerprint_key(master_key: bytes) -> bytes:
+    """Derive the keyed-fingerprint key for permanent erasure markers.
+
+    Owned-memory identities are content-derived SHA-256 digests, so storing a
+    raw identity in the ledger would retain a directly reusable content hash.
+    Markers instead store an HMAC under this installation-bound key: the ledger
+    can recognize an erased identity it is shown, while the marker alone cannot
+    be dictionary-tested against candidate content or correlated across
+    installations. Deliberately distinct from the ledger's at-rest key.
+    """
+    return _derive_key32(
+        master_key,
+        salt=b'daecore-installation-erasure-fingerprint-v1',
+        info=b'daecore-erasure-marker-hmac-key-v1',
+    )
+
+
 def derive_telemetry_key(master_key: bytes) -> bytes:
     """Derive the installation-global content-bearing telemetry key.
 

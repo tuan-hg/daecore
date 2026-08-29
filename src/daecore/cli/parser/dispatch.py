@@ -1,8 +1,7 @@
 """Dispatch: handler table, the lifecycle-sentinel gate, and housekeeping.
 
 Names tests patch through the ``daecore.cli.parser`` namespace
-(``_build_command_handlers``, ``_maybe_autonomous_forget_sweep``,
-``_maybe_capture_drift``, ``build_parser``) are resolved through the package
+(``_build_command_handlers``, ``_maybe_capture_drift``, ``build_parser``) are resolved through the package
 at call time so those patches keep intercepting.
 """
 from __future__ import annotations
@@ -54,6 +53,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         # Retrieval & memory core
         'search': lazy('retrieval_commands.search', 'cmd_search'),
         'remember': lazy('memory_commands.remember', 'cmd_remember'),
+        'forget': lazy('forget_commands', 'cmd_forget'),
         # Install lifecycle & kill-switch
         'setup': lazy('setup_commands', 'cmd_setup'),
         'install': lazy('setup_commands', 'cmd_install'),
@@ -152,8 +152,8 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
 
     Side effect: stamps ``args._daecore_lifecycle_fenced`` whenever the fence
     is set or unreadable, INCLUDING for the exempt operations that dispatch
-    anyway. Dispatch housekeeping (the autonomous forget sweep, drift capture)
-    reads it: those are durable mutations riding on ANY invocation, and an
+    anyway. Dispatch drift capture reads it: that is a durable mutation riding
+    on an invocation, and an
     operation exempted so the operator can inspect a fenced workspace must not
     quietly execute deletions on it.
     """
@@ -290,6 +290,37 @@ def _delegated_subcommand_from_argv(argv: list[str]) -> str | None:
     return None
 
 
+def _forget_ordered_argv(argv: list[str]) -> list[str] | None:
+    """Reorder `forget` tokens so a flag between its positionals still parses.
+
+    The forget leaf carries two optional positionals (the action word, then a
+    request id). argparse consumes consecutive positional strings in one
+    greedy match, so ``forget undo --json fg_1`` binds ``undo`` alone and
+    rejects ``fg_1`` as unrecognized — an ordering trap on the one command a
+    user runs to cancel a permanent erasure. Moving flags after the
+    positionals is a pure reorder (``--workspace`` keeps its value attached;
+    nothing is added, dropped, or rewritten) and makes every documented
+    ordering parse identically. Returns None for every other command so
+    ``parse_args`` keeps reading ``sys.argv`` untouched.
+    """
+    if not argv or argv[0] != 'forget':
+        return None
+    positionals: list[str] = []
+    flags: list[str] = []
+    tokens = iter(argv[1:])
+    for token in tokens:
+        if token == '--workspace':
+            flags.append(token)
+            value = next(tokens, None)
+            if value is not None:
+                flags.append(value)
+        elif token.startswith('-') and token != '-':
+            flags.append(token)
+        else:
+            positionals.append(token)
+    return ['forget', *positionals, *flags]
+
+
 def _dispatch() -> int:
     import daecore.cli.parser as _pkg
     from daecore.operations.contract import Initiator
@@ -309,20 +340,14 @@ def _dispatch() -> int:
         )
         if refusal is not None:
             return refusal
-        # setup/install are daecore activities too: fire the same due-forget
-        # sweep the generic path runs below, so a forget that came due while the
-        # daemon was down executes on the next invocation of ANY kind (the
-        # delegated early-return would otherwise skip it). Watermark-gated +
-        # fail-soft, so it is a swallowed no-op on a storeless fresh install.
         with operation_scope(operation_type, initiator=Initiator.CLI):
             _maybe_release_notice(delegated_args)
-            _pkg._maybe_autonomous_forget_sweep(delegated_args)
             return _pkg._build_command_handlers()[command](delegated_args)
     parser = _pkg.build_parser()
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
         return bare_rc
-    args = parser.parse_args()
+    args = parser.parse_args(_forget_ordered_argv(sys.argv[1:]))
     if (
         args.cmd == 'refresh'
         and bool(getattr(args, 'cold', False))
@@ -388,15 +413,12 @@ def _dispatch() -> int:
         # sweep below.
         if not getattr(args, '_daecore_lifecycle_fenced', False):
             _maybe_release_notice(args)
-        # Fenced dispatch (sentinel set, or unreadable) suppresses autonomous
-        # housekeeping even for the exempt operations: the forget sweep
-        # executes durable deletions and drift capture mutates state, and an
-        # operator inspecting a fenced workspace with `daecore status` did not
-        # ask for either.
+        # Fenced dispatch suppresses drift capture even for exempt operations.
+        # Permanent erasure converges at daemon boot or a content boundary,
+        # never as a side effect of an unrelated CLI command.
         if not getattr(
             args, '_skip_autonomous_housekeeping', False,
         ) and not getattr(args, '_daecore_lifecycle_fenced', False):
-            _pkg._maybe_autonomous_forget_sweep(args)
             _pkg._maybe_capture_drift(args)
         handler = _pkg._build_command_handlers()[args.cmd]
         return handler(args)
@@ -458,47 +480,10 @@ def _designed_bare_screens(parser, argv) -> int | None:
     return None
 
 
-def _maybe_autonomous_forget_sweep(args) -> None:
-    """Fire a due-forget sweep on CLI activation — best-effort, synchronous.
-
-    Any daecore CLI invocation is an activation opportunity: a forget that
-    came due while the daemon was down should execute on the next command of
-    any kind. Each CLI run is a fresh interpreter, so there is no in-process
-    throttle to lean on — the per-invocation watermark read (a tiny JSONL) is
-    the gate, and ``maybe_sweep_due`` skips the store open entirely when
-    nothing is due.
-
-    That gate is only as cheap as reaching it. ``daecore.memory.forget`` and
-    the package facade above it both resolve ``MemoryStore`` lazily for this
-    reason: a module-level binding meant importing the SQLCipher backend,
-    sqlite-vec and numpy on EVERY command before the journal could report
-    that there was nothing to sweep.
-
-    Skipped for the ``store forget`` subcommand itself: ``store forget
-    --execute-due`` already runs the sweep as an operator action, and the other
-    forget subcommands (status/cancel/schedule) should not trigger a surprise
-    autonomous deletion in the same breath. Never raises into command
-    dispatch.
-    """
-    if (getattr(args, 'cmd', None) == 'store'
-            and getattr(args, 'store_cmd', None) == 'forget'):
-        return
-    try:
-        from daecore.cli.common import _load_config
-        from daecore.daemon.maintenance.quiescence import background_mutation_unit
-        from daecore.memory.forget import maybe_sweep_due
-
-        with background_mutation_unit('due-forget-sweep') as admitted:
-            if admitted:
-                maybe_sweep_due(_load_config(args), trigger='autonomous')
-    except Exception:  # noqa: BLE001 — CLI dispatch must survive a forget hiccup
-        pass
-
-
 def _maybe_capture_drift(args) -> None:
     """Record an index-only drift snapshot on CLI activation — gated, best-effort.
 
-    Mirrors the forget sweep: any CLI run is an activation opportunity, so a
+    Any CLI run is an activation opportunity, so a
     drift that appeared while the daemon was down (an external `pipx upgrade`, a
     manual index swap) is noticed on the next command of any kind. Index axes
     only — reading the classifier would unseal the encrypted store on every

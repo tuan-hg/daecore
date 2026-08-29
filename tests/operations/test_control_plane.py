@@ -1065,6 +1065,28 @@ def test_background_unit_uses_its_registered_operation_context(
         )
 
 
+@pytest.mark.parametrize('parent_operation', [
+    'daecore.cli.status',
+    'daecore.cli.refresh',
+])
+def test_due_forget_unit_restores_a_foreground_operation(
+    isolated_control: Path, parent_operation: str,
+) -> None:
+    from daecore.memory.forget import due_forget_mutation_unit
+
+    with operation_scope(
+        parent_operation, initiator=Initiator.CLI,
+    ) as parent:
+        with due_forget_mutation_unit() as admitted:
+            assert admitted is True
+            child = current_operation_context()
+            assert child is not None
+            assert child.descriptor.operation_type == (
+                'daecore.background.due_forget_sweep'
+            )
+        assert current_operation_context() is parent
+
+
 def test_background_unit_refuses_while_exclusive_admission_is_held(
     isolated_control: Path,
 ) -> None:

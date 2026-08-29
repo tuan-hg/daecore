@@ -232,6 +232,7 @@ class MemoryStore:
         internal WAL handles sub-statement serialization but never replaces
         the store-level lock.
         """
+        injected_encryption_key = encryption_key is not None
         location = resolve_memory_store_location(config_or_root)
         active_home = _active_store_home_for(config_or_root)
         if active_home is not None and not recovery_ro:
@@ -279,6 +280,37 @@ class MemoryStore:
                 DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
             )),
         )
+        if (
+            not recovery_ro
+            and not injected_encryption_key
+            and getattr(config_or_root, 'memory_root', None) is not None
+        ):
+            self._converge_erasure_before_use(config_or_root)
+
+    def _converge_erasure_before_use(self, config) -> None:
+        """Apply durable erasure state before this live store escapes."""
+
+        from daecore.memory.erasure_ledger import erasure_ledger_path
+
+        if self._access_home is None or not erasure_ledger_path(
+            self._access_home
+        ).exists():
+            return
+        from daecore.memory.forget import (
+            due_forget_mutation_unit,
+            ensure_erasure_ready,
+            erasure_convergence_required,
+        )
+
+        if not erasure_convergence_required(config, store=self):
+            return
+        with due_forget_mutation_unit() as admitted:
+            if not admitted:
+                raise MemoryStoreWriteError(
+                    'permanent erasure state cannot converge while content '
+                    'mutation is paused'
+                )
+            ensure_erasure_ready(config, store=self)
 
     def close(self) -> None:
         """Release backend-owned database resources."""
@@ -428,15 +460,15 @@ class MemoryStore:
         return self._backend.edges_for_record(record_id)
 
     def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
-        return self._backend.pending_projection_records(limit=limit)
+        """Pending-upsert records for the composed-recall canonical union.
 
-    def _snapshot_backend(self, memory_dir: Path, *, recovery_ro: bool = False):
-        """Return a same-key encrypted peer for a recovery snapshot.
-
-        This is deliberately store-internal: forget code can create/read a
-        standard ``store.enc`` without accepting raw key bytes in its API.
+        A live ``MemoryStore`` cannot reach this method until its constructor
+        has synchronously applied every due request and reconciled the
+        ledger's generation with the canonical store. A merely pending
+        request does not suppress unrelated projection rows, while a missing,
+        unreadable, or rolled-back authority prevents construction entirely.
         """
-        return self._backend.snapshot_backend(memory_dir, recovery_ro=recovery_ro)
+        return self._backend.pending_projection_records(limit=limit)
 
     # ------------------------------------------------------------------
     # Engine delegates

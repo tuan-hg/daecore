@@ -8,8 +8,7 @@ pre-split module is re-exported here.
 Patching through this namespace is honored for the routed collaborator
 seams — the names the split modules resolve back through the package at
 call time: ``build_parser``, ``_dispatch``, ``_build_command_handlers``,
-``_maybe_autonomous_forget_sweep``, ``_maybe_capture_drift``, and
-``_write_crash_log``. Any other name binds submodule-locally at import
+``_maybe_capture_drift``, and ``_write_crash_log``. Any other name binds submodule-locally at import
 time, so rebinding it here does not reach internal callers — patch the
 owning submodule instead.
 """
@@ -29,7 +28,6 @@ from daecore.cli.parser.dispatch import (  # noqa: F401
     _designed_bare_screens,
     _dispatch,
     _machine_output_requested,
-    _maybe_autonomous_forget_sweep,
     _maybe_capture_drift,
     _refuse_disabled_command,
     _resolve_dispatch_residency,

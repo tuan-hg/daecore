@@ -130,8 +130,7 @@ def _run_main_with(handler, argv, monkeypatch, *, command='version'):
     monkeypatch.setattr(sys, 'argv', argv)
     handlers = _parser._build_command_handlers()
     handlers[command] = handler
-    with mock.patch.object(_parser, '_build_command_handlers', return_value=handlers), \
-         mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
+    with mock.patch.object(_parser, '_build_command_handlers', return_value=handlers):
         with pytest.raises(SystemExit) as exc:
             _parser.main()
     return exc.value.code
@@ -264,9 +263,8 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
 
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
     monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'search', 'query'])
-    with mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
-        with pytest.raises(SystemExit) as exc:
-            _parser.main()
+    with pytest.raises(SystemExit) as exc:
+        _parser.main()
 
     err = capsys.readouterr().err
     assert exc.value.code == 1
@@ -299,9 +297,8 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
 
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
     monkeypatch.setattr(sys, 'argv', argv)
-    with mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
-        with pytest.raises(SystemExit) as exc:
-            _parser.main()
+    with pytest.raises(SystemExit) as exc:
+        _parser.main()
 
     err = capsys.readouterr().err
     assert exc.value.code == 1
@@ -442,7 +439,6 @@ def test_each_parser_leaf_keyboard_interrupt_exits_130(
     monkeypatch.setattr(sys, "argv", argv)
 
     patches = [
-        mock.patch.object(_parser, "_maybe_autonomous_forget_sweep"),
         mock.patch.object(_parser, "_maybe_capture_drift"),
     ]
     if command in {"setup", "install"}:

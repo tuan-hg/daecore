@@ -151,5 +151,16 @@ def cmd_restore(args) -> int:
             detail=f'chunks={result.index_chunk_count}',
             stream=sys.stdout,
         )
+        if result.erasure_refused_count:
+            term.step(
+                'info',
+                'permanently erased memory withheld',
+                detail=(
+                    f'{result.erasure_refused_count} checkpoint record(s) '
+                    'matched completed erasures and were not restored'
+                ),
+                persistent=True,
+                stream=sys.stdout,
+            )
         flow.finish('complete', detail=f'restored from {result.path}')
         return exit_codes.OK

@@ -30,6 +30,7 @@ class MemoryInspection:
     projection_faults: int = 0
     hold_faults: int = 0
     correction_faults: int = 0
+    reference_index_faults: int = 0
 
 
 def inspect_memory_connection(
@@ -74,6 +75,7 @@ def inspect_memory_connection(
         records[record_id] = record
         if (
             str(row["content"]) != record.content
+            or str(row["incarnation_id"]) != record.incarnation_id
             or row["superseded_by"] != record.superseded_by
             or str(row["correction_revision_identity"])
             != record.correction_revision_identity
@@ -254,6 +256,28 @@ def inspect_memory_connection(
             "WHERE r.superseded_by IS NOT NULL AND successor.id IS NULL"
         ).fetchone()[0]
     )
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    expected_reference_rows = {
+        ('record', record.id, target_id)
+        for record in records.values()
+        for target_id in SqlcipherBackend._record_references(record)
+    }
+    expected_reference_rows.update({
+        ('event', event.event_id, target_id)
+        for _rowid, event in parsed_events
+        for target_id in SqlcipherBackend._event_references(event)
+    })
+    actual_reference_rows = {
+        (str(row['owner_kind']), str(row['owner_id']), str(row['target_id']))
+        for row in connection.execute(
+            'SELECT owner_kind, owner_id, target_id '
+            'FROM durable_reference_index'
+        )
+    }
+    reference_index_faults = len(
+        expected_reference_rows.symmetric_difference(actual_reference_rows)
+    )
     reference_faults = sum(
         (
             dangling_edges,
@@ -261,6 +285,7 @@ def inspect_memory_connection(
             dangling_result_links,
             unreceipted_occurrences,
             missing_superseders,
+            reference_index_faults,
         )
     )
     total_faults = sum(
@@ -285,6 +310,7 @@ def inspect_memory_connection(
         projection_faults=projection_faults,
         hold_faults=hold_faults,
         correction_faults=correction_faults,
+        reference_index_faults=reference_index_faults,
     )
 
 

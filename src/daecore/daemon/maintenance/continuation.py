@@ -26,12 +26,6 @@ _CONTINUATION_REASONS: dict[str, str] = {
         'finishes any population still owed and publishes the later '
         'classifier anchors'
     ),
-    'forget-snapshot-recovery-v1': (
-        'the forget-snapshot restore commits atomically on the encrypted '
-        'store; rerun '
-        '`daecore store recover --from <snapshot>` if the restore did not '
-        'complete'
-    ),
 }
 
 
