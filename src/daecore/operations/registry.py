@@ -973,6 +973,20 @@ _DOCTOR_FIX_PERMITTED = _permits(
     (Authority.RUNTIME, Effect.REPLACE),
     (Authority.HOST_INTEGRATION, Effect.MUTATE),
 )
+_UPDATE_WHILE_DISABLED_PERMITTED = _permits(
+    (Authority.CONTROL_PLANE, Effect.MUTATE),
+    (Authority.CONFIGURATION, Effect.MUTATE),
+    (Authority.RUNTIME, Effect.REPLACE),
+    (Authority.HOST_INTEGRATION, Effect.MUTATE),
+    (Authority.CANONICAL_STORE, Effect.MUTATE),
+    (Authority.INDEX_GENERATION, Effect.REPLACE),
+    (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+    (Authority.KEY_MATERIAL, Effect.OBSERVE),
+)
+_MODEL_PREPARE_WHILE_DISABLED_PERMITTED = _permits(
+    (Authority.CONFIGURATION, Effect.OBSERVE),
+    (Authority.RUNTIME, Effect.MUTATE),
+)
 
 
 def _checked_while_disabled_policy(
@@ -1044,6 +1058,17 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         # Planning a repair is side-effect-free; executing one is not.
         "daecore.cli.doctor.fix": WhileDisabledRule(
             _DOCTOR_FIX_PERMITTED, condition="dry_run_only",
+        ),
+        # Runtime replacement is the safe way out when the installed code can
+        # no longer open already-upgraded data. Model preparation is part of
+        # that replacement and cannot start the daemon or read user content.
+        # The update adapter suppresses its normal restart while this fence is
+        # present, so both operations preserve the disabled posture.
+        "daecore.cli.update": WhileDisabledRule(
+            _UPDATE_WHILE_DISABLED_PERMITTED,
+        ),
+        "daecore.cli.models.prepare": WhileDisabledRule(
+            _MODEL_PREPARE_WHILE_DISABLED_PERMITTED,
         ),
         # A kill switch must not trap the operator inside the installation.
         # Uninstall keeps its existing blast-radius-specific authority; each

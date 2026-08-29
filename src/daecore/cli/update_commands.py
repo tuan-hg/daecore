@@ -860,6 +860,7 @@ def _update_receipt(
     ok: bool,
     release_notes_url: str | None = None,
     connected: bool = False,
+    remains_disabled: bool = False,
 ) -> None:
     """Render one closing summary for the version transition and daemon state.
 
@@ -887,8 +888,15 @@ def _update_receipt(
     rows = [('version', ver)]
     if release_notes_url is not None:
         rows.append(('release notes', release_notes_url))
-    rows.append(('daemon',
-                 'restarted on new runtime' if restarted else 'relaunches on next tool call'))
+    if remains_disabled:
+        daemon_state = 'remains stopped until `daecore enable`'
+    else:
+        daemon_state = (
+            'restarted on new runtime'
+            if restarted
+            else 'relaunches on next tool call'
+        )
+    rows.append(('daemon', daemon_state))
     term.panel('changed', rows, stream=sys.stdout)
     if not connected:
         term.summary(
@@ -1639,6 +1647,9 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         ),
         checked_at=time.time(),
     )
+    from daecore.sentinel.lifecycle import is_disabled_any
+
+    remains_disabled = is_disabled_any(project_root=Path.cwd())
     request = activation.UpdateActivationRequest(
         target_version=target_version,
         candidate_version=candidate_version,
@@ -1653,7 +1664,10 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             served_embedding.generation if served_embedding is not None else None
         ),
         skip_models=bool(getattr(args, 'skip_models', False)),
-        restart_daemon=not getattr(args, 'no_restart', False),
+        restart_daemon=(
+            not getattr(args, 'no_restart', False)
+            and not remains_disabled
+        ),
         predecessor_exe=daecore_exe_pre,
         new_update_state=update.update_state_payload(candidate_update_state),
         pip_install=pip_install,
@@ -1895,6 +1909,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         restarted=outcome.daemon_restarted, ok=(final_rc == exit_codes.OK),
         release_notes_url=update.CHANGELOG_URL if source_hash is None else None,
         connected=flow is not None,
+        remains_disabled=remains_disabled,
     )
     if flow is not None:
         complete_detail = (

@@ -191,7 +191,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                     extra['target_dir'] = transition_target
                     extra['reused_existing'] = reused_existing
                 if status == 'committed':
-                    extra['daemon_restarted'] = not no_restart
+                    extra['daemon_restarted'] = request.restart_daemon
                 if status == 'refused-maintenance':
                     extra['maintenance_payload'] = (
                         {
@@ -472,6 +472,36 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertTrue(request.skip_models)
         self.assertTrue(str(request.predecessor_exe).endswith('daecore.exe')
                         or str(request.predecessor_exe).endswith('daecore'))
+
+    def test_disabled_update_keeps_the_daemon_stopped(self):
+        with mock.patch(
+            'daecore.sentinel.lifecycle.is_disabled_any',
+            return_value=True,
+        ):
+            rc, _calls = self._run_full()
+
+        self.assertEqual(rc, 0)
+        self.assertFalse(self._requests[0].restart_daemon)
+
+    def test_disabled_update_receipt_names_the_enable_boundary(self):
+        with mock.patch.object(up.term, 'panel') as panel, mock.patch.object(
+            up.term, 'summary',
+        ):
+            up._update_receipt(
+                '0.1.0',
+                '0.2.0',
+                '1.0s',
+                host_rc=0,
+                restarted=False,
+                ok=True,
+                remains_disabled=True,
+            )
+
+        rows = panel.call_args.args[1]
+        self.assertIn(
+            ('daemon', 'remains stopped until `daecore enable`'),
+            rows,
+        )
 
     def test_source_build_wheel_once_feeds_a_pip_install_closure(self):
         # A local --source tree builds its wheel exactly once and hands the

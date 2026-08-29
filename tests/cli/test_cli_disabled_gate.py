@@ -28,6 +28,8 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.sync.off',
     'daecore.cli.doctor.standard',
     'daecore.cli.doctor.deep',
+    'daecore.cli.update',
+    'daecore.cli.models.prepare',
     'daecore.cli.uninstall.preview',
     'daecore.cli.uninstall.host',
     'daecore.cli.uninstall.system',
@@ -53,6 +55,8 @@ _EXEMPT_ARGV = [
     ['daecore', 'doctor'],
     ['daecore', 'doctor', '--deep'],
     ['daecore', 'doctor', '--fix', '--dry-run'],
+    ['daecore', 'update', '--source', 'C:\\candidate'],
+    ['daecore', 'models', 'prepare'],
     ['daecore', 'uninstall', '--dry-run'],
     ['daecore', 'uninstall', '--scope', 'user', '--yes'],
     ['daecore', 'uninstall', '--yes'],
@@ -196,11 +200,10 @@ def test_blocked_command_refuses_without_running_its_handler(
         (['daecore', 'doctor', '--fix'], 'doctor --fix'),
         (['daecore', 'reports', 'telemetry', '--reset'],
          'reports telemetry --reset'),
-        (['daecore', 'models', 'prepare'], 'models prepare'),
         (['daecore', 'sync'], 'sync'),
         (['daecore', 'sync', '--auto'], 'sync'),
     ],
-    ids=['doctor-fix', 'telemetry-reset', 'models-prepare', 'sync', 'sync-auto'],
+    ids=['doctor-fix', 'telemetry-reset', 'sync', 'sync-auto'],
 )
 def test_a_mutating_mode_refuses_under_an_otherwise_exempt_verb(
     disabled_home, monkeypatch, capsys, argv, display,
@@ -208,8 +211,9 @@ def test_a_mutating_mode_refuses_under_an_otherwise_exempt_verb(
     """Exemption is per leaf: a verb's read modes never carry its write modes.
 
     `doctor --fix` executes remediations, `reports telemetry --reset` erases
-    query telemetry, `models prepare` materializes bundle bytes, and a sync
-    catch-up rebuilds the index -- all on a workspace the operator fenced.
+    query telemetry, and a sync catch-up rebuilds the index -- all on a
+    workspace the operator fenced. Runtime update and its model preparation
+    are separately admitted maintenance paths that keep the daemon stopped.
     """
     code = _run(argv, monkeypatch, handlers=_exploding_handlers(argv[1]))
 
