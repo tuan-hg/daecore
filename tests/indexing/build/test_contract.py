@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import replace
+import hashlib
+import json
+from dataclasses import fields, replace
 
 from daecore import storage
 from daecore.retrieval.build.contract import (
@@ -26,12 +28,28 @@ def _semantic_contract() -> BuildSemanticContract:
     )
 
 
-def test_semantic_contract_digest_is_canonical_and_provider_independent() -> None:
+def test_semantic_contract_digest_is_canonical_and_execution_bound() -> None:
     contract = _semantic_contract()
+    decoded = json.loads(contract.canonical_json)
+    expected_json = json.dumps(
+        decoded,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
 
-    assert contract.sha256 == contract.sha256
-    assert "provider" not in contract.canonical_json
-    assert "batch" not in contract.canonical_json
+    assert contract.canonical_json == expected_json
+    assert contract.sha256 == hashlib.sha256(
+        expected_json.encode("utf-8")
+    ).hexdigest()
+    assert decoded["corpus_embed_provider"] == "CPUExecutionProvider"
+    assert decoded["corpus_embed_realization"] == "int8-cpu"
+
+
+def test_nonsemantic_batch_tuning_is_not_a_build_contract_field() -> None:
+    field_names = {field.name for field in fields(BuildSemanticContract)}
+
+    assert all("batch" not in name for name in field_names)
 
 
 def test_each_semantic_field_changes_the_contract_digest() -> None:
@@ -39,10 +57,13 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
     changed = (
         replace(contract, index_schema_version=str(storage.SCHEMA_VERSION + 1)),
         replace(contract, parser_contract_version=2),
+        replace(contract, chunking_contract_version=2),
         replace(contract, resolved_config_sha256="6" * 64),
         replace(contract, facet_contract_version=2),
         replace(contract, embedding_contract_version=2),
         replace(contract, projection_contract_version=2),
+        replace(contract, passage_counter_sha256="5" * 64),
+        replace(contract, passage_total_tokens=1234),
         replace(contract, embedder_model="other/model"),
         replace(contract, embedder_dim=384),
         replace(contract, embedder_max_seq=512),
@@ -62,6 +83,11 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
         replace(contract, tau_version="mb5-tau-v2"),
         replace(contract, precision="float16-le"),
         replace(contract, encrypted_index=False),
+        replace(contract, embed_compat_contract="other-contract.v1"),
+        replace(contract, corpus_embed_provider="DmlExecutionProvider"),
+        replace(contract, corpus_embed_realization="int8-dml"),
+        replace(contract, query_embed_realization="fp32-cpu"),
+        replace(contract, execution_profile="dml.v1"),
     )
 
     assert all(candidate.sha256 != contract.sha256 for candidate in changed)
@@ -90,7 +116,6 @@ def test_source_revision_is_order_independent_but_content_sensitive() -> None:
     assert left.items == right.items
     assert left.sha256 == right.sha256
     assert edited.sha256 != left.sha256
-    assert _semantic_contract().sha256 == _semantic_contract().sha256
 
 
 def test_duplicate_source_identity_with_conflicting_hash_is_rejected() -> None:
