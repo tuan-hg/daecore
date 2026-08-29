@@ -1,0 +1,667 @@
+"""Executable inventory of Daecore's versioned contracts.
+
+The production constant remains the runtime authority.  This registry records
+what kind of promise that constant represents, how incompatible state is
+handled, where its behavior is tested, and which product domain owns any later
+deepening or retirement.  It deliberately does not duplicate the token's
+numeric value.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class ContractSpec:
+    contract_id: str
+    kind: str
+    compatibility: str | None
+    disposition: str
+    test_owner: str | None
+
+
+def _group(
+    *,
+    kind: str,
+    compatibility: str | None,
+    disposition: str,
+    test_owner: str | None,
+    rows: dict[str, str],
+) -> dict[str, ContractSpec]:
+    return {
+        owner: ContractSpec(
+            contract_id=contract_id,
+            kind=kind,
+            compatibility=compatibility,
+            disposition=disposition,
+            test_owner=test_owner,
+        )
+        for owner, contract_id in rows.items()
+    }
+
+
+NAMED_CONTRACTS: dict[str, ContractSpec] = {
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/workspace/test_registry_round_trip.py', rows={
+            'src/daecore/workspace/registry.py:REGISTRY_VERSION': 'workspace.registry',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/workspace/test_reattach.py', rows={
+            'src/daecore/workspace/reattach.py:SCHEMA_VERSION': 'workspace.reattach-journal',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/workspace/test_config_transaction.py', rows={
+            'src/daecore/workspace/config_transaction.py:SCHEMA_VERSION':
+                'workspace.config-transaction',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/config/test_authority_loader.py', rows={
+            'src/daecore/config/authority.py:AUTHORITY_SCHEMA_VERSION':
+                'config.authority',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_validation.py', rows={
+            'src/daecore/schema_versions.py:MEMORY_SCHEMA_VERSION': 'memory.payload',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/storage/test_encrypted_schema.py', rows={
+            'src/daecore/storage/encrypted_schema.py:ENCRYPTED_SCHEMA_VERSION':
+                'memory.encrypted-store',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/assurance/test_meta_schema_lifecycle.py', rows={
+            'src/daecore/storage/encrypted_meta_schema.py:ENCRYPTED_META_SCHEMA_VERSION':
+                'storage.encrypted-meta',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='rebuild', disposition='current',
+        test_owner='tests/storage/test_contract_storage.py', rows={
+            'src/daecore/schema_versions.py:INDEX_SCHEMA_VERSION': 'retrieval.index',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='rebuild', disposition='current',
+        test_owner='tests/storage/test_index_generations.py', rows={
+            'src/daecore/storage/index_generations.py:_POINTER_SCHEMA':
+                'retrieval.index-generation-pointer',
+            'src/daecore/storage/index_generations.py:_BUILD_PRIORITY_SCHEMA':
+                'retrieval.manual-build-priority',
+            'src/daecore/storage/index_generations.py:_ACTIVATION_MARKER_SCHEMA':
+                'retrieval.index-generation-activation',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_execution_profile.py', rows={
+            'src/daecore/inference/profile/state.py:_STATE_SCHEMA':
+                'inference.execution-profile-state',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='fail-soft-reset', disposition='current',
+        test_owner='tests/inference/test_execution_profile.py', rows={
+            'src/daecore/inference/residency.py:RESIDENCY_PROFILE_VERSION':
+                'inference.residency-profile',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/daemon/test_activation_journal.py', rows={
+            'src/daecore/daemon/activation.py:_JOURNAL_SCHEMA':
+                'daemon.activation-journal',
+            'src/daecore/daemon/update.py:UPDATE_STATE_SCHEMA_VERSION':
+                'daemon.update-state',
+        },
+    ),
+    **_group(
+        kind='wire-protocol', compatibility='mirrored-exact', disposition='current',
+        test_owner='tests/scripts/mcp_relay/test_protocol.py', rows={
+            'src/daecore/daemon/identity.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
+            'src/daecore/scripts/mcp_relay.py:RELAY_PROTOCOL_VERSION': 'relay.protocol',
+        },
+    ),
+    **_group(
+        kind='wire-protocol', compatibility='mirrored-exact', disposition='current',
+        test_owner='tests/scripts/mcp_relay/test_pidfile.py', rows={
+            'src/daecore/daemon/pidfile.py:PIDFILE_SCHEMA': 'daemon.pidfile',
+            'src/daecore/scripts/mcp_relay.py:_PIDFILE_SCHEMA': 'daemon.pidfile',
+        },
+    ),
+    **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/daemon/test_daemon_drain.py', rows={
+            'src/daecore/daemon/identity.py:REPLACEMENT_REQUEST_SCHEMA':
+                'daemon.replacement-request',
+        },
+    ),
+    **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_directml_worker.py', rows={
+            'src/daecore/inference/directml_worker.py:_PROTOCOL_SCHEMA':
+                'inference.directml-worker',
+        },
+    ),
+    **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/scripts/mcp_relay/test_protocol.py', rows={
+            'src/daecore/scripts/mcp_relay.py:_SPAWN_REQUEST_SCHEMA':
+                'relay.spawn-request',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='mirrored-exact', disposition='current',
+        test_owner='tests/cli/test_reconcile_json_contract.py', rows={
+            'src/daecore/cli/drift_commands.py:_DRIFT_JSON_SCHEMA':
+                'reconcile.drift-plan',
+            'src/daecore/cli/update_commands.py:_DRIFT_PLAN_SCHEMA':
+                'reconcile.drift-plan',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_remember_command.py', rows={
+            'src/daecore/cli/memory_commands/remember.py:REMEMBER_RESULT_SCHEMA_VERSION':
+                'cli.remember-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_reclassification.py', rows={
+            'src/daecore/cli/memory_commands/reclassify.py:'
+            'RECLASSIFY_RESULT_SCHEMA_VERSION': 'cli.reclassify-result',
+        },
+    ),
+    **_group(
+        kind='semantic-identity', compatibility='digest-identity', disposition='current',
+        test_owner='tests/agent_use/test_capabilities.py', rows={
+            'src/daecore/agent_use/capabilities.py:'
+            'CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION':
+                'agent-use.capability-catalog-digest',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/server/test_capability_resource.py', rows={
+            'src/daecore/agent_use/capabilities.py:CAPABILITY_RESOURCE_SCHEMA_VERSION':
+                'agent-use.capability-resource',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_execution_profile.py', rows={
+            'src/daecore/inference/profile/__init__.py:PROFILE_STATUS_SCHEMA':
+                'inference.profile-status',
+        },
+    ),
+    **_group(
+        kind='semantic-identity', compatibility='digest-identity', disposition='current',
+        test_owner='tests/agent_use/test_constitution.py', rows={
+            'src/daecore/agent_use/constitution.py:CONSTITUTION_VERSION':
+                'agent-use.constitution',
+        },
+    ),
+    **_group(
+        kind='semantic-identity', compatibility='digest-identity', disposition='current',
+        test_owner='tests/agent_use/test_policy.py', rows={
+            'src/daecore/agent_use/policy.py:POLICY_SCHEMA_VERSION':
+                'agent-use.policy-shape',
+        },
+    ),
+    **_group(
+        kind='semantic-identity', compatibility='golden-vector', disposition='current',
+        test_owner='tests/indexing/build/test_contract.py', rows={
+            'src/daecore/inference/__init__.py:EMBEDDING_CONTRACT_VERSION':
+                'retrieval.embedding-contract',
+            'src/daecore/parsers/__init__.py:PARSER_CONTRACT_VERSION':
+                'retrieval.parser-contract',
+            'src/daecore/chunking/contract.py:CHUNKING_CONTRACT_VERSION':
+                'retrieval.chunking-contract',
+            'src/daecore/chunking/contract.py:GEOMETRY_VERSION':
+                'retrieval.chunking-geometry',
+            'src/daecore/memory/index_projection.py:PROJECTION_CONTRACT_VERSION':
+                'memory.projection-contract',
+            'src/daecore/memory/index_projection.py:MEMORY_GEOMETRY_VERSION':
+                'memory.projection-geometry',
+            'src/daecore/storage/schema.py:PROJECTION_IDENTITY_SCHEMA':
+                'retrieval.projection-identity',
+            'src/daecore/storage/schema.py:PROJECTION_VERSION':
+                'retrieval.corpus-projection',
+        },
+    ),
+    **_group(
+        kind='semantic-validator', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_validation.py', rows={
+            'src/daecore/memory/schema.py:MEMORY_RECORD_VALIDATOR_REVISION':
+                'memory.record-validator',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_model_assets.py', rows={
+            'src/daecore/inference/model/assets.py:BUNDLE_SENTINEL_SCHEMA':
+                'model.bundle-sentinel',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_model_cache_integrity.py', rows={
+            'src/daecore/inference/model/blob_store.py:_BLOB_RECEIPT_SCHEMA':
+                'model.blob-verification-receipt',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/inference/test_model_cache_ownership.py', rows={
+            'src/daecore/inference/model/cache.py:_LEASE_SCHEMA': 'model.runtime-lease',
+            'src/daecore/inference/model/cache.py:_ABSENCE_SCHEMA':
+                'model.runtime-absence',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/indexing/build/test_contract.py', rows={
+            'src/daecore/retrieval/build/contract.py:BUILD_STATE_VERSION':
+                'retrieval.build-contract',
+            'src/daecore/retrieval/build/state.py:_FINALIZED_BUILD_RECEIPT_VERSION':
+                'retrieval.final-build-receipt',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_projection_outbox.py', rows={
+            'src/daecore/memory/projection_outbox.py:QUERY_WITHDRAWAL_SCHEMA_VERSION':
+                'memory.query-withdrawal-journal',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='forget',
+        test_owner=None, rows={
+            'src/daecore/memory/forget.py:FORGET_SCHEMA_VERSION': 'memory.forget-operation',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility=None, disposition='source-sync',
+        test_owner=None, rows={
+            'src/daecore/config/schema.py:SOURCE_CONFIG_SCHEMA_VERSION':
+                'config.source-payload',
+            'src/daecore/config/authority.py:POLICY_HASH_SCHEMA':
+                'config.workspace-policy-identity',
+            'src/daecore/config/authority.py:GLOBAL_CORPUS_POLICY_SCHEMA':
+                'config.global-corpus-policy-identity',
+            'src/daecore/config/authority.py:GEOMETRY_IDENTITY_SCHEMA':
+                'config.geometry-identity',
+            'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
+                'daemon.sync-policy',
+            'src/daecore/memory/native_import/__init__.py:CONSENT_SCHEMA_VERSION':
+                'memory.native-import-consent',
+            'src/daecore/retrieval/indexer.py:_DISCOVERY_INVENTORY_SCHEMA':
+                'retrieval.discovery-inventory',
+            'src/daecore/retrieval/workspace_resolution.py:_WORKSPACE_MANIFEST_SCHEMA':
+                'retrieval.workspace-source-manifest',
+            'src/daecore/server/watcher_state.py:SCHEMA_VERSION': 'server.watcher-state',
+            'src/daecore/setup/canonical_paths.py:CANONICAL_SOURCE_PATHS_VERSION':
+                'setup.canonical-source-paths',
+            'src/daecore/setup/refresh_snapshot.py:_SCHEMA_VERSION':
+                'setup.refresh-snapshot',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility=None, disposition='query-surfaces',
+        test_owner=None, rows={
+            'src/daecore/agentic/evidence.py:EVIDENCE_SCHEMA_VERSION':
+                'retrieval.evidence-packet',
+            'src/daecore/cli/memory_commands/inventory.py:MEMORY_MAP_SCHEMA_VERSION':
+                'cli.memory-map',
+            'src/daecore/cli/retrieval_commands/reports.py:_INGESTION_JSON_SCHEMA':
+                'cli.ingestion-report',
+            'src/daecore/cli/retrieval_commands/reports.py:_STATS_JSON_SCHEMA':
+                'cli.retrieval-stats',
+            'src/daecore/memory/evidence_inspection.py:INSPECTION_SCHEMA_VERSION':
+                'memory.evidence-inspection',
+            'src/daecore/memory/evidence_inspection.py:_CURSOR_VERSION':
+                'memory.inspection-cursor',
+            'src/daecore/memory/explain.py:EXPLAIN_SCHEMA_VERSION': 'memory.explain',
+            'src/daecore/observability/query_log.py:QUERY_RESULT_SCHEMA_VERSION':
+                'observability.query-result',
+            'src/daecore/retrieval/context_composer.py:CONTEXT_SCHEMA_VERSION':
+                'retrieval.context-packet',
+            'src/daecore/server/delivery.py:RECEIPT_PAYLOAD_VERSION':
+                'server.delivery-receipt-and-occurrence',
+            'src/daecore/storage/schema.py:INGESTION_REPORT_SCHEMA':
+                'retrieval.ingestion-report-identity',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility=None, disposition='assurance-maintenance',
+        test_owner=None, rows={
+            'src/daecore/assurance/events.py:EVENT_SCHEMA_VERSION':
+                'assurance.event',
+            'src/daecore/assurance/intent.py:INTENT_SCHEMA_VERSION':
+                'assurance.intent',
+            'src/daecore/cli/daemon_commands/status.py:_STATUS_JSON_SCHEMA': 'cli.status',
+            'src/daecore/daemon/drift_state.py:SNAPSHOT_SCHEMA_VERSION':
+                'daemon.drift-snapshot',
+            'src/daecore/daemon/lifecycle_gate.py:_SCHEMA_VERSION':
+                'daemon.lifecycle-lease',
+            'src/daecore/daemon/maintenance/intent.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
+                'daemon.maintenance-intent',
+            'src/daecore/daemon/maintenance/manifest.py:'
+            'MAINTENANCE_MANIFEST_SCHEMA_VERSION': 'daemon.maintenance-manifest',
+            'src/daecore/daemon/scheduler.py:SCHEDULER_STATE_VERSION':
+                'daemon.scheduler-state',
+            'src/daecore/doctor/standard/contracts.py:DOCTOR_JSON_SCHEMA_VERSION':
+                'doctor.report',
+            'src/daecore/health_readiness.py:HEALTH_READINESS_SCHEMA':
+                'daemon.health-readiness',
+            'src/daecore/observability/semconv.py:SEMCONV_VERSION':
+                'observability.semantic-conventions',
+            'src/daecore/operations/registry.py:REGISTRY_SCHEMA_VERSION':
+                'operations.registry-generation',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility=None, disposition='backup-custody',
+        test_owner=None, rows={
+            'src/daecore/backup/checkpoint/contracts.py:CHECKPOINT_SCHEMA_VERSION':
+                'backup.checkpoint',
+            'src/daecore/cli/relocation_state.py:RELOCATION_STATE_SCHEMA_VERSION':
+                'backup.relocation-state',
+            'src/daecore/daemon/uninstall_transaction.py:JOURNAL_SCHEMA_VERSION':
+                'setup.uninstall-journal',
+            'src/daecore/setup/uninstall.py:MANIFEST_SCHEMA': 'setup.uninstall-manifest',
+        },
+    ),
+    **_group(
+        kind='transfer-schema', compatibility=None, disposition='transfer',
+        test_owner=None, rows={
+            'src/daecore/cli/portable_commands.py:ARCHIVE_SCHEMA_VERSION':
+                'transfer.portable-archive',
+        },
+    ),
+    **_group(
+        kind='evaluation-artifact', compatibility='frozen-artifact',
+        disposition='retrieval-evaluation', test_owner=None, rows={
+            'src/daecore/admission/decision_cache.py:_SCHEMA':
+                'admission.decision-cache',
+            'src/daecore/admission/student.py:_SCHEMA': 'admission.student',
+            'src/daecore/admission/student.py:_PROVENANCE_SCHEMA':
+                'admission.student-provenance',
+            'src/daecore/eval/memory.py:MEMORY_EVAL_SCHEMA_VERSION':
+                'evaluation.memory',
+            'src/daecore/eval/retrieval.py:EVAL_SCHEMA_VERSION': 'evaluation.retrieval',
+            'src/daecore/inference/classifier.py:ARTIFACT_METADATA_SCHEMA_VERSION':
+                'classifier.artifact-metadata',
+            'src/daecore/inference/classifier.py:GLICLASS_METADATA_SCHEMA_VERSION':
+                'classifier.gliclass-metadata',
+            'src/daecore/inference/classifier.py:GLICLASS_PREPROCESSING_SCHEMA':
+                'classifier.preprocessing',
+            'src/daecore/inference/classifier.py:TAU_VERSION_RECALL_LEANING':
+                'classifier.recall-threshold',
+            'src/daecore/inference/classifier.py:TAU_VERSION_CONTRACT':
+                'classifier.contract-threshold',
+            'src/daecore/retrieval/build/metrics.py:BUILD_METRICS_SCHEMA_VERSION':
+                'evaluation.candidate-build-metrics',
+            'src/daecore/retrieval/recall_policy.py:FACET_CONTRACT_VERSION':
+                'retrieval.facet-contract',
+        },
+    ),
+    **_group(
+        kind='external-standard', compatibility='external-negotiation',
+        disposition='external', test_owner=None, rows={
+            'src/daecore/inference/accelerator.py:ONNX_RUNTIME_VERSION':
+                'dependency.onnxruntime',
+            'src/daecore/scripts/mcp_relay.py:_MCP_PROTOCOL_VERSION':
+                'external.mcp-legacy',
+            'src/daecore/scripts/mcp_relay.py:_MODERN_MCP_PROTOCOL_VERSION':
+                'external.mcp-modern',
+            'src/daecore/server/attribution.py:_MODERN_VERSIONS':
+                'external.mcp-modern-client-versions',
+        },
+    ),
+}
+
+
+NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
+    'src/daecore/_version.py:__version__': 'package release identity',
+    'src/daecore/assurance/events.py:_VERSION_FIELDS': 'field-name set',
+    'src/daecore/assurance/events.py:_VERSION': 'validation regex',
+    'src/daecore/cli/machine.py:CONTRACTED': 'command classification set',
+    'src/daecore/cli/machine.py:DIRECT_CONTRACTED': 'command classification set',
+    'src/daecore/config/authority.py:_GLOBAL_TABLE_SCHEMA': 'field schema registry',
+    'src/daecore/inference/classifier.py:TAU_CONTRACT': 'threshold table',
+    'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
+        'compatibility registry',
+    'src/daecore/memory/projection_outbox.py:_SCHEMA_DRIFT_RETRY_SECONDS':
+        'retry duration',
+    'src/daecore/memory/sqlcipher_backend.py:_RECORD_REVISION_KEY': 'field name',
+    'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',
+    'src/daecore/retrieval/build/state.py:_BUILD_PUBLICATION_SCHEMA': 'SQL DDL',
+    'src/daecore/retrieval/build/state.py:_SCHEMA': 'SQL DDL',
+    'src/daecore/retrieval/build/state.py:_BUILD_EVENT_HINTS_SCHEMA': 'SQL DDL',
+    'src/daecore/sentinel/ownership.py:_VERSION_FRAGMENT': 'validation regex fragment',
+    'src/daecore/setup/merge/json_patch.py:SETUP_VERSION_KEY': 'JSON field name',
+}
+
+
+ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
+    'context-budget.v1': 'query-surfaces',
+    'cpu.v1': 'current',
+    'cuda-hybrid.v1': 'current',
+    'dml.v1': 'current',
+    'gte-modernbert-int8.query-cpu.v1': 'current',
+    'daecore.acceleration-assurance.v1': 'assurance-maintenance',
+    'daecore.admission-decision-input.v1': 'retrieval-evaluation',
+    'daecore.admission-decision-route.v1': 'retrieval-evaluation',
+    'daecore.admission-runtime.v1': 'retrieval-evaluation',
+    'daecore.append-only-event-subject-invalid.v2': 'assurance-maintenance',
+    'daecore.append-only-event-subject.v2': 'assurance-maintenance',
+    'daecore.assurance-controller-subject.v1': 'assurance-maintenance',
+    'daecore.deep-subject.v1': 'assurance-maintenance',
+    'daecore.deep-unsealed-subject.v1': 'assurance-maintenance',
+    'daecore.embed-model.v1': 'current',
+    'daecore.encryption-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.host-assurance.v1': 'assurance-maintenance',
+    'daecore.memory-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.model-artifact-manifest.v1': 'current',
+    'daecore.model-assurance.v1': 'assurance-maintenance',
+    'daecore.model-bundle-verified.v2': 'current',
+    'daecore.recovery-assurance-subject.v1': 'backup-custody',
+    'daecore.rerank-passage-geometry.v1': 'retrieval-evaluation',
+    'daecore.rerank-ranking-contract.v1': 'retrieval-evaluation',
+    'daecore.rerank-serving-realization.v2': 'retrieval-evaluation',
+    'daecore.retrieval-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.runtime-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.service-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.storage-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.transport-assurance-subject.v1': 'assurance-maintenance',
+    'qrel-target.corpus-passage.v1': 'retrieval-evaluation',
+    'qrel-target.corpus.v1': 'retrieval-evaluation',
+    'qrel-target.memory.v1': 'retrieval-evaluation',
+    'query_result_withdrawal.v1.': 'current',
+}
+
+ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
+    'cpu.v1': 'tests/inference/test_execution_profile.py',
+    'cuda-hybrid.v1': 'tests/inference/test_execution_profile.py',
+    'dml.v1': 'tests/inference/test_execution_profile.py',
+    'gte-modernbert-int8.query-cpu.v1': 'tests/inference/test_execution_profile.py',
+    'daecore.embed-model.v1': 'tests/inference/test_model_registry.py',
+    'daecore.model-artifact-manifest.v1': 'tests/inference/test_model_assets.py',
+    'daecore.model-bundle-verified.v2': 'tests/inference/test_model_assets.py',
+    'query_result_withdrawal.v1.': 'tests/memory/test_projection_outbox.py',
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LiteralSpec:
+    count: int
+    disposition: str
+    test_owner: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LiteralExclusion:
+    count: int
+    reason: str
+
+
+def _literal_group(
+    *, disposition: str, rows: dict[str, int], test_owner: str | None = None,
+) -> dict[str, LiteralSpec]:
+    return {
+        site: LiteralSpec(
+            count=count,
+            disposition=disposition,
+            test_owner=test_owner,
+        )
+        for site, count in rows.items()
+    }
+
+
+VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
+    **_literal_group(disposition='assurance-maintenance', rows={
+        'src/daecore/assurance/catalog.py:default:schema_version=1': 1,
+        'src/daecore/assurance/contracts.py:reader:declaration_version=1': 1,
+        'src/daecore/assurance/control.py:constructor:declaration_version=1': 1,
+        "src/daecore/assurance/control_provider.py:default:provider_version='1'": 1,
+        'src/daecore/assurance/reporting.py:writer:schema_version=1': 2,
+        'src/daecore/backup/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/backup/checkpoint/provider.py:default:provider_version='1'": 2,
+        'src/daecore/cli/report_commands/assurance.py:writer:schema_version=1': 1,
+        'src/daecore/config/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/config/assurance_provider.py:default:provider_version='1'": 1,
+        'src/daecore/daemon/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 2,
+        'src/daecore/daemon/maintenance/adjudication.py:writer:schema_version=1': 6,
+        'src/daecore/daemon/maintenance/continuation.py:writer:schema_version=1': 1,
+        "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='absent'": 1,
+        "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='locked'": 1,
+        "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='unreadable'": 1,
+        'src/daecore/daemon/maintenance/manifest.py:reader:descriptor_schema_version=0': 1,
+        'src/daecore/daemon/maintenance/verification.py:writer:schema_version=1': 1,
+        "src/daecore/doctor/deep/runner.py:default:provider_version='1'": 1,
+        'src/daecore/inference/assurance.py:constructor:declaration_version=1': 2,
+        "src/daecore/inference/assurance_provider.py:default:provider_version='1'": 2,
+        'src/daecore/memory/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/memory/assurance_provider.py:default:provider_version='2'": 1,
+        'src/daecore/observability/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/observability/assurance_provider.py:default:provider_version='2'": 1,
+        'src/daecore/operations/contract.py:default:schema_version=1': 1,
+        'src/daecore/operations/recovery.py:writer:schema_version=1': 2,
+        'src/daecore/operations/resource_posture.py:writer:schema_version=1': 1,
+        'src/daecore/retrieval/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/retrieval/assurance_provider.py:default:provider_version='1'": 1,
+        'src/daecore/setup/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/setup/assurance_provider.py:default:provider_version='2'": 1,
+        'src/daecore/storage/assurance.py:constructor:declaration_version=1': 1,
+        "src/daecore/storage/assurance_provider.py:default:provider_version='1'": 2,
+    }),
+    **_literal_group(disposition='backup-custody', rows={
+        'src/daecore/backup/checkpoint/engine.py:reader:version=1': 1,
+        'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
+        'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
+        'src/daecore/backup/core.py:writer:schema_version=1': 1,
+        'src/daecore/cli/relocate_commands/move.py:writer:schema_version=1': 3,
+        'src/daecore/cli/relocate_commands/recovery.py:reader:schema_version=1': 3,
+        'src/daecore/cli/relocate_commands/recovery.py:writer:schema_version=1': 1,
+        'src/daecore/cli/relocation_state.py:reader:schema_version=1': 2,
+        'src/daecore/operations/rollback_snapshot.py:reader:schema_version=1': 1,
+        'src/daecore/security/home_identity.py:reader:version=1': 1,
+        'src/daecore/security/home_identity.py:writer:version=1': 1,
+        "src/daecore/setup/uninstall.py:writer:_daecore_setup_version='0'": 1,
+    }),
+    **_literal_group(disposition='cli-finalization', rows={
+        'src/daecore/cli/parser/dispatch.py:constructor:schema_version=1': 1,
+    }),
+    **_literal_group(disposition='forget', rows={
+        'src/daecore/cli/forget_commands.py:writer:schema_version=1': 2,
+    }),
+    **_literal_group(disposition='query-surfaces', rows={
+        'src/daecore/cli/inspect_commands.py:writer:schema_version=1': 1,
+        'src/daecore/cli/memory_commands/inventory.py:constructor:schema_version=1': 2,
+        'src/daecore/cli/memory_commands/verbs.py:constructor:schema_version=1': 9,
+        'src/daecore/observability/semconv.py:reader:version=2': 1,
+        'src/daecore/server/__init__.py:writer:schema_version=1': 3,
+        'src/daecore/server/__init__.py:writer:schema_version=2': 1,
+    }),
+    **_literal_group(disposition='retrieval-evaluation', rows={
+        "src/daecore/inference/classifier.py:constructor:classifier_version='mb5-v0-interim'": 1,
+        "src/daecore/inference/classifier.py:constructor:revision='6c2719f35780924b365594b9a7055074359639c6'": 1,
+        "src/daecore/inference/classifier.py:default:classifier_version=''": 1,
+        "src/daecore/inference/lora_reranker.py:constructor:revision='f7481e6055501a30fb19d090657df9ec1f79ab2c'": 1,
+        "src/daecore/inference/model/registry.py:constructor:revision='e7f32e3c00f91d699e8c43b53106206bcc72bb22'": 1,
+        "src/daecore/inference/profile/registry.py:constructor:revision='e7f32e3c00f91d699e8c43b53106206bcc72bb22'": 1,
+    }),
+    **_literal_group(disposition='source-sync', rows={
+        'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,
+        'src/daecore/config/application.py:writer:schema_version=1': 2,
+        'src/daecore/setup/install/planning.py:reader:schema_version=2': 2,
+        'src/daecore/setup/plan_file.py:default:version=1': 1,
+        'src/daecore/setup/plan_file.py:reader:version=1': 1,
+    }),
+    **_literal_group(disposition='transfer', rows={
+        'src/daecore/cli/portable_commands.py:writer:schema_version=1': 3,
+    }),
+    **_literal_group(disposition='external', rows={
+        "src/daecore/scripts/mcp_relay.py:writer:version='0'": 1,
+    }),
+    **_literal_group(disposition='native-free-mirrors', rows={
+        'src/daecore/scripts/mcp_relay.py:reader:schema_version=1': 2,
+    }),
+    **_literal_group(
+        disposition='current-digest-input',
+        test_owner='tests/memory/test_reclassification.py',
+        rows={
+            'src/daecore/memory/reclassification.py:writer:schema_version=1': 5,
+        },
+    ),
+}
+
+
+NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    'src/daecore/assurance/intent.py:constructor:revision=0': LiteralExclusion(
+        1, 'mutable registry revision default',
+    ),
+    'src/daecore/assurance/intent.py:reader:revision=0': LiteralExclusion(
+        1, 'mutable registry revision default',
+    ),
+    "src/daecore/cli/update_commands.py:reader:target_version='+'": LiteralExclusion(
+        1, 'local-version string inspection',
+    ),
+    "src/daecore/daemon/activation.py:default:current_onnx_version='unverified'": (
+        LiteralExclusion(2, 'unknown-version state marker')
+    ),
+    "src/daecore/setup/install/apply.py:default:runtime_version='unverified'": (
+        LiteralExclusion(1, 'unknown-version state marker')
+    ),
+}
+
+
+ALLOWED_DISPOSITIONS = frozenset({
+    'assurance-maintenance',
+    'backup-custody',
+    'cli-finalization',
+    'current',
+    'current-digest-input',
+    'external',
+    'forget',
+    'native-free-mirrors',
+    'query-surfaces',
+    'retrieval-evaluation',
+    'source-sync',
+    'transfer',
+})

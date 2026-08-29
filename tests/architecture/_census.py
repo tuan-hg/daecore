@@ -11,6 +11,9 @@ from __future__ import annotations
 import ast
 import re
 import textwrap
+from collections import Counter
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -423,3 +426,204 @@ def string_constant_locations(root: Path, fragment: str) -> list[str]:
             ):
                 locations.append(path.relative_to(REPO).as_posix())
     return locations
+
+
+# ---------------------------------------------------------------------------
+# Version-contract inventory
+# ---------------------------------------------------------------------------
+
+_VERSION_NAME = re.compile(
+    r'(?:SCHEMA|VERSION|PROTOCOL|CONTRACT|REVISION)',
+    re.IGNORECASE,
+)
+_VERSION_FIELD_NAMES = frozenset({
+    'schema', 'schema_version', 'protocol', 'protocol_version', 'revision',
+    'version', 'v',
+})
+_IDENTITY_VERSION = re.compile(
+    r'^(?:daecore\.)?[A-Za-z0-9_-]+'
+    r'(?:[.-][A-Za-z0-9_-]+)*\.v\d+(?:[.:_-].*)?$'
+)
+
+
+@dataclass(frozen=True, slots=True)
+class VersionContractCensus:
+    named: tuple[tuple[str, object], ...]
+    literal_counts: tuple[tuple[str, int], ...]
+    identities: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+def _is_version_field_name(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    lowered = value.lower()
+    return lowered in _VERSION_FIELD_NAMES or lowered.endswith((
+        '_schema', '_schema_version', '_protocol', '_protocol_version',
+        '_revision', '_version',
+    ))
+
+
+def _literal(node: ast.AST) -> int | str | None:
+    if isinstance(node, ast.Constant) and type(node.value) in (int, str):
+        return node.value
+    return None
+
+
+def _field(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name) and _is_version_field_name(node.id):
+        return node.id
+    if isinstance(node, ast.Attribute) and _is_version_field_name(node.attr):
+        return node.attr
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.slice, ast.Constant)
+        and _is_version_field_name(node.slice.value)
+    ):
+        return str(node.slice.value)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'get'
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and _is_version_field_name(node.args[0].value)
+    ):
+        return str(node.args[0].value)
+    return None
+
+
+def _version_candidates_for_tree(tree: ast.Module) -> dict[str, object]:
+    found: dict[str, object] = {}
+    for statement in _iter_module_level_stmts(tree.body):
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else (statement.target,)
+            if isinstance(statement, ast.AnnAssign)
+            else ()
+        )
+        for target in targets:
+            if not isinstance(target, ast.Name) or not _VERSION_NAME.search(target.id):
+                continue
+            value = getattr(statement, 'value', None)
+            try:
+                resolved = ast.literal_eval(value)
+            except (TypeError, ValueError):
+                resolved = None
+            found[target.id] = resolved
+    return found
+
+
+def version_candidates_in_file(path: Path) -> dict[str, object]:
+    """Version-shaped authorities in one module, including guarded imports."""
+    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    return _version_candidates_for_tree(tree)
+
+
+def _literal_counts_for_tree(
+    tree: ast.Module,
+    rel: str,
+    module_level: set[ast.stmt],
+) -> Counter[str]:
+    found: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if not (
+                    isinstance(key, ast.Constant)
+                    and isinstance(key.value, str)
+                    and _is_version_field_name(key.value)
+                ):
+                    continue
+                resolved = _literal(value)
+                if resolved is None or (
+                    isinstance(resolved, str)
+                    and _IDENTITY_VERSION.fullmatch(resolved)
+                ):
+                    continue
+                found[f'{rel}:writer:{key.value}={resolved!r}'] += 1
+        elif isinstance(node, ast.Call):
+            for keyword in node.keywords:
+                resolved = _literal(keyword.value)
+                if (
+                    _is_version_field_name(keyword.arg)
+                    and resolved is not None
+                    and not (
+                        isinstance(resolved, str)
+                        and _IDENTITY_VERSION.fullmatch(resolved)
+                    )
+                ):
+                    found[f'{rel}:constructor:{keyword.arg}={resolved!r}'] += 1
+        elif isinstance(node, ast.Compare) and (
+            len(node.ops) == 1 and len(node.comparators) == 1
+        ):
+            left, right = node.left, node.comparators[0]
+            for field, resolved in (
+                (_field(left), _literal(right)),
+                (_field(right), _literal(left)),
+            ):
+                if field is not None and resolved is not None:
+                    found[f'{rel}:reader:{field}={resolved!r}'] += 1
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            if node in module_level:
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+            resolved = _literal(node.value)
+            if resolved is None:
+                continue
+            for target in targets:
+                field = _field(target)
+                if field is not None:
+                    found[f'{rel}:default:{field}={resolved!r}'] += 1
+    return found
+
+
+def version_literal_counts_in_file(path: Path) -> dict[str, int]:
+    """Stable literal fingerprints for one module, retaining multiplicity."""
+    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    module_level = set(_iter_module_level_stmts(tree.body))
+    return dict(_literal_counts_for_tree(tree, path.name, module_level))
+
+
+@cache
+def _version_contract_census() -> VersionContractCensus:
+    named: dict[str, object] = {}
+    literal_counts: Counter[str] = Counter()
+    identities: dict[str, set[str]] = {}
+    for path in sorted(SRC.rglob('*.py')):
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        rel = path.relative_to(REPO).as_posix()
+        module_level = set(_iter_module_level_stmts(tree.body))
+        for name, value in _version_candidates_for_tree(tree).items():
+            named[f'{rel}:{name}'] = value
+        literal_counts.update(_literal_counts_for_tree(tree, rel, module_level))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and _IDENTITY_VERSION.fullmatch(node.value)
+            ):
+                identities.setdefault(node.value, set()).add(rel)
+    return VersionContractCensus(
+        named=tuple(sorted(named.items())),
+        literal_counts=tuple(sorted(literal_counts.items())),
+        identities=tuple(
+            (token, tuple(sorted(paths)))
+            for token, paths in sorted(identities.items())
+        ),
+    )
+
+
+def top_level_version_candidates() -> dict[str, object]:
+    """Named version-contract authorities across the current source tree."""
+    return dict(_version_contract_census().named)
+
+
+def version_literal_counts() -> dict[str, int]:
+    """Module-stable version literals with multiplicity preserved."""
+    return dict(_version_contract_census().literal_counts)
+
+
+def version_identity_literals() -> dict[str, tuple[str, ...]]:
+    """Every version-shaped semantic identity and its owning modules."""
+    return dict(_version_contract_census().identities)

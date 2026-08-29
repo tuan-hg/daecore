@@ -4,6 +4,37 @@ Daecore has several independently versioned persistent surfaces. There is no
 single global on-disk version, and one surface changing does not imply that the
 others changed.
 
+The repository also contains wire protocols, machine-output schemas, semantic
+identity recipes, model and policy identities, evaluation artifacts, and
+external protocol versions. They are not all database schemas and must not be
+managed as if they were. The executable inventory in
+`tests/architecture/_version_contracts.py` classifies every version-shaped
+Python owner and every remaining Python writer or reader literal under
+`src/daecore`. Architecture tests fail when a new token appears without an
+owner, compatibility rule, test owner, or explicit product-domain disposition.
+Domain-owned rows are inventory debt, not a claim that their boundary behavior
+has already been tested; they must become current contracts when that domain is
+worked on.
+
+## Contract classes
+
+| Class | What a change means | Required response |
+|---|---|---|
+| Persisted schema | Stored bytes or tables have a different meaning | Bump the owning token and use its declared exact-refusal, rebuild, reset, or fenced-conversion policy |
+| Wire protocol | Two independently running components exchange a different envelope | Change the protocol owner and every intentional mirror together; prove old/new behavior at the boundary |
+| Machine output | A supported JSON consumer sees a different object | Change the command/resource owner and its shape test; additive compatibility is allowed only where explicitly declared |
+| Semantic identity | A digest, fingerprint, cache key, or content identity has a different recipe | Change the recipe identity and golden vectors; never treat the number as a migration counter |
+| Model or policy identity | Qualified behavior, model realization, or policy text changed | Recompute and prove the identity from its authoritative body or artifact |
+| Evaluation artifact | Frozen evidence uses a different file or record contract | Keep the version with the owning campaign and never make product startup depend on a private result format |
+| External standard | Daecore interoperates with a version chosen elsewhere | Follow the external negotiation or dependency policy; Daecore does not bump it |
+
+There is deliberately no automatic version incrementer. Source code cannot
+reliably infer whether a field change is compatible, whether a digest recipe
+changed, or whether a file is disposable and rebuildable. Automatic bumping
+would turn a review decision into ceremony and could bless an incomplete
+conversion. The guard instead makes the decision unavoidable and keeps one
+runtime owner for each current contract.
+
 ## Current schema owners
 
 | Constant | Owner | Persistent surface |
@@ -65,7 +96,7 @@ a fresh index generation, its upgrade code must:
 
 1. bind the exact source and target schemas;
 2. run under the installation maintenance fence;
-3. prove rollback or safe continuation after interruption;
+3. test rollback or safe continuation after interruption;
 4. validate the activated target through normal read and write paths; and
 5. be removed from the steady-state runtime after the installed data is
    permanently upgraded.
@@ -82,6 +113,22 @@ surface's constant.
 
 Schema constants are opaque equality tokens. Do not encode migration semantics
 in decimal components or compare versions to choose a historical code path.
+
+Before changing any registered contract:
+
+1. map every writer, reader, mirror, persisted copy, and public renderer;
+2. decide whether the change is compatible, refused, rebuilt, reset, or requires
+   one fenced conversion;
+3. change the single runtime owner and any intentional native-free mirror;
+4. update the boundary test and the executable registry disposition; and
+5. remove milestone-only conversion code after the supported installation is
+   converted.
+
+A version bump is required when the same token would otherwise let a current
+reader accept bytes with a meaning it does not implement. A bump is not required
+for comments, internal refactors, or a renderer change outside that contract's
+declared shape. Coincidentally equal integers on separate surfaces remain
+unrelated.
 
 ## Operational checks
 
