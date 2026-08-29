@@ -246,8 +246,13 @@ def apply_supersession_fields(
 # the event that carries its revert snapshot are durable together.
 # --------------------------------------------------------------------------
 
-def _commit_correction_under_lock(store: Any, mutate) -> Any:
-    """Persist a correction's records, events, and projections atomically.
+def _commit_correction_under_lock(
+    store: Any,
+    mutate,
+    *,
+    enqueue_projection: bool = True,
+) -> Any:
+    """Persist a correction's records and events, plus any needed projection.
 
     ``mutate(records)`` receives the record map read fresh INSIDE the lock (never a
     stale pre-lock copy), enforces its preconditions — raising ``CorrectionError``
@@ -255,8 +260,10 @@ def _commit_correction_under_lock(store: Any, mutate) -> Any:
     returns ``(events, result, changed)`` where ``changed`` lists exactly the
     records it mutated. Only those rows are written — the closure is the
     authority on what it touched, so the commit never has to diff the whole
-    store. The SQLCipher backend commits those rows, their audit events, and
-    projection obligations in one ``BEGIN IMMEDIATE`` transaction.
+    store. The SQLCipher backend commits those rows and their audit events in
+    one ``BEGIN IMMEDIATE`` transaction. Content or retrieval-coordinate
+    changes also enqueue projection work; metadata-only annotation explicitly
+    does not.
     """
     with store._locked():
         records = store._backend.read_records()
@@ -268,7 +275,11 @@ def _commit_correction_under_lock(store: Any, mutate) -> Any:
 
         for record in changed:
             validate_record(record)
-        store._backend.commit_correction(changed, events)
+        store._backend.commit_correction(
+            changed,
+            events,
+            enqueue_projection=enqueue_projection,
+        )
     return result
 
 
@@ -1009,7 +1020,11 @@ def annotate_record(
         }
         return [event], result, [target]
 
-    return _commit_correction_under_lock(store, _mutate)
+    return _commit_correction_under_lock(
+        store,
+        _mutate,
+        enqueue_projection=False,
+    )
 
 
 __all__ = [

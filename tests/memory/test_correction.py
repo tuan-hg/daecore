@@ -80,6 +80,24 @@ def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
     assert author_chain(retired)[-1]["action"] == "superseded"
 
 
+def test_retrieval_visible_correction_still_enqueues_projection(store) -> None:
+    target = _remember(store, "The service uses port 3001.")
+    for pending in store.backend.pending_projection():
+        store.backend.complete_projection(pending.seq)
+
+    supersede_record(
+        store,
+        target.id,
+        reason="The old port is no longer valid.",
+        now=NOW,
+    )
+
+    assert [
+        (pending.record_id, pending.op)
+        for pending in store.backend.pending_projection()
+    ] == [(target.id, 'upsert')]
+
+
 def test_supersede_event_carries_only_current_revert_fields(store) -> None:
     target = _remember(store, "Use two decimal places.")
 
@@ -236,6 +254,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
 def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     target = _remember(store, "Keep this fact.")
     before = store.get(target.id)
+    pending_before = list(store.backend.pending_projection())
 
     annotate_record(
         store,
@@ -252,6 +271,7 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     assert after.updated_at == before.updated_at
     assert after.dormant_at == before.dormant_at
     assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
+    assert store.backend.pending_projection() == pending_before
     summary = annotations_for(after)[-1]
     assert summary["content"] == "Checked against the implementation."
     assert "class" not in summary

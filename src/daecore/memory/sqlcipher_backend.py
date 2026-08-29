@@ -792,8 +792,15 @@ class SqlcipherBackend:
         self,
         records: list[MemoryRecord],
         events: list[MemoryEvent],
+        *,
+        enqueue_projection: bool = True,
     ) -> None:
-        """Atomically persist one correction transaction and its projections."""
+        """Atomically persist one correction transaction.
+
+        Annotation changes canonical metadata only, so its caller disables
+        projection work. Every correction that changes retrieval-visible
+        record state keeps the default projection obligation.
+        """
 
         conn = self._connection()
         try:
@@ -804,8 +811,9 @@ class SqlcipherBackend:
                 _EVENT_INSERT_SQL,
                 [_event_row(event) for event in events],
             )
-            for record in records:
-                self._enqueue_projection_core(conn, record.id, 'upsert')
+            if enqueue_projection:
+                for record in records:
+                    self._enqueue_projection_core(conn, record.id, 'upsert')
             conn.commit()
         except BaseException:
             conn.rollback()
