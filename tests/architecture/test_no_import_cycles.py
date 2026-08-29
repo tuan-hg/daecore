@@ -19,6 +19,8 @@ baseline updated in the same change.
 """
 from __future__ import annotations
 
+import ast
+
 from tests.architecture import _census
 
 BASELINE_COMPONENTS = (
@@ -27,7 +29,6 @@ BASELINE_COMPONENTS = (
         'daecore.memory.engine',
         'daecore.memory.store',
         'daecore.observability',
-        'daecore.observability.eval_candidates',
         'daecore.observability.query_log',
     }),
     frozenset({
@@ -122,4 +123,27 @@ def test_no_new_module_level_cycles():
     assert not escaped, (
         'new module-level import cycle (or an existing one grew) — decide it '
         f'consciously and update the baseline in the same slice:\n{escaped}'
+    )
+
+
+def test_memory_implementation_never_imports_the_cli_adapter_layer():
+    violations: list[str] = []
+    memory_root = _census.SRC / 'memory'
+    for path in memory_root.rglob('*.py'):
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                target = node.module or ''
+                if target == 'daecore.cli' or target.startswith('daecore.cli.'):
+                    violations.append(f'{path.relative_to(_census.REPO)}:{node.lineno}')
+            elif isinstance(node, ast.Import):
+                if any(
+                    alias.name == 'daecore.cli'
+                    or alias.name.startswith('daecore.cli.')
+                    for alias in node.names
+                ):
+                    violations.append(f'{path.relative_to(_census.REPO)}:{node.lineno}')
+    assert not violations, (
+        'memory owns durable classifier orchestration; CLI modules may adapt '
+        f'it, but memory must not import them: {violations}'
     )

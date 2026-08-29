@@ -38,7 +38,7 @@ _MUTATION_UNITS = {
         "live-reindex-watcher",
         "native-memory-sync",
     },
-    "src/daecore/store/outbox.py": {
+    "src/daecore/memory/projection_outbox.py": {
         "projection-outbox",
     },
 }

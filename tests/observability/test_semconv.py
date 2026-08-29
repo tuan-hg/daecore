@@ -170,7 +170,6 @@ def test_event_log_write_failure_is_best_effort(
 
 def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
-    monkeypatch.setenv('DAECORE_EVAL_CANDIDATES_PATH', str(tmp_path / 'candidates.jsonl'))
     _pin_telemetry_key()
 
     from daecore.observability import query_log

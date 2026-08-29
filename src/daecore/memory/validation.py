@@ -19,6 +19,7 @@ from daecore.memory.coordinates import (
 )
 from daecore.memory.lifecycle import LIFECYCLE_POLICY_ID
 from daecore.memory.schema import (
+    MemoryEventType,
     MemoryRecord,
     correction_revision_identity,
     derive_facet_confidence,
@@ -150,6 +151,12 @@ def validate_record(record: MemoryRecord) -> None:
             raise RecordValidationError(
                 'owned memory requires its dormancy basis event type'
             )
+        try:
+            MemoryEventType(record.dormancy_basis_event_type)
+        except ValueError as exc:
+            raise RecordValidationError(
+                'owned memory dormancy basis must name a current event type'
+            ) from exc
         if record.dormancy_basis_event_at is None:
             raise RecordValidationError(
                 'owned memory requires its dormancy basis event timestamp'

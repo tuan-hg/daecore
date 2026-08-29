@@ -616,7 +616,6 @@ def _daecore_env_isolation(tmp_path):
         'LOCALAPPDATA': str(isolated_control / 'local-app-data'),
         'XDG_STATE_HOME': str(isolated_control / 'xdg-state'),
         'DAECORE_QUERY_LOG_PATH': str(isolated / 'queries.jsonl'),
-        'DAECORE_EVAL_CANDIDATES_PATH': str(isolated / 'eval_candidates.jsonl'),
         'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
     })
     os.environ.pop('XDG_RUNTIME_DIR', None)

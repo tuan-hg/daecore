@@ -127,33 +127,6 @@ def test_append_recall_drops_telemetry_when_sealing_crashes(
     assert 'append failed' in capsys.readouterr().err
 
 
-def test_append_recall_keeps_the_query_entry_when_candidate_mining_crashes(
-    tmp_path, monkeypatch, capsys,
-) -> None:
-    """Optional candidate mining cannot invalidate a query log write."""
-    from daecore.observability import query_log
-
-    _pin_key()
-    path = tmp_path / 'queries.jsonl'
-    monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(path))
-
-    def _crash(_entry: dict) -> None:
-        raise RuntimeError('candidate miner failed')
-
-    monkeypatch.setattr(query_log, '_maybe_append_eval_candidate', _crash)
-
-    entry_id = query_log.append_recall(
-        tool='recall_memory',
-        query='query write remains valid',
-        results=[],
-        duration_ms=1.0,
-    )
-
-    assert entry_id is not None
-    assert query_log.read_entries()[1] == 1
-    assert 'candidate mining failed' in capsys.readouterr().err
-
-
 def test_rotation_archives_the_evicted_roll_instead_of_deleting(tmp_path) -> None:
     from daecore.observability.rotate import append_with_rotation
     from daecore.observability.telemetry_seal import (

@@ -1,4 +1,4 @@
-"""Unit tests for agent-facing markdown renderers.
+"""Unit tests for the retained explain renderer.
 
 Defect class: producer/renderer key drift. The renderers index required
 keys on the report dicts; a key the producer stops emitting becomes a
@@ -17,44 +17,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.agentic.evidence import attach_evidence  # noqa: E402
-from daecore.agentic.rendering import (  # noqa: E402
-    render_explain_markdown,
-    render_maintenance_markdown,
-)
-
-
-def _maintenance_report() -> dict:
-    return {
-        'repo_root': '/repo',
-        'index': {'chunk_count': 42, 'indexed_at': '2026-05-28T00:00:00Z'},
-        'query_log': {'total_entries': 7},
-        'generated_memory': {'record_count': 3},
-        'eval_candidates': {
-            'total_entries': 5,
-            'path': 'eval/c.jsonl',
-            'by_reason': {'ambiguous': 2},
-            'planned_actions': {'mark_duplicate_count': 1, 'expire_count': 0, 'keep_repeated_count': 1},
-        },
-        'golden_set': {'exists': True},
-        'issues': [
-            {'severity': 'warning', 'code': 'index_stale', 'message': 'stale.', 'action': 'refresh.'},
-        ],
-        'recommendations': ['Promote high-signal pairs first.'],
-    }
-
-
-class MaintenanceRenderTests(unittest.TestCase):
-    def test_renders_required_keys_without_error(self) -> None:
-        out = render_maintenance_markdown(_maintenance_report())
-        self.assertIn('# Daecore maintenance report', out)
-        self.assertIn('`42`', out)
-        self.assertIn('index_stale', out)
-
-    def test_no_issues_emits_clean_line(self) -> None:
-        report = _maintenance_report()
-        report['issues'] = []
-        out = render_maintenance_markdown(report)
-        self.assertIn('No blockers detected', out)
+from daecore.agentic.rendering import render_explain_markdown  # noqa: E402
 
 
 class ExplainRenderTests(unittest.TestCase):

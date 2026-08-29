@@ -1,8 +1,8 @@
 """Append-only sealed query log for local retrieval observability.
 
 The MCP server appends one line per recall call (``recall``,
-``recall_timeline``, ``recall_history``). CLI reports, local maintenance,
-and evaluation consume the same schema.
+``recall_timeline``, ``recall_history``). CLI reports and evaluation consume
+the same schema.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
 Override: ``DAECORE_QUERY_LOG_PATH=/some/path.jsonl``.
@@ -26,12 +26,6 @@ lose the unsynced tail, and a torn tail line is skipped on read.
 Archive segments publish through a same-filesystem atomic move. Writers
 are fail-soft throughout: a missing key, crypto failure, or IO error drops
 telemetry and never breaks the recall response.
-
-Weak-recall eval-candidate mining lives in
-``daecore.observability.eval_candidates``; ``append_recall`` calls into
-it on every successful append. ``read_eval_candidates`` is re-exported
-here for back-compat with callers that read both surfaces through this
-module.
 
 Schema (of each sealed record):
     {
@@ -87,15 +81,6 @@ from pathlib import Path
 from typing import Any
 
 from daecore import envconf
-from daecore.observability.eval_candidates import (
-    eval_candidate_path as eval_candidate_path,
-)
-from daecore.observability.eval_candidates import (
-    maybe_append_eval_candidate as _maybe_append_eval_candidate,
-)
-from daecore.observability.eval_candidates import (
-    read_eval_candidates as read_eval_candidates,  # re-export for callers reading through query_log
-)
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.observability.rotate import (
     read_rotated_lines,
@@ -248,14 +233,6 @@ def append_recall(
             file=sys.stderr,
         )
         return None
-    try:
-        _maybe_append_eval_candidate(entry)
-    except Exception as e:  # noqa: BLE001 - optional mining is fail-soft
-        print(
-            f'daecore query_log: candidate mining failed '
-            f'({type(e).__name__}: {e})',
-            file=sys.stderr,
-        )
     return entry['id']
 
 
@@ -750,11 +727,9 @@ __all__ = [
     'DEFAULT_LOG_FILENAME',
     'QUERY_RESULT_SCHEMA_VERSION',
     'append_recall',
-    'eval_candidate_path',
     'is_enabled',
     'log_path',
     'read_entries',
-    'read_eval_candidates',  # re-exported from eval_candidates
     'reindex_log_path',
     'summarize_retrieval_activity',
     'truncate',

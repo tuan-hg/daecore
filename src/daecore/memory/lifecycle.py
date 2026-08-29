@@ -20,12 +20,11 @@ Exact rules (``owned-lifecycle``):
 - short becomes dormant 30 days after the latest qualifying event; long after
   180 days. ``dormant_at`` is the exact instant dormancy takes (or took)
   effect; attention is ``active`` while ``now < dormant_at``.
-- qualifying events: revision creation; receipt-backed delivery of the exact
-  revision at final rank 1-5; an explicit grounded/confirmed annotation or
-  exact-duplicate reaffirmation through ``remember``; explicit revival. Each
-  resets the dormancy anchor —
-  including on a dormant revision, which thereby becomes active again. No
-  current operation emits assessment labels.
+- current qualifying events: revision creation; receipt-backed delivery of the
+  exact revision at final rank 1-5; an explicit grounded/confirmed annotation;
+  or exact-duplicate reaffirmation through ``remember``. Each resets the
+  dormancy anchor, including on a dormant revision, which thereby becomes
+  active again.
 - an auto revision promotes to long after receipt-backed top-five delivery on
   three distinct UTC dates inside a rolling 30-day window (at most one
   qualifying delivery per UTC date counts toward that rule). Promotion sets
@@ -38,10 +37,6 @@ Exact rules (``owned-lifecycle``):
   change is recorded but the dormancy instant stays where it was. While
   active, a tier-mode change recomputes the deadline immediately and may make
   the revision dormant at the change instant.
-- a stored ``DORMANCY`` occurrence latches dormancy at its recorded instant.
-  Current writers do not emit one because dormancy is now derived rather than
-  swept, but an occurrence already in the canonical event history remains an
-  authoritative transition. A later qualifying event clears the latch.
 """
 from __future__ import annotations
 
@@ -98,7 +93,7 @@ class TierMode(str, Enum):
 
 
 def tier_mode_from_user_value(value: str) -> TierMode | None:
-    """Resolve the two public tier actions without duplicating vocabulary."""
+    """Resolve the two terminal recovery values without duplicating vocabulary."""
     return {
         'auto': TierMode.AUTO,
         'long': TierMode.PINNED_LONG,
@@ -150,7 +145,6 @@ def is_qualifying_event(event: MemoryEvent) -> bool:
     if kind in {
         MemoryEventType.CREATED,
         MemoryEventType.REAFFIRMED,
-        MemoryEventType.REVIVED,
     }:
         return True
     if kind is MemoryEventType.DELIVERED:
@@ -288,13 +282,6 @@ def derive_lifecycle(
                     from_time=at,
                 )
             # Dormant: changing tier never revives — dormant_at stays put.
-            continue
-
-        if event.event_type is MemoryEventType.DORMANCY:
-            # Stored transition latch; current writers derive dormancy and do
-            # not emit another occurrence.
-            if at < dormant_at:
-                dormant_at = at
             continue
 
         if not is_qualifying_event(event):

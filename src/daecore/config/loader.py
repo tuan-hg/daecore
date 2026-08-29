@@ -750,7 +750,7 @@ def _build_config(
         raise ConfigError(
             "update.auto_reconcile is retired because package-data migrations "
             "are always explicit (`daecore refresh --all`, `daecore memory "
-            "reclassify --all`); the daemon only reports owed migrations"
+            "reclassify`); the daemon only reports owed migrations"
         )
 
     mcp_section = data.get("mcp") or {}

@@ -26,7 +26,7 @@ def test_confirmation_qualifies_without_rewriting_classifier_evidence(tmp_path) 
         classifier_version='classifier-v1',
         tau_version='tau-v1',
         now=NOW - timedelta(days=1),
-    )
+    ).record
     before = record.dormant_at
 
     annotate_record(
@@ -49,7 +49,7 @@ def test_confirmation_qualifies_without_rewriting_classifier_evidence(tmp_path) 
 
 def test_tier_change_recomputes_from_latest_confirmation(tmp_path) -> None:
     store = MemoryStore(tmp_path)
-    record = store.remember('a durable claim', now=NOW - timedelta(days=1))
+    record = store.remember('a durable claim', now=NOW - timedelta(days=1)).record
     annotate_record(
         store,
         record.id,
@@ -57,12 +57,76 @@ def test_tier_change_recomputes_from_latest_confirmation(tmp_path) -> None:
         content='Confirmed before the tier change.',
         now=NOW,
     )
+    for item in store.backend.pending_projection():
+        store.backend.complete_projection(item.seq)
 
     pinned = store.set_tier_mode(record.id, TierMode.PINNED_LONG, now=NOW)
 
     assert pinned.tier_mode is TierMode.PINNED_LONG
     assert pinned.effective_tier(NOW) is MemoryTier.LONG
     assert pinned.dormant_at == NOW + LONG_DORMANCY
+    assert store.backend.pending_projection() == []
+
+
+def test_tier_change_uses_exact_record_and_event_indexes_not_a_store_scan(
+    tmp_path, monkeypatch,
+) -> None:
+    store = MemoryStore(tmp_path)
+    target = store.remember('bounded exact tier target', now=NOW).record
+    for index in range(8):
+        store.remember(f'unrelated tier record {index}', now=NOW)
+    monkeypatch.setattr(
+        store.backend,
+        'read_records',
+        lambda: (_ for _ in ()).throw(
+            AssertionError('tier change performed a full-store record scan')
+        ),
+    )
+
+    changed = store.set_tier_mode(target.id, TierMode.PINNED_LONG, now=NOW)
+
+    assert changed.id == target.id
+    assert changed.tier_mode is TierMode.PINNED_LONG
+
+
+def test_repeating_the_same_tier_mode_is_an_event_free_no_op(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    record = store.remember('idempotent automatic tier').record
+    before = store.list_events()
+
+    unchanged = store.set_tier_mode(
+        record.id,
+        TierMode.AUTO,
+        now=record.created_at,
+    )
+
+    assert unchanged.to_dict() == record.to_dict()
+    assert store.list_events() == before
+
+
+def test_same_tier_mode_repairs_stale_materialization_without_a_new_event(
+    tmp_path,
+) -> None:
+    from tests._helpers.memory_state import set_exact_record_state
+
+    store = MemoryStore(tmp_path)
+    record = store.remember(
+        'automatic tier recomputes its durable projection',
+        now=NOW - timedelta(days=1),
+    ).record
+    authoritative_deadline = record.dormant_at
+    record.dormant_at = NOW + timedelta(days=100)
+    set_exact_record_state(store, [record])
+    for item in store.backend.pending_projection():
+        store.backend.complete_projection(item.seq)
+    before_events = store.list_events()
+
+    repaired = store.set_tier_mode(record.id, TierMode.AUTO, now=NOW)
+
+    assert repaired.tier_mode is TierMode.AUTO
+    assert repaired.dormant_at == authoritative_deadline
+    assert store.list_events() == before_events
+    assert store.backend.pending_projection() == []
 
 
 def test_owned_record_requires_current_lifecycle_policy_identity() -> None:
@@ -70,4 +134,12 @@ def test_owned_record_requires_current_lifecycle_policy_identity() -> None:
     record.lifecycle_policy_id = 'owned-lifecycle.v1'
 
     with pytest.raises(RecordValidationError, match='current lifecycle policy'):
+        validate_record(record)
+
+
+def test_owned_record_rejects_a_noncurrent_lifecycle_basis_type() -> None:
+    record = make_record('current lifecycle basis vocabulary')
+    record.dormancy_basis_event_type = 'unknown_event'
+
+    with pytest.raises(RecordValidationError, match='current event type'):
         validate_record(record)

@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from daecore.memory.schema import MemoryEventType
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import DatabaseIntegrityError
 from daecore.storage.encrypted_schema import (
@@ -109,21 +110,6 @@ def test_existing_noncurrent_store_is_refused_without_self_migration(damage: str
         init_encrypted_schema(conn)
 
     assert "\n".join(conn.iterdump()) == before
-
-
-def test_retired_relation_tables_are_not_provisioned() -> None:
-    conn = _connection()
-    init_encrypted_schema(conn)
-
-    tables = {
-        str(row[0])
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        )
-    }
-    assert "coactivation_edges" in tables
-    assert "relation_endpoints" not in tables
-    assert "relations" not in tables
 
 
 _UNCONSTRAINED_EVENTS_DDL = """
@@ -238,6 +224,74 @@ def test_every_satellite_reference_column_rejects_untyped_rows(
 
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(statement)
+
+
+def _insert_event_row(
+    conn: sqlite3.Connection,
+    *,
+    event_type: str,
+    schema_version: int = MEMORY_SCHEMA_VERSION,
+) -> None:
+    conn.execute(
+        'INSERT INTO events ('
+        'event_id, record_id, event_type, created_at, reason, schema_version, payload'
+        ') VALUES (?, ?, ?, ?, NULL, ?, ?)',
+        (
+            'evt_' + 'a' * 64,
+            'mem_' + 'b' * 64,
+            event_type,
+            '2026-08-28T00:00:00Z',
+            schema_version,
+            '{}',
+        ),
+    )
+
+
+@pytest.mark.parametrize('event_type', [item.value for item in MemoryEventType])
+def test_events_table_accepts_each_current_event_type(event_type: str) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+
+    _insert_event_row(conn, event_type=event_type)
+
+
+@pytest.mark.parametrize('event_type', ['unknown', 'future_event'])
+def test_events_table_rejects_noncurrent_event_types(event_type: str) -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_event_row(conn, event_type=event_type)
+
+
+def test_events_table_rejects_noncurrent_payload_schema() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_event_row(
+            conn,
+            event_type=MemoryEventType.CREATED.value,
+            schema_version=MEMORY_SCHEMA_VERSION - 1,
+        )
+
+
+def test_unowned_auxiliary_table_is_outside_the_current_store_contract() -> None:
+    conn = _connection()
+    init_encrypted_schema(conn)
+    conn.execute(
+        'CREATE TABLE foreign_auxiliary ('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, '
+        'kind TEXT NOT NULL, payload TEXT NOT NULL)'
+    )
+    conn.execute(
+        'CREATE INDEX idx_foreign_auxiliary_timestamp '
+        'ON foreign_auxiliary(timestamp)'
+    )
+    conn.commit()
+
+    with pytest.raises(EncryptedSchemaMismatchError, match='foreign_auxiliary'):
+        validate_encrypted_schema(conn)
 
 
 @pytest.mark.parametrize(

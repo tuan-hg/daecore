@@ -9,7 +9,7 @@ registered in one place without creating another public wrapper verb.
 
 Everything here is read-only: fingerprint reads never provision a home,
 index, or store, and planning never executes a migration. Execution belongs
-to the explicit owner commands (`refresh --all`, `memory reclassify --all`)
+to the explicit owner commands (`refresh --all`, `memory reclassify`)
 that update runs and findings name.
 """
 from __future__ import annotations
@@ -173,7 +173,7 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         # A store-wide restamp is lifecycle migration, never an unattended
         # background action. Detection remains automatic; execution belongs
         # to an explicit promotion runbook under the installation fence.
-        command=['memory', 'reclassify', '--all'],
+        command=['memory', 'reclassify'],
         order=1,
         subject='store',
     ),
@@ -290,9 +290,11 @@ def store_classifier_version(config) -> str | None:
         # still opens active/writable and can promote legacy key material, which
         # would violate this probe's read-only contract -- it runs from doctor,
         # boot detection, and update probes.
-        return read_store_meta(
-            MemoryStore(config, create=False, recovery_ro=True)
-        ).get('classifier_version')
+        store = MemoryStore(config, create=False, recovery_ro=True)
+        try:
+            return read_store_meta(store).get('classifier_version')
+        finally:
+            store.close()
     except (StoreNotProvisionedError, StoreFsUnsafeError):
         return None
 
@@ -304,7 +306,7 @@ def resolve_classifier_fingerprint(
 ) -> str | None:
     """Combine the index + store classifier anchors per the split-brain rule.
 
-    - Index present: `reclassify --all` writes the anchor on BOTH sides, so a
+    - Index present: `memory reclassify` writes the anchor on BOTH sides, so a
       split-brain between them (one reconciled, the other not -- e.g. a
       reclassify crashed between the two writes) must never read as "current":
       a mismatch resolves to a guaranteed-mismatching ``None`` so the rule
@@ -312,7 +314,7 @@ def resolve_classifier_fingerprint(
     - No index (memory-only workspace): `_anchor_classifier_version` writes
       ONLY the store anchor -- there is no corpus to stamp -- so requiring
       index==store would be permanently unsatisfiable and re-fire
-      `reclassify --all` (growing its backup set) on EVERY update. Trust the
+      `memory reclassify` (growing its backup set) on EVERY update. Trust the
       store anchor alone; a crash before it is written leaves the OLD value,
       so the fail-safe re-fire still holds.
     """

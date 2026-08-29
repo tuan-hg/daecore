@@ -376,35 +376,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_REINDEX_LOG_PATH', Path, None,
         'Override reindex.jsonl path', OwnerCategory.OBSERVABILITY,
     ),
-    'DAECORE_EVAL_CANDIDATES': EnvVar(
-        'DAECORE_EVAL_CANDIDATES', bool, True,
-        'Enable eval-candidate mining', OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_EVAL_CANDIDATES_PATH': EnvVar(
-        'DAECORE_EVAL_CANDIDATES_PATH', Path, None,
-        'Override eval_candidates.jsonl path',
-        OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_EVAL_CANDIDATE_LOW_SCORE': EnvVar(
-        'DAECORE_EVAL_CANDIDATE_LOW_SCORE', float, 0.45,
-        'Score below which a candidate is flagged as weak-recall',
-        OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_EVAL_CANDIDATE_AMBIGUITY_CEILING': EnvVar(
-        'DAECORE_EVAL_CANDIDATE_AMBIGUITY_CEILING', float, 0.05,
-        'Max top-2 score delta to flag as ambiguous result',
-        OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_EVAL_CANDIDATE_AMBIGUITY_DELTA': EnvVar(
-        'DAECORE_EVAL_CANDIDATE_AMBIGUITY_DELTA', float, 0.02,
-        'Min absolute score required between top-1 and top-2 to mark non-ambiguous',
-        OwnerCategory.OBSERVABILITY,
-    ),
-    'DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR': EnvVar(
-        'DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR', int, 3,
-        'Minimum chunk count below which the response is flagged underfilled',
-        OwnerCategory.OBSERVABILITY,
-    ),
     'DAECORE_LIVE_REINDEX_DEBUG': EnvVar(
         'DAECORE_LIVE_REINDEX_DEBUG', bool, False,
         'Verbose live-reindex tracing', OwnerCategory.OBSERVABILITY,

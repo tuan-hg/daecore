@@ -17,6 +17,7 @@ If this test fails, update the register and owning plan gate consciously.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -58,6 +59,15 @@ MANUAL_PROVENANCE_REGISTER = frozenset({
 })
 
 PROVENANCE_REGISTER = AUTO_PROVENANCE_REGISTER | MANUAL_PROVENANCE_REGISTER
+
+
+def test_memory_owns_the_only_projection_outbox_module() -> None:
+    owners = {
+        path.relative_to(_census.SRC).as_posix()
+        for path in _census.SRC.rglob('*projection*outbox*.py')
+    }
+    assert owners == {'memory/projection_outbox.py'}
+    assert importlib.util.find_spec('daecore.memory.projection_outbox') is not None
 
 def test_provenance_register_is_current():
     derived = _census.harvest_provenance_path_literals()

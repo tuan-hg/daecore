@@ -186,7 +186,7 @@ def origin_workspaces(record) -> frozenset:
 
 
 class MemoryEventType(str, Enum):
-    """Current typed lifecycle and audit events for one memory revision."""
+    """Current lifecycle and audit events for one memory revision."""
 
     CREATED = 'created'
     # Receipt-backed actual delivery of this exact revision at its final
@@ -204,8 +204,6 @@ class MemoryEventType(str, Enum):
     # Explicit tier-mode change (auto / pinned_long) through
     # the dedicated mutation surface. Never revives a dormant revision.
     TIER_MODE_CHANGED = 'tier_mode_changed'
-    # Explicit revival: resets the attention deadline without changing tier.
-    REVIVED = 'revived'
     # Emitted by the content migration when an original record is replaced
     # by its rewritten successor(s) — the original survives with
     # a closed validity interval and a parent link; never deleted.
@@ -230,10 +228,6 @@ class MemoryEventType(str, Enum):
     HOLD_CREATED = 'hold_created'
     HOLD_RELEASED = 'hold_released'
     HOLD_REVALIDATION_FAILED = 'hold_revalidation_failed'
-    # A stored dormancy occurrence is an authoritative transition. Current
-    # writers derive dormancy from deadlines and do not emit one, but removing
-    # an existing occurrence would silently move the recorded dormancy instant.
-    DORMANCY = 'dormancy'
 
 
 class MemoryEdgeType(str, Enum):

@@ -26,16 +26,13 @@ from daecore.agentic.evidence import (  # noqa: E402
     EVIDENCE_SCHEMA_VERSION,
     evidence_for_result,
 )
-from daecore.agentic.maintenance import MAINTENANCE_SCHEMA_VERSION  # noqa: E402
 
 
 @pytest.mark.contract
 class SchemaVersionContractTests(unittest.TestCase):
     def test_schema_versions_are_stable_ints(self) -> None:
         self.assertIsInstance(EVIDENCE_SCHEMA_VERSION, int)
-        self.assertIsInstance(MAINTENANCE_SCHEMA_VERSION, int)
         self.assertGreaterEqual(EVIDENCE_SCHEMA_VERSION, 1)
-        self.assertGreaterEqual(MAINTENANCE_SCHEMA_VERSION, 1)
 
     def test_producer_stamps_current_evidence_version(self) -> None:
         ev = evidence_for_result({'chunk_id': 'c'}, object(), pipeline='dense')

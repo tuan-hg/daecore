@@ -17,11 +17,10 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
-# Version 8 is the typed-evidence-identity cut: every identity column carries
-# a namespace check, and the version is stamped only after every table has
-# been converted, so a partially converted store is refused by the version
-# gate rather than validated table by table.
-ENCRYPTED_SCHEMA_VERSION = 8
+# Version 9 is the target-only lifecycle-vocabulary cut. The events table
+# admits exactly the event types the current runtime can read and write;
+# noncurrent event rows cannot pass the store boundary.
+ENCRYPTED_SCHEMA_VERSION = 9
 
 _SQL_TOKEN = re.compile(
     r"""
@@ -210,8 +209,13 @@ RECORDS_DDL = records_ddl()
 def events_ddl(table: str = "events", *, if_not_exists: bool = True) -> str:
     """Render the checked current events table for a validated identifier."""
 
+    from daecore.memory.schema import MemoryEventType
+
     table = _table_name(table)
     existence = "IF NOT EXISTS " if if_not_exists else ""
+    event_types = ",\n            ".join(
+        f"'{event_type.value}'" for event_type in MemoryEventType
+    )
     return f"""
 CREATE TABLE {existence}{table} (
     rowid                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -221,10 +225,16 @@ CREATE TABLE {existence}{table} (
     record_id            TEXT NOT NULL CHECK (
         {sql_reference_check("record_id", (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))}
     ),
-    event_type           TEXT NOT NULL,
+    event_type           TEXT NOT NULL CHECK (
+        event_type IN (
+            {event_types}
+        )
+    ),
     created_at           TEXT NOT NULL,
     reason               TEXT,
-    schema_version       INTEGER NOT NULL,
+    schema_version       INTEGER NOT NULL CHECK (
+        schema_version = {MEMORY_SCHEMA_VERSION}
+    ),
     payload              TEXT NOT NULL
 )
 """
