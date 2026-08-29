@@ -338,8 +338,3 @@ def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):
         tool_runtime.run_mcp_tool('health', None, lambda: 'never ran')
 
     assert tool_runtime._active_worker_count() == 0
-
-
-# The legacy-WAL migration gate was retired with daecore.store.legacy: the
-# plaintext write-queue WAL no longer exists, so there is no pending-entry
-# state left for `remember` to refuse on.

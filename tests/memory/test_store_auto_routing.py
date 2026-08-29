@@ -44,7 +44,7 @@ def _remember_typed(store, content, types, **kw):
     return store.remember(
         content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
-    )
+    ).record
 
 
 class StoreConstructionTests(unittest.TestCase):
@@ -523,7 +523,7 @@ class BareDeclaredTypesProvenanceTests(unittest.TestCase):
         with patch(
             'daecore.memory.engine._get_write_classifier', return_value=None,
         ):
-            rec = store.remember('a free-form body', content_types=['trap'])
+            rec = store.remember('a free-form body', content_types=['trap']).record
         self.assertEqual(rec.content_types, ['observation'])
         self.assertEqual(rec.declared_types, ['trap'])
 
@@ -537,7 +537,7 @@ class BareDeclaredTypesProvenanceTests(unittest.TestCase):
             rec = store.remember(
                 'a free-form body', content_types=['trap'],
                 declared_types=['legacy-label'],
-            )
+            ).record
         self.assertEqual(rec.declared_types, ['legacy-label'])
 
 

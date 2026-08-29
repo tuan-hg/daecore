@@ -18,7 +18,7 @@ Policies (kind -> what is pruned and when):
   reclassify_backup
       Family retention over the backup sets ``daecore memory reclassify``
       (memory/facet_restamp.py:backup_store, called from
-      cli/memory_commands/reclassify.py:cmd_reclassify) leaves behind.
+      memory/reclassification.py:execute_classifier_transition) leaves behind.
       A reclassify run gets its own ``reclassify-<UTC stamp>`` directory
       under ``<home>/backups/``. The family keeps the newest set unconditionally, keeps
       the 2nd/3rd newest unless they are more than 30 days old, and always
@@ -64,12 +64,6 @@ Policies (kind -> what is pruned and when):
       PID can be parsed from the name (the ``.partial`` family carries
       none), a flat 7-day age threshold applies instead. A liveness
       probe never sends a real signal -- see ``_pid_alive``.
-
-Explicitly out of scope for v1: ``<repo>/.daecore/maintenance/maintain-
-<ts>.json`` (agentic/maintenance.py:write_safe_artifacts) lives under a
-project's repo root, not under DAECORE_HOME -- this module's scope is the
-home directory tree only, so per-repo maintenance artifacts are left to a
-future repo-scoped janitor.
 
 Hard exclusions: regardless of which policy above would otherwise match a
 path, ``_is_hard_excluded`` is the single choke point every planned action

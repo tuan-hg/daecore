@@ -1244,29 +1244,37 @@ def _cmd_refresh(
     )
     _render_refresh_build_receipt(result)
     # Posterior-less memory records are NOT fixed by refresh: it re-projects
-    # memory records but never re-classifies them (only corpus is classified
-    # here). Surface the count so the operator runs the classify-only backfill.
+    # memory records but never re-classifies them. Incomplete readable records
+    # are classifier stamp debt, so the journal-bound recovery command can
+    # resume that exact obligation without reopening free-form scope selection.
     # Advisory — a failure here must never fail the refresh.
     try:
         from daecore.memory.facet_restamp import needs_facet_restamp
         from daecore.memory.store import MemoryStore
 
-        stale_memory = sum(
-            1
-            for batch in MemoryStore(config).iter_record_batches(
-                include_inactive=True,
-                batch_size=256,
+        memory_store = MemoryStore(config)
+        try:
+            stale_memory = sum(
+                1
+                for batch in memory_store.iter_record_batches(
+                    include_inactive=True,
+                    batch_size=256,
+                )
+                for record in batch
+                if needs_facet_restamp(record)
             )
-            for record in batch
-            if needs_facet_restamp(record)
-        )
+        finally:
+            memory_store.close()
         if stale_memory:
             term.step(
                 'warn', f'{stale_memory} memory record(s) need reclassification',
-                detail='refresh does not reclassify memory', stream=sys.stdout,
+                detail=(
+                    'refresh does not reclassify memory; run '
+                    '`daecore memory reclassify`'
+                ),
+                stream=sys.stdout,
             )
-            term.fix_hint('daecore memory reclassify --all', stream=sys.stdout)
-    except Exception:  # noqa: BLE001 — the reclassify hint is advisory
+    except Exception:  # noqa: BLE001 — the state warning is advisory
         pass
     # Indexed zero chunks usually means a stale path or wrong glob.
     # Surfacing the per-source paths the indexer actually expanded helps

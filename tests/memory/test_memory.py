@@ -32,7 +32,7 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
             "Mirror Daecore changes to the sibling OSS repo.",
             producer_id="agent",
             tags=["mirror", "daecore"],
-        )
+        ).record
     with _store(tmp_path) as reopened:
         loaded = reopened.get(record.id)
         assert loaded is not None
@@ -46,7 +46,7 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
 def test_a_new_record_is_active_until_its_derived_deadline(tmp_path) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     with _store(tmp_path) as store:
-        record = store.remember("A durable observation.", now=now)
+        record = store.remember("A durable observation.", now=now).record
 
         assert record.tier_mode is TierMode.AUTO
         assert record.dormant_at == now + SHORT_DORMANCY
@@ -61,10 +61,10 @@ def test_duplicate_remember_reaffirms_and_resets_the_deadline(tmp_path) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     later = now + timedelta(days=10)
     with _store(tmp_path) as store:
-        first = store.remember("Use parity check after syncing Daecore.", now=now)
+        first = store.remember("Use parity check after syncing Daecore.", now=now).record
         second = store.remember(
             "Use parity check after syncing Daecore.", now=later,
-        )
+        ).record
 
         assert second.id == first.id
         assert len(store.list_records(include_inactive=True)) == 1
@@ -83,7 +83,7 @@ def test_duplicate_remember_reaffirms_and_resets_the_deadline(tmp_path) -> None:
 
 def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
     with _store(tmp_path, encryption_key=b"\x8d" * 32) as store:
-        first = store.remember("Atomic duplicate reinforcement contract.")
+        first = store.remember("Atomic duplicate reinforcement contract.").record
         before = store.get(first.id).to_dict()
         events_before = [event.to_dict() for event in store.list_events()]
         pending_before = list(store.backend.pending_projection())
@@ -104,9 +104,8 @@ def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
 def test_overload_governor_records_pressure_without_penalising_lifecycle(
     tmp_path,
 ) -> None:
-    # Write pressure is an operator signal, not a lifecycle verdict: the
-    # retired model docked strength and half-life for it. The successor derives
-    # the deadline from events alone, so a burst write is a normal active
+    # Write pressure is an operator signal, not a lifecycle verdict. The
+    # deadline derives from events alone, so a burst write is a normal active
     # record that carries the pressure evidence in its metadata.
     now = datetime(2026, 5, 7, tzinfo=UTC)
     with _store(tmp_path) as store:
@@ -120,7 +119,7 @@ def test_overload_governor_records_pressure_without_penalising_lifecycle(
             "Burst memory that should be recorded under pressure.",
             now=now + timedelta(minutes=4),
             overload_threshold=3,
-        )
+        ).record
 
         at = now + timedelta(minutes=4)
         assert overloaded.metadata["overload"]["pressure"] > 0
@@ -160,10 +159,86 @@ def test_content_within_limit_is_preserved_exactly(tmp_path) -> None:
         record = store.remember(
             content,
             content_byte_limit=160,
-        )
+        ).record
         assert record.content == content
         assert record.id == memory_id(content)
         assert "content_budget" not in record.metadata
+
+
+def test_intake_pressure_counts_mixed_precision_boundaries_exactly(tmp_path) -> None:
+    start_second = datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC)
+    end_second = datetime(2026, 8, 1, 11, 0, 0, tzinfo=UTC)
+    with _store(tmp_path) as store:
+        store.remember('before fractional lower bound', now=start_second)
+        store.remember(
+            'inside fractional lower bound',
+            now=start_second + timedelta(microseconds=500_000),
+        )
+        store.remember('inside zero-microsecond upper bound', now=end_second)
+        store.remember(
+            'after fractional upper bound',
+            now=end_second + timedelta(microseconds=500_000),
+        )
+
+        pressure = store.intake_pressure(
+            now=end_second + timedelta(microseconds=250_000),
+            window_hours=1,
+            threshold=99,
+        )
+
+    assert pressure['recent_created'] == 2
+
+
+def test_intake_pressure_refuses_a_naive_clock(tmp_path) -> None:
+    with _store(tmp_path) as store, pytest.raises(
+        ValueError, match='timezone-aware'
+    ):
+        store.intake_pressure(now=datetime(2026, 8, 1, 11, 0, 0))
+
+
+def test_remember_observes_intake_pressure_before_the_writer_lock(
+    tmp_path, monkeypatch,
+) -> None:
+    with _store(tmp_path) as store:
+        held = False
+        original_locked = store._locked
+        original_pressure = store._engine.intake_pressure
+
+        @contextmanager
+        def tracked_lock():
+            nonlocal held
+            with original_locked():
+                held = True
+                try:
+                    yield
+                finally:
+                    held = False
+
+        def tracked_pressure(**kwargs):
+            assert not held, 'intake-pressure query ran under the writer lock'
+            return original_pressure(**kwargs)
+
+        monkeypatch.setattr(store, '_locked', tracked_lock)
+        monkeypatch.setattr(store._engine, 'intake_pressure', tracked_pressure)
+
+        result = store.remember('Intake pressure stays outside admission.')
+
+    assert result.record.content == 'Intake pressure stays outside admission.'
+
+
+def test_remember_refuses_an_exact_inactive_revision(tmp_path) -> None:
+    from daecore.memory.correction import supersede_record
+
+    content = 'A corrected statement must not be reaffirmed while inactive.'
+    with _store(tmp_path) as store:
+        record = store.remember(content).record
+        supersede_record(store, record.id, reason='the statement is no longer true')
+        before = store.get(record.id).to_dict()
+
+        with pytest.raises(ValueError, match='matches inactive revision'):
+            store.remember(content)
+
+        assert store.get(record.id).to_dict() == before
 
 
 def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:
@@ -200,11 +275,11 @@ def test_an_untouched_record_goes_dormant_while_a_confirmed_one_stays_active(
         weak = store.remember(
             "Temporary import-order failure.",
             now=now - timedelta(days=150),
-        )
+        ).record
         strong = store.remember(
             "Mirror parity check is required after Daecore changes.",
             now=now - timedelta(days=150),
-        )
+        ).record
         annotate_record(
             store,
             strong.id,

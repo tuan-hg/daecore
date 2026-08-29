@@ -382,7 +382,7 @@ def detach_native_import_family(
             with store._locked():
                 current_ids = {
                     record.id
-                    for record in store.backend._read_records().values()
+                    for record in store.backend.read_records().values()
                     if _record_import_family(record) == plan.family
                 }
                 if current_ids != set(plan.record_ids):

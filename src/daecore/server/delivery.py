@@ -409,6 +409,7 @@ def acknowledge(
     *,
     response_digest_claim: str,
     store,
+    index_path,
     epoch: int,
     now=None,
 ) -> dict[str, Any]:
@@ -476,7 +477,9 @@ def acknowledge(
         with background_mutation_unit('delivery-receipt-ack') as admitted:
             if not admitted:
                 return unavailable
-            result = store.settle_delivery(
+            result = _settle_against_current_corpus(
+                store=store,
+                index_path=index_path,
                 receipt_id=receipt_id,
                 occurrence=occurrence,
                 links=links,
@@ -500,6 +503,66 @@ def acknowledge(
         'receipt_id': receipt_id,
         'credited': list(result.get('credited') or []),
     }
+
+
+def _settle_against_current_corpus(
+    *, store, index_path, receipt_id: str, occurrence: dict, links: list[dict], now,
+):
+    """Settle delivery without recreating links to withdrawn source rows.
+
+    The relay acknowledges only after the host has received the response. An
+    index publication can therefore withdraw a source result in the small window
+    between delivery and settlement. Hold the generation lease while checking
+    current membership and committing the store transaction: settlement either
+    lands before the withdrawal (whose journal then removes it), or after it
+    with the withdrawn source link omitted. There is no window in which cleanup
+    can finish and a late acknowledgement can recreate the link.
+    """
+    source_ids = tuple(dict.fromkeys(
+        str(link.get('memory_id') or '')
+        for link in links
+        if str(link.get('kind') or '') == 'source_projection'
+    ))
+    if not source_ids:
+        return store.settle_delivery(
+            receipt_id=receipt_id,
+            occurrence=occurrence,
+            links=links,
+            now=now,
+        )
+
+    from daecore import storage
+    from daecore.storage import index_generations as gens
+
+    with gens.generation_lease(index_path):
+        if not gens.index_exists(index_path):
+            raise RuntimeError(
+                'cannot settle source delivery without a current index generation'
+            )
+        conn = storage.open_db_readonly(index_path, allow_wal=True)
+        try:
+            present: set[str] = set()
+            for offset in range(0, len(source_ids), 400):
+                batch = source_ids[offset:offset + 400]
+                placeholders = ','.join('?' for _ in batch)
+                present.update(
+                    str(row['id'])
+                    for row in conn.execute(
+                        'SELECT id FROM chunks WHERE memory_id IS NULL '
+                        f'AND id IN ({placeholders})',
+                        batch,
+                    ).fetchall()
+                )
+        finally:
+            conn.close()
+        withdrawn = set(source_ids) - present
+        return store.settle_delivery(
+            receipt_id=receipt_id,
+            occurrence=occurrence,
+            links=links,
+            withdrawn_source_ids=withdrawn,
+            now=now,
+        )
 
 
 # ------------------------------------------------------------ result binding
@@ -674,6 +737,7 @@ def receipt_extension():
             params.token,
             response_digest_claim=params.response_digest,
             store=store,
+            index_path=_s._get_config().index_path,
             epoch=epoch,
         )
         return ReceiptAckResult(

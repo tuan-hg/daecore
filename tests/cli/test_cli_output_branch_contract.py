@@ -15,9 +15,9 @@ from daecore.cli import (
     daemon_commands,
     event_commands,
     exit_codes,
-    memory_commands,
     verify_commands,
 )
+from daecore.cli.memory_commands import inventory, verbs
 
 
 def _store_scope(operation_type: str | None = None):
@@ -211,8 +211,7 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         errors=(),
     )
     monkeypatch.setattr(
-        memory_commands,
-        "_load_config",
+        "daecore.cli.common._load_config",
         lambda _args: SimpleNamespace(repo_root="repo"),
     )
     monkeypatch.setattr(
@@ -220,7 +219,7 @@ def test_memory_sync_native_success_uses_exact_requested_channel(
         lambda *_args, **_kwargs: report,
     )
 
-    code = memory_commands.cmd_memory_sync_native(
+    code = verbs.cmd_memory_sync_native(
         SimpleNamespace(confirm_detected=True, format=fmt)
     )
 
@@ -255,8 +254,7 @@ def test_memory_sync_native_reports_chunks_refused_for_size(monkeypatch, capsys,
         errors=(),
     )
     monkeypatch.setattr(
-        memory_commands,
-        "_load_config",
+        "daecore.cli.common._load_config",
         lambda _args: SimpleNamespace(repo_root="repo"),
     )
     monkeypatch.setattr(
@@ -264,7 +262,7 @@ def test_memory_sync_native_reports_chunks_refused_for_size(monkeypatch, capsys,
         lambda *_args, **_kwargs: report,
     )
 
-    code = memory_commands.cmd_memory_sync_native(
+    code = verbs.cmd_memory_sync_native(
         SimpleNamespace(confirm_detected=True, format=fmt)
     )
 
@@ -292,14 +290,22 @@ def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
     tmp_path, monkeypatch, capsys, leaf, fmt, heading,
 ):
     store = _memory_store(tmp_path)
-    monkeypatch.setattr(memory_commands, "_memory_store", lambda _args: store)
+    monkeypatch.setattr(verbs, "_memory_store", lambda _args: store)
+    monkeypatch.setattr(
+        "daecore.cli.memory_commands.common._memory_store",
+        lambda _args: store,
+    )
+    monkeypatch.setattr(
+        "daecore.cli.common._load_config",
+        lambda _args: SimpleNamespace(repo_root=tmp_path, index_path=tmp_path / 'index.db'),
+    )
     cases = {
         "search": (
-            memory_commands.cmd_memory_search,
+            verbs.cmd_memory_search,
             SimpleNamespace(query="missing", tier=None, limit=5, format=fmt),
         ),
         "map": (
-            memory_commands.cmd_memory_map,
+            inventory.cmd_memory_map,
             SimpleNamespace(
                 json=(fmt == "json"), type=None, tier=None, tier_mode=None,
                 attention=None, workspace=None, all=False, limit=50,
@@ -325,9 +331,9 @@ def test_memory_search_hit_uses_exact_data_channel(
 ):
     store = _memory_store(tmp_path)
     store.remember("Prefer explicit source selection for native imports.")
-    monkeypatch.setattr(memory_commands, "_memory_store", lambda _args: store)
+    monkeypatch.setattr(verbs, "_memory_store", lambda _args: store)
 
-    assert memory_commands.cmd_memory_search(
+    assert verbs.cmd_memory_search(
         SimpleNamespace(
             query="explicit source selection", tier=None, limit=5, format=fmt,
         )
@@ -340,73 +346,6 @@ def test_memory_search_hit_uses_exact_data_channel(
         assert json.loads(captured.out)[0]["record"]["content"].startswith("Prefer")
     else:
         assert "Prefer explicit source selection" in captured.out
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_memory_maintain_report_uses_exact_data_channel(
-    monkeypatch, capsys, fmt,
-):
-    report = {"issues": [], "candidates": [], "_private": "not emitted"}
-    monkeypatch.setattr(
-        memory_commands,
-        "_load_config",
-        lambda _args: SimpleNamespace(repo_root="repo"),
-    )
-    monkeypatch.setattr(
-        "daecore.agentic.maintenance_report", lambda *_args, **_kwargs: report
-    )
-    monkeypatch.setattr(
-        "daecore.agentic.render_maintenance_markdown",
-        lambda _report: "# Memory maintenance\n\nNo issues found.",
-    )
-
-    code = memory_commands.cmd_maintain(
-        SimpleNamespace(
-            query_limit=20,
-            candidate_stale_days=30,
-            candidate_min_keep_confidence=0.5,
-            candidate_hygiene_limit=100,
-            apply_safe=False,
-            candidate_limit=50,
-            format=fmt,
-            fail_on_error=False,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ""
-    if fmt == "json":
-        assert "_private" not in json.loads(captured.out)
-    else:
-        assert captured.out.startswith("# Memory maintenance")
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_remember_success_uses_exact_requested_channel(
-    tmp_path, monkeypatch, capsys, fmt,
-):
-    store = _memory_store(tmp_path)
-    monkeypatch.setattr(memory_commands, "_memory_store", lambda _args: store)
-
-    code = memory_commands.cmd_remember(
-        SimpleNamespace(
-            content="Keep approval separate from source selection.",
-            source="operator",
-            format=fmt,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ""
-    if fmt == "json":
-        assert json.loads(captured.out)["content"].startswith("Keep approval")
-        assert "lifecycle:" not in captured.out
-    else:
-        assert "Saved memory" in captured.out
-        assert "remembered mem_" in captured.out
-        assert "0.0s" in captured.out
 
 
 def test_status_human_snapshot_is_flat_and_closes_with_timed_verdict(
@@ -580,40 +519,3 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
     assert code == exit_codes.OK
     assert "lifecycle:" not in rendered
     assert f"already {verb}d" in rendered
-
-
-def test_memory_reclassify_apply_uses_one_connected_lifecycle_verdict(
-    tmp_path, monkeypatch, capsys,
-):
-    from contextlib import nullcontext
-
-    from daecore.scripts import mcp_launcher
-
-    store = SimpleNamespace(memory_dir=tmp_path / "memory")
-    monkeypatch.setattr(memory_commands, "_load_config", lambda _args: object())
-    monkeypatch.setattr(
-        mcp_launcher,
-        "daemon_endpoint_alive",
-        lambda *_args, **_kwargs: False,
-    )
-    monkeypatch.setattr(
-        memory_commands, "_memory_store", lambda _args, _config: store
-    )
-    monkeypatch.setattr(
-        "daecore.daemon.filelock.acquire_held_lock",
-        lambda _path: nullcontext(),
-    )
-    monkeypatch.setattr(
-        memory_commands,
-        "_cmd_reclassify_locked",
-        lambda *_args, **_kwargs: exit_codes.OK,
-    )
-
-    code = memory_commands.cmd_reclassify(
-        SimpleNamespace(all_workspaces=True, dry_run=False)
-    )
-
-    rendered = capsys.readouterr().out
-    assert code == exit_codes.OK
-    assert rendered.count("lifecycle: Memory reclassification") == 1
-    assert rendered.count("  Success! —") == 1

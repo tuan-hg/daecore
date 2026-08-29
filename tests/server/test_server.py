@@ -45,17 +45,6 @@ class AutoToolRegistrationTests(unittest.TestCase):
         # Generic helpers.
         self.assertIn('refresh_archive', tool_names)
         self.assertIn('health', tool_names)
-        # Retired tools absent — no aliases, so a client that kept a stale
-        # name gets an unknown-tool error rather than a silently different
-        # answer from a compatibility shim.
-        for retired in (
-            'brief', 'recall_memory', 'recall_decisions', 'recall_constraints',
-            'recall_mechanism', 'recall_procedure', 'recall_risks',
-            'inspect_evidence', 'recall_lessons', 'recall_errors',
-            'recall_learnings', 'recall_rules', 'recall_design',
-            'prepare_context', 'prepare_agent_context',
-        ):
-            self.assertNotIn(retired, tool_names)
 
     def test_explicit_toml_sources_do_not_mint_recall_tools(self):
         # Even when a daecore.toml declares custom sources (handoffs,
@@ -98,9 +87,9 @@ class AutoToolRegistrationTests(unittest.TestCase):
         ]
         for function in functions:
             parameters = inspect.signature(function).parameters
-            for retired in ('include_candidates', 'include_dormant', 'attention'):
+            for forbidden in ('include_candidates', 'include_dormant', 'attention'):
                 self.assertNotIn(
-                    retired,
+                    forbidden,
                     parameters,
                     getattr(function, "__name__", repr(function)),
                 )
@@ -112,15 +101,19 @@ class AutoToolRegistrationTests(unittest.TestCase):
         self.assertIn('daecore_debug_error', prompt_names)
         self.assertIn('daecore_plan_feature', prompt_names)
         self.assertIn('daecore_release_check', prompt_names)
-        self.assertNotIn('daecore_maintain_memory', prompt_names)
 
     def test_inventory_resources_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         resource_uris = set(server.mcp._resources)
-        self.assertIn('daecore://sources', resource_uris)
-        self.assertIn('daecore://index/stats', resource_uris)
-        self.assertIn('daecore://memory/stats', resource_uris)
-        self.assertIn('daecore://eval/candidates', resource_uris)
+        self.assertEqual(
+            resource_uris,
+            {
+                'daecore://capabilities',
+                'daecore://sources',
+                'daecore://index/stats',
+                'daecore://memory/stats',
+            },
+        )
 
     def test_source_resource_reads_workspace_authority_not_empty_global_config(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

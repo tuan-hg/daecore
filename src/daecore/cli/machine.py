@@ -92,6 +92,9 @@ def guard_json_call(
 # unstable ones say so in help (canon § 8 escape hatch).
 
 CONTRACTED: frozenset[str] = frozenset({
+    'remember',
+    'memory reclassify',
+    'memory tier',
     'status',
     'reports',             # bare form is the contracted stats view
     'reports stats',       # capability + index report (absorbed `report info`)
@@ -112,14 +115,9 @@ UNSTABLE: frozenset[str] = frozenset({
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',
     'maintenance status', 'maintenance recover',
-    'remember',
     'memory search',
     'memory map',
-    'memory tier',
-    'memory revive',
-    'memory erase-query',
     'memory sync-native',
-    'memory maintain',
     'store import list', 'store import detach',
 })
 """Surfaces that emit JSON best-effort and declare themselves unstable in help.

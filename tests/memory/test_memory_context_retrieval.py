@@ -52,7 +52,7 @@ class RankPreservationTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             ids = []
             for i in range(3):
-                rec = store.remember(f"ranking fact number {i}", now=now)
+                rec = store.remember(f"ranking fact number {i}", now=now).record
                 ids.append(rec.id)
             hybrid_order = [(ids[1], 0.42), (ids[2], 0.91), (ids[0], 0.10)]
             with patch(
@@ -125,8 +125,8 @@ class RankPreservationTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             ids = []
             for i in range(3):
-                ids.append(store.remember(f"widget fact number {i}", now=now).id)
-            sleeping = store.remember("dormant widget fact stays out", now=now)
+                ids.append(store.remember(f"widget fact number {i}", now=now).record.id)
+            sleeping = store.remember("dormant widget fact stays out", now=now).record
             aged = store.get(sleeping.id)
             aged.dormant_at = now - timedelta(days=1)
             set_exact_record_state(store, [aged])
@@ -155,7 +155,7 @@ class RankPreservationTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             ids = []
             for i in range(3):
-                rec = store.remember(f"gadget fact number {i}", now=now)
+                rec = store.remember(f"gadget fact number {i}", now=now).record
                 ids.append(rec.id)
             before = {
                 mid: (
@@ -186,9 +186,9 @@ class RankPreservationTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             ids = []
             for i in range(3):
-                rec = store.remember(f"anchor fact number {i}", now=now)
+                rec = store.remember(f"anchor fact number {i}", now=now).record
                 ids.append(rec.id)
-            pending_rec = store.remember("anchor fact just acknowledged", now=now)
+            pending_rec = store.remember("anchor fact just acknowledged", now=now).record
             store.pending_projection_records = (
                 lambda *, limit=None: [store.get(pending_rec.id)]
             )
@@ -220,10 +220,10 @@ class RankPreservationTests(unittest.TestCase):
         now = datetime(2026, 7, 21, tzinfo=UTC)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             store = MemoryStore(_config(Path(td)))
-            hit_rec = store.remember("beacon fact indexed", now=now)
+            hit_rec = store.remember("beacon fact indexed", now=now).record
             pending_ids = []
             for i in range(3):
-                rec = store.remember(f"beacon fact acknowledged {i}", now=now)
+                rec = store.remember(f"beacon fact acknowledged {i}", now=now).record
                 pending_ids.append(rec.id)
             store.pending_projection_records = (
                 lambda *, limit=None: [store.get(mid) for mid in pending_ids]
@@ -254,7 +254,7 @@ class RankPreservationTests(unittest.TestCase):
             store = MemoryStore(_config(Path(td)))
             pending_ids = []
             for i in range(3):
-                rec = store.remember(f"beacon fact acknowledged {i}", now=now)
+                rec = store.remember(f"beacon fact acknowledged {i}", now=now).record
                 pending_ids.append(rec.id)
             store.pending_projection_records = (
                 lambda *, limit=None: [store.get(mid) for mid in pending_ids]

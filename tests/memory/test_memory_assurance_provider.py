@@ -85,7 +85,12 @@ def test_memory_lifecycle_deep_validator_detects_event_and_projection_drift() ->
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record()
+    # Production writes cannot create this row now that the events table owns
+    # the exact vocabulary. Bypass CHECKs only in this corruption fixture so
+    # the independent deep validator still proves it detects damaged bytes.
+    connection.execute('PRAGMA ignore_check_constraints = ON')
     connection.execute("UPDATE events SET event_type='not_current'")
+    connection.execute('PRAGMA ignore_check_constraints = OFF')
     connection.execute(
         "INSERT INTO projection_outbox(record_id, op, enqueued_at) "
         "VALUES (?, 'delete', '2026-08-14T12:00:00Z')",

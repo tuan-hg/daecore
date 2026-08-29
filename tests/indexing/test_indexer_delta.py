@@ -378,6 +378,77 @@ class DeltaUpdateTests(unittest.TestCase):
             _seed_via_global_core(cfg)
 
         target_path = "docs/target.md"
+        conn = storage.open_db(str(cfg.index_path))
+        try:
+            target_ids = [
+                str(row['id'])
+                for row in conn.execute(
+                    "SELECT id FROM chunks WHERE source_path = ? ORDER BY id",
+                    (target_path,),
+                ).fetchall()
+            ]
+            surviving_id = str(conn.execute(
+                "SELECT id FROM chunks WHERE source_path = ? ORDER BY id LIMIT 1",
+                ("docs/referrer.md",),
+            ).fetchone()['id'])
+        finally:
+            conn.close()
+        self.assertTrue(target_ids)
+
+        from datetime import UTC, datetime
+
+        from daecore.memory.store import MemoryStore
+        from daecore.time_utils import format_time
+
+        at = datetime.now(UTC)
+        history = MemoryStore(cfg)
+        try:
+            history.settle_delivery(
+                receipt_id='receipt-delta-corpus-only',
+                occurrence={
+                    'schema_version': 1,
+                    'occurrence_id': 'occ-delta-corpus-only',
+                    'created_at': format_time(at),
+                    'query': 'deleted source only',
+                },
+                links=[{
+                    'memory_id': target_ids[0],
+                    'revision_identity': None,
+                    'kind': 'source_projection',
+                    'final_rank': 1,
+                    'score_kind': 'hybrid_fused',
+                }],
+                now=at,
+            )
+            history.settle_delivery(
+                receipt_id='receipt-delta-corpus-shared',
+                occurrence={
+                    'schema_version': 1,
+                    'occurrence_id': 'occ-delta-corpus-shared',
+                    'created_at': format_time(at),
+                    'query': 'deleted and surviving sources',
+                },
+                links=[
+                    {
+                        'memory_id': target_ids[0],
+                        'revision_identity': None,
+                        'kind': 'source_projection',
+                        'final_rank': 1,
+                        'score_kind': 'hybrid_fused',
+                    },
+                    {
+                        'memory_id': surviving_id,
+                        'revision_identity': None,
+                        'kind': 'source_projection',
+                        'final_rank': 2,
+                        'score_kind': 'hybrid_fused',
+                    },
+                ],
+                now=at,
+            )
+        finally:
+            history.close()
+
         target.unlink()
         with _stub_embedder():
             r = indexer.delta_update_for_file(cfg, target)
@@ -408,6 +479,33 @@ class DeltaUpdateTests(unittest.TestCase):
         # inserted_ids empty; deleted_ids populated.
         self.assertEqual(len(r["inserted_ids"]), 0)
         self.assertIsInstance(r["deleted_ids"], list)
+
+        # The index commit journals exact withdrawal work; it never reaches
+        # across the authority boundary into the canonical store.
+        history = MemoryStore(cfg, create=False)
+        try:
+            self.assertIsNotNone(history.delivered_query('occ-delta-corpus-only'))
+        finally:
+            history.close()
+        from tests._helpers.query_withdrawal import (
+            drain_query_withdrawals,
+            pending_query_withdrawal_ids,
+        )
+
+        self.assertTrue(set(r['deleted_ids']) <= pending_query_withdrawal_ids(cfg))
+        self.assertEqual(drain_query_withdrawals(cfg), 1)
+
+        history = MemoryStore(cfg, create=False)
+        try:
+            self.assertIsNone(history.delivered_query('occ-delta-corpus-only'))
+            shared = history.delivered_query('occ-delta-corpus-shared')
+            self.assertIsNotNone(shared)
+            self.assertEqual(
+                [link['memory_id'] for link in shared['links']],
+                [surviving_id],
+            )
+        finally:
+            history.close()
 
     # ------------------------------------------------------------------
     # 4. no_match

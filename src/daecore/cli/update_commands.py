@@ -11,7 +11,7 @@ predecessor restoration. Convergence that follows a committed pair — host
 templates, the stable pipx launcher, package-data migrations, and assurance
 intents — remains here because it is installation currency, not pair state.
 Schema and embedder changes run the normal cache-aware ``refresh --all``
-path; classifier changes run ``memory reclassify --all``. ``update`` never
+path; classifier changes run ``memory reclassify``. ``update`` never
 chooses ``refresh --all --cold`` because only the operator may request a
 clean-room rebuild that discards reusable work.
 
@@ -305,7 +305,7 @@ def _code_current(source_hash: str | None, current_rt: Path | None) -> bool:
 
     Deliberately CODE currency only. Stale host templates and pending
     fingerprint migrations are not code staleness — each converges through its
-    own owner (`setup`, `refresh --all`, or `memory reclassify --all`) in
+    own owner (`setup`, `refresh --all`, or `memory reclassify`) in
     ``cmd_update``; folding them in here
     made every run reinstall identical code without fixing what was actually
     stale."""
@@ -364,7 +364,7 @@ class _ReconcileAction:
 
 _SAFE_RECONCILE_COMMANDS = frozenset({
     ('refresh', '--all'),
-    ('memory', 'reclassify', '--all'),
+    ('memory', 'reclassify'),
 })
 
 # The bridge answer is a plan over already-persisted fingerprints: config
@@ -389,7 +389,7 @@ def _remaining_reconcile_rules(
     The probe is plan-only (the hidden ``_drift-plan`` bridge) and runs
     through the NEW runtime so the hint reflects the fingerprints the installed
     code actually carries. Rule identity matters: the classifier rule can only
-    converge through ``daecore memory reclassify --all`` (an explicit offline
+    converge through ``daecore memory reclassify`` (an explicit offline
     operation), so the hint always names the actual owning command.
 
     Fail closed on every irregular answer: a timeout, an exit code other than

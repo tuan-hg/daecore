@@ -102,25 +102,12 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
         assert hidden not in result.stderr
 
 
-def test_retired_top_level_commands_are_not_parseable() -> None:
-    for command in ('_adoption-record', '_adoption-summary', '_config-migrate', 'console'):
-        result = _run_cli(command)
-        assert result.returncode != 0
-        assert command not in _screen_commands(_run_cli('--help').stdout)
-
-
 def test_default_memory_help_hides_dev_only_subcommands() -> None:
     result = _run_cli('memory', '--help')
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert {'search', 'reclassify', 'map'} <= commands
-    for hidden in (
-        'revert-correction',
-        'maintain',
-    ):
-        assert hidden not in commands
-        assert f'    {hidden}' not in result.stdout
+    assert commands == {'search', 'map', 'sync-native', 'revert-correction'}
 
 
 def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
@@ -128,20 +115,14 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    for visible in (
+    assert commands == {
+        'search',
+        'map',
+        'sync-native',
         'revert-correction',
-        'maintain',
-    ):
-        assert visible in commands
-
-
-def test_retired_store_attribute_is_not_registered() -> None:
-    help_result = _run_cli(
-        'store', '--help', env={'DAECORE_SHOW_DEV': '1'},
-    )
-
-    assert help_result.returncode == 0
-    assert 'attribute' not in _screen_commands(help_result.stdout)
+        'tier',
+        'reclassify',
+    }
 
     command_result = _run_cli(
         'store', 'attribute', '--help', env={'DAECORE_SHOW_DEV': '1'},

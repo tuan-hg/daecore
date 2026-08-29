@@ -1,0 +1,294 @@
+"""Behavioral contract for the public remember command."""
+
+from __future__ import annotations
+
+import io
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.cli import exit_codes
+from daecore.cli.memory_commands import remember as command
+from daecore.memory.remember import RememberDisposition, RememberWriteResult
+from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+from tests._helpers.records import make_record
+
+
+class _TtyWithoutInput:
+    def isatty(self):
+        return True
+
+    def read(self, _size):
+        raise AssertionError('interactive stdin must not be read')
+
+
+def test_no_text_on_an_interactive_terminal_fails_without_reading() -> None:
+    with pytest.raises(ValueError, match='interactive input is not read'):
+        command._remember_content(None, stream=_TtyWithoutInput())
+
+
+def test_argument_and_redirected_stdin_share_exact_validation() -> None:
+    content = '  Keep the exact accepted body.\r\n'
+    assert command._remember_content(content) == content
+    assert command._remember_content(None, stream=io.StringIO(content)) == content
+
+    for stream_value in ('', ' \t\r\n'):
+        with pytest.raises(ValueError, match='non-whitespace'):
+            command._remember_content(None, stream=io.StringIO(stream_value))
+    with pytest.raises(ValueError, match='non-whitespace'):
+        command._remember_content('   ')
+
+
+def test_redirected_input_is_bounded_before_validation() -> None:
+    class BoundedStream:
+        def __init__(self):
+            self.requested = None
+
+        def isatty(self):
+            return False
+
+        def read(self, size):
+            self.requested = size
+            return 'x' * size
+
+    stream = BoundedStream()
+    with pytest.raises(ValueError, match='memory content limit'):
+        command._remember_content(None, stream=stream)
+    assert stream.requested == MAX_MEMORY_CONTENT_BYTES + 1
+
+
+def test_oversized_content_is_rejected_without_tokenizing_the_body() -> None:
+    from daecore.memory.schema import validate_memory_content
+
+    class SplitTrap(str):
+        def split(self, *_args, **_kwargs):
+            raise AssertionError('oversized validation tokenized the body')
+
+    with pytest.raises(ValueError, match='memory content limit'):
+        validate_memory_content(SplitTrap('a ' * (MAX_MEMORY_CONTENT_BYTES + 1)))
+
+
+def test_redirected_input_decodes_utf8_independently_of_platform_locale() -> None:
+    content = 'Keep the Unicode ellipsis … exactly.'
+
+    class RedirectedBytes:
+        encoding = 'cp1252'
+        buffer = io.BytesIO(content.encode('utf-8'))
+
+        def isatty(self):
+            return False
+
+        def read(self, _size):
+            raise AssertionError('the locale text decoder must not be used')
+
+    assert command._remember_content(None, stream=RedirectedBytes()) == content
+    assert command._remember_content(content) == content
+
+
+def test_redirected_input_refuses_invalid_utf8_before_store_construction() -> None:
+    class RedirectedBytes:
+        buffer = io.BytesIO(b'valid prefix\xffinvalid')
+
+        def isatty(self):
+            return False
+
+    with pytest.raises(ValueError, match='valid UTF-8'):
+        command._remember_content(None, stream=RedirectedBytes())
+
+
+def test_oversized_utf8_stream_reports_size_before_a_cut_codepoint() -> None:
+    class RedirectedBytes:
+        buffer = io.BytesIO(
+            b'a' * (MAX_MEMORY_CONTENT_BYTES - 1) + b'\xe2\x82\xac'
+        )
+
+        def isatty(self):
+            return False
+
+    with pytest.raises(ValueError, match='memory content limit'):
+        command._remember_content(None, stream=RedirectedBytes())
+
+
+@pytest.mark.parametrize(
+    ('disposition', 'human_label'),
+    [
+        (RememberDisposition.CREATED, 'new memory saved'),
+        (RememberDisposition.REAFFIRMED, 'existing memory reaffirmed'),
+        (RememberDisposition.NEAR_DUPLICATE, 'similar existing memory matched'),
+    ],
+)
+def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
+    disposition, human_label, capsys,
+) -> None:
+    record = make_record('typed remember rendering', origin_subtype='cli')
+    result = RememberWriteResult(
+        record,
+        disposition,
+    )
+
+    command._render_success(result, json_mode=False)
+    human = capsys.readouterr().out
+    command._render_success(result, json_mode=True)
+    payload = json.loads(capsys.readouterr().out)
+
+    assert human_label in human
+    assert record.id in human
+    assert 'workspace: unattributed' in human
+    assert 'source: cli' in human
+    assert payload['memory_id'] == record.id
+    assert payload['disposition'] == disposition.value
+    assert payload['workspace_id'] is None
+    assert payload['origin_subtype'] == 'cli'
+    assert payload['ok'] is True
+
+
+def test_command_stamps_cli_provenance_and_returns_the_typed_result(
+    monkeypatch, capsys,
+) -> None:
+    record = make_record('trusted CLI provenance', origin_subtype='cli')
+    calls = []
+
+    class Store:
+        def __init__(self, _config):
+            pass
+
+        def remember(self, content, **kwargs):
+            calls.append((content, kwargs))
+            return RememberWriteResult(
+                record,
+                RememberDisposition.CREATED,
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
+    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
+    monkeypatch.setattr(
+        'daecore.workspace.scope.current_process_scope',
+        lambda: SimpleNamespace(resolved=False, workspace_id=None),
+    )
+
+    code = command.cmd_remember(SimpleNamespace(content='trusted body', json=True))
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == exit_codes.OK
+    assert calls == [('trusted body', {'producer_id': 'cli', 'workspace_id': None})]
+    assert payload['memory_id'] == record.id
+    assert payload['disposition'] == 'created'
+
+
+@pytest.mark.parametrize(
+    'content',
+    [
+        pytest.param('', id='empty'),
+        pytest.param(' ', id='whitespace'),
+        pytest.param('x' * (MAX_MEMORY_CONTENT_BYTES + 1), id='over-limit'),
+    ],
+)
+def test_invalid_content_refuses_before_store_construction(
+    content, monkeypatch, capsys,
+) -> None:
+    class Store:
+        def __init__(self, _config):
+            raise AssertionError('invalid input reached mutation setup')
+
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
+
+    code = command.cmd_remember(SimpleNamespace(content=content, json=True))
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == exit_codes.FAILED
+    assert payload['ok'] is False
+    assert payload['code'] == 'remember.invalid_content'
+
+
+def test_store_open_failure_is_one_contracted_json_error(monkeypatch, capsys) -> None:
+    class Store:
+        def __init__(self, _config):
+            raise RuntimeError('encrypted store is unavailable')
+
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
+    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
+    monkeypatch.setattr(
+        'daecore.workspace.scope.current_process_scope',
+        lambda: SimpleNamespace(resolved=False, workspace_id=None),
+    )
+
+    code = command.cmd_remember(SimpleNamespace(content='valid body', json=True))
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert code == exit_codes.FAILED
+    assert payload['ok'] is False
+    assert payload['code'] == 'remember.failed'
+    assert 'encrypted store is unavailable' in payload['error']
+    assert 'Traceback' not in captured.out + captured.err
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_store_access_contention_is_a_typed_busy_failure(
+    json_mode, monkeypatch, capsys,
+) -> None:
+    from daecore.memory.access_lock import StoreAccessBusyError
+
+    class Store:
+        def __init__(self, _config):
+            pass
+
+        def remember(self, _content, **_kwargs):
+            raise StoreAccessBusyError('replacement owns the store lease')
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
+    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
+    monkeypatch.setattr(
+        'daecore.workspace.scope.current_process_scope',
+        lambda: SimpleNamespace(resolved=False, workspace_id=None),
+    )
+
+    code = command.cmd_remember(
+        SimpleNamespace(content='valid body', json=json_mode)
+    )
+    captured = capsys.readouterr()
+
+    assert code == exit_codes.FAILED
+    assert 'Traceback' not in captured.out + captured.err
+    if json_mode:
+        assert json.loads(captured.out)['code'] == 'remember.store_busy'
+    else:
+        assert 'memory store busy' in captured.err
+
+
+def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) -> None:
+    record = make_record('committed before close failure', origin_subtype='cli')
+
+    class Store:
+        def __init__(self, _config):
+            pass
+
+        def remember(self, _content, **_kwargs):
+            return RememberWriteResult(record, RememberDisposition.CREATED)
+
+        def close(self):
+            raise ValueError('synthetic close failure')
+
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
+    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: object())
+    monkeypatch.setattr(
+        'daecore.workspace.scope.current_process_scope',
+        lambda: SimpleNamespace(resolved=False, workspace_id=None),
+    )
+
+    code = command.cmd_remember(
+        SimpleNamespace(content='committed before close failure', json=True)
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == exit_codes.OK
+    assert payload['ok'] is True
+    assert payload['disposition'] == 'created'
+    assert payload['warnings'] == ['store_close_failed_after_commit']

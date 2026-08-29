@@ -22,11 +22,11 @@ def store(tmp_path):
 
 def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
-    relevant = store.remember("Run Daecore parity check eventually.", now=now)
+    relevant = store.remember("Run Daecore parity check eventually.", now=now).record
     validated = store.remember(
         "Run sync_to_public.py --check after Daecore implementation changes.",
         now=now,
-    )
+    ).record
     validated = store.set_tier_mode(
         validated.id,
         TierMode.PINNED_LONG,
@@ -44,7 +44,7 @@ def test_no_population_cap_makes_a_record_a_dormancy_candidate(
     """Store size never forces a current record dormant."""
     now = datetime(2026, 5, 7, tzinfo=UTC)
     records = [
-        store.remember(f"Temporary working memory {index}.", now=now)
+        store.remember(f"Temporary working memory {index}.", now=now).record
         for index in range(10)
     ]
 
@@ -64,7 +64,7 @@ def test_tokenizer_strips_edge_punctuation_but_keeps_internal_separators() -> No
 
 def test_search_matches_term_before_sentence_period(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
-    hit = store.remember("The scheduler uses cron.", now=now)
+    hit = store.remember("The scheduler uses cron.", now=now).record
     store.remember("The scheduler uses systemd.", now=now)
 
     hits = search_memory(store, "cron", limit=5)

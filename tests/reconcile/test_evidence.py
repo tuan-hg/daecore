@@ -152,7 +152,7 @@ def test_stored_fingerprints_no_index_trusts_store_classifier_anchor(tmp_path, m
     store-side classifier anchor alone. `_anchor_classifier_version` skips the
     index write when no index exists (and `refresh` never writes a classifier
     anchor), so requiring index==store here would be permanently unsatisfiable
-    -- re-firing `reclassify --all` on every update and growing its backup set.
+    -- re-firing `memory reclassify` on every update and growing its backup set.
     Once a reclassify has written the store anchor, the fingerprint must read
     THAT value (not None), so a no-change update plans zero classifier
     reconciles."""
@@ -251,6 +251,9 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
         def __init__(self, config, **kwargs):
             captured.update(kwargs)
 
+        def close(self):
+            captured['closed'] = True
+
     monkeypatch.setattr('daecore.paths.store_on_disk', lambda _c: True)
     monkeypatch.setattr(memory_store, 'MemoryStore', _FakeStore)
     monkeypatch.setattr(
@@ -260,3 +263,4 @@ def test_store_classifier_probe_opens_read_only(monkeypatch):
     assert result == 'v1'
     assert captured.get('create') is False
     assert captured.get('recovery_ro') is True
+    assert captured.get('closed') is True

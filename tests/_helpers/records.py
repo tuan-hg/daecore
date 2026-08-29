@@ -77,7 +77,7 @@ def make_created_event(
 
 def remember_long(store, content: str, *, now=None, **kwargs):
     """Create through ``remember``, then apply the real long-retention action."""
-    record = store.remember(content, now=now, **kwargs)
+    record = store.remember(content, now=now, **kwargs).record
     return store.set_tier_mode(
         record.id,
         TierMode.PINNED_LONG,

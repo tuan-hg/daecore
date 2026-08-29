@@ -3144,6 +3144,15 @@ def delta_update_for_file(
                 changed_paths=(source_path_str,),
                 previous_report_sha256=previous_report.report_sha256,
             )
+            from daecore.memory.projection_outbox import (
+                enqueue_query_result_withdrawals,
+            )
+
+            # The corpus row deletion and its durable handoff to the memory
+            # owner are one index transaction.  The worker removes delivered
+            # links later, so store contention cannot turn a committed file
+            # update into a failed watcher event.
+            enqueue_query_result_withdrawals(conn, to_delete)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -3169,7 +3178,7 @@ def delta_update_for_file(
         ]
         deleted_ids = list(to_delete)
 
-        return {
+        result = {
             'action': action,
             'source_path': source_path_str,
             'inserted': len(to_insert),
@@ -3192,6 +3201,7 @@ def delta_update_for_file(
             conn.close()
         except Exception:
             pass
+    return result
 
 
 def delta_update_discovered_file(
@@ -4092,6 +4102,63 @@ def _memory_store_watermark(config: Config) -> dict:
     }
 
 
+def _journal_full_build_query_withdrawals(
+    *,
+    serving: str | Path,
+    target: str | Path,
+    encryption_key: bytes | None,
+) -> set[str]:
+    """Carry pending work and journal the full-build corpus difference.
+
+    This runs before the pointer flip.  The full build already paid for a
+    complete corpus walk, so comparing exact identities here adds no scan to
+    ordinary foreground mutation.  The target transaction is the durable
+    handoff; the canonical memory store is never opened by the indexer.
+    """
+    from daecore.memory.projection_outbox import (
+        carry_query_result_withdrawals,
+        enqueue_query_result_withdrawals,
+    )
+
+    target_conn = storage.open_db(target, encryption_key=encryption_key)
+    serving_conn = None
+    try:
+        serving_path = Path(serving)
+        if serving_path.exists():
+            serving_conn = storage.open_db_readonly(
+                serving_path,
+                encryption_key=encryption_key,
+                allow_wal=True,
+            )
+            carry_query_result_withdrawals(target_conn, serving_conn)
+            previous_ids = {
+                str(row['id'])
+                for row in serving_conn.execute(
+                    'SELECT id FROM chunks WHERE memory_id IS NULL'
+                ).fetchall()
+            }
+        else:
+            previous_ids = set()
+        current_ids = {
+            str(row['id'])
+            for row in target_conn.execute(
+                'SELECT id FROM chunks WHERE memory_id IS NULL'
+            ).fetchall()
+        }
+        withdrawn_ids = previous_ids - current_ids
+        enqueue_query_result_withdrawals(target_conn, withdrawn_ids)
+        target_conn.commit()
+        target_conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        return withdrawn_ids
+    except BaseException:
+        target_conn.rollback()
+        raise
+    finally:
+        if serving_conn is not None:
+            serving_conn.close()
+        target_conn.close()
+
+
 def _generation_number(path: Path) -> int:
     """The generation number a candidate/served file is named for.
 
@@ -4968,6 +5035,12 @@ def _build_global_index_leased(
                 # actually be published rather than on the pre-reconcile candidate.
                 _empty_rebuild_guard(result.get('chunk_count', 0))
 
+            _journal_full_build_query_withdrawals(
+                serving=serving,
+                target=target,
+                encryption_key=target_encryption_key,
+            )
+
             with build_metrics.measure("verify"):
                 if workspace_source_preimages is not None:
                     for preimages in workspace_source_preimages.values():
@@ -5527,6 +5600,9 @@ def _build_workspace_rows_into(
                     'WHERE workspace_id = ? AND memory_id IS NULL',
                     (workspace_id,),
                 ).fetchall()
+                withdrawn_corpus_result_ids = sorted(
+                    {str(row['id']) for row in old} - set(ded_ids)
+                )
                 # Per-source prior counts (corpus rows about to be replaced),
                 # keyed by the stored source NAME — the granularity the
                 # data-loss guard below compares against current file matches.
@@ -5646,6 +5722,15 @@ def _build_workspace_rows_into(
                 )
 
                 storage.finalize_ingestion_report(conn, workspace_id)
+
+                from daecore.memory.projection_outbox import (
+                    enqueue_query_result_withdrawals,
+                )
+
+                enqueue_query_result_withdrawals(
+                    conn,
+                    withdrawn_corpus_result_ids,
+                )
 
                 # Census revalidation runs once, at the caller's pre-flip
                 # boundary: the target generation is invisible until the

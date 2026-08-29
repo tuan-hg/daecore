@@ -261,6 +261,15 @@ def validate_memory_content(
     max_bytes = int(max_bytes)
     if max_bytes <= 0:
         raise ValueError('memory content limit must be a positive byte count')
+    # UTF-8 is never shorter than the number of Unicode code points. Reject a
+    # clearly oversized body before encoding it, so an attacker-controlled
+    # multi-megabyte string cannot allocate another equally large byte buffer.
+    if len(content) > max_bytes:
+        raise ValueError(
+            f'memory content exceeds the {max_bytes}-byte memory content limit; '
+            'split it into coherent records or store it as a source document '
+            'for parser-managed chunking'
+        )
     content_bytes = len(content.encode('utf-8'))
     if content_bytes > max_bytes:
         raise ValueError(
@@ -268,6 +277,8 @@ def validate_memory_content(
             f'{max_bytes}-byte memory content limit; split it into coherent '
             'records or store it as a source document for parser-managed chunking'
         )
+    if not content or content.isspace():
+        raise ValueError('memory content must contain non-whitespace text')
     return content
 
 

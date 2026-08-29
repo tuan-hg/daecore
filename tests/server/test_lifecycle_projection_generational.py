@@ -131,9 +131,9 @@ def test_projection_commit_is_inside_generation_lease(tmp_path, monkeypatch):
 
 def test_projection_without_index_is_deferred_not_acknowledged(tmp_path, monkeypatch):
     from daecore.memory.lifecycle import TierMode
+    from daecore.memory.projection_outbox import ProjectionDeferred
     from daecore.memory.schema import MemoryRecord, memory_id
     from daecore.server import _state, lifecycle
-    from daecore.store.outbox import ProjectionDeferred
 
     base = tmp_path / 'index.db'
     rec = MemoryRecord(

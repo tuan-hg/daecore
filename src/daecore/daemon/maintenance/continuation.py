@@ -22,8 +22,8 @@ _CONTINUATION_REASONS: dict[str, str] = {
     'classifier-restamp-v1': (
         'the owned-memory re-stamp commits as one store transaction and corpus '
         'facet rows commit in another, so each population is wholly old or '
-        'new rather than half-written; rerunning `daecore memory reclassify '
-        '--all` finishes any population still owed and publishes the later '
+        'new rather than half-written; rerunning `daecore memory reclassify` '
+        'finishes any population still owed and publishes the later '
         'classifier anchors'
     ),
     'forget-snapshot-recovery-v1': (

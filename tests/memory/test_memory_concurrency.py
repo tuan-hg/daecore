@@ -62,7 +62,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                         record = store.remember(
                             content,
                             content_types=["observation"],
-                        )
+                        ).record
                         with id_lock:
                             written_ids.append(record.id)
                     except Exception as exc:  # noqa: BLE001
@@ -119,7 +119,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             for i in range(N):
                 rec = store.remember(
                     f"re-entrancy-probe-{i}",
-                )
+                ).record
                 record_ids.append(rec.id)
 
             observed_depths: list[int] = []
@@ -174,7 +174,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
             for i in range(5):
                 rec = store.remember(
                     f"deadlock-probe-{i}",
-                )
+                ).record
                 record_ids.append(rec.id)
 
             result: list = []

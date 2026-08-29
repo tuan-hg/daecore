@@ -605,7 +605,7 @@ def execute_due_forgets(
         due = _due_operations(operations, at)
         if not due:
             return []
-        records = store._backend._read_records()
+        records = store._backend.read_records()
         edges = store._backend._read_edges()
         events = store.list_events()
         for operation in due:
@@ -890,7 +890,7 @@ def recover_forget_snapshot(
     if before_commit is not None:
         before_commit()
     with store._locked():
-        existing = store._backend._read_records()
+        existing = store._backend.read_records()
         for record in records:
             existing[record.id] = record
         existing_edges = store._backend._read_edges()

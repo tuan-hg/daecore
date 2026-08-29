@@ -43,7 +43,7 @@ def _remember_typed(store, content, content_types, **kw):
     return store.remember(
         content, content_types=list(content_types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
-    )
+    ).record
 
 _DIM = 768
 
@@ -1014,6 +1014,41 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
     _sync_stanzas()
     cfg = load_config(repo_root=a)
     _build_global(cfg, load_registry())
+    conn = storage.open_db(cfg.index_path)
+    try:
+        withdrawn_id = str(conn.execute(
+            "SELECT id FROM chunks WHERE memory_id IS NULL LIMIT 1"
+        ).fetchone()['id'])
+    finally:
+        conn.close()
+
+    from datetime import UTC, datetime
+
+    from daecore.memory.store import MemoryStore
+    from daecore.time_utils import format_time
+
+    at = datetime.now(UTC)
+    history = MemoryStore(cfg)
+    try:
+        history.settle_delivery(
+            receipt_id='receipt-full-source-withdrawal',
+            occurrence={
+                'schema_version': 1,
+                'occurrence_id': 'occ-full-source-withdrawal',
+                'created_at': format_time(at),
+                'query': 'full build source withdrawal',
+            },
+            links=[{
+                'memory_id': withdrawn_id,
+                'revision_identity': None,
+                'kind': 'source_projection',
+                'final_rank': 1,
+                'score_kind': 'hybrid_fused',
+            }],
+            now=at,
+        )
+    finally:
+        history.close()
     (a / "docs" / "a.md").unlink()
 
     with mock.patch.dict(os.environ), mock.patch.object(
@@ -1023,6 +1058,23 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
         os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
         result = indexer.build_global_index(cfg, load_registry())
     assert result["chunk_count"] == 0
+    history = MemoryStore(cfg, create=False)
+    try:
+        assert history.delivered_query('occ-full-source-withdrawal') is not None
+    finally:
+        history.close()
+    from tests._helpers.query_withdrawal import (
+        drain_query_withdrawals,
+        pending_query_withdrawal_ids,
+    )
+
+    assert withdrawn_id in pending_query_withdrawal_ids(cfg)
+    assert drain_query_withdrawals(cfg) == 1
+    history = MemoryStore(cfg, create=False)
+    try:
+        assert history.delivered_query('occ-full-source-withdrawal') is None
+    finally:
+        history.close()
 
 
 def test_build_index_wrapper_raises_without_registry(tmp_path):

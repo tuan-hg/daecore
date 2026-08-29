@@ -108,7 +108,7 @@ class McpRememberTests(unittest.TestCase):
                 )
 
                 self.assertTrue(
-                    body.startswith('ERROR:'),
+                    body.startswith('REFUSED [action_preflight.invalid_content]:'),
                     f'oversize remember must refuse cleanly, got: {body[:200]}',
                 )
                 self.assertIn('memory content limit', body)
@@ -147,9 +147,45 @@ class McpRememberTests(unittest.TestCase):
                 )
                 self.assertIn('source: codex-cli', body)
                 self.assertIn('workspace:', body)
-                self.assertIn('classification: unavailable; restamp pending', body)
+                self.assertIn(
+                    'classification: unavailable; no current facet stamp',
+                    body,
+                )
+                self.assertIn(
+                    'operator recovery: daecore memory reclassify',
+                    body,
+                )
                 self.assertNotIn('async', body)
                 self.assertNotIn('WAL', body)
+            finally:
+                self._reset_store(server)
+
+    def test_projection_wakeup_failure_does_not_recast_a_durable_write(self):
+        import unittest.mock
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = self._temp_store_config(td)
+            self._reset_store(server)
+            try:
+                ctx = self._ctx_with_client('codex-cli')
+                with unittest.mock.patch.object(
+                    server,
+                    '_notify_projection_drainer',
+                    side_effect=RuntimeError('wake failed'),
+                ):
+                    body = server.remember(
+                        content='durable write survives a missed worker wakeup',
+                        ctx=ctx,
+                    )
+
+                self.assertNotIn('ERROR', body)
+                self.assertIn('disposition: created', body)
+                self.assertIn('projection_wakeup_deferred', body)
+                self.assertEqual(
+                    len(server._get_memory_store().list_records()),
+                    1,
+                )
             finally:
                 self._reset_store(server)
 
@@ -230,6 +266,31 @@ class McpRememberTests(unittest.TestCase):
             self.assertIn('disk write failed', body)
             self.assertIn('memory write was not persisted', body)
 
+    def test_remember_reports_store_replacement_contention(self):
+        from daecore.memory.access_lock import StoreAccessBusyError
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        import unittest.mock
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = self._temp_store_config(td)
+            self._reset_store(server)
+            ctx = self._ctx_with_client('claude-code')
+            fake_store = types.SimpleNamespace(
+                remember=unittest.mock.Mock(
+                    side_effect=StoreAccessBusyError('store replacement owns the lease')
+                )
+            )
+            with unittest.mock.patch.object(
+                server, '_get_memory_store', return_value=fake_store,
+            ):
+                body = server.remember(
+                    content='contention must return a tool result',
+                    ctx=ctx,
+                )
+            self.assertIn('ERROR', body)
+            self.assertIn('store replacement owns the lease', body)
+            self.assertIn('memory write was not persisted', body)
+
 
 class DormantRecallVisibilityTests(unittest.TestCase):
     """A fresh write is immediately recallable, and a dormant one stays
@@ -240,7 +301,14 @@ class DormantRecallVisibilityTests(unittest.TestCase):
     def _temp_store_config(self, td):
         # `recall` counts configured sources for its banner, so the stand-in
         # config declares an empty source set rather than omitting the field.
-        return types.SimpleNamespace(repo_root=Path(td), sources=())
+        # The real server configuration always names the generational index
+        # consumed by the projection worker, even when no generation exists.
+        root = Path(td)
+        return types.SimpleNamespace(
+            repo_root=root,
+            index_path=root / 'index.db',
+            sources=(),
+        )
 
     def _recall(self, server, query):
         """Drive the real store through recall with no projected index rows.
@@ -278,7 +346,7 @@ class DormantRecallVisibilityTests(unittest.TestCase):
             try:
                 seeded = store.remember(
                     "circuit breaker timeout retry policy stripe",
-                )
+                ).record
                 self.assertIs(seeded.attention_state(), Attention.ACTIVE)
 
                 body_one = self._recall(server, 'circuit breaker timeout')
@@ -300,9 +368,8 @@ class DormantRecallVisibilityTests(unittest.TestCase):
     def test_a_dormant_record_still_surfaces_on_recall(self):
         """Dormancy bounds unsolicited delivery, never searchability.
 
-        The retired surface let a caller ask for an established-only view,
-        which made "outside the working set" behave like "not searchable" —
-        the exact failure that loses evidence a caller explicitly asked for.
+        A caller-facing visibility toggle would make "outside the working set"
+        behave like "not searchable" and lose evidence explicitly requested.
         """
         from datetime import timedelta
 
@@ -316,7 +383,7 @@ class DormantRecallVisibilityTests(unittest.TestCase):
             server._state._config = cfg
             store = MemoryStore(cfg)
             try:
-                seeded = store.remember("dormant content about zebra protocol")
+                seeded = store.remember("dormant content about zebra protocol").record
                 aged = store.get(seeded.id)
                 aged.dormant_at = utc_now() - timedelta(days=1)
                 set_exact_record_state(store, [aged])

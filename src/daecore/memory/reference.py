@@ -18,7 +18,6 @@ from collections.abc import Iterable
 from typing import Any
 
 from daecore.evidence_identity import (
-    OWNED_MEMORY_KINDS,
     EvidenceKind,
     UnknownEvidenceReference,
     parse_lookup,
@@ -68,16 +67,6 @@ def resolve_record_reference(
     )
 
 
-def resolve_owned_reference(store: Any, reference: object, *, operation: str) -> str:
-    """Return the canonical owned-memory reference a person typed."""
-    return resolve_record_reference(
-        store,
-        reference,
-        expected=OWNED_MEMORY_KINDS,
-        operation=operation,
-    )
-
-
 def resolve_evidence_reference(
     reference: object,
     *,
@@ -118,6 +107,5 @@ def resolve_evidence_reference(
 
 __all__ = [
     "resolve_evidence_reference",
-    "resolve_owned_reference",
     "resolve_record_reference",
 ]

@@ -46,7 +46,7 @@ ALLOWED: dict[str, set[str]] = {
     # The root package exposes only lightweight version metadata.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     "admission": {"auto_init", "config"},
-    "agentic": {"observability", "retrieval"},
+    "agentic": {"retrieval"},
     # Assurance owns the durable contract/ledger/repair control plane;
     # admitted mutations bind the shared operation authority.
     "assurance": {"operations"},

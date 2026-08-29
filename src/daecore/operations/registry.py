@@ -53,15 +53,14 @@ _CLI_PATHS = (
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover",
     "search", "remember", "memory search",
-    "memory tier", "memory revive", "memory erase-query",
+    "memory tier",
     "memory map", "memory sync-native",
-    "memory reclassify", "memory revert-correction", "memory maintain",
+    "memory reclassify", "memory revert-correction",
 )
 
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
-    "memory maintain": ("preview", "apply"),
     "doctor": ("standard", "deep", "fix"),
     "maintenance recover": ("preview", "apply"),
     "uninstall": ("preview", "host", "system"),
@@ -94,7 +93,6 @@ MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "annotate_memory", "health", "inspect_memory", "merge_memories",
         "recall", "recall_history", "recall_timeline",
         "refresh_archive", "remember", "revert_correction",
-        "revive_memory", "set_memory_tier",
         "supersede_memory",
     )
 }
@@ -447,10 +445,9 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "memory map": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
-    # Lifecycle verbs append typed events and rematerialize the derived
-    # lifecycle on one record; they write the canonical store, nothing else.
+    # The hidden tier recovery action appends a typed event when mode changes
+    # and rematerializes one record; it writes the canonical store only.
     "memory tier": _STORE_WRITE,
-    "memory revive": _STORE_WRITE,
     "memory sync-native": _STORE_WRITE,
     "store import detach": {
         "claims": _claims(
@@ -460,17 +457,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         ),
     },
     "memory revert-correction": _STORE_WRITE,
-    # Operator privacy erasure of one delivered-query record. It destroys
-    # retained evidence, so it declares the same recovery-artifact effect
-    # the other deliberate-destruction verbs do.
-    "memory erase-query": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.OBSERVE),
-            (Authority.CANONICAL_STORE, Effect.MUTATE),
-            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-        ),
-    },
-    "memory maintain": {"preview": _STORE_WRITE, "apply": _STORE_WRITE},
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
     # superseded generations, pre-forget snapshots, and crash orphans:
     # recovery-artifact destruction is the command's entire purpose,
@@ -1174,8 +1160,6 @@ def operation_type_for_cli(args: Any) -> str:
         return f"{base}.reset" if bool(getattr(args, "reset", False)) else f"{base}.view"
     if path == "memory reclassify":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
-    if path == "memory maintain":
-        return f"{base}.apply" if bool(getattr(args, "apply_safe", False)) else f"{base}.preview"
     if path == "doctor":
         if bool(getattr(args, "fix", False)):
             return f"{base}.fix"

@@ -892,6 +892,42 @@ class TestPerSourceDataLossGuard:
     ):
         root_a, root_b, index_path, registry, cfg = self._seed(tmp_path, monkeypatch)
         b_before = _corpus_row_ids(index_path, "ws-b")
+        conn = storage.open_db(index_path)
+        try:
+            withdrawn_id = str(conn.execute(
+                "SELECT id FROM chunks WHERE workspace_id = ? AND source = ? LIMIT 1",
+                ("ws-a", "notes"),
+            ).fetchone()['id'])
+        finally:
+            conn.close()
+
+        from datetime import UTC, datetime
+
+        from daecore.memory.store import MemoryStore
+        from daecore.time_utils import format_time
+
+        at = datetime.now(UTC)
+        history = MemoryStore(cfg)
+        try:
+            history.settle_delivery(
+                receipt_id='receipt-scoped-source-withdrawal',
+                occurrence={
+                    'schema_version': 1,
+                    'occurrence_id': 'occ-scoped-source-withdrawal',
+                    'created_at': format_time(at),
+                    'query': 'scoped source withdrawal',
+                },
+                links=[{
+                    'memory_id': withdrawn_id,
+                    'revision_identity': None,
+                    'kind': 'source_projection',
+                    'final_rank': 1,
+                    'score_kind': 'hybrid_fused',
+                }],
+                now=at,
+            )
+        finally:
+            history.close()
         (root_a / "notes" / "a.rst").unlink()
 
         with _patch_embedder(seed=2), _patch_classifier():
@@ -909,6 +945,23 @@ class TestPerSourceDataLossGuard:
             "the discovery-lane markdown must survive the override rebuild"
         )
         assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"
+        history = MemoryStore(cfg, create=False)
+        try:
+            assert history.delivered_query('occ-scoped-source-withdrawal') is not None
+        finally:
+            history.close()
+        from tests._helpers.query_withdrawal import (
+            drain_query_withdrawals,
+            pending_query_withdrawal_ids,
+        )
+
+        assert withdrawn_id in pending_query_withdrawal_ids(cfg)
+        assert drain_query_withdrawals(cfg) == 1
+        history = MemoryStore(cfg, create=False)
+        try:
+            assert history.delivered_query('occ-scoped-source-withdrawal') is None
+        finally:
+            history.close()
         err = capsys.readouterr().err
         assert "DAECORE_ALLOW_EMPTY_REBUILD" in err and "notes" in err, (
             "the override path must still warn which source was dropped"

@@ -48,7 +48,7 @@ def _remember_typed(store, content, types, **kw):
     return store.remember(
         content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
-    )
+    ).record
 
 
 def _config(root):

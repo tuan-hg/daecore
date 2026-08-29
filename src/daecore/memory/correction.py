@@ -277,7 +277,7 @@ def _commit_correction_under_lock(store: Any, mutate) -> Any:
     projection obligations in one ``BEGIN IMMEDIATE`` transaction.
     """
     with store._locked():
-        records = store._backend._read_records()
+        records = store._backend.read_records()
         events, result, changed = mutate(records)
         # Defensive dedup: a closure may report the same record twice (e.g. a
         # target that is also the cycle-back winner in a pathological chain).

@@ -167,7 +167,7 @@ def _carry_classifier_anchor(conn, serving) -> None:
     """Carry the served generation's classifier anchor into the new one.
 
     ``classifier_version`` records the classifier the STORED DATA was stamped
-    with. Only ``memory reclassify --all`` moves it, and it writes the index
+    with. Only ``memory reclassify`` moves it, and it writes the index
     and the store together so the reconcile registry can compare them.
 
     A build publishes a fresh database, so without this the anchor is simply
@@ -182,7 +182,7 @@ def _carry_classifier_anchor(conn, serving) -> None:
     would be wrong: that would assert the data had been restamped by this build,
     silencing the detector exactly when a genuine classifier change means a
     restamp is due. A build re-stamps corpus facets but never rewrites stored
-    memory records, so the anchor must keep moving only with `reclassify --all`.
+    memory records, so the anchor must keep moving only with `memory reclassify`.
 
     Absent on the serving side (first build, or a generation published before
     this carry-forward existed) leaves it absent — that reads as drift, which

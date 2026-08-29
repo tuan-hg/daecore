@@ -727,8 +727,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
             if 'refresh' in c or ('memory' in c and 'reclassify' in c)
         ]
         self.assertEqual(
-            [c[-2:] if 'refresh' in c else c[-3:] for c in migration_calls],
-            [['refresh', '--all'], ['memory', 'reclassify', '--all']],
+            [c[-2:] for c in migration_calls],
+            [['refresh', '--all'], ['memory', 'reclassify']],
         )
         self.assertTrue(all('--cold' not in c for c in migration_calls))
 
@@ -819,7 +819,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rc, calls = self._run_full(remaining_rules=['classifier'])
         self.assertEqual(rc, 0)
         self.assertTrue(
-            any(c[-3:] == ['memory', 'reclassify', '--all'] for c in calls),
+            any(c[-2:] == ['memory', 'reclassify'] for c in calls),
             calls,
         )
 

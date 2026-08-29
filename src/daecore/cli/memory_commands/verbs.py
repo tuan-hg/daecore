@@ -1,5 +1,4 @@
-"""Generated-memory verbs: maintain, remember, recall surfaces, lifecycle, and
-correction revert."""
+"""Generated-memory search, lifecycle, native-sync, and correction commands."""
 from __future__ import annotations
 
 import sys
@@ -8,196 +7,17 @@ from daecore import term
 from daecore.cli import data, exit_codes
 from daecore.cli.memory_commands.common import (
     _lifecycle_label,
-    _record_json,
-    _registered_workspace_for,
+    _memory_store,
     _render_store_busy,
     _render_store_io_failure,
     _render_store_read_io_failure,
     _render_write_refused,
 )
-from daecore.evidence_identity import abbreviate, abbreviate_many
-
-
-def cmd_maintain(args):
-    """Agent-facing maintenance report with safe generated artifacts."""
-    import daecore.cli.memory_commands as _pkg
-    from daecore.agentic import (
-        maintenance_report,
-        render_maintenance_markdown,
-        write_safe_artifacts,
-    )
-
-    workspace = None
-    if args.apply_safe:
-        from daecore.cli.retrieval_commands import _refresh_workspace_root
-
-        scoped_root = _refresh_workspace_root(args)
-        try:
-            workspace = _registered_workspace_for(scoped_root)
-        except (OSError, ValueError) as exc:
-            term.step(
-                'fail', 'workspace registry unreadable', detail=str(exc),
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        if workspace is None:
-            term.step(
-                'fail', 'not inside a registered workspace',
-                detail=(
-                    f'{scoped_root} — --apply-safe writes maintenance '
-                    'reports and golden-set candidates under the workspace '
-                    'root. Run it from an absorbed workspace '
-                    '(`daecore absorb <path>` registers one).'
-                ),
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        if workspace.disabled:
-            term.state_notice(
-                'Workspace is disabled',
-                detail=f'{workspace.display_name} is excluded from maintenance writes',
-                action_label='enable',
-                action=f'daecore enable {workspace.display_name}',
-                stream=sys.stderr,
-            )
-            return exit_codes.DISABLED
-
-    config = _pkg._load_config(args)
-    if workspace is not None:
-        from pathlib import Path
-
-        workspace_root = Path(workspace.root_path).resolve()
-        if Path(config.repo_root).resolve() != workspace_root:
-            from daecore.config import load_config
-
-            config = load_config(repo_root=workspace_root)
-
-    report = maintenance_report(
-        config,
-        query_limit=args.query_limit,
-        candidate_stale_days=args.candidate_stale_days,
-        candidate_min_keep_confidence=args.candidate_min_keep_confidence,
-        candidate_hygiene_limit=args.candidate_hygiene_limit,
-    )
-    artifact_result = None
-    if args.apply_safe:
-        from daecore.daemon.filelock import acquire_held_lock
-
-        lock_path = config.repo_root / '.daecore' / 'maintenance' / 'apply.lock'
-        lock = acquire_held_lock(lock_path)
-        if lock is None:
-            term.step(
-                'fail', 'maintenance artifact writer busy',
-                detail=str(lock_path), stream=sys.stderr,
-            )
-            term.fix_hint(
-                'daecore memory maintain --apply-safe', stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        try:
-            with lock:
-                artifact_result = write_safe_artifacts(
-                    config,
-                    report,
-                    candidate_limit=args.candidate_limit,
-                )
-        except KeyboardInterrupt:
-            term.aborted(
-                'derived artifact outcome is unknown; inspect maintenance '
-                'artifacts before retry',
-                stream=sys.stderr,
-            )
-            return exit_codes.INTERRUPTED
-        except OSError as exc:
-            term.step(
-                'fail',
-                'maintenance artifact write failed',
-                detail=f'{exc}; artifact outcome may be partial',
-                stream=sys.stderr,
-            )
-            term.fix_hint(
-                'daecore memory maintain --apply-safe', stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-    clean_report = {k: v for k, v in report.items() if not k.startswith('_')}
-    if artifact_result is not None:
-        clean_report['safe_artifacts'] = artifact_result
-    if args.format == 'json':
-        data.emit_json(clean_report)
-    else:
-        lines = [render_maintenance_markdown(report)]
-        if artifact_result is not None:
-            lines.append("## Safe artifacts")
-            for path in artifact_result['written']:
-                lines.append(f"- {path}")
-        data.emit('\n'.join(lines))
-    has_error = any(i.get('severity') == 'error' for i in report.get('issues', []))
-    return exit_codes.FAILED if has_error and args.fail_on_error else exit_codes.OK
-
-
-def cmd_remember(args):
-    """Write or reinforce a generated Daecore memory record.
-
-    Every new record begins in automatic mode, effectively short and active.
-    """
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory.store import MemoryStoreLockTimeout
-
-    # A CLI write carries its own workspace evidence: the directory the command
-    # ran in. Outside every registered root the record is stored unattributed
-    # rather than under a workspace this process never established.
-    from daecore.workspace.scope import current_process_scope
-
-    scope = current_process_scope()
-    try:
-        store = _pkg._memory_store(args)
-        record = store.remember(
-            args.content,
-            producer_id=args.source,
-            workspace_id=scope.workspace_id if scope.resolved else None,
-        )
-    except KeyboardInterrupt:
-        term.aborted(
-            'write outcome is unknown; inspect memory search before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, 'daecore remember <content>')
-    except ValueError as exc:
-        return _render_write_refused(exc, 'daecore remember <content>')
-    except OSError as exc:
-        return _render_store_io_failure(exc, 'daecore remember <content>')
-    if args.format == 'json':
-        data.emit_json(_record_json(record))
-    else:
-        from daecore.time_utils import utc_now
-
-        now = utc_now()
-        term.header('Saved memory', stream=sys.stdout)
-        tier = record.effective_tier(now)
-        attention = record.attention_state(now)
-        term.summary(
-            f"remembered {abbreviate(record.id)} "
-            f"[{tier.value if tier else 'mirrored'}/"
-            f"{record.tier_mode.value if record.tier_mode else 'none'}] "
-            f"{attention.value if attention else ''}".strip(),
-            stream=sys.stdout,
-        )
-        attribution = (
-            scope.explain()
-            if scope.resolved
-            else f'unattributed — {scope.explain()}'
-        )
-        term.summary(
-            f'workspace attribution: {attribution}', stream=sys.stdout,
-        )
-    return exit_codes.OK
+from daecore.evidence_identity import abbreviate_many
 
 
 def cmd_memory_search(args):
     """Search generated Daecore memory records."""
-    import daecore.cli.memory_commands as _pkg
     from daecore.memory import MemoryTier, search_memory
     from daecore.memory.store import MemoryStoreLockTimeout
 
@@ -211,7 +31,7 @@ def cmd_memory_search(args):
         from daecore.time_utils import utc_now
 
         now = utc_now()
-        store = _pkg._memory_store(args)
+        store = _memory_store(args)
         hits = search_memory(
             store,
             args.query,
@@ -264,188 +84,164 @@ def cmd_memory_search(args):
     return exit_codes.OK
 
 
-def _resolved_owned_reference(store, reference, *, operation: str, command: str):
-    """Resolve a reference a user typed, or render the exact refusal.
-
-    Returns ``(canonical, None)`` or ``(None, exit_code)``.
-    """
-    from daecore.cli.common import render_reference_refusal
-    from daecore.evidence_identity import EvidenceIdentityError
-    from daecore.memory.reference import resolve_owned_reference
-
-    try:
-        return resolve_owned_reference(store, reference, operation=operation), None
-    except EvidenceIdentityError as exc:
-        return None, render_reference_refusal(exc, command=command)
-
-
 def cmd_memory_tier(args):
     """Set one owned memory revision's tier mode. Audited and reversible.
 
     ``auto`` removes a pin and recomputes the effective tier from retained
-    qualifying evidence. A tier change never revives a dormant revision —
-    use ``daecore memory revive`` for that.
+    qualifying evidence. A tier change never revives a dormant revision.
     """
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory.lifecycle import tier_mode_from_user_value
-    from daecore.memory.store import MemoryStoreLockTimeout
-
-    resolved = tier_mode_from_user_value(args.mode)
-    assert resolved is not None  # argparse owns the closed choices
-    store = _pkg._memory_store(args)
-    reference, refusal = _resolved_owned_reference(
-        store, args.id, operation='a tier change',
-        command=f'daecore memory tier <reference> {args.mode}',
+    from daecore.evidence_identity import (
+        EvidenceIdentityError,
+        EvidenceKind,
+        require_canonical_kind,
     )
-    if refusal is not None:
-        return refusal
+    from daecore.memory.access_lock import StoreAccessBusyError
+    from daecore.memory.lifecycle import tier_mode_from_user_value
+    from daecore.memory.store import MemoryStoreLockTimeout, MemoryStoreWriteError
+
+    json_mode = bool(getattr(args, 'json', False))
     try:
-        record = store.set_tier_mode(reference, resolved)
-    except KeyboardInterrupt:
-        term.aborted(
-            'the tier change may have completed; inspect the record before retry',
-            stream=sys.stderr,
+        resolved = tier_mode_from_user_value(args.mode)
+        if resolved is None:
+            raise ValueError('tier mode must be long or auto')
+        reference = require_canonical_kind(
+            args.id,
+            EvidenceKind.MEMORY,
+            operation='a tier change',
+        ).text
+    except EvidenceIdentityError as exc:
+        if json_mode:
+            from daecore.cli import machine
+
+            machine.emit_error(
+                str(exc), schema_version=1, code='tier.invalid_reference',
+            )
+            return exit_codes.FAILED
+        from daecore.cli.common import render_reference_refusal
+
+        return render_reference_refusal(
+            exc, command=f'daecore memory tier <reference> {args.mode}',
         )
+    except ValueError as exc:
+        if json_mode:
+            from daecore.cli import machine
+
+            machine.emit_error(
+                str(exc), schema_version=1, code='tier.invalid_mode',
+            )
+            return exit_codes.FAILED
+        return _render_write_refused(
+            exc, 'daecore memory tier <reference> long|auto',
+        )
+    except Exception as exc:  # noqa: BLE001 -- contracted CLI boundary
+        if not json_mode:
+            raise
+        from daecore.cli import machine
+
+        machine.emit_error(str(exc), schema_version=1, code='tier.failed')
+        return exit_codes.FAILED
+
+    def _change_tier():
+        store = _memory_store(args)
+        try:
+            record = store.set_tier_mode(reference, resolved)
+        except BaseException:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001 -- preserve the mutation failure
+                pass
+            raise
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001 -- tier commit already returned durably
+            return record, 'store_close_failed_after_commit'
+        return record, None
+
+    try:
+        record, close_warning = _change_tier()
+        if json_mode:
+            from daecore.time_utils import utc_now
+
+            at = utc_now()
+            payload = {
+                'memory_id': record.id,
+                'tier_mode': record.tier_mode.value,
+                'effective_tier': record.effective_tier(at).value,
+                'attention': record.attention_state(at).value,
+            }
+            if close_warning is not None:
+                payload['warnings'] = [close_warning]
+        else:
+            human_summary = (
+                f'{record.id}: {_lifecycle_label(record)} '
+                '(tier changes never revive a dormant revision)'
+            )
+    except KeyboardInterrupt:
+        message = 'the tier change may have completed; inspect the record before retry'
+        if json_mode:
+            from daecore.cli import machine
+
+            machine.emit_error(
+                message, schema_version=1, code='tier.interrupted',
+            )
+        else:
+            term.aborted(message, stream=sys.stderr)
         return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
+    except (MemoryStoreLockTimeout, StoreAccessBusyError) as exc:
+        if json_mode:
+            from daecore.cli import machine
+
+            machine.emit_error(str(exc), schema_version=1, code='tier.store_busy')
+            return exit_codes.FAILED
         return _render_store_busy(exc, f'daecore memory tier {args.id} {args.mode}')
     except ValueError as exc:
+        if json_mode:
+            from daecore.cli import machine
+
+            machine.emit_error(str(exc), schema_version=1, code='tier.refused')
+            return exit_codes.FAILED
         return _render_write_refused(
             exc, f'daecore memory tier {args.id} {args.mode}',
         )
-    except OSError as exc:
+    except (MemoryStoreWriteError, OSError) as exc:
+        if json_mode:
+            from daecore.cli import machine
+
+            machine.emit_error(str(exc), schema_version=1, code='tier.store_io_failed')
+            return exit_codes.FAILED
         return _render_store_io_failure(
             exc, f'daecore memory tier {args.id} {args.mode}',
         )
-    if args.format == 'json':
-        data.emit_json(_record_json(record))
-    else:
-        term.summary(
-            f'{abbreviate(record.id)}: {_lifecycle_label(record)} '
-            '(tier changes never revive a dormant revision)',
-            stream=sys.stdout,
-        )
-    return exit_codes.OK
+    except Exception as exc:  # noqa: BLE001 -- contracted CLI boundary
+        if not json_mode:
+            raise
+        from daecore.cli import machine
 
-
-def cmd_memory_revive(args):
-    """Revive one owned memory revision, resetting its attention deadline.
-
-    Revival does not change the tier, and it is not required to FIND a
-    memory: dormant owned memory is always reactively searchable.
-    """
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory.store import MemoryStoreLockTimeout
-
-    store = _pkg._memory_store(args)
-    reference, refusal = _resolved_owned_reference(
-        store, args.id, operation='a revival',
-        command='daecore memory revive <reference>',
-    )
-    if refusal is not None:
-        return refusal
-    try:
-        record = store.revive(reference)
-    except KeyboardInterrupt:
-        term.aborted(
-            'the revival may have completed; inspect the record before retry',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, f'daecore memory revive {args.id}')
-    except ValueError as exc:
-        return _render_write_refused(exc, f'daecore memory revive {args.id}')
-    except OSError as exc:
-        return _render_store_io_failure(exc, f'daecore memory revive {args.id}')
-    if args.format == 'json':
-        data.emit_json(_record_json(record))
-    else:
-        term.summary(
-            f'{abbreviate(record.id)}: {_lifecycle_label(record)} (tier unchanged)',
-            stream=sys.stdout,
-        )
-    return exit_codes.OK
-
-
-def cmd_memory_erase_query(args):
-    """Erase one retained delivered-query occurrence and all its links.
-
-    Operator-only and deliberately absent from the agent tool surface: this
-    destroys evidence, and an agent must never be able to remove the record
-    of what it was shown. Lifecycle credit already earned from that delivery
-    stands — the typed event is the lifecycle record, and un-earning a past
-    delivery would make the derivation depend on erased history.
-    """
-    import daecore.cli.memory_commands as _pkg
-    from daecore.memory.store import MemoryStoreLockTimeout
-
-    store = _pkg._memory_store(args)
-    occurrence_id = args.occurrence_id
-    occurrence = store.delivered_query(occurrence_id)
-    if occurrence is None:
-        term.step(
-            'fail',
-            'no retained delivered query with that id',
-            detail=occurrence_id,
-            stream=sys.stderr,
-        )
+        machine.emit_error(str(exc), schema_version=1, code='tier.failed')
         return exit_codes.FAILED
-    links = occurrence.get('links') or []
-    if not args.yes:
-        term.step(
-            'warn',
-            'erasing removes the query text and all its result links',
-            detail=(
-                f"{occurrence_id}: {len(links)} link(s); "
-                f"created {occurrence.get('created_at')}"
-            ),
-            stream=sys.stdout,
-        )
-        term.summary(
-            f're-run with --yes to erase: '
-            f'daecore memory erase-query {occurrence_id} --yes',
-            stream=sys.stdout,
-        )
-        return exit_codes.OK
-    try:
-        erased = store.erase_delivered_query(occurrence_id)
-    except KeyboardInterrupt:
-        term.aborted(
-            'the erasure may have completed; re-run to confirm',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(
-            exc, f'daecore memory erase-query {occurrence_id} --yes',
-        )
-    except OSError as exc:
-        return _render_store_io_failure(
-            exc, f'daecore memory erase-query {occurrence_id} --yes',
-        )
-    if args.format == 'json':
-        data.emit_json({
-            'occurrence_id': occurrence_id,
-            'erased': bool(erased),
-            'links_removed': len(links),
-        })
+    if json_mode:
+        from daecore.cli import machine
+
+        machine.emit_success(payload, schema_version=1)
     else:
-        term.summary(
-            f'erased {occurrence_id} and {len(links)} result link(s); '
-            'lifecycle credit already earned is unchanged',
-            stream=sys.stdout,
-        )
+        term.summary(human_summary, stream=sys.stdout)
+        if close_warning is not None:
+            term.step(
+                'warn',
+                'tier change committed; store handle close deferred',
+                detail=close_warning,
+                stream=sys.stderr,
+            )
     return exit_codes.OK
 
 
 def cmd_memory_sync_native(args):
     """Synchronize consented Claude/Codex native-memory files."""
-    import daecore.cli.memory_commands as _pkg
+    from daecore.cli.common import _load_config
     from daecore.memory.native_import import sync_native_memory_sources
     from daecore.memory.store import MemoryStoreLockTimeout
 
-    config = _pkg._load_config(args)
+    config = _load_config(args)
 
     def _sync():
         # Existing consent is installation-level, so one run reconciles every
@@ -590,13 +386,12 @@ def cmd_correction_revert(args):
     """Undo a supersession at any time — operator parity for
     the agent-facing revert_correction MCP tool. Restores the target from
     its revert snapshot; cycles back an authored replacement. Idempotent."""
-    import daecore.cli.memory_commands as _pkg
     from daecore.memory.correction import CorrectionError, revert_correction
     from daecore.memory.store import MemoryStoreLockTimeout
 
     try:
         result = revert_correction(
-            _pkg._memory_store(args),
+            _memory_store(args),
             args.correction_id,
             runtime='operator',
             reason=args.reason,

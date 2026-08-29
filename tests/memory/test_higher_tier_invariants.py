@@ -42,7 +42,7 @@ def _remember_typed(store, content, content_types, **kw):
     return store.remember(
         content, content_types=list(content_types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
-    )
+    ).record
 
 _PROFILE = settings(max_examples=40, deadline=2000)
 

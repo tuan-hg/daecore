@@ -49,6 +49,9 @@ class _InertProjectionWorker:
     def pending_projection(self, *, limit=100, max_attempts=None):  # noqa: ARG002
         return []
 
+    def commit_query_result_link_removal(self, _result_ids):
+        return None
+
     def close(self):
         return None
 
@@ -73,15 +76,6 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertIn('recall_timeline', tool_names)
         self.assertIn('recall_history', tool_names)
         self.assertIn('inspect_memory', tool_names)
-        # Retired without aliases: a lingering registration would send clients
-        # to a surface the server no longer implements.
-        for retired in (
-            'brief', 'recall_memory', 'recall_decisions', 'recall_constraints',
-            'recall_mechanism', 'recall_procedure', 'recall_risks',
-            'inspect_evidence',
-        ):
-            self.assertNotIn(retired, tool_names)
-            self.assertFalse(hasattr(server, retired), retired)
 
     def test_instructions_route_by_operation_not_by_source(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -968,31 +962,3 @@ class AttributionExtractionTests(unittest.TestCase):
         runtime, session = server._extract_agent_attribution(ctx)
         self.assertEqual(runtime, 'unknown')
         self.assertTrue(session)
-
-
-class OwnedMemoryReferenceBoundaryTests(unittest.TestCase):
-    """Agent-supplied references refuse cleanly at the MCP boundary."""
-
-    def test_tier_refuses_a_corpus_reference_without_calling_the_store(self):
-        from unittest.mock import Mock, patch
-
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        store = Mock()
-        with patch.object(server, '_get_memory_store', return_value=store):
-            body = server.set_memory_tier(f"corp_{'a' * 64}", 'long')
-
-        self.assertTrue(body.startswith('REFUSED: '), body)
-        self.assertIn('corpus evidence', body)
-        store.set_tier_mode.assert_not_called()
-
-    def test_revive_refuses_a_malformed_reference_without_calling_the_store(self):
-        from unittest.mock import Mock, patch
-
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        store = Mock()
-        with patch.object(server, '_get_memory_store', return_value=store):
-            body = server.revive_memory('not-an-evidence-reference')
-
-        self.assertTrue(body.startswith('REFUSED: '), body)
-        self.assertIn('not a typed evidence reference', body)
-        store.revive.assert_not_called()

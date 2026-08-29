@@ -42,6 +42,8 @@ def test_attested_continuation_binds_current_identity(monkeypatch) -> None:
     assert plan.expected_identity_sha256 == "c" * 64
     assert len(plan.artifact_sha256) == 64
     assert all(word in plan.reason for word in ("memory", "corpus", "anchor", "rerun"))
+    assert "`daecore memory reclassify`" in plan.reason
+    assert "--all" not in plan.reason
 
 
 def test_attested_continuation_rejects_unknown_lineage() -> None:

@@ -511,54 +511,6 @@ def resource_memory_stats() -> str:
     return _resource_json(payload)
 
 
-@mcp.resource("daecore://eval/candidates")
-def resource_eval_candidates() -> str:
-    """Read-only summary of auto-mined weak-recall eval candidates."""
-    from daecore.security.lock_state import assert_unlocked
-
-    assert_unlocked()
-    candidates, total = query_log.read_eval_candidates(limit=50)
-    by_state: dict[str, int] = {}
-    by_reason: dict[str, int] = {}
-    by_tool: dict[str, int] = {}
-    recent: list[dict[str, object]] = []
-    for candidate in candidates:
-        state = str(candidate.get('state') or 'unknown')
-        by_state[state] = by_state.get(state, 0) + 1
-        tool = str(candidate.get('tool') or 'unknown')
-        by_tool[tool] = by_tool.get(tool, 0) + 1
-        reasons: list[str] = []
-        for signal in candidate.get('signals') or []:
-            if isinstance(signal, dict) and signal.get('reason'):
-                reason = str(signal['reason'])
-                reasons.append(reason)
-                by_reason[reason] = by_reason.get(reason, 0) + 1
-        query = str(candidate.get('query') or '')
-        recent.append({
-            'id': candidate.get('id'),
-            'state': state,
-            'tool': tool,
-            'ts': candidate.get('ts'),
-            'last_seen': candidate.get('last_seen'),
-            'occurrence_count': candidate.get('occurrence_count', 1),
-            'confidence': candidate.get('confidence'),
-            'query_preview': query[:160],
-            'signals': reasons,
-        })
-    payload = {
-        'schema_version': 1,
-        'path': str(query_log.eval_candidate_path()),
-        'total_entries': total,
-        'sampled_entries': len(candidates),
-        'by_state': by_state,
-        'by_reason': by_reason,
-        'by_tool': by_tool,
-        'recent': recent,
-        'promotion_policy': 'read-only resource; candidates require review/corroboration before golden-set promotion',
-    }
-    return _resource_json(payload)
-
-
 # ---------------------------------------------------------------------------
 # Eager registration on import — the fixed, hand-built tool surface.
 #
@@ -623,8 +575,6 @@ from daecore.server.tools.inspect import (  # noqa: F401
 )
 from daecore.server.tools.memory import (  # noqa: F401
     remember,
-    revive_memory,
-    set_memory_tier,
 )
 from daecore.server.tools.recall import (  # noqa: F401
     recall,

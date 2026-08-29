@@ -18,7 +18,7 @@ def test_explain_memory_record_returns_prov_payload(tmp_path):
             "write_intent_id": "intent-1",
         },
         evidence={"source_path": "docs/runbook.md"},
-    )
+    ).record
 
     payload = explain_memory_record(store, record.id)
 
@@ -42,8 +42,8 @@ def test_explain_memory_record_walks_supersession(tmp_path):
 
     config = SimpleNamespace(memory_root=tmp_path / "memory", repo_root=tmp_path)
     store = MemoryStore(config)
-    old = store.remember("Old guidance", producer_id="operator")
-    new = store.remember("New guidance", producer_id="operator")
+    old = store.remember("Old guidance", producer_id="operator").record
+    new = store.remember("New guidance", producer_id="operator").record
     old.superseded_by = new.id
     old.superseded_at = new.created_at
     set_exact_record_state(store, [old])

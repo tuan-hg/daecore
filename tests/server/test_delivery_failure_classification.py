@@ -41,6 +41,7 @@ def test_invalid_store_state_releases_the_receipt(tmp_path, monkeypatch) -> None
             issued['token'],
             response_digest_claim=delivery.response_digest(body),
             store=store,
+            index_path=tmp_path / 'unused-index.db',
             epoch=1,
         )
 

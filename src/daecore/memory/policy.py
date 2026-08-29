@@ -8,10 +8,10 @@ from daecore.memory.schema import MemoryRecord
 def may_earn_lifecycle_events(record: MemoryRecord) -> bool:
     """Whether ``record`` is an exact current owned revision.
 
-    Only such revisions may receive qualifying lifecycle events (delivery
-    credit, assessments, reaffirmation, revival, tier changes). Mirrored
-    content has no Daecore lifecycle, and a retired revision's history is
-    frozen on the revision that earned it.
+    Only such revisions may receive current lifecycle events (delivery credit,
+    reaffirmation, qualifying annotations, and tier changes). Mirrored content
+    has no Daecore lifecycle, and a superseded revision's history is frozen
+    on the revision that earned it.
     """
 
     return record.is_current and record.is_owned

@@ -81,7 +81,6 @@ def test_constitution_is_content_free_and_host_neutral() -> None:
         "annotate_memory",
         "supersede_memory",
         "merge_memories",
-        "set_memory_tier",
         "mcp__",
         "http",
     ):

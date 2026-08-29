@@ -29,7 +29,7 @@ class WorkspaceIdOnRowTests:
 
         record = MemoryStore(tmp_path).remember(
             'hello from a workspace', workspace_id='ws-repo-a',
-        )
+        ).record
         row = record_to_chunk(record)
         assert row.get('workspace_id') == 'ws-repo-a'
 
@@ -37,7 +37,7 @@ class WorkspaceIdOnRowTests:
         from daecore.memory.index_projection import record_to_chunk
         from daecore.memory.store import MemoryStore
 
-        record = MemoryStore(tmp_path).remember('no workspace')
+        record = MemoryStore(tmp_path).remember('no workspace').record
         row = record_to_chunk(record)
         assert 'workspace_id' in row
         assert row['workspace_id'] is None

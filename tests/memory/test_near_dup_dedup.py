@@ -25,6 +25,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 from tests._helpers.evidence_ids import mem_ref
@@ -55,7 +56,7 @@ def _remember_typed(store, content, types, **kw):
     return store.remember(
         content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
-    )
+    ).record
 
 # Two genuinely-different wordings of the SAME insight. Distinct content ->
 # distinct content-only memory_id -> exact-dup path does NOT collapse them;
@@ -87,6 +88,132 @@ class _NearDupTestBase(unittest.TestCase):
         def _probe(_content):
             return (matched_id, cosine)
         return _probe
+
+
+def test_probe_and_record_census_stay_outside_the_writer_lock(
+    tmp_path, monkeypatch,
+) -> None:
+    store = MemoryStore(tmp_path)
+    first = _remember_typed(store, INSIGHT_A, ['constraint'])
+    held = False
+    original_locked = store._locked
+
+    @contextmanager
+    def tracked_lock():
+        nonlocal held
+        assert not held
+        held = True
+        try:
+            with original_locked():
+                yield
+        finally:
+            held = False
+
+    def probe(_content):
+        assert not held, 'near-duplicate inference ran under the writer lock'
+        return first.id, 0.99
+
+    monkeypatch.setattr(store, '_locked', tracked_lock)
+    monkeypatch.setattr(
+        store.backend,
+        'read_records',
+        lambda: (_ for _ in ()).throw(
+            AssertionError('remember performed a full record-table read')
+        ),
+    )
+    store._engine._near_dup_enabled = True
+    store._engine._near_dup_threshold = 0.93
+    store._engine._near_dup_probe = probe
+
+    result = store.remember(INSIGHT_B, workspace_id='ws-bbbb')
+
+    assert result.record.id == first.id
+    assert result.disposition.value == 'near_duplicate'
+
+
+def test_concurrent_exact_reaffirmation_preserves_probe_warning(
+    tmp_path, monkeypatch,
+) -> None:
+    store = MemoryStore(tmp_path)
+    content = 'a concurrent exact insert wins while the probe is unavailable'
+    existing = store.remember(content).record
+    original_get = store.backend.get_record
+    calls = 0
+
+    def absent_then_current(record_id):
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else original_get(record_id)
+
+    monkeypatch.setattr(store.backend, 'get_record', absent_then_current)
+    store._engine._near_dup_enabled = True
+    store._engine._near_dup_probe = lambda _content: (_ for _ in ()).throw(
+        RuntimeError('probe unavailable')
+    )
+
+    result = store.remember(content)
+
+    assert result.record.id == existing.id
+    assert result.disposition.value == 'reaffirmed'
+    assert result.warnings == ('near_duplicate_probe_unavailable',)
+
+
+def test_existing_dispositions_report_the_stored_record_provenance(tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    original = store.remember(
+        INSIGHT_A,
+        producer_id='codex',
+        workspace_id='ws-aaaa',
+    ).record
+
+    reaffirmed = store.remember(
+        INSIGHT_A,
+        producer_id='cli',
+        workspace_id='ws-bbbb',
+    )
+    store._engine._near_dup_enabled = True
+    store._engine._near_dup_threshold = 0.93
+    store._engine._near_dup_probe = lambda _content: (original.id, 0.99)
+    near = store.remember(
+        INSIGHT_B,
+        producer_id='host-agent',
+        workspace_id='ws-cccc',
+    )
+
+    assert reaffirmed.as_payload()['workspace_id'] == 'ws-aaaa'
+    assert reaffirmed.as_payload()['origin_subtype'] == 'codex'
+    assert near.as_payload()['workspace_id'] == 'ws-aaaa'
+    assert near.as_payload()['origin_subtype'] == 'codex'
+
+
+def test_near_duplicate_probe_cannot_mutate_imported_source_owned_memory(
+    tmp_path,
+) -> None:
+    from daecore.memory.coordinates import Origin
+    from tests._helpers.memory_state import seed_exact_state
+    from tests._helpers.records import make_record
+
+    store = MemoryStore(tmp_path)
+    imported = make_record(
+        INSIGHT_A,
+        origin=Origin.IMPORTED,
+        origin_subtype='claude',
+    )
+    seed_exact_state(store, [imported])
+    before = imported.to_dict()
+    store._engine._near_dup_enabled = True
+    store._engine._near_dup_threshold = 0.93
+    store._engine._near_dup_probe = lambda _content: (imported.id, 0.99)
+
+    result = store.remember(INSIGHT_B, producer_id='codex')
+
+    assert result.disposition.value == 'created'
+    assert result.record.id != imported.id
+    assert store.get(imported.id).to_dict() == before
+    assert {record.id for record in store.list_records()} == {
+        imported.id,
+        result.record.id,
+    }
 
 
 class DefaultOffTests(_NearDupTestBase):

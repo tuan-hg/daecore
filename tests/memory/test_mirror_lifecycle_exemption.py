@@ -49,7 +49,7 @@ def _store(root, **kwargs):
 
 
 def _owned(store, content, *, now=ANCIENT):
-    return store.remember(content, now=now)
+    return store.remember(content, now=now).record
 
 
 def _mirrored(store, content, *, now=ANCIENT):
@@ -187,14 +187,12 @@ def test_a_mirror_written_through_the_store_stays_off_the_lifecycle(tmp_path):
         assert stored_mirror.tier_mode is None
 
 
-def test_lifecycle_write_surfaces_refuse_a_mirror(tmp_path):
+def test_tier_control_refuses_a_mirror(tmp_path):
     with _store(tmp_path) as store:
         mirror = _mirrored(store, 'Imported note under an operator pin attempt.')
 
         with pytest.raises(ValueError, match='owned memory'):
             store.set_tier_mode(mirror.id, TierMode.PINNED_LONG)
-        with pytest.raises(ValueError, match='owned memory'):
-            store.revive(mirror.id)
 
 
 def test_the_derivation_itself_is_never_asked_about_a_mirror():

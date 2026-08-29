@@ -202,7 +202,7 @@ def test_daemon_backend_lifecycle_neutral_on_a_real_store(
     from daecore.salience.infer import DaemonRetrievalBackend
 
     store = MemoryStore(SimpleNamespace(repo_root=tmp_path))
-    record = store.remember('Ledger postings must use Decimal precision.')
+    record = store.remember('Ledger postings must use Decimal precision.').record
     annotate_record(store, record.id, content='Confirmed against the ledger policy.',
                     annotation_class='confirmed')
     before = store.get(record.id)

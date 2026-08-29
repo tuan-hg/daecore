@@ -19,6 +19,7 @@ from mcp.server.mcpserver import Context
 from daecore.evidence_identity import EvidenceIdentityError
 from daecore.memory.reference import resolve_evidence_reference
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.attribution import memory_producer_id
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
@@ -42,6 +43,14 @@ def _resolve_corpus_evidence_ref(ref: str) -> str | None:
         return None
     except Exception:  # noqa: BLE001 - unavailable generation fails closed
         return None
+
+
+def _projection_wakeup_deferred(server_module) -> bool:
+    """Wake derived publication without recasting a committed correction."""
+    try:
+        return server_module._notify_projection_drainer() is False
+    except Exception:  # noqa: BLE001 -- patched/older host boundary
+        return True
 
 
 @mcp.tool()
@@ -178,7 +187,6 @@ def supersede_memory(
                 "or omit new_content to retire the memory instead."
             )
         prospective_winner = store.get(prospective_id)
-        existed_before = prospective_winner is not None
         if (
             prospective_winner is not None
             and not prospective_winner.is_current
@@ -220,19 +228,28 @@ def supersede_memory(
         # this hidden record (exact-dup) and completes; because no replacement can
         # ever surface before the target is hidden, the failure path below needs no
         # orphan compensation.
-        winner = store.remember(
+        from daecore.memory.remember import RememberDisposition
+
+        remembered = store.remember(
             new_content,
-            producer_id=agent_runtime,
+            producer_id=memory_producer_id(agent_runtime),
             linked_memory_ids=[target.id],
             metadata=replacement_meta,
             now=now,
             _defer_visibility=True,
+            _allow_near_duplicate=False,
+            _required_inactive_metadata={
+                SAC_PENDING_WINNER_MARKER: target_memory_id,
+            },
             workspace_id=target.workspace_id,
         )
-        # Honor winner_created only when the minted id matches the pre-checked id;
-        # a tier-truncation drift on oversized content falls back to not-created so
-        # a collapse can never be cycled back. Core stamps the marker off this.
-        winner_created = (not existed_before) and (winner.id == prospective_id)
+        winner = remembered.record
+        # The canonical writer decides creation under its lock. A pre-lock get
+        # cannot distinguish a fresh mint from a concurrent exact insert.
+        winner_created = (
+            remembered.disposition is RememberDisposition.CREATED
+            and winner.id == prospective_id
+        )
 
     try:
         result = supersede_record(
@@ -259,7 +276,7 @@ def supersede_memory(
 
     # SQLCipher commits the canonical correction and its reference-only
     # projection obligations atomically. Projection is derived and retryable.
-    _s._notify_projection_drainer()
+    wakeup_deferred = _projection_wakeup_deferred(_s)
 
     if result['mode'] == 'replace':
         body = (
@@ -275,6 +292,8 @@ def supersede_memory(
             f"  reason: {correction_reason[:120] + ('…' if len(correction_reason) > 120 else '')}\n"
             f"  reverse anytime: revert_correction({result['correction_id']!r})"
         )
+    if wakeup_deferred:
+        body += '\n  warning: projection_wakeup_deferred'
     return _s._wrap_with_banner(
         'supersede_memory',
         body,
@@ -438,7 +457,6 @@ def merge_memories(
             "so the consolidated memory is distinct from every target."
         )
     prospective_winner = store.get(prospective_id)
-    existed_before = prospective_winner is not None
     if (
         prospective_winner is not None
         and not prospective_winner.is_current
@@ -475,16 +493,26 @@ def merge_memories(
     # the merge commit leaves it OUT of recall — the targets stay the only visible
     # records (benign pre-correction state), never both. The merge commit
     # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
-    winner = store.remember(
+    from daecore.memory.remember import RememberDisposition
+
+    remembered = store.remember(
         new_content,
-        producer_id=agent_runtime,
+        producer_id=memory_producer_id(agent_runtime),
         linked_memory_ids=list(distinct),
         metadata=replacement_meta,
         now=now,
         _defer_visibility=True,
+        _allow_near_duplicate=False,
+        _required_inactive_metadata={
+            SAC_PENDING_WINNER_MARKER: distinct[0],
+        },
         workspace_id=winner_workspace_id,
     )
-    winner_created = (not existed_before) and (winner.id == prospective_id)
+    winner = remembered.record
+    winner_created = (
+        remembered.disposition is RememberDisposition.CREATED
+        and winner.id == prospective_id
+    )
 
     try:
         result = merge_records(
@@ -507,7 +535,7 @@ def merge_memories(
         # compensate. The pre-mint guards above already reject the common refusals.
         return f"ERROR: {e}"
 
-    _s._notify_projection_drainer()
+    wakeup_deferred = _projection_wakeup_deferred(_s)
 
     merged = ', '.join(f'`{t}`' for t in result['target_ids'])
     body = (
@@ -517,6 +545,8 @@ def merge_memories(
         f"  reason: {correction_reason[:120] + ('…' if len(correction_reason) > 120 else '')}\n"
         f"  reverse anytime: revert_correction({result['correction_id']!r})"
     )
+    if wakeup_deferred:
+        body += '\n  warning: projection_wakeup_deferred'
     return _s._wrap_with_banner(
         'merge_memories',
         body,
@@ -587,7 +617,7 @@ def revert_correction(
         return f"ERROR: {e}"
 
     restored_ids = result.get('target_ids') or [result['target_id']]
-    _s._notify_projection_drainer()
+    wakeup_deferred = _projection_wakeup_deferred(_s)
 
     if result.get('mode') == 'merge':
         body = (
@@ -602,6 +632,8 @@ def revert_correction(
             f"(attention={result['restored_attention']})\n"
             f"  replacement retired: {result['replacement_retired']}"
         )
+    if wakeup_deferred:
+        body += '\n  warning: projection_wakeup_deferred'
     return _s._wrap_with_banner(
         'revert_correction',
         body,

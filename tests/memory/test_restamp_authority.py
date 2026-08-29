@@ -13,7 +13,7 @@ from daecore.time_utils import utc_now
 def test_restamp_refuses_a_direct_live_mutation(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember('The classifier input must stay stable.')
+        record = store.remember('The classifier input must stay stable.').record
         change = FacetRestamp(
             record_id=record.id, classified_content_sha256='0' * 64,
             content_types=('constraint',),

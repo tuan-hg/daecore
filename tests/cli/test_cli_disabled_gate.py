@@ -353,7 +353,7 @@ def test_the_workspace_refusal_names_the_registered_workspace_safely(
     monkeypatch.chdir(project)
 
     code = _run(
-        ['daecore', 'remember', 'blocked write', '--format', 'json'],
+        ['daecore', 'remember', 'blocked write', '--json'],
         monkeypatch,
         handlers=_exploding_handlers('remember'),
     )
@@ -445,7 +445,7 @@ def test_json_refusal_uses_the_machine_channel_only(
     stdout to capture the result must still get an object on a refused run.
     """
     code = _run(
-        ['daecore', 'remember', 'blocked write', '--format', 'json'],
+        ['daecore', 'remember', 'blocked write', '--json'],
         monkeypatch,
         handlers=_exploding_handlers('remember'),
     )
@@ -547,7 +547,7 @@ def test_indeterminate_json_refusal_carries_a_distinct_code(
         lambda **_kwargs: 'indeterminate',
     )
     code = _run(
-        ['daecore', 'remember', 'blocked write', '--format', 'json'],
+        ['daecore', 'remember', 'blocked write', '--json'],
         monkeypatch,
         handlers=_exploding_handlers('remember'),
     )

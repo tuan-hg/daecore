@@ -46,6 +46,21 @@ def extract_agent_attribution(ctx) -> tuple[str, str]:
     return _runtime_name(ctx), _session_identity(ctx)
 
 
+def memory_producer_id(agent_runtime: str | None) -> str:
+    """Return durable authored provenance for one trusted host adapter.
+
+    ``unknown`` is a telemetry sentinel, not a producer identity.  A request
+    without MCP client information therefore records the honest generic
+    ``host-agent`` subtype instead of persisting that diagnostic sentinel.
+    The model-facing tool has no producer argument, so callers cannot select
+    this value themselves.
+    """
+    normalized = str(agent_runtime or '').strip()
+    if not normalized or normalized == _UNKNOWN_RUNTIME:
+        return 'host-agent'
+    return normalized
+
+
 def relay_episode(ctx) -> str | None:
     """The relay-attested connection episode, or None when unattested.
 

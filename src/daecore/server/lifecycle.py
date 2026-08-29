@@ -157,20 +157,32 @@ def _get_memory_store():
             _state._memory_store = ms
             # The projector owns a separate SQLCipher connection so the live
             # write transaction is never shared with the polling worker.
-            from daecore.store.outbox import OutboxDrainer
+            from daecore.memory.projection_outbox import (
+                IndexQueryWithdrawalJournal,
+                OutboxDrainer,
+            )
+            worker_backend = ms.backend.projection_worker_backend()
             _state._outbox_drainer = OutboxDrainer(
-                ms.backend.projection_worker_backend(),
+                worker_backend,
                 project=_sync_record_index,
                 remove=_remove_record_from_index,
+                withdrawal_journal=IndexQueryWithdrawalJournal(cfg.index_path),
+                withdraw_results=worker_backend.commit_query_result_link_removal,
             )
         return _state._memory_store
 
 
-def _notify_projection_drainer() -> None:
+def _notify_projection_drainer() -> bool:
+    """Wake the derived-index worker without changing canonical write truth."""
     with _state._singleton_lock:
         drainer = _state._outbox_drainer
-    if drainer is not None:
+    if drainer is None:
+        return True
+    try:
         drainer.notify()
+    except Exception:  # noqa: BLE001 -- the durable outbox remains authoritative
+        return False
+    return True
 
 
 def _make_near_dup_probe():
@@ -191,20 +203,20 @@ def _make_near_dup_probe():
     rows, or no dense hit all return None -> the engine inserts as new. The probe
     reads the ALREADY-BUILT singletons (it never force-builds the model/searcher)
     and queries the searcher's own read connection -- a SEPARATE index from the
-    store's locked JSONL/SQLCipher records file -- so it neither blocks on a cold
-    ONNX load nor contends the store lock the engine holds while it consults this. The probe sees the index as of the last outbox
-    projection, so it catches PRE-EXISTING near-dups (intended); a twin written
-    just before the next projection won't dedup against it (acceptable -- the
-    exact-id path + a maintenance pass cover that).
+    canonical SQLCipher store. The engine invokes it before taking the writer
+    lock, so inference never extends that lock's critical section. The probe
+    sees the index as of the last outbox projection, so it catches existing
+    near-duplicates; two distinct writes arriving before either projects may
+    both be created and remain available for deliberate correction or merge.
     """
     def _probe(content: str):
         try:
             # WARMTH GATE: read the ALREADY-BUILT singletons directly; never
             # call _get_searcher()/_get_model(), which auto-build on first
-            # access. This probe runs on the drainer thread INSIDE the engine's
-            # store lock -- forcing a cold ONNX load here (minutes on
-            # Windows+DirectML) would freeze recall, which contends the same
-            # store lock. Cold daemon, model not yet loaded, or the searcher
+            # access. The engine calls this on the write request before taking
+            # its canonical writer lock. Forcing a cold ONNX load here would
+            # still make first remember unbounded, so a cold daemon, model not
+            # yet loaded, or the searcher
             # transiently None during a background index swap -> skip (return
             # None -> INSERT as new), the same fail-soft posture as every other
             # near-duplicate gate. The read side gates identically via _recall_path_is_warm.
@@ -255,7 +267,7 @@ def _project_record_into_index(record) -> None:
 
     cfg = _get_config()
     db_path = str(cfg.index_path)
-    from daecore.store.outbox import ProjectionDeferred
+    from daecore.memory.projection_outbox import ProjectionDeferred
 
     # Check under the same publication lease used by full builds. If no index
     # exists yet, leave the obligation pending: a first build may already have
@@ -307,7 +319,7 @@ def _remove_record_from_index(memory_id: str) -> None:
 
     cfg = _get_config()
     db_path = str(cfg.index_path)
-    from daecore.store.outbox import ProjectionDeferred
+    from daecore.memory.projection_outbox import ProjectionDeferred
 
     with gens.generation_lease(cfg.index_path):
         if not gens.index_exists(cfg.index_path):

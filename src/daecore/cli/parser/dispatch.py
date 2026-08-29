@@ -52,7 +52,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'absorb': lazy('absorb_commands', 'cmd_absorb'),
         # Retrieval & memory core
         'search': lazy('retrieval_commands.search', 'cmd_search'),
-        'remember': lazy('memory_commands.verbs', 'cmd_remember'),
+        'remember': lazy('memory_commands.remember', 'cmd_remember'),
         # Install lifecycle & kill-switch
         'setup': lazy('setup_commands', 'cmd_setup'),
         'install': lazy('setup_commands', 'cmd_install'),

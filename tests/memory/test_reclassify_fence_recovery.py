@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli import exit_codes
-from daecore.cli import memory_commands as memory
 from daecore.daemon.maintenance.manifest import MaintenancePhase
+from daecore.memory import reclassification as memory
 
 
 class _Fence:
@@ -51,6 +51,7 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     store = SimpleNamespace(
         memory_dir=tmp_path / 'memory',
         list_records=_records,
+        close=lambda: None,
     )
     captured: dict[str, _Fence] = {}
 
@@ -59,8 +60,17 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
         captured['fence'] = fence
         return fence
 
-    monkeypatch.setattr(memory, '_load_config', lambda _args: config)
-    monkeypatch.setattr(memory, '_memory_store', lambda _args, _config=None: store)
+    monkeypatch.setattr('daecore.cli.common._load_config', lambda _args: config)
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', lambda _config: store)
+    monkeypatch.setattr(
+        memory,
+        '_owed_classifier_transition',
+        lambda _config: memory.ClassifierTransitionPlan(
+            current_version='old',
+            target_version='new',
+            journal_id='classifier-test',
+        ),
+    )
     monkeypatch.setattr(memory, '_corpus_reclassify_scope', lambda *_a, **_k: ([], 0))
     monkeypatch.setattr(
         'daecore.daemon.filelock.acquire_held_lock',
@@ -106,8 +116,10 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
 
     monkeypatch.setattr('daecore.term.Progress', _Progress)
 
-    rc = memory.cmd_reclassify(
-        SimpleNamespace(all_workspaces=True, dry_run=False),
+    from daecore.cli.memory_commands.reclassify import cmd_reclassify
+
+    rc = cmd_reclassify(
+        SimpleNamespace(dry_run=False, json=False),
     )
 
     fence = captured['fence']

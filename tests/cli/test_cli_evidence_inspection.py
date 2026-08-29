@@ -118,7 +118,7 @@ def test_owned_record_inspection_end_to_end_markdown(monkeypatch, capsys, tmp_pa
     from daecore.memory.store import MemoryStore
 
     store = MemoryStore(tmp_path / 'store')
-    record = store.remember('Rollback uses the previous generation pointer.')
+    record = store.remember('Rollback uses the previous generation pointer.').record
     config = SimpleNamespace(memory_root=str(tmp_path / 'home' / 'memory'))
     monkeypatch.setattr(inspect_commands, '_load_config', lambda _a: config)
     # cmd_inspect owns closing the handles it is given.

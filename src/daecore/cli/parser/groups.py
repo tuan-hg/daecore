@@ -558,7 +558,7 @@ def _wire_verify(verify_sub):
 
 
 def _wire_memory(memory_sub):
-    """Memory group in canonical order (search … maintain)."""
+    """Wire the owned-memory commands."""
     memory_search_p = memory_sub.add_parser('search', help='Search generated memory')
     memory_search_p.add_argument('query')
     memory_search_p.add_argument('--tier', choices=['short', 'long'])
@@ -580,30 +580,21 @@ def _wire_memory(memory_sub):
         'tier',
         help="Set a memory's tier mode (auto or an explicit long pin)",
     )
-    memory_tier_p.add_argument('id')
+    memory_tier_p.add_argument(
+        'id',
+        metavar='REF',
+        help='exact full current owned mem_ reference',
+    )
     memory_tier_p.add_argument(
         'mode', choices=['auto', 'long'],
         help='auto recomputes from retained evidence; long pins the tier',
     )
     memory_tier_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
+        '--json', action='store_true',
+        help='Emit the stable machine-readable result',
     )
     memory_tier_p.set_defaults(
         memory_func=lazy('memory_commands.verbs', 'cmd_memory_tier'),
-    )
-
-    memory_revive_p = memory_sub.add_parser(
-        'revive',
-        help="Reset a memory's attention deadline without changing its tier",
-    )
-    memory_revive_p.add_argument('id')
-    memory_revive_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_revive_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_revive'),
     )
 
     memory_map_p = memory_sub.add_parser(
@@ -672,28 +663,20 @@ def _wire_memory(memory_sub):
 
     memory_reclassify_p = memory_sub.add_parser(
         'reclassify',
-        help='Re-stamp all generated memory and the current corpus workspace; '
-             '--all widens the corpus side',
+        help='Resume an owed classifier transition',
         description=(
-            'Recompute classification facets without rebuilding text or '
-            'vectors. Generated memory is installation-global and is always '
-            're-stamped; the default also updates the current registered '
-            'corpus workspace, while --all updates every corpus workspace. '
-            'The operation is backup-first and runs under exclusive '
-            'maintenance.'
+            'Validate and resume an interrupted classifier transition from '
+            'its durable journal. This is a recovery command, not a general '
+            'classifier workflow.'
         ),
     )
     memory_reclassify_p.add_argument(
         '--dry-run', action='store_true',
-        help='Report memory records and corpus chunks that would be re-stamped '
-             'without changing either surface',
+        help='Validate and report the owed transition without mutation',
     )
     memory_reclassify_p.add_argument(
-        '--all', '--global',
-        dest='all_workspaces',
-        action='store_true',
-        help='also re-stamp corpus chunks from every workspace (including '
-             'unattributed); generated memory is always installation-global',
+        '--json', action='store_true',
+        help='Emit the stable machine-readable result',
     )
     memory_reclassify_p.set_defaults(
         memory_func=lazy('memory_commands.reclassify', 'cmd_reclassify'),
@@ -707,76 +690,4 @@ def _wire_memory(memory_sub):
     memory_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
     memory_revert_p.set_defaults(
         memory_func=lazy('memory_commands.verbs', 'cmd_correction_revert'),
-    )
-
-    memory_erase_query_p = memory_sub.add_parser(
-        'erase-query',
-        help='Erase one retained delivered-query record (operator-only)',
-    )
-    memory_erase_query_p.add_argument(
-        'occurrence_id',
-        help='Occurrence id from `daecore reports inspect <memory-id>`',
-    )
-    memory_erase_query_p.add_argument(
-        '--yes', action='store_true',
-        help='Confirm the erasure; without it the command only previews',
-    )
-    memory_erase_query_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_erase_query_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_erase_query'),
-    )
-
-    memory_maintain_p = memory_sub.add_parser(
-        'maintain',
-        help='Agent-facing memory maintenance report; safe writes require --apply-safe',
-    )
-    memory_maintain_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_maintain_p.add_argument(
-        '--apply-safe',
-        action='store_true',
-        help='Write generated maintenance artifacts only; never edits source docs',
-    )
-    memory_maintain_p.add_argument(
-        '--candidate-limit',
-        type=int,
-        default=20,
-        help='Max golden-set candidates to append when --apply-safe is used',
-    )
-    memory_maintain_p.add_argument(
-        '--query-limit',
-        type=int,
-        default=500,
-        help='Recent query-log entries to inspect for usage-driven maintenance',
-    )
-    memory_maintain_p.add_argument(
-        '--candidate-stale-days',
-        type=int,
-        default=30,
-        help='Expire candidate rows older than this when confidence is low',
-    )
-    memory_maintain_p.add_argument(
-        '--candidate-min-keep-confidence',
-        type=float,
-        default=0.5,
-        help='Keep repeated candidates at or above this confidence',
-    )
-    memory_maintain_p.add_argument(
-        '--candidate-hygiene-limit',
-        type=int,
-        default=5000,
-        help='Max eval-candidate rows to inspect for hygiene',
-    )
-    memory_maintain_p.add_argument(
-        '--fail-on-error',
-        action='store_true',
-        help='Exit 2 when report contains error-severity issues',
-    )
-    memory_maintain_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_maintain'),
     )

@@ -1,0 +1,224 @@
+"""Terminal adapter for the durable remember operation."""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import replace
+from typing import TextIO
+
+from daecore import term
+from daecore.cli import exit_codes, machine
+from daecore.memory.remember import RememberDisposition, RememberWriteResult
+from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES, validate_memory_content
+
+REMEMBER_RESULT_SCHEMA_VERSION = 1
+
+
+def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
+    """Resolve direct text or bounded redirected stdin through one validator."""
+    if argument is not None:
+        return validate_memory_content(argument)
+
+    source = stream if stream is not None else sys.stdin
+    try:
+        interactive = bool(source.isatty())
+    except (AttributeError, OSError):
+        interactive = False
+    if interactive:
+        raise ValueError(
+            "provide TEXT or redirect standard input; interactive input is not read"
+        )
+
+    binary = getattr(source, 'buffer', None)
+    if binary is not None:
+        raw = binary.read(MAX_MEMORY_CONTENT_BYTES + 1)
+        if not isinstance(raw, bytes):
+            raise TypeError('redirected standard input must provide bytes')
+        if len(raw) > MAX_MEMORY_CONTENT_BYTES:
+            raise ValueError(
+                f'memory content exceeds the {MAX_MEMORY_CONTENT_BYTES}-byte '
+                'memory content limit; split it into coherent records or store '
+                'it as a source document for parser-managed chunking'
+            )
+        try:
+            content = raw.decode('utf-8')
+        except UnicodeDecodeError as exc:
+            raise ValueError('redirected standard input must be valid UTF-8') from exc
+    else:
+        # Injected text streams used by embedders and tests have no byte
+        # buffer. Their content still reaches the same UTF-8 byte validator.
+        content = source.read(MAX_MEMORY_CONTENT_BYTES + 1)
+    return validate_memory_content(content)
+
+
+def _emit_error(
+    message: str,
+    *,
+    json_mode: bool,
+    code: str,
+    title: str,
+) -> int:
+    if json_mode:
+        machine.emit_error(
+            message,
+            schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
+            code=code,
+        )
+    else:
+        term.step("fail", title, detail=message, stream=sys.stderr)
+    return exit_codes.FAILED
+
+
+def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
+    payload = result.as_payload()
+    if json_mode:
+        machine.emit_success(
+            payload,
+            schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
+        )
+        return
+
+    labels = {
+        RememberDisposition.CREATED: "new memory saved",
+        RememberDisposition.REAFFIRMED: "existing memory reaffirmed",
+        RememberDisposition.NEAR_DUPLICATE: "similar existing memory matched",
+    }
+    term.summary(
+        f"{labels[result.disposition]}: {payload['memory_id']}",
+        stream=sys.stdout,
+    )
+    workspace = payload['workspace_id'] or 'unattributed'
+    term.step(
+        "info",
+        "provenance",
+        detail=f"workspace: {workspace} | source: {payload['origin_subtype']}",
+        stream=sys.stdout,
+    )
+    for warning in result.warnings:
+        term.step("warn", "remembered with degraded policy", detail=warning)
+
+
+def cmd_remember(args) -> int:
+    """Keep one durable fact from direct text or redirected standard input."""
+    from daecore.cli.common import _load_config
+    from daecore.memory.access_lock import StoreAccessBusyError
+    from daecore.memory.store import (
+        MemoryStore,
+        MemoryStoreLockTimeout,
+        MemoryStoreWriteError,
+    )
+    from daecore.workspace.scope import current_process_scope
+
+    json_mode = bool(getattr(args, "json", False))
+    try:
+        content = _remember_content(getattr(args, "content", None))
+    except KeyboardInterrupt:
+        if json_mode:
+            machine.emit_error(
+                "input was interrupted; nothing was written",
+                schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
+                code="remember.interrupted",
+            )
+        else:
+            term.aborted("input interrupted; nothing was written", stream=sys.stderr)
+        return exit_codes.INTERRUPTED
+    except (TypeError, ValueError) as exc:
+        return _emit_error(
+            str(exc),
+            json_mode=json_mode,
+            code="remember.invalid_content",
+            title="memory write refused",
+        )
+    except Exception as exc:  # noqa: BLE001 -- contracted CLI boundary
+        if not json_mode:
+            raise
+        return _emit_error(
+            str(exc),
+            json_mode=True,
+            code="remember.failed",
+            title="memory input failed",
+        )
+
+    def _write() -> RememberWriteResult:
+        scope = current_process_scope()
+        store = MemoryStore(_load_config(args))
+        try:
+            result = store.remember(
+                content,
+                producer_id="cli",
+                workspace_id=scope.workspace_id if scope.resolved else None,
+            )
+        except BaseException:
+            # Preserve the write failure; a secondary cleanup error must not
+            # replace the authoritative mutation outcome.
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001 -- best-effort failure cleanup
+                pass
+            raise
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001 -- commit already returned durably
+            return replace(
+                result,
+                warnings=(*result.warnings, "store_close_failed_after_commit"),
+            )
+        return result
+
+    try:
+        result = _write()
+        if not isinstance(result, RememberWriteResult):
+            raise RuntimeError("remember engine did not return a typed result")
+    except KeyboardInterrupt:
+        if json_mode:
+            machine.emit_error(
+                "write outcome is unknown; inspect memory before retrying",
+                schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
+                code="remember.interrupted",
+            )
+        else:
+            term.aborted(
+                "write outcome is unknown; inspect memory before retrying",
+                stream=sys.stderr,
+            )
+        return exit_codes.INTERRUPTED
+    except (MemoryStoreLockTimeout, StoreAccessBusyError) as exc:
+        return _emit_error(
+            str(exc),
+            json_mode=json_mode,
+            code="remember.store_busy",
+            title="memory store busy",
+        )
+    except (TypeError, ValueError) as exc:
+        return _emit_error(
+            str(exc),
+            json_mode=json_mode,
+            code="remember.refused",
+            title="memory write refused",
+        )
+    except (MemoryStoreWriteError, OSError) as exc:
+        return _emit_error(
+            str(exc),
+            json_mode=json_mode,
+            code="remember.store_io_failed",
+            title="memory store I/O failed",
+        )
+    except Exception as exc:  # noqa: BLE001 -- contracted CLI boundary
+        if not json_mode:
+            raise
+        return _emit_error(
+            str(exc),
+            json_mode=True,
+            code="remember.failed",
+            title="memory write failed",
+        )
+    _render_success(result, json_mode=json_mode)
+    return exit_codes.OK
+
+
+__all__ = [
+    "REMEMBER_RESULT_SCHEMA_VERSION",
+    "_remember_content",
+    "_render_success",
+    "cmd_remember",
+]

@@ -98,7 +98,7 @@ def _seed(store, count: int = 3) -> list[str]:
         record = store.remember(
             f'A durable observation number {index}.',
             now=NOW + timedelta(minutes=index),
-        )
+        ).record
         _SEEDED_CONTENTS[record.id] = record.content
         ids.append(record.id)
     return ids

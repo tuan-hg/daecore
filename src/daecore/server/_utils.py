@@ -106,7 +106,10 @@ def _memory_health_block(config: Config) -> MemoryHealth:
         records = store.list_records(include_inactive=True)
         events = len(store.list_events())
         edges = len(store.list_edges())
-        from daecore.store.outbox import MAX_PROJECTION_ATTEMPTS, summarize_pending
+        from daecore.memory.projection_outbox import (
+            MAX_PROJECTION_ATTEMPTS,
+            summarize_pending,
+        )
 
         pending = store.backend.pending_projection(limit=None)
         backlog = summarize_pending(pending)

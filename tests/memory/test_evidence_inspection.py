@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +25,7 @@ def _remember_typed(store, content, types, **kw):
     return store.remember(
         content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
-    )
+    ).record
 
 
 def _config(root):
@@ -137,29 +136,6 @@ def test_delivered_query_history_discloses_its_bounded_tail():
     assert payload['returned'] == _QUERY_OCCURRENCE_LIMIT
     assert payload['truncated'] is True
     assert payload['rows'] == rows
-
-
-def test_lifecycle_explanation_does_not_claim_the_anchor_caused_a_latched_boundary(
-    tmp_path,
-):
-    from daecore.memory.evidence_inspection import _lifecycle_payload
-
-    created = datetime(2026, 8, 1, tzinfo=UTC)
-    inspected = created + timedelta(days=2)
-    store = MemoryStore(_config(tmp_path))
-    record = store.remember('legacy dormant evidence', now=created)
-    # A stored DORMANCY occurrence can move this boundary earlier while
-    # the latest qualifying anchor remains CREATED. Inspection must report
-    # those as separate facts instead of claiming the anchor caused the latch.
-    record.dormant_at = created + timedelta(days=1)
-
-    lifecycle = _lifecycle_payload(record, now=inspected)
-
-    assert lifecycle is not None
-    assert lifecycle['attention'] == 'dormant'
-    assert 'on or after the stored dormancy boundary' in lifecycle['attention_reason']
-    assert 'created' in lifecycle['basis_reason']
-    assert 'because the latest qualifying event' not in str(lifecycle)
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

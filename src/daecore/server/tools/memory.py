@@ -1,5 +1,4 @@
-"""Owned-memory write and lifecycle tools: remember, set_memory_tier,
-revive_memory.
+"""Owned-memory remember tool.
 
 Patchable parent-module helpers are resolved through the module at call time
 so patch.object(server, ...) in tests works. The @mcp.tool() decorator fires
@@ -8,13 +7,18 @@ at import time using the `mcp` instance created early in daecore.server.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.attribution import memory_producer_id
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from daecore.memory.remember import RememberWriteResult
 
 
 def _workspace_attribution_label(workspace_id: str | None) -> str:
@@ -60,40 +64,41 @@ def _lifecycle_line(record, *, now=None) -> str:
 
 
 def _format_remember_success_body(
-    record_id: str,
-    stored_record,
+    result: RememberWriteResult,
     *,
-    workspace_label: str,
-    agent_runtime: str | None,
     durable_outbox: bool,
 ) -> str:
+    payload = result.as_payload()
+    stored_record = result.record
     durability = (
         'canonical store + projection outbox committed (FULL)'
         if durable_outbox
         else 'canonical store committed (live projection queued in-process)'
     )
     lines = [
-        f"Stored `{record_id}`",
+        f"Stored `{payload['memory_id']}`",
+        f"disposition: {payload['disposition']}",
         f"facets: {', '.join(stored_record.content_types) or 'observation'}",
         _lifecycle_line(stored_record),
         f'durability: {durability}',
-        f"workspace: {workspace_label}",
-        f"source: {agent_runtime or 'unknown'}",
+        f"workspace: {_workspace_attribution_label(result.workspace_id)}",
+        f"source: {result.origin_subtype or 'unknown'}",
     ]
     from daecore.memory.schema import has_complete_facet_stamp
 
-    # A complete stamp is the normal case and needs no per-write commentary;
-    # report only the state an operator can act on, and name the repair verb.
+    # A complete stamp is the normal case and needs no per-write commentary.
+    # An incomplete readable write invalidates the classifier anchor in the
+    # same store transaction, so the exact journal-bound recovery is owed.
     if not has_complete_facet_stamp(
         stored_record.content_types,
         stored_record.facet_posteriors,
         stored_record.classifier_version,
         stored_record.tau_version,
     ):
-        lines.append(
-            'classification: unavailable; restamp pending '
-            '(daecore memory reclassify)'
-        )
+        lines.extend((
+            'classification: unavailable; no current facet stamp',
+            'operator recovery: daecore memory reclassify',
+        ))
     return '\n'.join(lines)
 
 
@@ -118,10 +123,10 @@ def remember(
     **Lifecycle:** a new record starts in `auto` tier mode, effectively
     `short`, and `active`. It becomes `long` automatically only after
     receipt-backed delivery in the top five results on three distinct UTC
-    dates inside a rolling 30-day window. A later exact-record tier action can
-    pin long retention when needed. Nothing is ever deleted or hidden by
-    storage pressure — only explicit forget/erase
-    removes content, and dormant memory stays fully searchable.
+    dates inside a rolling 30-day window. Agents do not operate lifecycle
+    controls. Nothing is deleted or hidden by storage pressure; dormant memory
+    stays fully searchable and only the operator's forget workflow removes
+    content.
 
     **Lazy-loaded tool discovery:** if a client exposes only matched tools and
     `remember` is not visible, discover/search for "Daecore remember write
@@ -140,8 +145,8 @@ def remember(
         content: the memory body — coherent free-form prose. State the
             insight directly; one distinct insight per call.
 
-    Returns: the new (or duplicate-reaffirmed) memory record's id and a
-    compact lifecycle summary.
+    Returns: the authoritative created, reaffirmed, or near-duplicate
+    disposition, full memory reference, provenance, and lifecycle summary.
     """
     import daecore.server as _s
     from daecore.memory.action_preflight import (
@@ -149,7 +154,7 @@ def remember(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.engine import RememberWriteResult
+    from daecore.memory.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
 
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
@@ -164,16 +169,14 @@ def remember(
     resolved_workspace_id = _scope.workspace_id if _scope.resolved else None
 
     store = _s._get_memory_store()
-    remember_kwargs = {
-        'workspace_id': resolved_workspace_id,
-        'producer_id': agent_runtime,
-    }
     prepared = prepare_memory_action(
         MemoryActionIntent.REMEMBER,
         store=store,
         content=content,
-        remember_kwargs=remember_kwargs,
+        workspace_id=resolved_workspace_id,
+        producer_id=memory_producer_id(agent_runtime),
     )
+    from daecore.memory.access_lock import StoreAccessBusyError
     if isinstance(prepared, MemoryActionRefusal):
         return prepared.as_text()
     assert prepared.content is not None
@@ -181,149 +184,38 @@ def remember(
     try:
         outcome = store.remember(
             prepared.content,
-            _return_result=True,
-            **prepared.remember_kwargs(),
+            workspace_id=prepared.workspace_id,
+            producer_id=prepared.producer_id,
         )
         if not isinstance(outcome, RememberWriteResult):
             raise TypeError("remember engine did not return a typed result")
-        stored = outcome.record
-        _s._notify_projection_drainer()
-    except (MemoryStoreWriteError, OSError) as e:
+    except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return f"ERROR: memory write was not persisted: {e}"
     except (TypeError, ValueError) as e:
         return f"ERROR: {e}"
 
+    try:
+        wakeup_deferred = _s._notify_projection_drainer() is False
+    except Exception:  # noqa: BLE001 -- patched/older host boundary
+        wakeup_deferred = True
+    if wakeup_deferred:
+        from dataclasses import replace
+
+        outcome = replace(
+            outcome,
+            warnings=(*outcome.warnings, 'projection_wakeup_deferred'),
+        )
+
     body = _format_remember_success_body(
-        stored.id,
-        stored,
-        workspace_label=_workspace_attribution_label(resolved_workspace_id),
-        agent_runtime=agent_runtime,
+        outcome,
         durable_outbox=True,
     )
-    body += f'\ndisposition: {outcome.disposition.value}'
-    if outcome.degradation_codes:
-        body += f"\ndegraded: {', '.join(outcome.degradation_codes)}"
+    if outcome.warnings:
+        body += f"\nwarnings: {', '.join(outcome.warnings)}"
     return _s._wrap_with_banner(
         'remember',
         body,
         hits=1,
         ms=None,
-        count_label=('memory', 'memories'),
-    )
-
-
-@mcp.tool()
-@mcp_tool_guard('set_memory_tier')
-def set_memory_tier(
-    memory_id: str,
-    mode: str = 'auto',
-    ctx: Context | None = None,
-) -> str:
-    """Set one owned memory revision's tier mode. Audited and reversible.
-
-    **Intent it answers:** this memory's expected durable usefulness is not
-    what the automatic policy derived — pin it, or hand it back to policy.
-
-    `mode='long'` is an explicit pin that never auto-demotes.
-    `mode='auto'` removes the pin and immediately recomputes
-    the effective tier from the revision's retained qualifying evidence.
-
-    Tier and attention are orthogonal: **changing tier never revives a
-    dormant revision.** Use `revive_memory` for that. Tier is a coarse
-    lifecycle judgment, never relevance, truth, or authority — it cannot
-    change what a query returns.
-
-    Applies only to an exact current owned revision; mirrored/imported
-    content has no Daecore tier.
-
-    Args:
-        memory_id: the exact memory id a recall or inspection returned.
-        mode: `'auto'` (default) or `'long'`.
-    """
-    import daecore.server as _s
-    from daecore.evidence_identity import EvidenceIdentityError
-    from daecore.memory.lifecycle import tier_mode_from_user_value
-    from daecore.memory.reference import resolve_owned_reference
-    from daecore.memory.store import MemoryStoreWriteError
-
-    requested = str(mode or 'auto').strip().lower()
-    resolved = tier_mode_from_user_value(requested)
-    if resolved is None:
-        return "ERROR: mode must be 'auto' or 'long'"
-    try:
-        store = _s._get_memory_store()
-        canonical = resolve_owned_reference(
-            store,
-            str(memory_id).strip(),
-            operation='a tier change',
-        )
-        record = store.set_tier_mode(canonical, resolved)
-        _s._notify_projection_drainer()
-    except EvidenceIdentityError as e:
-        return f"REFUSED: {e}"
-    except (MemoryStoreWriteError, OSError) as e:
-        return f"ERROR: tier change was not persisted: {e}"
-    except ValueError as e:
-        return f"ERROR: {e}"
-    body = '\n'.join([
-        f"Tier mode set for `{record.id}`",
-        _lifecycle_line(record),
-        'note: changing tier does not revive a dormant revision',
-    ])
-    return _s._wrap_with_banner(
-        'set_memory_tier', body, hits=1, ms=None,
-        count_label=('memory', 'memories'),
-    )
-
-
-@mcp.tool()
-@mcp_tool_guard('revive_memory')
-def revive_memory(
-    memory_id: str,
-    ctx: Context | None = None,
-) -> str:
-    """Revive one owned memory revision. Audited and reversible.
-
-    **Intent it answers:** this memory is still relevant to current work even
-    though nothing has qualified it recently.
-
-    Revival records a typed revival event and resets the attention deadline
-    **without changing the tier**. It applies only to an exact current owned
-    revision.
-
-    Reviving is not required to find a memory: dormant owned memory is always
-    reactively searchable and surfaces from an ordinary `recall`. Revive when
-    the record should also count as part of the active working set.
-
-    Args:
-        memory_id: the exact memory id a recall or inspection returned.
-    """
-    import daecore.server as _s
-    from daecore.evidence_identity import EvidenceIdentityError
-    from daecore.memory.reference import resolve_owned_reference
-    from daecore.memory.store import MemoryStoreWriteError
-
-    try:
-        store = _s._get_memory_store()
-        canonical = resolve_owned_reference(
-            store,
-            str(memory_id).strip(),
-            operation='a revival',
-        )
-        record = store.revive(canonical)
-        _s._notify_projection_drainer()
-    except EvidenceIdentityError as e:
-        return f"REFUSED: {e}"
-    except (MemoryStoreWriteError, OSError) as e:
-        return f"ERROR: revival was not persisted: {e}"
-    except ValueError as e:
-        return f"ERROR: {e}"
-    body = '\n'.join([
-        f"Revived `{record.id}`",
-        _lifecycle_line(record),
-        'note: revival resets the attention deadline and leaves tier unchanged',
-    ])
-    return _s._wrap_with_banner(
-        'revive_memory', body, hits=1, ms=None,
         count_label=('memory', 'memories'),
     )

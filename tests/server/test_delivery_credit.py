@@ -87,6 +87,28 @@ def _bundle(record, *, rank: int = 1, query: str = 'why is the gate closed'):
     }
 
 
+def _index_path(store) -> Path:
+    from daecore import storage
+
+    path = Path(store.memory_dir) / 'delivery-test-index.db'
+    if not path.exists():
+        conn = storage.open_db(path)
+        try:
+            storage.init_schema(conn, embed_dim=storage.EMBED_DIM)
+        finally:
+            conn.close()
+    return path
+
+
+def _acknowledge(token: str, *, store, **kwargs):
+    return delivery.acknowledge(
+        token,
+        store=store,
+        index_path=_index_path(store),
+        **kwargs,
+    )
+
+
 def _deliver_and_acknowledge(store, record, *, rank: int = 1, now=None):
     body = 'the rendered packet body'
     issued = delivery.issue_receipt(
@@ -98,7 +120,7 @@ def _deliver_and_acknowledge(store, record, *, rank: int = 1, now=None):
         now=now,
     )
     assert issued is not None, 'issuance is a precondition, not the assertion'
-    return delivery.acknowledge(
+    return _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest(body),
         store=store,
@@ -113,7 +135,7 @@ def _basis(store, record_id: str) -> str | None:
 
 
 def test_an_acknowledged_top_rank_delivery_actually_credits_the_record(store):
-    record = store.remember('a durable observation about the gate')
+    record = store.remember('a durable observation about the gate').record
     assert _basis(store, record.id) == MemoryEventType.CREATED.value
     before = store.get(record.id).dormant_at
 
@@ -130,7 +152,7 @@ def test_an_acknowledged_top_rank_delivery_actually_credits_the_record(store):
 
 
 def test_a_delivery_past_the_credit_cut_is_evidence_without_credit(store):
-    record = store.remember('a lower-ranked observation')
+    record = store.remember('a lower-ranked observation').record
     before = store.get(record.id).dormant_at
 
     result = _deliver_and_acknowledge(
@@ -143,8 +165,89 @@ def test_a_delivery_past_the_credit_cut_is_evidence_without_credit(store):
     assert store.get(record.id).dormant_at == before
 
 
+def test_late_ack_does_not_recreate_a_withdrawn_source_occurrence(store):
+    corpus_id = corp_ref('withdrawn-before-ack')
+    body = 'a source-only packet already delivered to the host'
+    issued = delivery.issue_receipt(
+        bundle={
+            'query': 'where did the withdrawn source go',
+            'items': [{
+                'memory_id': corpus_id,
+                'kind': 'source_projection',
+                'score_kind': 'corpus_fused',
+            }],
+        },
+        body=body,
+        episode='episode-withdrawal-race',
+        epoch=EPOCH,
+    )
+    assert issued is not None
+    digest = delivery.response_digest(body)
+
+    first = _acknowledge(
+        issued['token'],
+        response_digest_claim=digest,
+        store=store,
+        epoch=EPOCH,
+    )
+    second = _acknowledge(
+        issued['token'],
+        response_digest_claim=digest,
+        store=store,
+        epoch=EPOCH,
+    )
+
+    occurrence_id = 'occ_' + first['receipt_id'].removeprefix('rcpt_')
+    assert first['outcome'] == 'committed'
+    assert second['outcome'] == 'duplicate'
+    assert store.delivered_query(occurrence_id) is None
+
+
+def test_late_ack_keeps_live_memory_but_omits_withdrawn_source(store):
+    record = store.remember('a live memory delivered beside withdrawn source').record
+    corpus_id = corp_ref('withdrawn-beside-live-memory')
+    body = 'a mixed packet already delivered to the host'
+    issued = delivery.issue_receipt(
+        bundle={
+            'query': 'what remains after source withdrawal',
+            'items': [
+                {
+                    'memory_id': corpus_id,
+                    'kind': 'source_projection',
+                    'score_kind': 'corpus_fused',
+                },
+                {
+                    'memory_id': record.id,
+                    'kind': 'owned_memory',
+                    'revision_identity': record.correction_revision_identity,
+                    'score_kind': 'hybrid_fused',
+                },
+            ],
+        },
+        body=body,
+        episode='episode-mixed-withdrawal-race',
+        epoch=EPOCH,
+    )
+    assert issued is not None
+
+    result = _acknowledge(
+        issued['token'],
+        response_digest_claim=delivery.response_digest(body),
+        store=store,
+        epoch=EPOCH,
+    )
+
+    occurrence_id = 'occ_' + result['receipt_id'].removeprefix('rcpt_')
+    occurrence = store.delivered_query(occurrence_id)
+    assert result['outcome'] == 'committed'
+    assert result['credited'] == [record.id]
+    assert occurrence is not None
+    assert [link['memory_id'] for link in occurrence['links']] == [record.id]
+    assert occurrence['links'][0]['final_rank'] == 2
+
+
 def test_replaying_one_receipt_credits_once(store):
-    record = store.remember('an observation acknowledged twice')
+    record = store.remember('an observation acknowledged twice').record
     body = 'the rendered packet body'
     issued = delivery.issue_receipt(
         bundle=_bundle(record),
@@ -155,11 +258,11 @@ def test_replaying_one_receipt_credits_once(store):
     assert issued is not None
     digest = delivery.response_digest(body)
 
-    first = delivery.acknowledge(
+    first = _acknowledge(
         issued['token'], response_digest_claim=digest, store=store, epoch=EPOCH,
     )
     after_first = store.get(record.id).dormant_at
-    second = delivery.acknowledge(
+    second = _acknowledge(
         issued['token'], response_digest_claim=digest, store=store, epoch=EPOCH,
     )
 
@@ -169,7 +272,7 @@ def test_replaying_one_receipt_credits_once(store):
 
 
 def test_a_wrong_response_digest_earns_nothing(store):
-    record = store.remember('an observation nobody received')
+    record = store.remember('an observation nobody received').record
     issued = delivery.issue_receipt(
         bundle=_bundle(record),
         body='the rendered packet body',
@@ -178,7 +281,7 @@ def test_a_wrong_response_digest_earns_nothing(store):
     )
     assert issued is not None
 
-    result = delivery.acknowledge(
+    result = _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest('a different body'),
         store=store,
@@ -190,14 +293,14 @@ def test_a_wrong_response_digest_earns_nothing(store):
 
 
 def test_a_stale_epoch_earns_nothing(store):
-    record = store.remember('an observation from the previous epoch')
+    record = store.remember('an observation from the previous epoch').record
     body = 'the rendered packet body'
     issued = delivery.issue_receipt(
         bundle=_bundle(record), body=body, episode='episode-1', epoch=EPOCH,
     )
     assert issued is not None
 
-    result = delivery.acknowledge(
+    result = _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest(body),
         store=store,
@@ -217,7 +320,7 @@ def test_settlement_is_refused_while_the_installation_is_disabled(
     # a store that is being torn down.
     from daecore.sentinel.lifecycle import sentinel_path
 
-    record = store.remember('an observation during shutdown')
+    record = store.remember('an observation during shutdown').record
     body = 'the rendered packet body'
     issued = delivery.issue_receipt(
         bundle=_bundle(record), body=body, episode='episode-1', epoch=EPOCH,
@@ -228,7 +331,7 @@ def test_settlement_is_refused_while_the_installation_is_disabled(
     sentinel.parent.mkdir(parents=True, exist_ok=True)
     sentinel.write_text('disabled', encoding='utf-8')
 
-    result = delivery.acknowledge(
+    result = _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest(body),
         store=store,
@@ -242,7 +345,7 @@ def test_settlement_is_refused_while_the_installation_is_disabled(
     # Retryable means retryable: with the sentinel cleared the same token
     # still settles, so a maintenance window costs latency, not credit.
     sentinel.unlink()
-    retried = delivery.acknowledge(
+    retried = _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest(body),
         store=store,
@@ -288,7 +391,7 @@ def test_settlement_rejects_a_boolean_rank_before_recording_credit(store):
     """The store boundary must agree with the derivation's strict rank check."""
     from daecore.time_utils import format_time
 
-    record = store.remember('an observation with a forged boolean rank')
+    record = store.remember('an observation with a forged boolean rank').record
     at = record.created_at + timedelta(seconds=1)
 
     with pytest.raises(ValueError, match='contiguous positive integer ranks'):
@@ -339,7 +442,7 @@ def test_the_drain_advances_the_epoch_under_the_maintenance_fence(
 def test_the_drain_never_waits_for_an_ack_the_blocked_transport_cannot_deliver(
     store, monkeypatch,
 ):
-    record = store.remember('an outstanding delivery at the maintenance fence')
+    record = store.remember('an outstanding delivery at the maintenance fence').record
     issued = delivery.issue_receipt(
         bundle=_bundle(record),
         body='body',
@@ -385,7 +488,7 @@ def test_quiesce_advances_the_epoch_even_when_the_process_lost_its_outstanding_s
 
 
 def test_missing_revision_identity_is_retained_evidence_without_credit(store):
-    record = store.remember('a result whose exact delivered revision is unknown')
+    record = store.remember('a result whose exact delivered revision is unknown').record
     bundle = _bundle(record)
     bundle['items'][0]['revision_identity'] = None
     body = 'the rendered packet body'
@@ -397,7 +500,7 @@ def test_missing_revision_identity_is_retained_evidence_without_credit(store):
     )
     assert issued is not None
 
-    result = delivery.acknowledge(
+    result = _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest(body),
         store=store,
@@ -410,7 +513,7 @@ def test_missing_revision_identity_is_retained_evidence_without_credit(store):
 
 
 def test_delivery_credit_uses_the_delivery_instant_not_the_later_ack_instant(store):
-    record = store.remember('a result delivered just before midnight')
+    record = store.remember('a result delivered just before midnight').record
     issued_at = (record.created_at + timedelta(days=1)).replace(
         hour=23,
         minute=59,
@@ -428,7 +531,7 @@ def test_delivery_credit_uses_the_delivery_instant_not_the_later_ack_instant(sto
     )
     assert issued is not None
 
-    result = delivery.acknowledge(
+    result = _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest(body),
         store=store,
@@ -446,7 +549,7 @@ def test_delivery_credit_uses_the_delivery_instant_not_the_later_ack_instant(sto
 
 
 def test_receipt_ttl_and_skew_bound_a_late_acknowledgement(store):
-    record = store.remember('an observation acknowledged far too late')
+    record = store.remember('an observation acknowledged far too late').record
     body = 'the rendered packet body'
     issued_at = datetime(2026, 8, 1, 12, 0, 0, tzinfo=UTC)
     issued = delivery.issue_receipt(
@@ -458,7 +561,7 @@ def test_receipt_ttl_and_skew_bound_a_late_acknowledgement(store):
     )
     assert issued is not None
 
-    result = delivery.acknowledge(
+    result = _acknowledge(
         issued['token'],
         response_digest_claim=delivery.response_digest(body),
         store=store,
@@ -472,7 +575,7 @@ def test_receipt_ttl_and_skew_bound_a_late_acknowledgement(store):
 
 def test_the_store_path_is_never_a_plaintext_fallback(store, tmp_path):
     assert isinstance(Path(tmp_path), Path)
-    record = store.remember('an observation with a stored body')
+    record = store.remember('an observation with a stored body').record
     _deliver_and_acknowledge(store, record)
     blob = (tmp_path / 'memory').rglob('*')
     for path in blob:

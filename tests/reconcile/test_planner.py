@@ -22,7 +22,7 @@ def test_two_diffs_yield_exactly_the_mapped_rules():
     package = {'schema_version': CURRENT_SCHEMA, 'embedder_fingerprint': 'gte', 'classifier_version': 'v2'}
     plan = plan_reconciliations(stored, package)
     assert [r.name for r in plan] == ['classifier']
-    assert plan[0].command == ['memory', 'reclassify', '--all']
+    assert plan[0].command == ['memory', 'reclassify']
 
 
 def test_schema_and_classifier_diff_orders_refresh_before_reclassify():

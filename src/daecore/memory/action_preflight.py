@@ -1,4 +1,4 @@
-"""Shared preparation for agent-facing memory lifecycle actions.
+"""Shared preparation for agent-facing memory mutation actions.
 
 Public MCP adapters use this module to normalize one request and reject cheap,
 deterministic failures before a correction replacement is minted.  The prepared
@@ -63,10 +63,8 @@ class PreparedMemoryAction:
     correction_reason: str | None = None
     evidence_refs: tuple[str, ...] = ()
     correction_id: str | None = None
-    remember_options: tuple[tuple[str, object], ...] = ()
-
-    def remember_kwargs(self) -> dict[str, object]:
-        return dict(self.remember_options)
+    producer_id: str | None = None
+    workspace_id: str | None = None
 
 
 class MemoryActionValidationError(ValueError):
@@ -82,21 +80,6 @@ def _refuse(
     message: str,
 ) -> MemoryActionRefusal:
     return MemoryActionRefusal(action=action, code=code, message=message)
-
-
-def _normalize_remember_options(
-    remember_kwargs: Mapping[str, Any] | None,
-) -> tuple[tuple[str, object], ...]:
-    options: list[tuple[str, object]] = []
-    for raw_key, raw_value in sorted(dict(remember_kwargs or {}).items()):
-        key = str(raw_key)
-        value: object = raw_value
-        if not isinstance(value, str | int | float | bool | Enum | type(None)):
-            raise TypeError(
-                f"remember option {key!r} must be an immutable scalar or enum"
-            )
-        options.append((key, value))
-    return tuple(options)
 
 
 def _normalize_evidence_refs(
@@ -342,7 +325,8 @@ def prepare_memory_action(
     evidence_refs: list[str] | None = None,
     correction_id: str | None = None,
     evidence_ref_resolver: EvidenceRefResolver | None = None,
-    remember_kwargs: Mapping[str, Any] | None = None,
+    producer_id: str | None = None,
+    workspace_id: str | None = None,
 ) -> PreparedActionResult:
     """Normalize and cheaply validate one public agent-facing mutation."""
 
@@ -356,24 +340,35 @@ def prepare_memory_action(
         )
 
     if intent is MemoryActionIntent.REMEMBER:
-        if not isinstance(content, str) or not content.strip():
+        from daecore.memory.schema import validate_memory_content
+
+        try:
+            normalized_content = validate_memory_content(content)
+        except (TypeError, ValueError) as exc:
             return _refuse(
                 intent,
                 "action_preflight.invalid_content",
-                "remember content must be a non-empty string.",
+                str(exc),
             )
-        try:
-            options = _normalize_remember_options(remember_kwargs)
-        except TypeError as exc:
+        if not isinstance(producer_id, str) or not producer_id.strip():
             return _refuse(
                 intent,
-                "action_preflight.invalid_options",
-                str(exc),
+                "action_preflight.invalid_provenance",
+                "remember requires a trusted producer identity.",
+            )
+        if workspace_id is not None and (
+            not isinstance(workspace_id, str) or not workspace_id.strip()
+        ):
+            return _refuse(
+                intent,
+                "action_preflight.invalid_provenance",
+                "remember workspace identity must be a non-empty string or null.",
             )
         return PreparedMemoryAction(
             action=intent,
-            content=content,
-            remember_options=options,
+            content=normalized_content,
+            producer_id=producer_id.strip(),
+            workspace_id=workspace_id.strip() if workspace_id is not None else None,
         )
 
     if intent is MemoryActionIntent.REVERT:

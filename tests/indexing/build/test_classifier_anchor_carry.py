@@ -1,7 +1,7 @@
 """A published generation must keep the served classifier anchor.
 
 `classifier_version` records the classifier the STORED DATA carries. Only
-`memory reclassify --all` moves it, writing the index and the store together so
+`memory reclassify` moves it, writing the index and the store together so
 the reconcile registry can compare them.
 
 A build publishes a fresh database. Without an explicit carry-forward the key is

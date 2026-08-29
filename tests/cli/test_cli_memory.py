@@ -50,6 +50,36 @@ def test_creation_tier_and_removed_search_tier_are_rejected(argv: list[str]) -> 
         build_parser().parse_args(argv)
 
 
+def test_visible_revert_correction_command_restores_the_exact_target(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    from daecore.cli import exit_codes
+    from daecore.cli.memory_commands import verbs
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.store import MemoryStore
+
+    store = MemoryStore(tmp_path)
+    try:
+        target = store.remember('the retained correction target').record
+        correction = supersede_record(
+            store,
+            target.id,
+            reason='retire an incorrect statement',
+        )
+        monkeypatch.setattr(verbs, '_memory_store', lambda _args: store)
+
+        code = verbs.cmd_correction_revert(types.SimpleNamespace(
+            correction_id=correction['correction_id'],
+            reason='restore the correct statement',
+        ))
+
+        assert code == exit_codes.OK
+        assert store.get(target.id).is_current
+        assert target.id in capsys.readouterr().out
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize('by_value', ['created_at', 'valid_at', 'observed_at'])
 def test_forget_by_flag_is_rejected(by_value: str) -> None:
     # The `forget --by` selector was removed: --before now compares created_at
@@ -314,8 +344,7 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     import json
 
     from daecore.cli.common import _load_config
-    from daecore.cli.memory_commands import cmd_memory_map
-    from daecore.cli.memory_commands.inventory import MEMORY_MAP_SCHEMA_VERSION
+    from daecore.cli.memory_commands.inventory import MEMORY_MAP_SCHEMA_VERSION, cmd_memory_map
     from daecore.memory.store import MemoryStore
     from tests._helpers.records import make_record
 

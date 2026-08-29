@@ -24,13 +24,14 @@ def cmd_memory_map(args):
     section absorbed the retired `memory graph` leaf. Index health stays with
     `reports stats`.
     """
-    import daecore.cli.memory_commands as _pkg
+    from daecore.cli.common import _load_config
+    from daecore.cli.memory_commands.common import _memory_store
     from daecore.memory import memory_graph_report
     from daecore.memory.inventory import filter_memory_records, memory_inventory_report
     from daecore.observability.query_log import summarize_retrieval_activity
 
-    config = _pkg._load_config(args)
-    store = _pkg._memory_store(args)
+    config = _load_config(args)
+    store = _memory_store(args)
     filters_requested = bool(
         args.type or args.tier or args.tier_mode or args.attention
         or args.workspace or args.all
@@ -310,7 +311,7 @@ def _inventory_health_rows(
             'Classification',
             separator.join([
                 f'{pending:,} restamp pending',
-                f'{arrow} daecore memory reclassify',
+                'run daecore memory reclassify',
             ]),
         ))
     else:

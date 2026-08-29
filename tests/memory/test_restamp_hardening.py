@@ -72,7 +72,7 @@ def _restamped_events(store, record_id: str) -> list:
 
 def test_tampered_content_is_quarantined_before_restamp(tmp_path):
     with _store(tmp_path) as store:
-        record = store.remember('The original text.', now=NOW)
+        record = store.remember('The original text.', now=NOW).record
         change = restamp_from_stamps(record, _stamps())
         conn = store.backend._connection()
         row = conn.execute(
@@ -100,7 +100,7 @@ def test_tampered_content_is_quarantined_before_restamp(tmp_path):
 
 def test_repeating_identical_restamp_is_a_durable_noop(tmp_path):
     with _store(tmp_path) as store:
-        record = store.remember('A stable classifier input.', now=NOW)
+        record = store.remember('A stable classifier input.', now=NOW).record
         assert restamp_records(store, [record], classifier=_Classifier()) == 1
         first = store.get(record.id)
         assert first is not None
@@ -122,7 +122,7 @@ def test_progress_reaches_complete_only_after_the_store_commit(
     seen: list[int] = []
     with _store(tmp_path) as store:
         records = [
-            store.remember(f'Progress record {index}.', now=NOW)
+            store.remember(f'Progress record {index}.', now=NOW).record
             for index in range(3)
         ]
         original = store.apply_facet_restamps

@@ -967,9 +967,9 @@ class TestMemoryAxisScoping:
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
             try:
-                clean_a = store.remember("stale marker record alpha")
-                clean_b = store.remember("stale marker record beta")
-                stranded = store.remember("stale marker record stranded")
+                clean_a = store.remember("stale marker record alpha").record
+                clean_b = store.remember("stale marker record beta").record
+                stranded = store.remember("stale marker record stranded").record
 
                 class _StaleSearcher:
                     def _rowids_for_memory(self, *a, **k):
@@ -1011,8 +1011,8 @@ class TestMemoryAxisScoping:
                 SimpleNamespace(repo_root=Path(td), memory_root=Path(td) / "m")
             )
             try:
-                indexed = store.remember("union guard record alpha")
-                not_returned = store.remember("union guard record beta")
+                indexed = store.remember("union guard record alpha").record
+                not_returned = store.remember("union guard record beta").record
 
                 class _CleanSearcher:
                     def _rowids_for_memory(self, *a, **k):

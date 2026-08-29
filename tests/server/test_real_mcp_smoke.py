@@ -152,6 +152,51 @@ class RealMcpImportTests:
             "    pass\n"
             "else:\n"
             "    raise AssertionError('health accepted an unknown argument')\n"
+            "remember = tools['remember']\n"
+            "assert set(remember.parameters['properties']) == {'content'}, "
+            "remember.parameters\n"
+            "try:\n"
+            "    remember.fn_metadata.arg_model.model_validate("
+            "{'content': 'valid', 'origin': 'forged'})\n"
+            "except ValidationError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('remember accepted forged provenance')\n"
+            "print('OK')\n"
+        )
+        result = _run(probe)
+        assert result.returncode == 0, (
+            f"probe failed: rc={result.returncode}\n"
+            f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+        )
+        assert result.stdout.strip() == 'OK', result.stdout
+
+    def test_registered_remember_stamps_fallback_host_provenance(self):
+        """The real registered call has one content-only trusted interface."""
+        probe = (
+            "import asyncio, os, tempfile\n"
+            "from pathlib import Path\n"
+            "with tempfile.TemporaryDirectory(dir=r'C:\\\\tmp') as raw:\n"
+            "    os.environ['DAECORE_HOME'] = str(Path(raw) / 'home')\n"
+            "    os.environ['DAECORE_MODELS_HOME'] = str(Path(raw) / 'models')\n"
+            "    os.environ['DAECORE_MODELS_READ_ONLY'] = '1'\n"
+            "    os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'\n"
+            "    import daecore.server as srv\n"
+            "    from daecore.memory import engine\n"
+            "    engine._get_write_classifier = lambda: None\n"
+            "    tool = srv.mcp._tool_manager._tools['remember']\n"
+            "    assert set(tool.parameters['properties']) == {'content'}\n"
+            "    body = asyncio.run(tool.run(\n"
+            "        {'content': 'Registered fallback provenance proof'}, None\n"
+            "    ))\n"
+            "    assert 'disposition: created' in body, body\n"
+            "    assert 'source: host-agent' in body, body\n"
+            "    record = srv._get_memory_store().list_records()[0]\n"
+            "    assert record.origin_subtype == 'host-agent'\n"
+            "    drainer = srv._state._outbox_drainer\n"
+            "    if drainer is not None:\n"
+            "        drainer.stop()\n"
+            "    srv._get_memory_store().close()\n"
             "print('OK')\n"
         )
         result = _run(probe)
@@ -230,9 +275,19 @@ async def main():
                 assert "daecore://capabilities" in initialized.instructions
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
-                assert "health" in names, names
-                assert "recall" in names, names
-                assert "recall_history" in names, names
+                assert set(names) == {{
+                    "annotate_memory",
+                    "health",
+                    "inspect_memory",
+                    "merge_memories",
+                    "recall",
+                    "recall_history",
+                    "recall_timeline",
+                    "refresh_archive",
+                    "remember",
+                    "revert_correction",
+                    "supersede_memory",
+                }}, names
                 resources = await session.list_resources()
                 resource_uris = {{str(resource.uri) for resource in resources.resources}}
                 assert "daecore://capabilities" in resource_uris, resource_uris
@@ -248,6 +303,16 @@ async def main():
                 # query embedding and still crosses the full MCP tool boundary.
                 history = await session.call_tool("recall_history", {{}})
                 assert not getattr(history, "isError", False), history
+                remembered = await session.call_tool(
+                    "remember",
+                    {{"content": "Real registered MCP remember path preserves durable rights."}},
+                )
+                assert not getattr(remembered, "isError", False), remembered
+                remembered_text = "\\n".join(
+                    getattr(block, "text", "") for block in remembered.content
+                )
+                assert "disposition: created" in remembered_text, remembered_text
+                assert "mem_" in remembered_text, remembered_text
                 print("OK", len(names))
     finally:
         if pidfile.exists():

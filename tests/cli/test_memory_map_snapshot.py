@@ -3,7 +3,7 @@ import types
 
 
 def test_memory_map_reads_records_and_edges_once(monkeypatch, tmp_path, capsys):
-    from daecore.cli import memory_commands
+    from daecore.cli.memory_commands import common
     from daecore.cli.memory_commands.inventory import cmd_memory_map
 
     class CountingStore:
@@ -22,10 +22,9 @@ def test_memory_map_reads_records_and_edges_once(monkeypatch, tmp_path, capsys):
             return []
 
     store = CountingStore()
-    monkeypatch.setattr(memory_commands, '_memory_store', lambda _args: store)
+    monkeypatch.setattr(common, '_memory_store', lambda _args: store)
     monkeypatch.setattr(
-        memory_commands,
-        '_load_config',
+        'daecore.cli.common._load_config',
         lambda _args: types.SimpleNamespace(index_path=tmp_path / 'index.db'),
     )
     monkeypatch.setattr(
@@ -41,3 +40,33 @@ def test_memory_map_reads_records_and_edges_once(monkeypatch, tmp_path, capsys):
     capsys.readouterr()
     assert store.record_reads == 1
     assert store.edge_reads == 1
+
+
+def test_record_restamp_debt_advertises_the_exact_recovery_command():
+    from daecore.cli.memory_commands.inventory import _inventory_health_rows
+
+    current = {
+        'safety': {
+            'classification_pending': 2,
+            'legacy_content_truncated': 0,
+        },
+    }
+    report = {
+        'projection': {
+            'projectable_records': 0,
+            'indexed_rows': 0,
+            'missing_from_index': 0,
+            'extra_in_index': 0,
+        },
+    }
+
+    rows = _inventory_health_rows(
+        report,
+        current,
+        arrow='->',
+        separator=' | ',
+    )
+    rendered = ' '.join(value for _status, _label, value in rows)
+
+    assert '2 restamp pending' in rendered
+    assert 'run daecore memory reclassify' in rendered

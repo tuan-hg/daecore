@@ -58,7 +58,6 @@ from daecore.storage.chunk_projection import (  # noqa: F401
     pack_float32,
     recreate_vec_chunks,
     refresh_chunk_projection,
-    reset_corpus,
     resolve_chunk_id,
     stage_chunk,
     stage_chunk_parent,

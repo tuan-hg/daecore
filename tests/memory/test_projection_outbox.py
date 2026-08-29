@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ import pytest
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import Origin
+from daecore.memory.record_holds import payload_sha256
 from daecore.memory.schema import (
     MemoryEvent,
     MemoryEventType,
@@ -20,6 +22,7 @@ from daecore.memory.schema import (
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
 from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+from tests._helpers.evidence_ids import corp_ref
 
 
 def _record(content: str = 'durable body') -> MemoryRecord:
@@ -356,7 +359,7 @@ def test_outbox_coalesces_latest_operation_and_tracks_failure(tmp_path) -> None:
 def test_new_write_during_projection_cannot_be_acknowledged_as_old_work(
     tmp_path,
 ) -> None:
-    from daecore.store.outbox import OutboxDrainer
+    from daecore.memory.projection_outbox import OutboxDrainer
 
     backend = _backend(tmp_path)
     old = _imported_record('old body')
@@ -390,7 +393,7 @@ def test_new_write_during_projection_cannot_be_acknowledged_as_old_work(
 def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.store.outbox import OutboxDrainer
+    from daecore.memory.projection_outbox import OutboxDrainer
 
     backend = _backend(tmp_path)
     record = _record()
@@ -422,7 +425,7 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
-    from daecore.store.outbox import OutboxDrainer, ProjectionDeferred
+    from daecore.memory.projection_outbox import OutboxDrainer, ProjectionDeferred
 
     backend = _backend(tmp_path)
     record = _record()
@@ -452,7 +455,7 @@ def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
     and stranded healthy records outside the index until a full refresh.
     """
     from daecore.inference.model.registry import ModelStagingInProgress
-    from daecore.store.outbox import OutboxDrainer
+    from daecore.memory.projection_outbox import OutboxDrainer
 
     backend = _backend(tmp_path)
     record = _record()
@@ -475,7 +478,7 @@ def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
 
 def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> None:
     """An empty 300ms poll is not a background execution."""
-    from daecore.store.outbox import OutboxDrainer
+    from daecore.memory.projection_outbox import OutboxDrainer
 
     class EmptyBackend:
         def pending_projection(self, *, limit=None, max_attempts=None):
@@ -501,6 +504,151 @@ def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> N
     assert drainer._drain_if_pending() == 0
 
 
+def test_query_withdrawal_journal_shares_the_source_transaction() -> None:
+    from daecore.memory.projection_outbox import enqueue_query_result_withdrawals
+
+    conn = sqlite3.connect(':memory:')
+    conn.execute(
+        'CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
+    )
+    conn.execute('BEGIN')
+    enqueue_query_result_withdrawals(conn, [corp_ref('rolled-back-result')])
+    conn.rollback()
+
+    assert conn.execute('SELECT COUNT(*) FROM daecore_meta').fetchone()[0] == 0
+
+
+def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:
+    from daecore.memory.projection_outbox import (
+        OutboxDrainer,
+        QueryResultWithdrawal,
+    )
+
+    result_id = corp_ref('withdrawal-replay')
+
+    class EmptyBackend:
+        def pending_projection(self, *, limit=None, max_attempts=None):
+            return []
+
+    class CrashOnceJournal:
+        acknowledged = False
+        attempts = 0
+
+        def pending(self, *, limit=100):
+            assert limit >= 1
+            return [] if self.acknowledged else [
+                QueryResultWithdrawal('query_result_withdrawal.v1.test', (result_id,))
+            ]
+
+        def apply(self, item, consumer):
+            consumer(item.result_ids)
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError('crash after canonical cleanup commit')
+            self.acknowledged = True
+            return True
+
+    journal = CrashOnceJournal()
+    withdrawn: set[str] = set()
+    drainer = OutboxDrainer(
+        EmptyBackend(),
+        project=lambda _record: None,
+        remove=lambda _record_id: None,
+        withdrawal_journal=journal,
+        withdraw_results=lambda result_ids: withdrawn.update(result_ids),
+        start=False,
+    )
+
+    assert drainer.drain_once() == 0
+    assert withdrawn == {result_id}
+    assert not journal.acknowledged
+    drainer._withdrawal_poll_at = 0.0
+    assert drainer.drain_once() == 1
+    assert withdrawn == {result_id}
+    assert journal.acknowledged
+
+
+@pytest.mark.usefixtures('index_and_store_write_authority')
+def test_query_withdrawal_replay_preserves_a_reappeared_result(tmp_path) -> None:
+    from daecore import storage
+    from daecore.memory.projection_outbox import (
+        IndexQueryWithdrawalJournal,
+        enqueue_query_result_withdrawals,
+    )
+    from daecore.storage import index_generations as gens
+    from tests._helpers.chunks import projected_chunk
+
+    base = tmp_path / 'index.db'
+    generation = gens.begin_generation(base)
+    conn = storage.open_db(generation)
+    try:
+        storage.init_schema(conn, embed_dim=3)
+        restored = projected_chunk('content-addressed result restored after cleanup')
+        storage.insert_chunk(
+            conn,
+            chunk=restored,
+            embedding=[0.0, 0.0, 0.0],
+            now_epoch=1,
+        )
+        restored_id = storage.resolve_chunk_id(
+            restored,
+            workspace_id=restored['workspace_id'],
+        )
+        absent_id = corp_ref('still-absent-result')
+        enqueue_query_result_withdrawals(
+            conn,
+            [restored_id, absent_id],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    gens.commit_generation(base, generation)
+
+    journal = IndexQueryWithdrawalJournal(base)
+    pending = journal.pending()
+    assert len(pending) == 1
+    withdrawn: list[tuple[str, ...]] = []
+
+    assert journal.apply(pending[0], withdrawn.append)
+    assert withdrawn == [(absent_id,)]
+    assert journal.pending() == []
+
+
+def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
+    from daecore.memory.projection_outbox import OutboxDrainer
+
+    class EmptyBackend:
+        def pending_projection(self, *, limit=None, max_attempts=None):
+            return []
+
+    class EmptyJournal:
+        calls = 0
+
+        def pending(self, *, limit=100):
+            self.calls += 1
+            return []
+
+        def apply(self, _item, _consumer):
+            raise AssertionError('an empty journal has nothing to apply')
+
+    journal = EmptyJournal()
+    drainer = OutboxDrainer(
+        EmptyBackend(),
+        project=lambda _record: None,
+        remove=lambda _record_id: None,
+        withdrawal_journal=journal,
+        withdraw_results=lambda _result_ids: None,
+        start=False,
+    )
+
+    assert drainer._has_pending_work() is False
+    assert drainer._has_pending_work() is False
+    assert journal.calls == 1
+    drainer._withdrawal_poll_at = 0.0
+    assert drainer._has_pending_work() is False
+    assert journal.calls == 2
+
+
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_snapshot_replacement_rebuilds_outbox_from_current_records(tmp_path) -> None:
     backend = _backend(tmp_path)
@@ -521,6 +669,56 @@ def test_snapshot_replacement_rebuilds_outbox_from_current_records(tmp_path) -> 
         (old.id, 'delete'),
         (new.id, 'upsert'),
     ]
+
+
+@pytest.mark.parametrize('replacement', ['snapshot', 'portable'])
+@pytest.mark.usefixtures('offline_store_replacement_authority')
+def test_full_replacement_requeues_a_delete_for_each_held_survivor(
+    tmp_path, replacement,
+) -> None:
+    backend = _backend(tmp_path)
+    held = _record(f'{replacement} held body')
+    replacement_record = _record(f'{replacement} visible replacement')
+    backend.commit_remember(held, _event(held))
+    conn = backend._connection()
+    raw_payload = conn.execute(
+        'SELECT payload FROM records WHERE id = ?', (held.id,),
+    ).fetchone()[0]
+    conn.execute(
+        'INSERT INTO record_holds ('
+        'record_id, payload_sha256, hold_type, reason_code, '
+        'validator_identity, runtime_identity, record_schema_version, '
+        'created_at, last_checked_at'
+        ") VALUES (?, ?, 'quarantined', 'test_hold', 'prior-validator', "
+        "'test-runtime', 5, '2026-01-01T00:00:00Z', "
+        "'2026-01-01T00:00:00Z')",
+        (held.id, payload_sha256(raw_payload)),
+    )
+    conn.commit()
+
+    if replacement == 'snapshot':
+        backend.replace_snapshot_contents(
+            records={replacement_record.id: replacement_record},
+            events=[],
+            edges={},
+            bindings=[],
+        )
+    else:
+        backend.commit_portable_import(
+            records={replacement_record.id: replacement_record},
+            events=[],
+            edges={},
+            bindings=[],
+            conversations=[],
+        )
+
+    pending = {
+        item.record_id: item.op for item in backend.pending_projection()
+    }
+    assert pending == {
+        held.id: 'delete',
+        replacement_record.id: 'upsert',
+    }
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')

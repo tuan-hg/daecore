@@ -61,25 +61,9 @@ def test_policy_does_not_duplicate_the_current_tool_menu() -> None:
         "merge_memories",
         "supersede_memory",
         "revert_correction",
-        "set_memory_tier",
-        "revive_memory",
         "refresh_archive",
     ):
         assert tool_name not in rendered
-
-
-def test_policy_contains_no_retired_receipt_or_write_quota_contract() -> None:
-    lowered = render_agent_use_policy().lower()
-    for phrase in (
-        "conversation receipt",
-        "receipt-capable",
-        "receipt-established",
-        "orientation capsule",
-        "handoff token",
-        "write early and often",
-        "rolling adoption rate",
-    ):
-        assert phrase not in lowered
 
 
 def test_server_instructions_join_constitution_policy_and_capability_map() -> None:

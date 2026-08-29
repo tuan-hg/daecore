@@ -62,7 +62,7 @@ def _reconcile_native_records(
     withdrawal_events: list[MemoryEvent] = []
     state_updates: dict[str, Any | None] = {}
     with store._locked():
-        records = store._backend._read_records()
+        records = store._backend.read_records()
         prior_states = store._backend.read_mirror_presence_states()
         for record in records.values():
             if not _record_belongs_to_native_source(record, source):

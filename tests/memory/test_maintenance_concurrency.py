@@ -51,7 +51,7 @@ def test_a_tier_change_does_not_revive_a_dormant_revision(tmp_path) -> None:
     born = NOW - timedelta(days=200)
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember("an untouched claim", now=born)
+        record = store.remember("an untouched claim", now=born).record
         assert store.get(record.id).attention_state(NOW) is Attention.DORMANT
 
         pinned = store.set_tier_mode(record.id, TierMode.PINNED_LONG, now=NOW)
@@ -63,29 +63,13 @@ def test_a_tier_change_does_not_revive_a_dormant_revision(tmp_path) -> None:
         store.close()
 
 
-def test_an_explicit_revival_is_what_brings_a_dormant_revision_back(tmp_path) -> None:
-    born = NOW - timedelta(days=200)
-    store = MemoryStore(tmp_path)
-    try:
-        record = store.remember("an untouched claim", now=born)
-
-        revived = store.revive(record.id, now=NOW)
-
-        assert revived.attention_state(NOW) is Attention.ACTIVE
-        assert revived.dormant_at == NOW + SHORT_DORMANCY
-        assert revived.dormancy_basis_event_type == MemoryEventType.REVIVED.value
-        assert _derived_matches_stored(store, record.id, now=NOW)
-    finally:
-        store.close()
-
-
 def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
     tmp_path,
 ) -> None:
     iterations = 30
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember("hot record kept alive by confirmations")
+        record = store.remember("hot record kept alive by confirmations").record
         start = threading.Barrier(2)
         errors: list[Exception] = []
 

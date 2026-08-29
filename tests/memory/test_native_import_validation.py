@@ -1,0 +1,67 @@
+"""Native-import mapping reports shared content-validation failures honestly."""
+
+from __future__ import annotations
+
+import hashlib
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory.native_import import (
+    SOURCE_CODEX,
+    NativeImportReport,
+    NativeMemoryChunk,
+    NativeMemoryFile,
+    NativeMemorySource,
+)
+from daecore.memory.native_import.mapping import _import_chunk
+from daecore.memory.store import MemoryStore
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path) -> None:
+    source_path = tmp_path / 'native'
+    item_path = source_path / 'raw_memories.md'
+    source = NativeMemorySource(
+        kind=SOURCE_CODEX,
+        path=source_path,
+        files=(),
+        consent_key='test-consent',
+    )
+    item = NativeMemoryFile(
+        path=item_path,
+        basename=item_path.name,
+        prefix='raw',
+        memory_type='observation',
+    )
+    chunk = NativeMemoryChunk(
+        content='   ',
+        index=0,
+        count=1,
+        chunk_hash='sha256:' + hashlib.sha256(b'   ').hexdigest(),
+    )
+    report = NativeImportReport()
+    store = MemoryStore(SimpleNamespace(
+        repo_root=tmp_path / 'project',
+        memory_root=tmp_path / 'home' / '.daecore' / 'memory',
+    ))
+
+    try:
+        _import_chunk(
+            store,
+            source,
+            item,
+            chunk,
+            'sha256:file',
+            str(item_path),
+            report,
+            None,
+        )
+
+        assert report.skipped_oversize == 0
+        assert len(report.errors) == 1
+        assert 'non-whitespace text' in report.errors[0]
+        assert store.list_records(include_inactive=True) == []
+    finally:
+        store.close()

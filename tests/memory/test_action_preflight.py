@@ -1,4 +1,4 @@
-"""Agent-facing lifecycle mutation preparation contract."""
+"""Agent-facing memory mutation preparation contract."""
 from __future__ import annotations
 
 import ast
@@ -27,7 +27,7 @@ from daecore.memory.correction import (
     merge_records,
     supersede_record,
 )
-from daecore.memory.engine import RememberDisposition, RememberWriteResult
+from daecore.memory.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
 from tests._helpers.evidence_ids import colliding_refs, corp_ref, mem_ref
@@ -48,8 +48,8 @@ def _execute_remember(store: MemoryStore, prepared: PreparedMemoryAction) -> Rem
     assert prepared.content is not None
     result = store.remember(
         prepared.content,
-        _return_result=True,
-        **prepared.remember_kwargs(),
+        workspace_id=prepared.workspace_id,
+        producer_id=prepared.producer_id,
     )
     assert isinstance(result, RememberWriteResult)
     return result
@@ -78,26 +78,41 @@ def test_remember_reports_created_exact_and_near_reinforcement(tmp_path: Path) -
     near_text = "cap retry budgets because unlimited retries magnify an outage"
 
     first = _prepared(
-        prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=first_text)
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content=first_text,
+            producer_id='host-agent',
+        )
     )
     created = _execute_remember(store, first)
     assert created.disposition is RememberDisposition.CREATED
 
     duplicate = _prepared(
-        prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=first_text)
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content=first_text,
+            producer_id='host-agent',
+        )
     )
     reinforced = _execute_remember(store, duplicate)
-    assert reinforced.disposition is RememberDisposition.REINFORCED_EXACT
+    assert reinforced.disposition is RememberDisposition.REAFFIRMED
     assert reinforced.record.id == created.record.id
 
     store._engine._near_dup_enabled = True
     store._engine._near_dup_threshold = 0.94
     store._engine._near_dup_probe = lambda _content: (created.record.id, 0.97)
     near = _prepared(
-        prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=near_text)
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content=near_text,
+            producer_id='host-agent',
+        )
     )
     near_result = _execute_remember(store, near)
-    assert near_result.disposition is RememberDisposition.REINFORCED_NEAR
+    assert near_result.disposition is RememberDisposition.NEAR_DUPLICATE
     assert near_result.record.id == created.record.id
 
 
@@ -112,21 +127,22 @@ def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -
             MemoryActionIntent.REMEMBER,
             store=store,
             content="a genuinely new durable observation",
+            producer_id='host-agent',
         )
     )
 
     result = _execute_remember(store, prepared)
 
     assert result.disposition is RememberDisposition.CREATED
-    assert result.degradation_codes == ("near_duplicate_probe_unavailable",)
+    assert result.warnings == ("near_duplicate_probe_unavailable",)
 
 
 def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(tmp_path)
-    target = store.remember("the worker polls every ten seconds")
-    evidence = store.remember("the deployed worker config confirms ten seconds")
+    target = store.remember("the worker polls every ten seconds").record
+    evidence = store.remember("the deployed worker config confirms ten seconds").record
 
     ready = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
@@ -180,7 +196,7 @@ def test_evidence_ambiguity_and_store_failure_remain_distinct_refusals(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(tmp_path)
-    target = store.remember("the deployed interval is ten seconds")
+    target = store.remember("the deployed interval is ten seconds").record
     shared = "a" * 32
     first, second = colliding_refs(EvidenceKind.CORPUS, shared, "1", "2")
 
@@ -224,7 +240,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
     from daecore.operations.runtime import domain_authority_scope
 
     store = MemoryStore(tmp_path)
-    target = store.remember("the old worker interval was sixty seconds")
+    target = store.remember("the old worker interval was sixty seconds").record
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
         authority=Authority.CANONICAL_STORE,
@@ -265,8 +281,8 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(tmp_path)
-    target = store.remember("the worker polls every ten seconds")
-    evidence = store.remember("the deployed config confirms ten seconds")
+    target = store.remember("the worker polls every ten seconds").record
+    evidence = store.remember("the deployed config confirms ten seconds").record
     raw_ref = f"  {evidence.id}  "
     prepared = _prepared(
         prepare_memory_action(
@@ -318,21 +334,56 @@ def test_remember_preparation_carries_resolved_workspace_and_origin(tmp_path: Pa
             MemoryActionIntent.REMEMBER,
             store=store,
             content=content,
-            remember_kwargs={"workspace_id": "ws-a", "_stamped_source": "codex"},
+            workspace_id="ws-a",
+            producer_id="codex",
         )
     )
 
     assert prepared.content == content
-    assert prepared.remember_kwargs() == {
-        "_stamped_source": "codex",
-        "workspace_id": "ws-a",
-    }
+    assert prepared.workspace_id == "ws-a"
+    assert prepared.producer_id == "codex"
+
+
+def test_remember_preparation_rejects_malformed_trusted_provenance(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path)
+
+    missing_producer = _refusal(
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content="a durable observation",
+            producer_id=" ",
+        )
+    )
+    malformed_workspace = _refusal(
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content="a durable observation",
+            producer_id='host-agent',
+            workspace_id=" ",
+        )
+    )
+
+    omitted_producer = _refusal(
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=store,
+            content='a durable observation',
+        )
+    )
+
+    assert missing_producer.code == "action_preflight.invalid_provenance"
+    assert malformed_workspace.code == "action_preflight.invalid_provenance"
+    assert omitted_producer.code == "action_preflight.invalid_provenance"
 
 
 def test_merge_refuses_cross_workspace_targets_before_winner_mint(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
-    first = store.remember("fragment one", workspace_id="ws-aaaa")
-    second = store.remember("fragment two", workspace_id="ws-bbbb")
+    first = store.remember("fragment one", workspace_id="ws-aaaa").record
+    second = store.remember("fragment two", workspace_id="ws-bbbb").record
 
     result = _refusal(
         prepare_memory_action(
@@ -358,8 +409,8 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
     from daecore.operations.runtime import domain_authority_scope
 
     store = MemoryStore(tmp_path)
-    first = store.remember("fragment one", workspace_id="ws-aaaa")
-    second = store.remember("fragment two", workspace_id="ws-aaaa")
+    first = store.remember("fragment one", workspace_id="ws-aaaa").record
+    second = store.remember("fragment two", workspace_id="ws-aaaa").record
     prepared = _prepared(
         prepare_memory_action(
             MemoryActionIntent.MERGE,
@@ -371,7 +422,7 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
     )
     second.workspace_id = "ws-bbbb"
     set_exact_record_state(store, [second])
-    winner = store.remember(prepared.content or "")
+    winner = store.remember(prepared.content or "").record
 
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
@@ -389,7 +440,7 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
 
 def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
-    target = store.remember("outdated fact")
+    target = store.remember("outdated fact").record
 
     result = _refusal(
         prepare_memory_action(
@@ -406,7 +457,7 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
 
 def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path)
-    target = store.remember("active target")
+    target = store.remember("active target").record
     evidence = corp_ref('current')
     available = {evidence}
     prepared = _prepared(
@@ -498,7 +549,7 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
         for record in store.list_records(include_inactive=True)
         if record.id.startswith("imp_")
     )
-    evidence = store.remember("the ledger format doc confirms exact decimals")
+    evidence = store.remember("the ledger format doc confirms exact decimals").record
 
     ready = _prepared(
         prepare_memory_action(

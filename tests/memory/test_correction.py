@@ -45,7 +45,7 @@ def _remember(store: MemoryStore, content: str, **kwargs):
     # Attention is derived from the dormancy deadline, so it is not something
     # a writer sets — a freshly written record is active by construction.
     kwargs.setdefault("now", NOW)
-    return store.remember(content, **kwargs)
+    return store.remember(content, **kwargs).record
 
 
 def _hidden_winner(store: MemoryStore, content: str, target_id: str):

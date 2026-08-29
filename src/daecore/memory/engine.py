@@ -13,11 +13,11 @@ strength, half-life, decay sweep, working-set cap, or budget-driven dormancy.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
-from datetime import datetime
-from enum import Enum
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from daecore.memory.backend_errors import MemoryStoreLockTimeout
 from daecore.memory.coordinate_runtime import authored_origin
 from daecore.memory.coordinates import (
     CodeAnchor as _CodeAnchor,
@@ -33,6 +33,7 @@ from daecore.memory.lifecycle import (
     materialize_lifecycle,
 )
 from daecore.memory.policy import may_earn_lifecycle_events
+from daecore.memory.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.schema import (
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
@@ -59,46 +60,15 @@ from daecore.memory.zone import derive_zone as _derive_zone
 # InferenceSession on the same instance concurrently. The embedder avoids this
 # via its own singleton lock plus a startup warmup; this mirrors that proven path.
 #
-# The write classifier is pinned to CPU. The write path is asynchronous, its
-# latency never reaches the caller, and keeping these small calls on CPU leaves
-# the DirectML worker available for corpus batches and reranking. Output is
-# bit-identical across the registered CPU and DirectML realizations.
+# The write classifier is pinned to CPU. Inference completes before the
+# canonical writer lock is taken, so its latency is visible to this remember
+# call but never blocks another store writer. Keeping these small calls on CPU
+# also leaves the DirectML worker available for corpus batches and reranking.
+# Output is bit-identical across the registered CPU and DirectML realizations.
 _write_classifier = None
 _write_classifier_loaded = False
 _write_classifier_lock = threading.Lock()
 
-
-class RememberDisposition(str, Enum):
-    """Authoritative outcome of the in-lock duplicate/write decision."""
-
-    CREATED = 'created'
-    REINFORCED_EXACT = 'reinforced_exact'
-    REINFORCED_NEAR = 'reinforced_near'
-
-
-@dataclass(frozen=True)
-class RememberWriteResult:
-    """Typed remember result used by the agent-facing preflight adapter."""
-
-    record: MemoryRecord
-    disposition: RememberDisposition
-    degradation_codes: tuple[str, ...] = ()
-
-
-def _remember_output(
-    record: MemoryRecord,
-    disposition: RememberDisposition,
-    degradation_codes: tuple[str, ...],
-    *,
-    return_result: bool,
-) -> MemoryRecord | RememberWriteResult:
-    if return_result:
-        return RememberWriteResult(
-            record=record,
-            disposition=disposition,
-            degradation_codes=degradation_codes,
-        )
-    return record
 
 # Sentinel distinguishing "the caller had no workspace evidence" from "the
 # caller supplied an origin, which may legitimately be None". Both store the
@@ -273,7 +243,7 @@ class Engine:
         not narrow the default read — only retired correction revisions do.
         ``include_inactive=True`` adds those retired revisions.
         """
-        records = list(self._b._read_records().values())
+        records = list(self._b.read_records().values())
         if include_inactive:
             return records
         return [record for record in records if record.is_current]
@@ -299,20 +269,21 @@ class Engine:
         window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
     ) -> dict[str, Any]:
         at = now or utc_now()
+        if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError('intake-pressure time must be timezone-aware')
+        at = at.astimezone(UTC)
         threshold = max(1, int(threshold))
         window_hours = max(0.01, float(window_hours))
-        window_seconds = window_hours * 3600.0
-        recent_created = [
-            event for event in self._b._recent_events()
-            if event.event_type == MemoryEventType.CREATED
-            and 0 <= (at - event.created_at).total_seconds() <= window_seconds
-        ]
-        projected_count = len(recent_created) + 1
+        recent_created = self._b.created_event_count_between(
+            at - timedelta(hours=window_hours),
+            at,
+        )
+        projected_count = recent_created + 1
         pressure = max(0.0, (projected_count - threshold) / threshold)
         return {
             'overloaded': pressure > 0,
             'pressure': round(min(1.0, pressure), 4),
-            'recent_created': len(recent_created),
+            'recent_created': recent_created,
             'projected_created': projected_count,
             'threshold': threshold,
             'window_hours': window_hours,
@@ -363,7 +334,6 @@ class Engine:
 
     def _commit_lifecycle_event(
         self,
-        records: dict[str, MemoryRecord],
         record: MemoryRecord,
         event: MemoryEvent,
         *,
@@ -372,7 +342,6 @@ class Engine:
         """Materialize the derived state and commit record+event atomically."""
         self._materialize_lifecycle(record, pending_events=[event], now=now)
         record.updated_at = now
-        records[record.id] = record
         self._b.commit_record_events([record], [event])
         return record
 
@@ -382,7 +351,6 @@ class Engine:
 
     def _reinforce_existing_locked(
         self,
-        records: dict[str, MemoryRecord],
         target: MemoryRecord,
         *,
         tags: list[str] | None,
@@ -404,7 +372,7 @@ class Engine:
 
         Only the EXACT duplicate is a qualifying reaffirmation: it appends a
         ``REAFFIRMED`` lifecycle event that resets the dormancy timer (and
-        thereby revives a dormant revision). A near-duplicate suppress
+        thereby reactivates a dormant revision). A near-duplicate suppress
         preserves the incoming wording verbatim as an alternate phrasing
         (``alternate_phrasing=``) and records a non-qualifying ``REINFORCED``
         audit event — similarity is not reaffirmed identity, so it earns no
@@ -475,7 +443,7 @@ class Engine:
                 reason='duplicate remember reaffirmed existing memory',
             )
             return self._commit_lifecycle_event(
-                records, target, event, now=created_at,
+                target, event, now=created_at,
             )
         event = MemoryEvent(
             record_id=target.id,
@@ -489,31 +457,22 @@ class Engine:
             metadata={'lifecycle_credit': False},
         )
         target.updated_at = created_at
-        records[target.id] = target
         self._b.commit_record_events([target], [event])
         return target
 
-    def _near_dup_match(
+    def _near_dup_probe_result(
         self,
         content: str,
-        records: dict[str, MemoryRecord],
-    ) -> tuple[MemoryRecord | None, str | None]:
-        """Return a near-duplicate record and a fail-soft degradation code.
+    ) -> tuple[str | None, str | None]:
+        """Return a projected candidate id and fail-soft degradation code.
 
         Consults the injected probe (which embeds ``content`` and returns the
-        nearest PROJECTED memory's ``(record_id, cosine)`` or None). The probe
-        reads a SEPARATE searcher/index — never the store lock — so it cannot
-        deadlock against the lock this runs inside. Returns the matched record
-        ONLY when every fail-soft guard passes; otherwise None (-> INSERT):
+        nearest projected memory's ``(record_id, cosine)`` or None). The caller
+        invokes this before taking the canonical writer lock, then performs an
+        indexed re-fetch under that lock before accepting the candidate.
 
           * probe raised, returned None, or returned no id      -> None
           * cosine below the configured threshold               -> None
-          * matched id is not in this records snapshot (gone)   -> None
-          * matched record is not current (retired/dead)        -> None
-
-        The last two re-validate UNDER the caller's lock against the live
-        snapshot so a record that vanished or was superseded between the probe
-        (outside the lock) and now is never reinforced against a tombstone.
         """
         try:
             hit = self._near_dup_probe(content)
@@ -533,17 +492,72 @@ class Engine:
                 return None, None
         except Exception:  # noqa: BLE001 — a probe error must never block a write
             return None, 'near_duplicate_probe_unavailable'
-        target = records.get(matched_id)
-        if target is None:
-            return None, None
-        # Dormant current memories still own their identity: they are matched
-        # and reinforced (never twinned) — but a near-duplicate is similarity,
-        # not exact reaffirmation, so the suppress grants no lifecycle credit
-        # and does not revive dormancy. Only retired revisions release the
-        # write to INSERT.
-        if not target.is_current:
-            return None, None
-        return target, None
+        return str(matched_id), None
+
+    @contextmanager
+    def _remember_write_state(
+        self,
+        record_id: str,
+        candidate_id: str | None,
+        *,
+        created_at: datetime,
+        overload_threshold: int,
+        overload_window_hours: float,
+    ):
+        """Hold the writer lock with one stable creation observation.
+
+        Exact and near-duplicate writes need only point lookups. A genuinely new
+        record also needs the store-wide observation-time maximum, but that
+        column scan runs before the writer lock. The record-only revision token
+        ignores projection, delivery, and other unrelated commits. If records
+        change between observation and admission, release the lock and retry a
+        bounded number of times.
+        """
+        for _attempt in range(3):
+            preflight_existing = self._b.get_record(record_id)
+            preflight_matched = (
+                self._b.get_record(candidate_id)
+                if candidate_id is not None
+                else None
+            )
+            preflight_match_eligible = (
+                preflight_matched is not None
+                and may_earn_lifecycle_events(preflight_matched)
+            )
+            creation_token = None
+            last_seen_observed_at = None
+            intake_pressure = None
+            if preflight_existing is None and not preflight_match_eligible:
+                creation_token = self._b.record_revision()
+                last_seen_observed_at = self._b.last_observed_at()
+                intake_pressure = self.intake_pressure(
+                    now=created_at,
+                    threshold=overload_threshold,
+                    window_hours=overload_window_hours,
+                )
+
+            with self._store._locked():
+                existing = self._b.get_record(record_id)
+                matched = (
+                    self._b.get_record(candidate_id)
+                    if candidate_id is not None
+                    else None
+                )
+                match_eligible = (
+                    matched is not None
+                    and may_earn_lifecycle_events(matched)
+                )
+                creation_needed = existing is None and not match_eligible
+                if creation_needed and (
+                    creation_token is None
+                    or creation_token != self._b.record_revision()
+                ):
+                    continue
+                yield existing, matched, last_seen_observed_at, intake_pressure
+                return
+        raise MemoryStoreLockTimeout(
+            'memory records changed continuously while preparing a write; retry'
+        )
 
     def remember(
         self,
@@ -580,8 +594,9 @@ class Engine:
         # workspace evidence: the record is stored unattributed.
         workspace_id: str | None = None,
         _defer_visibility: bool = False,
-        _return_result: bool = False,
-    ) -> MemoryRecord | RememberWriteResult:
+        _allow_near_duplicate: bool = True,
+        _required_inactive_metadata: dict[str, Any] | None = None,
+    ) -> RememberWriteResult:
         # A caller-supplied limit may only NARROW the global ceiling: it is a
         # test seam, never a way to widen the safety bound.
         content = validate_memory_content(
@@ -640,12 +655,52 @@ class Engine:
         created_at = now or utc_now()
         metadata = dict(metadata or {})
         record_id = memory_id(content)
-        with self._store._locked():
-            records = self._b._read_records()
-            existing = records.get(record_id)
+        candidate_id: str | None = None
+        warnings: list[str] = []
+
+        # Keep inference and bounded telemetry reads outside the writer lock.
+        # An indexed exact-id read avoids paying near-duplicate inference for a
+        # normal reaffirmation. Every decision is revalidated after the lock is
+        # acquired, so a concurrent insert, forget, or correction cannot make
+        # this optimistic preflight authoritative.
+        if (
+            _allow_near_duplicate
+            and self._near_dup_enabled
+            and self._b.get_record(record_id) is None
+        ):
+            if self._near_dup_enabled and self._near_dup_probe is None:
+                warnings.append('near_duplicate_probe_unavailable')
+            elif self._near_dup_enabled:
+                candidate_id, degradation = self._near_dup_probe_result(content)
+                if degradation is not None:
+                    warnings.append(degradation)
+
+        with self._remember_write_state(
+            record_id,
+            candidate_id,
+            created_at=created_at,
+            overload_threshold=overload_threshold,
+            overload_window_hours=overload_window_hours,
+        ) as (existing, matched, last_seen_observed_at, overload):
             if existing:
+                required_inactive_metadata = dict(
+                    _required_inactive_metadata or {}
+                )
+                inactive_retry_owned = (
+                    _defer_visibility
+                    and bool(required_inactive_metadata)
+                    and all(
+                        (existing.metadata or {}).get(key) == value
+                        for key, value in required_inactive_metadata.items()
+                    )
+                )
+                if not existing.is_current and not inactive_retry_owned:
+                    raise ValueError(
+                        f'memory content matches inactive revision {existing.id!r}; '
+                        'inspect or revert its correction before remembering '
+                        'that exact content again'
+                    )
                 reinforced = self._reinforce_existing_locked(
-                    records,
                     existing,
                     tags=tags,
                     evidence=evidence,
@@ -655,55 +710,37 @@ class Engine:
                     exact_duplicate=True,
                     workspace_id=workspace_id,
                 )
-                return _remember_output(
-                    reinforced,
-                    RememberDisposition.REINFORCED_EXACT,
-                    (),
-                    return_result=_return_result,
+                return RememberWriteResult(
+                    record=reinforced,
+                    disposition=RememberDisposition.REAFFIRMED,
+                    warnings=tuple(warnings),
                 )
-            # Near-duplicate gate. Reached ONLY on an exact-id MISS (the
-            # exact-dup path above already returned). Fail-soft:
-            # inert unless an operator enabled it AND the daemon wired a probe.
-            # On uncertainty / probe error / no hit / a dead matched record, fall
-            # through to INSERT (bias-to-insert — a false suppress silently drops
-            # a genuinely-new write). The probe consults a SEPARATE read index
-            # (never the store lock held here) and is warmth-gated daemon-side so
-            # it can't block on a cold model load; it returns the nearest match's
-            # id which is re-fetched from THIS in-lock snapshot, so a record that
-            # vanished or was retired between projection and now is never
-            # reinforced against a tombstone. Dormant current records still own
-            # identity and are matched; the suppress grants them no credit.
-            degradation_codes: list[str] = []
-            if self._near_dup_enabled and self._near_dup_probe is None:
-                degradation_codes.append('near_duplicate_probe_unavailable')
-            elif self._near_dup_enabled:
-                matched, degradation = self._near_dup_match(content, records)
-                if degradation is not None:
-                    degradation_codes.append(degradation)
-                if matched is not None:
-                    reinforced = self._reinforce_existing_locked(
-                        records,
-                        matched,
-                        tags=tags,
-                        evidence=evidence,
-                        origin=origin,
-                        origin_subtype=origin_subtype,
-                        created_at=created_at,
-                        exact_duplicate=False,
-                        alternate_phrasing=content,
-                        workspace_id=workspace_id,
-                    )
-                    return _remember_output(
-                        reinforced,
-                        RememberDisposition.REINFORCED_NEAR,
-                        tuple(degradation_codes),
-                        return_result=_return_result,
-                    )
-            overload = self.intake_pressure(
-                now=created_at,
-                threshold=overload_threshold,
-                window_hours=overload_window_hours,
-            )
+            # The projected candidate was selected outside the lock. Accept it
+            # only after an indexed in-lock re-fetch proves it still exists and
+            # is the current owned revision. Dormant current memory still owns
+            # its identity, but near-duplicate suppression grants no lifecycle
+            # credit and never revives it.
+            if matched is not None and may_earn_lifecycle_events(matched):
+                reinforced = self._reinforce_existing_locked(
+                    matched,
+                    tags=tags,
+                    evidence=evidence,
+                    origin=origin,
+                    origin_subtype=origin_subtype,
+                    created_at=created_at,
+                    exact_duplicate=False,
+                    alternate_phrasing=content,
+                    workspace_id=workspace_id,
+                )
+                return RememberWriteResult(
+                    record=reinforced,
+                    disposition=RememberDisposition.NEAR_DUPLICATE,
+                    warnings=tuple(warnings),
+                )
+            if overload is None:
+                raise RuntimeError(
+                    'new memory admission has no intake-pressure observation'
+                )
             # Intake pressure is observational telemetry on the record and its
             # creation event. Storage pressure cannot change tier or attention
             # and cannot hide or delete memory.
@@ -717,7 +754,6 @@ class Engine:
             # Clamp forward against the most-recent observed_at already on disk so
             # a backdated write (cross-machine restore, clock skew) cannot pull
             # the per-daemon time origin backwards.
-            last_seen_observed_at = self._b.last_observed_at()
             if last_seen_observed_at is not None and resolved_observed_at < last_seen_observed_at:
                 resolved_observed_at = last_seen_observed_at
             # Source-provided valid_at earlier than local observed_at is a
@@ -782,7 +818,6 @@ class Engine:
                 record, events=[created_event], now=created_at,
             )
             _validate_record(record)
-            records[record.id] = record
             stamp_entry = (
                 self._stamp_ledger_entry(record, created_at)
                 if facet_posteriors and classifier_version
@@ -793,11 +828,10 @@ class Engine:
                 created_event,
                 stamp_entry=stamp_entry,
             )
-            return _remember_output(
-                record,
-                RememberDisposition.CREATED,
-                tuple(degradation_codes),
-                return_result=_return_result,
+            return RememberWriteResult(
+                record=record,
+                disposition=RememberDisposition.CREATED,
+                warnings=tuple(warnings),
             )
 
     @staticmethod
@@ -813,7 +847,7 @@ class Engine:
         }
 
     # ------------------------------------------------------------------
-    # Public lifecycle actions
+    # Exact-record lifecycle recovery
     # ------------------------------------------------------------------
 
     def set_tier_mode(
@@ -833,8 +867,7 @@ class Engine:
         mode = TierMode(mode)
         at = now or utc_now()
         with self._store._locked():
-            records = self._b._read_records()
-            record = records.get(record_id)
+            record = self._b.get_record(record_id)
             if record is None:
                 raise ValueError(f'memory {record_id!r} does not exist')
             if not may_earn_lifecycle_events(record):
@@ -842,6 +875,13 @@ class Engine:
                     f'memory {record_id!r} is not an exact current owned '
                     'revision; tier applies only to owned memory'
                 )
+            before_materialization = record.to_dict()
+            self._materialize_lifecycle(record, pending_events=[], now=at)
+            if record.tier_mode is mode:
+                if record.to_dict() != before_materialization:
+                    record.updated_at = at
+                    self._b.commit_lifecycle_state(record)
+                return record
             event = MemoryEvent(
                 record_id=record.id,
                 event_type=MemoryEventType.TIER_MODE_CHANGED,
@@ -854,38 +894,10 @@ class Engine:
                     ),
                 },
             )
-            return self._commit_lifecycle_event(records, record, event, now=at)
-
-    def revive(
-        self,
-        record_id: str,
-        *,
-        now=None,
-        reason: str | None = None,
-    ) -> MemoryRecord:
-        """Explicitly revive one exact current owned revision, audited.
-
-        Revival is a qualifying event: it resets the attention deadline
-        without changing the tier.
-        """
-        at = now or utc_now()
-        with self._store._locked():
-            records = self._b._read_records()
-            record = records.get(record_id)
-            if record is None:
-                raise ValueError(f'memory {record_id!r} does not exist')
-            if not may_earn_lifecycle_events(record):
-                raise ValueError(
-                    f'memory {record_id!r} is not an exact current owned '
-                    'revision; revival applies only to owned memory'
-                )
-            event = MemoryEvent(
-                record_id=record.id,
-                event_type=MemoryEventType.REVIVED,
-                created_at=at,
-                reason=reason or 'explicit revival',
-            )
-            return self._commit_lifecycle_event(records, record, event, now=at)
+            self._materialize_lifecycle(record, pending_events=[event], now=at)
+            record.updated_at = at
+            self._b.commit_lifecycle_state(record, event)
+            return record
 
     def settle_delivery(
         self,
@@ -893,6 +905,7 @@ class Engine:
         receipt_id: str,
         occurrence: dict[str, Any],
         links: list[dict[str, Any]],
+        withdrawn_source_ids: set[str] | None = None,
         now=None,
     ) -> dict[str, Any]:
         """Commit one acknowledged delivery as a single store transaction.
@@ -917,6 +930,8 @@ class Engine:
         """
         at = now or utc_now()
         delivered_at = parse_time(occurrence['created_at'])
+        withdrawn_ids = set(withdrawn_source_ids or ())
+        seen_withdrawn_ids: set[str] = set()
         with self._store._locked():
             # Point lookups, not a whole-store decode. A settlement resolves at
             # most LIFECYCLE_CREDIT_RANK_MAX ids, and `get_record` applies the
@@ -940,6 +955,14 @@ class Engine:
                         'delivery links must carry contiguous positive integer ranks'
                     )
                 final_rank = raw_rank
+                if memory_id in withdrawn_ids:
+                    if str(link.get('kind')) != 'source_projection':
+                        raise ValueError(
+                            'only withdrawn source projections may be omitted '
+                            'from delivery settlement'
+                        )
+                    seen_withdrawn_ids.add(memory_id)
+                    continue
                 revision_identity = str(
                     link.get('revision_identity') or ''
                 ).strip()
@@ -986,6 +1009,11 @@ class Engine:
                 events.append(event)
                 updated.append(record)
                 credited_ids.append(record.id)
+            unknown_withdrawn_ids = withdrawn_ids - seen_withdrawn_ids
+            if unknown_withdrawn_ids:
+                raise ValueError(
+                    'withdrawn source identities must name links in this receipt'
+                )
             outcome = self._b.commit_delivery_settlement(
                 receipt_id=receipt_id,
                 committed_at=format_time(at),

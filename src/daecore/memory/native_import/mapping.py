@@ -19,6 +19,7 @@ from daecore.memory.coordinates import (
     primary_content_type,
 )
 from daecore.memory.schema import (
+    MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
@@ -191,8 +192,14 @@ def _import_chunk(
     import daecore.memory.native_import as _pkg
     try:
         stored_content = validate_memory_content(chunk.content)
-    except ValueError:
-        report.skipped_oversize += 1
+    except (TypeError, ValueError) as exc:
+        if (
+            isinstance(chunk.content, str)
+            and len(chunk.content.encode('utf-8')) > MAX_MEMORY_CONTENT_BYTES
+        ):
+            report.skipped_oversize += 1
+        else:
+            report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
         return
     record_id = _native_record_id(source, item, chunk)
     existing = store.get(record_id)

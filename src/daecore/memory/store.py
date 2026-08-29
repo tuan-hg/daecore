@@ -28,6 +28,7 @@ from daecore.memory.location import (
     GLOBAL_MEMORY_STORE_ID,
     resolve_memory_store_location,
 )
+from daecore.memory.remember import RememberWriteResult
 from daecore.memory.schema import (
     MemoryEdge,
     MemoryEvent,
@@ -206,7 +207,7 @@ class MemoryStore:
         encryption_key: bytes | None = None,
         create: bool = True,
         recovery_ro: bool = False,
-    ):
+    ) -> None:
         """Open the canonical SQLCipher store.
 
         ``create=False`` is an OPEN-EXISTING mode for read-only / probe callers:
@@ -507,8 +508,9 @@ class MemoryStore:
         declared_types: list[str] | None = None,
         workspace_id: str | None = None,
         _defer_visibility: bool = False,
-        _return_result: bool = False,
-    ):
+        _allow_near_duplicate: bool = True,
+        _required_inactive_metadata: dict[str, Any] | None = None,
+    ) -> RememberWriteResult:
         return self._engine.remember(
             content,
             producer_id=producer_id, content_types=content_types,
@@ -528,7 +530,8 @@ class MemoryStore:
             declared_types=declared_types,
             workspace_id=workspace_id,
             _defer_visibility=_defer_visibility,
-            _return_result=_return_result,
+            _allow_near_duplicate=_allow_near_duplicate,
+            _required_inactive_metadata=_required_inactive_metadata,
         )
 
     @_canonical_store_mutation
@@ -543,16 +546,6 @@ class MemoryStore:
         return self._engine.set_tier_mode(
             record_id, mode, now=now, reason=reason,
         )
-
-    @_canonical_store_mutation
-    def revive(
-        self,
-        record_id: str,
-        *,
-        now=None,
-        reason: str | None = None,
-    ) -> MemoryRecord:
-        return self._engine.revive(record_id, now=now, reason=reason)
 
     def delivered_queries_for(
         self,
@@ -572,26 +565,13 @@ class MemoryStore:
         return self.backend.query_occurrence(occurrence_id)
 
     @_canonical_store_mutation
-    def erase_delivered_query(self, occurrence_id: str) -> bool:
-        """Erase one delivered-query occurrence and every link naming it.
-
-        The operator's privacy escape hatch, and the counterpart of forget's
-        per-record cleanup: forget removes the links a FORGOTTEN record
-        appears in, while this removes one whole query — including its links
-        to records that still exist. Lifecycle credit already granted from
-        that delivery is not withdrawn: the event is the lifecycle record,
-        and rewriting history to un-earn a past delivery would make the
-        derivation depend on what has since been erased.
-        """
-        return self.backend.erase_query_occurrence(occurrence_id)
-
-    @_canonical_store_mutation
     def settle_delivery(
         self,
         *,
         receipt_id: str,
         occurrence: dict[str, Any],
         links: list[dict[str, Any]],
+        withdrawn_source_ids: set[str] | None = None,
         now=None,
     ) -> dict[str, Any]:
         """Commit one acknowledged delivery (evidence + credit) atomically."""
@@ -599,6 +579,7 @@ class MemoryStore:
             receipt_id=receipt_id,
             occurrence=occurrence,
             links=links,
+            withdrawn_source_ids=withdrawn_source_ids,
             now=now,
         )
 

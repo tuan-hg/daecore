@@ -33,23 +33,17 @@ def test_locked_common_boot_runs_no_content_or_maintenance_hook(monkeypatch):
 
 def test_locked_mcp_resources_refuse_before_reading_content(monkeypatch):
     import daecore.server as server
-    from daecore.observability import query_log
 
     monkeypatch.setattr(
         server,
         '_get_config',
         lambda: pytest.fail('locked resources must not resolve content config'),
     )
-    monkeypatch.setattr(
-        query_log,
-        'read_eval_candidates',
-        lambda **_kwargs: pytest.fail('locked resources must not read query text'),
-    )
     lock_state.set_locked('test key unavailable')
 
     for resource in (
         server.resource_sources, server.resource_index_stats,
-        server.resource_memory_stats, server.resource_eval_candidates,
+        server.resource_memory_stats,
     ):
         with pytest.raises(StoreLockedError):
             resource()

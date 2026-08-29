@@ -38,7 +38,7 @@ def _remember(store: MemoryStore, content: str, *, now: datetime, workspace_id=N
         content_types=['observation'],
         workspace_id=workspace_id,
         now=now,
-    )
+    ).record
 
 
 @contextmanager

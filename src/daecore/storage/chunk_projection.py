@@ -294,20 +294,6 @@ def insert_chunk_vector(
     insert_vector_batch(conn, [(rowid, pack_float32(embedding))])
 
 
-def reset_corpus(conn: sqlite3.Connection) -> None:
-    """Wipe all chunk-related tables. Used by full reindex."""
-    cur = conn.cursor()
-    # vec0 doesn't support DELETE without rowid filter cleanly across versions;
-    # drop+recreate is the portable path. Caller runs init_schema next.
-    cur.executescript("""
-        DROP TABLE IF EXISTS chunks_fts;
-        DROP TABLE IF EXISTS vec_chunks;
-        DELETE FROM chunks;
-        DELETE FROM chunk_parents;
-    """)
-    conn.commit()
-
-
 def pack_float32(values) -> bytes:
     """Return one contiguous little-endian float32 vector.
 

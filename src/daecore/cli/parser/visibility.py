@@ -150,15 +150,11 @@ _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'search': VisibilityClass.OPERATOR,
-    'erase-query': VisibilityClass.OPERATOR,
     'tier': VisibilityClass.DEV_ONLY,
-    'revive': VisibilityClass.OPERATOR,
-    'reclassify': VisibilityClass.OPERATOR,
+    'reclassify': VisibilityClass.DEV_ONLY,
     'map': VisibilityClass.OPERATOR,
     'sync-native': VisibilityClass.OPERATOR,
-    # Agent-protocol + governance-internal surfaces (DEV_ONLY).
-    'revert-correction': VisibilityClass.DEV_ONLY,
-    'maintain': VisibilityClass.DEV_ONLY,
+    'revert-correction': VisibilityClass.OPERATOR,
 }
 
 # Which policy governs the members of each command group, keyed by the group's
@@ -237,17 +233,11 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='operations/admission.py',
         evidence='daecore maintenance recover',
     ),
-    'memory revert-correction': RecoveryDisclosure(
+    'memory reclassify': RecoveryDisclosure(
         DiscoveryKind.FINDING,
-        'A failed correction reversal prints the exact retry command.',
-        owner='cli/memory_commands/verbs.py',
-        evidence='daecore memory revert-correction',
-    ),
-    'memory maintain': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Memory inventory findings print the candidate-creation command.',
-        owner='cli/memory_commands/verbs.py',
-        evidence='daecore memory maintain --apply-safe',
+        'Classifier drift findings print the exact journal recovery command.',
+        owner='reconcile/__init__.py',
+        evidence="command=['memory', 'reclassify']",
     ),
     'memory tier': RecoveryDisclosure(
         DiscoveryKind.DEVELOPER_HELP,

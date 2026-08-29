@@ -23,7 +23,7 @@ def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwarg
         classifier_version="test-classifier",
         tau_version="test-thresholds",
         **kwargs,
-    )
+    ).record
 
 
 def test_remember_stamps_the_authored_producer(tmp_path) -> None:
@@ -31,7 +31,7 @@ def test_remember_stamps_the_authored_producer(tmp_path) -> None:
     record = store.remember(
         "origin policy for ordinary memory",
         producer_id="Codex CLI",
-    )
+    ).record
     assert (record.origin, record.origin_subtype) == (Origin.AUTHORED, "codex-cli")
 
 
@@ -48,11 +48,11 @@ def test_exact_duplicate_preserves_first_origin_and_audits_later_producer(tmp_pa
     first = store.remember(
         "One durable fact.",
         producer_id="codex",
-    )
+    ).record
     duplicate = store.remember(
         "One durable fact.",
         producer_id="claude",
-    )
+    ).record
     assert duplicate.id == first.id
     assert duplicate.origin is Origin.AUTHORED
     assert duplicate.origin_subtype == "codex"
@@ -68,7 +68,7 @@ def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     no settled delivery has no delivered-query history at all.
     """
     store = MemoryStore(tmp_path)
-    record = store.remember("A fact that gets surfaced a lot.")
+    record = store.remember("A fact that gets surfaced a lot.").record
 
     assert store.delivered_queries_for(record.id) == []
 
@@ -113,7 +113,7 @@ def test_store_location_uses_one_installation_global_default(tmp_path) -> None:
 
 def test_memory_search_is_global_across_workspace_attribution(tmp_path) -> None:
     store = MemoryStore(tmp_path)
-    first = store.remember("shared ledger constraint alpha", workspace_id="ws-a")
-    second = store.remember("shared ledger constraint beta", workspace_id="ws-b")
+    first = store.remember("shared ledger constraint alpha", workspace_id="ws-a").record
+    second = store.remember("shared ledger constraint beta", workspace_id="ws-b").record
     hits = search_memory(store, "shared ledger constraint")
     assert {hit.record.id for hit in hits} == {first.id, second.id}

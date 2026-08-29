@@ -420,7 +420,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         rec = store.remember(
             'sqlcipher dispatch round-trip',
             content_types=['trap'],
-        )
+        ).record
         loaded = store.list_records(include_inactive=True)
         ids = {r.id for r in loaded}
         self.assertIn(rec.id, ids)
@@ -466,7 +466,7 @@ class SqlcipherBackendTests(unittest.TestCase):
 
     def test_meta_persists_across_reopen(self) -> None:
         # The reconcile registry's idempotency hinges on this: a LATER `daecore update` constructs a fresh store
-        # and reads the anchor a prior `reclassify --all` wrote into store.enc.
+        # and reads the anchor a prior `memory reclassify` wrote into store.enc.
         backend = self._backend()
         try:
             backend.set_meta('classifier_version', 'clf-v1')

@@ -477,10 +477,10 @@ def recall(
                 'dropped': _drop_c + _drop_m,
                 'expanded': _exp_c + _exp_m,
                 # Source projections are current bytes: an `as_of` read never
-                # reconstructs retired source text, so corpus coverage at that
+                # reconstructs withdrawn source text, so corpus coverage at that
                 # time is bounded by what the current projection supports.
                 'source_coverage_caveat': (
-                    'source projections are current-state only; retired source '
+                    'source projections are current-state only; withdrawn source '
                     'bytes are never reconstructed'
                 ),
             }

@@ -10,7 +10,7 @@ from tests.memory.test_projection_outbox import _backend, _event, _record
 def test_schema_error_is_saved_without_spending_a_record_retry(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.store import outbox
+    from daecore.memory import projection_outbox as outbox
 
     backend = _backend(tmp_path)
     record = _record()
@@ -62,7 +62,7 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
 def test_schema_retry_succeeds_after_the_index_is_rebuilt(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.store import outbox
+    from daecore.memory import projection_outbox as outbox
 
     backend = _backend(tmp_path)
     record = _record()
@@ -93,7 +93,7 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> None:
-    from daecore.store.outbox import OutboxDrainer
+    from daecore.memory.projection_outbox import OutboxDrainer
 
     backend = _backend(tmp_path)
     record = _record()

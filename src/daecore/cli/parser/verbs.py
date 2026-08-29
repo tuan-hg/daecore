@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import argparse
 
-from daecore.cli.parser.visibility import _unstable_json_help
-
 
 def _tcp_port(value: str) -> int:
     port = int(value)
@@ -411,11 +409,15 @@ def _wire_memory_root_verbs(sub):
     """Memory root verbs: remember."""
     remember_p = sub.add_parser(
         'remember',
-        help='Write or reinforce generated memory',
+        help='Keep information available across future sessions',
     )
-    remember_p.add_argument('content')
-    remember_p.add_argument('--source', default='agent')
     remember_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
+        'content',
+        nargs='?',
+        metavar='TEXT',
+        help='text to keep; omit only when standard input is redirected',
+    )
+    remember_p.add_argument(
+        '--json', action='store_true',
+        help='Emit one stable versioned JSON result',
     )
