@@ -140,10 +140,20 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'daemon_spawn_refusal(',
         '_spawn_daemon_process(',
     )
-    _assert_guard_precedes_action(
-        'src/daecore/scripts/mcp_relay.py',
-        '_maybe_spawn_daemon',
-        '_native_maintenance_artifact_refusal()',
+    relay_spawn = _function_source(
+        'src/daecore/scripts/mcp_relay.py', '_maybe_spawn_daemon',
+    )
+    relay_turn = _function_source(
+        'src/daecore/scripts/mcp_relay.py', '_spawn_turn',
+    )
+    # Election owns every lifecycle refusal; the outer spawn surface may
+    # reach process creation only after that helper returns the leader token.
+    assert '_native_maintenance_artifact_refusal()' in relay_turn
+    assert relay_turn.index('_native_maintenance_artifact_refusal()') < relay_turn.index(
+        '_native_lifecycle_spawn_refusal()',
+    )
+    assert '_spawn_turn(' in relay_spawn
+    assert relay_spawn.index('_spawn_turn(') < relay_spawn.index(
         '_spawn_daemon_process(',
     )
     # The helper is not a new admission surface. Exactly those two guarded

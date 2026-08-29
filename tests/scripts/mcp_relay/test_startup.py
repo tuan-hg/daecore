@@ -249,6 +249,130 @@ def test_main_demand_starts_a_missing_local_daemon(relay, monkeypatch):
     assert len(pumped) == 1
 
 
+def _spawn_guards_open(relay, monkeypatch):
+    monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
+    monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)
+    monkeypatch.setattr(relay, "_native_lifecycle_state", lambda: "enabled")
+    monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
+
+
+def test_spawn_waits_for_lifecycle_owner_and_adopts_its_daemon(relay, monkeypatch):
+    """An enable or competing spawn can hold the lifecycle lease briefly.
+
+    That is a convergence signal, not a failed cold start: if its daemon
+    becomes healthy inside this caller's budget, the first tool call must use
+    it instead of returning retry-me.
+    """
+    _spawn_guards_open(relay, monkeypatch)
+    health = iter((False, True))
+    monkeypatch.setattr(
+        relay,
+        "_local_daemon_identity",
+        lambda *_a, **_k: next(health, True),
+    )
+    monkeypatch.setattr(
+        relay,
+        "_native_lifecycle_spawn_refusal",
+        lambda: {"kind": "daecore.lifecycle.maintenance", "retryable": True},
+    )
+    monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        relay,
+        "_daecore_serve_command",
+        lambda: pytest.fail("a peer-owned healthy daemon must be adopted"),
+    )
+
+    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
+
+
+def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
+    """A lone relay arriving during `daecore enable` starts after the lease clears."""
+    _spawn_guards_open(relay, monkeypatch)
+    refusals = iter((
+        {"kind": "daecore.lifecycle.maintenance", "retryable": True},
+        None,
+    ))
+    spawned = []
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        relay,
+        "_native_lifecycle_spawn_refusal",
+        lambda: next(refusals, None),
+    )
+    monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(relay, "_daecore_serve_command", lambda: ["daecore"])
+    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
+    monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
+    monkeypatch.setattr(
+        relay,
+        "_spawn_daemon_process",
+        lambda *_a, **_k: (spawned.append(True) or True, object()),
+    )
+    monkeypatch.setattr(
+        relay,
+        "_wait_local_daemon_identity",
+        lambda *_a, **_k: True,
+    )
+
+    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
+    assert spawned == [True]
+
+
+def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
+    """The attachment worker and first tool call share one in-process election."""
+    _spawn_guards_open(relay, monkeypatch)
+    first_spawn_entered = threading.Event()
+    release_first_spawn = threading.Event()
+    daemon_ready = threading.Event()
+    spawned = []
+    results = []
+
+    monkeypatch.setattr(
+        relay,
+        "_native_lifecycle_spawn_refusal",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        relay,
+        "_local_daemon_identity",
+        lambda *_a, **_k: daemon_ready.is_set(),
+    )
+    monkeypatch.setattr(relay, "_daecore_serve_command", lambda: ["daecore"])
+    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
+    monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
+
+    def _spawn(*_args, **_kwargs):
+        spawned.append(True)
+        first_spawn_entered.set()
+        assert release_first_spawn.wait(timeout=2.0)
+        daemon_ready.set()
+        return True, object()
+
+    monkeypatch.setattr(relay, "_spawn_daemon_process", _spawn)
+    monkeypatch.setattr(
+        relay,
+        "_wait_local_daemon_identity",
+        lambda *_a, **_k: daemon_ready.is_set(),
+    )
+
+    def _call_spawn():
+        results.append(relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=2.0))
+
+    first = threading.Thread(target=_call_spawn)
+    second = threading.Thread(target=_call_spawn)
+    first.start()
+    assert first_spawn_entered.wait(timeout=1.0)
+    second.start()
+    time.sleep(0.05)
+    release_first_spawn.set()
+    first.join(timeout=2.0)
+    second.join(timeout=2.0)
+
+    assert not first.is_alive() and not second.is_alive()
+    assert results == [True, True]
+    assert spawned == [True]
+
+
 def test_recovery_refuses_a_foreign_process_on_the_managed_port(
     relay,
     monkeypatch,

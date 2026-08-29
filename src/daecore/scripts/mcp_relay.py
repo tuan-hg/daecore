@@ -3369,51 +3369,103 @@ def _spawn_daemon_process(
     return True, process
 
 
+_DAEMON_SPAWN_ELECTION = threading.Lock()
+_DAEMON_SPAWN_POLL_SEC = 0.1
+
+
+def _spawn_turn(
+    host: str,
+    port: int,
+    *,
+    deadline: float,
+) -> str:
+    """Return ``ready``, ``lead``, or ``refused`` for one cold-start attempt.
+
+    The lifecycle lease is transient coordination. ``daecore enable`` can
+    still own it after removing the disable sentinel, and another relay can
+    own it while its daemon is starting. Neither case is a failed first call:
+    wait inside this caller's existing spawn budget, adopt the peer daemon if
+    it appears, or become the spawn leader after the lease clears.
+    """
+    last_lifecycle_refusal: dict | None = None
+    while True:
+        refusal = _native_uninstall_spawn_refusal()
+        if refusal is not None:
+            print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+            return "refused"
+        refusal = _native_maintenance_artifact_refusal()
+        if refusal is not None:
+            print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+            return "refused"
+        lifecycle = _native_lifecycle_state()
+        if lifecycle != "enabled":
+            print(
+                "daecore relay: Daecore is disabled; run `daecore enable` to resume."
+                if lifecycle == "disabled"
+                else "daecore relay: the disable sentinel could not be read — "
+                "failing closed; run `daecore status`.",
+                file=sys.stderr,
+            )
+            return "refused"
+        if _update_in_progress():
+            return "refused"
+        if _local_daemon_identity(host, port):
+            return "ready"
+        refusal = _native_lifecycle_spawn_refusal()
+        if refusal is None:
+            return "lead"
+        last_lifecycle_refusal = refusal
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print(
+                json.dumps(last_lifecycle_refusal, sort_keys=True),
+                file=sys.stderr,
+            )
+            return "refused"
+        time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
+
+
 def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
-    """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
-    daecore import). Returns True once the daemon binds, False otherwise.
+    """Converge one missing local daemon within ``timeout``.
+
+    The attachment worker and the request pump can discover the same missing
+    daemon concurrently. One in-process election prevents duplicate children;
+    the lifecycle-lease loop in :func:`_spawn_turn` converges with leaders in
+    other relay processes. Returns only after this installation's health and
+    pidfile identify the daemon, never from a bare TCP bind.
 
     On Windows the child must leave the host's Job Object as well as detach
     from its console. Otherwise closing the stdio relay can kill the daemon
     before its final-attachment grace and pidfile cleanup run.
     """
-    refusal = _native_uninstall_spawn_refusal()
-    if refusal is not None:
-        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
-        return False
-    refusal = _native_maintenance_artifact_refusal()
-    if refusal is not None:
-        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
-        return False
-    lifecycle = _native_lifecycle_state()
-    if lifecycle != "enabled":
-        print(
-            "daecore relay: Daecore is disabled; run `daecore enable` to resume."
-            if lifecycle == "disabled"
-            else "daecore relay: the disable sentinel could not be read — "
-            "failing closed; run `daecore status`.",
-            file=sys.stderr,
-        )
-        return False
-    refusal = _native_lifecycle_spawn_refusal()
-    if refusal is not None:
-        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
-        return False
+    deadline = time.monotonic() + max(0.0, timeout)
+    remaining = max(0.0, deadline - time.monotonic())
+    if not _DAEMON_SPAWN_ELECTION.acquire(timeout=remaining):
+        return _local_daemon_identity(host, port)
+    try:
+        turn = _spawn_turn(host, port, deadline=deadline)
+        if turn == "ready":
+            return True
+        if turn != "lead":
+            return False
 
-    prefix = _windowless_prefix(_daecore_serve_command())
-    if prefix is None:
-        return False
-    cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
-    boot_log = _open_daemon_boot_log(cmd)
-    accepted, _process = _spawn_daemon_process(
-        cmd,
-        env=dict(os.environ),
-        cwd=None,
-        boot_log=boot_log,
-    )
-    if not accepted:
-        return False
-    return _wait_local_daemon_identity(host, port, timeout)
+        prefix = _windowless_prefix(_daecore_serve_command())
+        if prefix is None:
+            return False
+        cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
+        boot_log = _open_daemon_boot_log(cmd)
+        accepted, _process = _spawn_daemon_process(
+            cmd,
+            env=dict(os.environ),
+            cwd=None,
+            boot_log=boot_log,
+        )
+        if not accepted:
+            return False
+        remaining = max(0.0, deadline - time.monotonic())
+        return _wait_local_daemon_identity(host, port, remaining)
+    finally:
+        _DAEMON_SPAWN_ELECTION.release()
 
 
 def _start_parent_watchdog() -> None:
