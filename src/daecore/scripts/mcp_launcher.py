@@ -944,7 +944,9 @@ def _request_daemon_replace(
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
-    payload: dict = {"schema": 1}
+    from daecore.daemon.identity import REPLACEMENT_REQUEST_SCHEMA
+
+    payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
     if target_version:
         payload["target_version"] = target_version
     request = Request(

@@ -37,7 +37,6 @@ from daecore.paths import home, models_home
 
 _LEASE_SCHEMA = "daecore.model-runtime-lease.v1"
 _ABSENCE_SCHEMA = "daecore.model-runtime-absence.v1"
-_BUNDLE_SCHEMA = "daecore.model-bundle.v2"
 _CACHE_LOCK_TIMEOUT = 60.0
 _CACHE_LOCK_POLL = 0.05
 MODEL_CACHE_GRACE_SECONDS = 7 * 86400.0
@@ -289,7 +288,10 @@ def _absolute_bundle(relative: str) -> Path:
 
 
 def _bundle_record(path: Path) -> BundleRecord | None:
-    from daecore.inference.model.assets import BUNDLE_SENTINEL
+    from daecore.inference.model.assets import (
+        BUNDLE_SENTINEL,
+        BUNDLE_SENTINEL_SCHEMA,
+    )
 
     root = (models_home() / "managed").resolve()
     candidate = Path(path)
@@ -320,7 +322,7 @@ def _bundle_record(path: Path) -> BundleRecord | None:
         or len(common["manifest"]) != 64
     ):
         return None
-    if payload.get("schema") != _BUNDLE_SCHEMA:
+    if payload.get("schema") != BUNDLE_SENTINEL_SCHEMA:
         return None
     rows = payload.get("artifacts")
     if not isinstance(rows, list) or not rows:

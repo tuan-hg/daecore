@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from daecore.agent_use import capabilities as capabilities_module
 from daecore.agent_use.capabilities import (
     MAX_COMPACT_SUMMARY_BYTES,
     MAX_COMPACT_SUMMARY_WORDS,
@@ -192,6 +193,28 @@ def test_catalog_digest_and_compact_summary_are_stable_and_bounded() -> None:
     )
     assert "Read tools: `recall`, `recall_history`, `recall_timeline`." in recall_line
     assert "Change tools (not authorized merely by the family trigger): `refresh_archive`" in recall_line
+
+
+def test_resource_and_digest_schema_versions_are_independent(monkeypatch) -> None:
+    baseline = build_adoption_snapshot()
+
+    monkeypatch.setattr(
+        capabilities_module,
+        'CAPABILITY_RESOURCE_SCHEMA_VERSION',
+        baseline.schema_version + 1,
+    )
+    resource_change = build_adoption_snapshot()
+    assert resource_change.schema_version == baseline.schema_version + 1
+    assert resource_change.catalog_digest == baseline.catalog_digest
+
+    monkeypatch.setattr(
+        capabilities_module,
+        'CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION',
+        capabilities_module.CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION + 1,
+    )
+    digest_change = build_adoption_snapshot()
+    assert digest_change.schema_version == resource_change.schema_version
+    assert digest_change.catalog_digest != resource_change.catalog_digest
 
 
 def test_memory_guidance_matches_the_typed_annotation_contract() -> None:

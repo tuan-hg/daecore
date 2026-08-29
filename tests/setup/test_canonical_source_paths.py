@@ -3,7 +3,13 @@ from __future__ import annotations
 
 import importlib.resources as resources
 
-from daecore.setup.canonical_paths import load_canonical_source_paths
+import pytest
+
+from daecore.setup.canonical_paths import (
+    CANONICAL_SOURCE_PATHS_VERSION,
+    _parse_policy,
+    load_canonical_source_paths,
+)
 
 
 def test_canonical_source_paths_resource_ships_with_package() -> None:
@@ -17,7 +23,7 @@ def test_canonical_source_paths_resource_ships_with_package() -> None:
 def test_canonical_source_paths_match_packaging_contract() -> None:
     policy = load_canonical_source_paths()
 
-    assert policy.version == 1
+    assert policy.version == CANONICAL_SOURCE_PATHS_VERSION
     assert policy.include == (
         'docs/ai/',
         'docs/agents/',
@@ -46,3 +52,16 @@ def test_canonical_source_paths_classifies_allowed_and_forbidden_paths() -> None
     assert not policy.allows('.claude/hooks/session/banner.md')
     assert not policy.allows('docs/agents/.env.md')
     assert not policy.allows('docs/agents/secrets.json')
+
+
+@pytest.mark.parametrize('version', [2, '1', True, None])
+def test_canonical_source_paths_refuses_non_current_versions(version) -> None:
+    with pytest.raises(ValueError, match='unsupported version'):
+        _parse_policy({
+            'version': version,
+            'include': [],
+            'exclude_within_canonical': [],
+            'hard_never_index': [],
+            'extension_allowlist': [],
+            'single_file_allowlist': [],
+        })

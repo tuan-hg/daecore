@@ -4061,7 +4061,7 @@ def _maybe_write_residency_profile(
     residency.save_residency_profile(
         _residency_profile_path(config),
         residency.ResidencyProfile(
-            version=1,
+            version=residency.RESIDENCY_PROFILE_VERSION,
             perf_sig=sig,
             coresident_proven=True,
             measured_at=time.time(),

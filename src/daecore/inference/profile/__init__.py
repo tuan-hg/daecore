@@ -79,6 +79,8 @@ from daecore.inference.profile.state import (
     write_activation,
 )
 
+PROFILE_STATUS_SCHEMA = 1
+
 
 def status_snapshot(
     home: Path | None = None,
@@ -95,7 +97,7 @@ def status_snapshot(
     active = active_profile(home)
     record = active.record
     return {
-        "schema": 1,
+        "schema": PROFILE_STATUS_SCHEMA,
         "active_profile": active.profile.profile_id,
         "label": active.profile.label,
         "mode": active.profile.mode,
@@ -147,6 +149,7 @@ __all__ = [
     "ProfileNotSupported",
     "ProfileRecord",
     "ProfileStateError",
+    "PROFILE_STATUS_SCHEMA",
     "Resolution",
     "RolePlacement",
     "StateView",

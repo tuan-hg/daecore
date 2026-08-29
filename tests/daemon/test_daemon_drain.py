@@ -379,6 +379,20 @@ class ReplaceEndpointVersionGateTests:
         assert get_controller().state == DrainState.ACTIVE
         assert events == []
 
+    def test_a_boolean_is_not_replacement_schema_one(self, monkeypatch):
+        events: list = []
+        app = _build_replace_app(monkeypatch, events)
+
+        status, body = _post_replace(app, b'{"schema": true}')
+
+        assert status == 400
+        assert body == {
+            'error': 'unsupported replacement request schema',
+            'schema': True,
+        }
+        assert get_controller().state == DrainState.ACTIVE
+        assert events == []
+
     def test_a_non_string_candidate_version_is_rejected(self, monkeypatch):
         """The comparison is defined over version strings; any other type
         would settle the downgrade question by accident."""

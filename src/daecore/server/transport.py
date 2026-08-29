@@ -25,7 +25,11 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from daecore.daemon.identity import RELAY_PROTOCOL_VERSION, runtime_fingerprint
+from daecore.daemon.identity import (
+    RELAY_PROTOCOL_VERSION,
+    REPLACEMENT_REQUEST_SCHEMA,
+    runtime_fingerprint,
+)
 
 # ---------------------------------------------------------------------------
 # Internal helpers — access server-owned state at call time via sys.modules
@@ -1117,7 +1121,10 @@ def _register_admin_routes_once() -> None:
                 # An unknown schema fails closed: this daemon cannot know
                 # what a future request shape obligates it to check.
                 schema = payload.get('schema')
-                if schema is not None and schema != 1:
+                if schema is not None and (
+                    type(schema) is not int
+                    or schema != REPLACEMENT_REQUEST_SCHEMA
+                ):
                     return ({
                         'error': 'unsupported replacement request schema',
                         'schema': schema,

@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 _RESOURCE_NAME = 'canonical_source_paths.json'
+CANONICAL_SOURCE_PATHS_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,8 @@ def load_canonical_source_paths() -> CanonicalSourcePaths:
 
 
 def _parse_policy(raw: dict[str, Any]) -> CanonicalSourcePaths:
+    if not isinstance(raw, dict):
+        raise ValueError(f'{_RESOURCE_NAME} must contain a JSON object')
     required = (
         'version',
         'include',
@@ -87,8 +90,17 @@ def _parse_policy(raw: dict[str, Any]) -> CanonicalSourcePaths:
     missing = [key for key in required if key not in raw]
     if missing:
         raise ValueError(f'{_RESOURCE_NAME} missing required keys: {missing}')
+    version = raw['version']
+    if (
+        type(version) is not int
+        or version != CANONICAL_SOURCE_PATHS_VERSION
+    ):
+        raise ValueError(
+            f'{_RESOURCE_NAME} has unsupported version {version!r}; '
+            f'expected {CANONICAL_SOURCE_PATHS_VERSION}'
+        )
     return CanonicalSourcePaths(
-        version=int(raw['version']),
+        version=version,
         include=_tuple_of_strings(raw['include'], 'include'),
         exclude_within_canonical=_tuple_of_strings(
             raw['exclude_within_canonical'],

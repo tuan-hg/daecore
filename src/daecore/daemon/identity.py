@@ -16,6 +16,7 @@ from pathlib import Path
 # means an old relay must be replaced (the host reconnects via /mcp); leaving
 # it unbumped lets post-update daemon adoption be transparent.
 RELAY_PROTOCOL_VERSION = 1
+REPLACEMENT_REQUEST_SCHEMA = 1
 
 
 def _fingerprint(
@@ -176,4 +177,5 @@ __all__ = [
     "runtime_fingerprint_for_install",
     "runtime_version_for_install",
     "RELAY_PROTOCOL_VERSION",
+    "REPLACEMENT_REQUEST_SCHEMA",
 ]

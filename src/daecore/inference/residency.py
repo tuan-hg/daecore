@@ -70,7 +70,7 @@ CORESIDENT_MIN_TOTAL_MB = 12.0 * 1024.0   # 12 GiB
 # With free VRAM unknown, a total at/above this is trusted for SEQUENTIAL.
 UNKNOWN_FREE_MIN_TOTAL_MB = 16.0 * 1024.0  # 16 GiB
 
-_PROFILE_VERSION = 1
+RESIDENCY_PROFILE_VERSION = 1
 
 
 class BuildClass(str, Enum):
@@ -543,7 +543,7 @@ def load_residency_profile(path) -> ResidencyProfile | None:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         version = int(data["version"])
-        if version != _PROFILE_VERSION:
+        if version != RESIDENCY_PROFILE_VERSION:
             # A record stamped with a different schema version cannot be trusted
             # to mean what this reader assumes; ignore it rather than misread it.
             return None
@@ -600,6 +600,7 @@ __all__ = [
     "ResidencyMode",
     "ResidencyDecision",
     "ResidencyProfile",
+    "RESIDENCY_PROFILE_VERSION",
     "ResidencyEscalationRequired",
     "HOST_MEMORY_FLOOR_RULE",
     "host_memory_shortfall_mb",

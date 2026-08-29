@@ -20,6 +20,8 @@ from typing import Any, Protocol
 MAX_COMPACT_SUMMARY_BYTES = 8_192
 MAX_COMPACT_SUMMARY_WORDS = 1_000
 MAX_CAPABILITY_RESOURCE_BYTES = 32_768
+CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 1
+CAPABILITY_RESOURCE_SCHEMA_VERSION = 1
 
 
 class _CapabilityDeclaration(Protocol):
@@ -260,7 +262,7 @@ def _catalog_payload(
     assurance_capabilities: dict[str, Any],
 ) -> dict[str, object]:
     return {
-        "schema_version": 1,
+        "schema_version": CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION,
         "capabilities": [
             {
                 "family_id": item.family_id,
@@ -557,7 +559,7 @@ def build_adoption_snapshot(
         )
 
     return AdoptionSnapshot(
-        schema_version=1,
+        schema_version=CAPABILITY_RESOURCE_SCHEMA_VERSION,
         catalog_digest=catalog_digest,
         assurance_catalog_digest=assurance_catalog.digest,
         operation_registry_generation=generation,
@@ -644,6 +646,8 @@ __all__ = [
     "AgentCapability",
     "AgentOperation",
     "AgentSurface",
+    "CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION",
+    "CAPABILITY_RESOURCE_SCHEMA_VERSION",
     "MAX_CAPABILITY_RESOURCE_BYTES",
     "MAX_COMPACT_SUMMARY_BYTES",
     "MAX_COMPACT_SUMMARY_WORDS",

@@ -258,7 +258,7 @@ def missing_and_corrupt(
 # === Managed bundle identity and layout ===
 
 BUNDLE_SENTINEL = ".daecore-bundle.json"
-_BUNDLE_SENTINEL_SCHEMA = "daecore.model-bundle.v2"
+BUNDLE_SENTINEL_SCHEMA = "daecore.model-bundle.v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,7 +316,7 @@ class ManagedBundle:
 
     def sentinel_payload(self) -> dict[str, object]:
         return {
-            "schema": _BUNDLE_SENTINEL_SCHEMA,
+            "schema": BUNDLE_SENTINEL_SCHEMA,
             "bundle": self.bundle,
             "hf_repo": self.hf_repo,
             "revision": self.revision,
@@ -1147,6 +1147,7 @@ def stage_managed_bundle(
 __all__ = [
     "ArtifactFile",
     "BUNDLE_SENTINEL",
+    "BUNDLE_SENTINEL_SCHEMA",
     "BundleStatus",
     "ManagedBundle",
     "ModelStageBusy",
