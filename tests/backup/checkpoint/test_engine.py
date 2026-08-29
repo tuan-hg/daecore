@@ -357,6 +357,48 @@ def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path)
     assert second.checkpoint_id != first.checkpoint_id
 
 
+def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) -> None:
+    from daecore.backup.checkpoint import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.contracts import canonical_json_bytes
+    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+
+    home = tmp_path / "home"
+    _seed_governed_state(home)
+    _seed_project(home).close()
+    current = [datetime(2026, 1, 1, tzinfo=UTC)]
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
+    first = engine.maybe_create_managed(changed=True, idle=True)
+    assert first is not None
+
+    # Model a checkpoint honestly created by the immediately preceding
+    # runtime. Its signed manifest remains valid, but this runtime cannot open
+    # the encrypted project store it declares.
+    manifest_path = first.path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["canonical"]["projects"][0]["schema_version"] = str(
+        ENCRYPTED_SCHEMA_VERSION - 1
+    )
+    body = canonical_json_bytes(manifest)
+    manifest_path.write_bytes(body)
+    (first.path / "manifest.sha256").write_text(
+        hashlib.sha256(body).hexdigest() + "\n",
+        encoding="ascii",
+    )
+
+    current[0] += timedelta(hours=1)
+    _seed_project(home, "memory-after-schema-cut").close()
+    replacement = engine.maybe_create_managed(changed=True, idle=True)
+
+    assert replacement is not None
+    assert replacement.checkpoint_id != first.checkpoint_id
+    replacement_manifest = json.loads(
+        (replacement.path / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert replacement_manifest["canonical"]["projects"][0]["schema_version"] == str(
+        ENCRYPTED_SCHEMA_VERSION
+    )
+
+
 def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
     tmp_path,
     monkeypatch,

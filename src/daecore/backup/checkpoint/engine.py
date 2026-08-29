@@ -477,6 +477,30 @@ def _remove_stage(path: Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+def _checkpoint_declares_current_schemas(path: Path) -> bool:
+    """Whether this runtime can attempt the checkpoint's encrypted stores.
+
+    The managed interval protects ordinary checkpoint work. It must not keep
+    the only restore point on a schema the running code deliberately refuses
+    to open after an upgrade. This is a cheap manifest decision; full content
+    and restore verification remain owned by the checkpoint verifier.
+    """
+    from daecore.storage.encrypted_meta_schema import ENCRYPTED_META_SCHEMA_VERSION
+    from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+
+    manifest, _digest = load_manifest(path)
+    canonical = manifest["canonical"]
+    meta = canonical["meta"]
+    if meta["included"] and meta["schema_version"] != str(
+        ENCRYPTED_META_SCHEMA_VERSION
+    ):
+        return False
+    return all(
+        project["schema_version"] == str(ENCRYPTED_SCHEMA_VERSION)
+        for project in canonical["projects"]
+    )
+
+
 class CanonicalCheckpointEngine:
     """The single checkpoint engine used by explicit, managed, and mutation flows."""
 
@@ -1048,10 +1072,25 @@ class CanonicalCheckpointEngine:
                 now = self._now()
                 inventory = self.managed_inventory()
                 newest = inventory[0] if inventory else None
-                if newest is not None and now - newest.created_at < MANAGED_MIN_INTERVAL:
+                newest_schema_current = (
+                    newest is None
+                    or (
+                        newest.path is not None
+                        and _checkpoint_declares_current_schemas(newest.path)
+                    )
+                )
+                if (
+                    newest is not None
+                    and newest_schema_current
+                    and now - newest.created_at < MANAGED_MIN_INTERVAL
+                ):
                     return None
                 source = _inspect_source(self.home, self.master_key)
-                if newest is not None and newest.source_digest == source.source_digest:
+                if (
+                    newest is not None
+                    and newest_schema_current
+                    and newest.source_digest == source.source_digest
+                ):
                     return None
                 self.managed_root.mkdir(parents=True, exist_ok=True)
                 checkpoint_id = _checkpoint_id(
