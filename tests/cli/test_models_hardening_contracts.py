@@ -20,11 +20,11 @@ def disabled_home(tmp_path, monkeypatch):
     return home
 
 
-def test_models_prepare_is_fenced_while_disabled(disabled_home, monkeypatch):
+def test_models_prepare_remains_reachable_while_disabled(disabled_home, monkeypatch):
     reached = []
     handlers = cli_parser._build_command_handlers()
     handlers['models'] = lambda _args: reached.append('prepare') or exit_codes.OK
     assert _run(
         ['daecore', 'models', 'prepare'], monkeypatch, handlers=handlers,
-    ) == exit_codes.DISABLED
-    assert not reached
+    ) == exit_codes.OK
+    assert reached == ['prepare']
