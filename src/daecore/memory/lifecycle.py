@@ -74,6 +74,7 @@ DELIVERY_RANK_METADATA_KEY = 'rank'
 OUTCOME_COMMITTED = 'committed'
 OUTCOME_DUPLICATE = 'duplicate'
 
+
 class MemoryTier(str, Enum):
     """Effective durable-usefulness tier of one owned revision."""
 

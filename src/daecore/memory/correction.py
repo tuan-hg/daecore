@@ -23,7 +23,6 @@ superseded". SAC emits ``SUPERSEDED`` with a revert snapshot.
 """
 from __future__ import annotations
 
-from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
@@ -908,7 +907,13 @@ def _revert_merge(
 # --------------------------------------------------------------------------
 
 def annotations_for(record: MemoryRecord) -> list[dict[str, Any]]:
-    return deepcopy(list((record.metadata or {}).get(ANNOTATIONS_KEY) or []))
+    # The schema is closed and the only nested mutable field is evidence_refs.
+    # Copy that shape directly instead of recursively walking every immutable
+    # string on each recall hit or whole-store report.
+    return [
+        {**entry, 'evidence_refs': list(entry['evidence_refs'])}
+        for entry in (record.metadata or {}).get(ANNOTATIONS_KEY) or []
+    ]
 
 
 def _append_annotation(record: MemoryRecord, entry: dict[str, Any]) -> None:
@@ -997,7 +1002,9 @@ def annotate_record(
             record_id=target.id,
             event_type=MemoryEventType.ANNOTATED,
             created_at=now,
-            reason=content[:120],
+            # Event reasons are system-authored summaries. The caller's exact
+            # note stays in typed metadata and cannot masquerade as one.
+            reason='annotation added',
             metadata={
                 'content': content,
                 'evidence_refs': list(evidence_refs or []),
@@ -1012,6 +1019,9 @@ def annotate_record(
             'runtime': agent_runtime,
             'at': format_time(now),
         })
+        # ``updated_at`` identifies a content revision, not every metadata
+        # write. The note has its own timestamp; leaving the revision time
+        # unchanged also prevents annotation from reordering retrieval history.
         result = {
             'target_id': target.id,
             'annotation_count': len(annotations_for(target)),

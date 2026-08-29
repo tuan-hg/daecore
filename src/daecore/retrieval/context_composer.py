@@ -27,7 +27,9 @@ from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory, search_memory
 from daecore.memory.store import MemoryStore
 
-CONTEXT_SCHEMA_VERSION = 4
+# Version 5 carries the current class-free annotation-note shape and removes
+# the inspection hint that depended on caller-assigned annotation classes.
+CONTEXT_SCHEMA_VERSION = 5
 
 # --------------------------------------------------------------------------
 # Budget policy — named, versioned, and measured rather than invented.

@@ -24,9 +24,13 @@ from daecore.retrieval.context_composer import (
     render_context_bundle,
     retrieve_memory_context,
 )
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import evt_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
+
+
+def test_context_schema_version_fences_class_free_annotations() -> None:
+    assert CONTEXT_SCHEMA_VERSION == 5
 
 
 def _config(root: Path):
@@ -336,6 +340,26 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(item["lifecycle"]["effective_tier"], "long")
         self.assertEqual(item["lifecycle"]["attention"], "active")
         self.assertEqual(item["lifecycle"]["policy_id"], record.lifecycle_policy_id)
+
+    def test_memory_item_carries_the_class_free_annotation_with_attribution(self):
+        from daecore.retrieval.context_composer import _memory_item
+
+        record = make_record('annotated recall evidence')
+        record.metadata['annotations'] = [{
+            'event_id': evt_ref('annotation'),
+            'content': 'Verified against the current implementation.',
+            'evidence_refs': [record.id],
+            'runtime': 'codex',
+            'at': '2026-08-29T00:00:00Z',
+        }]
+
+        item = _memory_item(
+            MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000']),
+            pipeline='memory_hybrid',
+        )
+
+        self.assertEqual(item['annotations_summary'], record.metadata['annotations'])
+        self.assertNotIn('class', item['annotations_summary'][0])
 
     def test_a_mirrored_record_carries_no_lifecycle_payload(self):
         # Lifecycle is owned-only. A mirrored projection has no tier mode, so

@@ -23,10 +23,13 @@ from daecore.evidence_identity import (
     require_canonical_kind,
 )
 from daecore.memory.reference import resolve_record_reference
-from daecore.memory.schema import ANNOTATION_CONTENT_MAX, MemoryRecord
+from daecore.memory.schema import (
+    ANNOTATION_CONTENT_MAX,
+    ANNOTATION_EVIDENCE_REFS_MAX,
+    MemoryRecord,
+)
 
 EvidenceRefResolver = Callable[[str], str | None]
-_MAX_EVIDENCE_REFS = 32
 _MAX_EVIDENCE_REF_BYTES = 512
 _MAX_REASON_CHARS = 256
 
@@ -108,11 +111,12 @@ def _normalize_evidence_refs(
             )
         if normalized not in refs:
             refs.append(normalized)
-    if len(refs) > _MAX_EVIDENCE_REFS:
+    if len(refs) > ANNOTATION_EVIDENCE_REFS_MAX:
         return None, _refuse(
             None,
             "action_preflight.invalid_evidence_refs",
-            f"evidence_refs exceeds the {_MAX_EVIDENCE_REFS}-reference limit.",
+            'evidence_refs exceeds the '
+            f'{ANNOTATION_EVIDENCE_REFS_MAX}-reference limit.',
         )
     return tuple(refs), None
 

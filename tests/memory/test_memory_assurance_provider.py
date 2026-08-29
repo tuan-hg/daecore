@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 
 from daecore.memory.schema import memory_id
+from tests._helpers.evidence_ids import evt_ref
 
 _ASSURANCE_CONTENT = "memory lifecycle assurance"
 _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
@@ -120,6 +122,31 @@ def test_memory_lifecycle_deep_validator_matches_annotation_by_event_id() -> Non
 
     assert inspection.consistency_faults == 0
     assert inspection.event_count == 2
+    connection.close()
+
+
+def test_memory_lifecycle_deep_validator_detects_dangling_annotation_event() -> None:
+    from daecore.memory.assurance_provider import inspect_memory_connection
+
+    connection = _connection_with_record(with_annotation=True)
+    row = connection.execute(
+        'SELECT payload FROM records WHERE id=?', (_ASSURANCE_ID,),
+    ).fetchone()
+    payload = json.loads(row['payload'])
+    payload['metadata']['annotations'][0]['event_id'] = evt_ref('missing')
+    connection.execute(
+        'UPDATE records SET payload=? WHERE id=?',
+        (json.dumps(payload, sort_keys=True), _ASSURANCE_ID),
+    )
+
+    inspection = inspect_memory_connection(
+        connection,
+        record_count=1,
+        projection_outbox_count=0,
+    )
+
+    assert inspection.payload_faults == 0
+    assert inspection.correction_faults == 1
     connection.close()
 
 

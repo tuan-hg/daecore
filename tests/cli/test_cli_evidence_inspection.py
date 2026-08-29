@@ -7,6 +7,7 @@ parsing, exit codes, the stale-reference failure, and the audit event.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -115,10 +116,22 @@ def test_stale_reference_fails_explicitly_with_a_recall_hint(
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_owned_record_inspection_end_to_end_markdown(monkeypatch, capsys, tmp_path):
+    from daecore.memory.correction import annotate_record
     from daecore.memory.store import MemoryStore
 
     store = MemoryStore(tmp_path / 'store')
     record = store.remember('Rollback uses the previous generation pointer.').record
+    annotation = annotate_record(
+        store,
+        record.id,
+        content='Verified against the recovery implementation.',
+        evidence_refs=[record.id],
+        runtime='codex',
+        now=datetime(2026, 8, 29, 12, tzinfo=UTC),
+    )
+    annotated_event = next(
+        event for event in store.list_events() if event.reason == 'annotation added'
+    )
     config = SimpleNamespace(memory_root=str(tmp_path / 'home' / 'memory'))
     monkeypatch.setattr(inspect_commands, '_load_config', lambda _a: config)
     # cmd_inspect owns closing the handles it is given.
@@ -139,6 +152,12 @@ def test_owned_record_inspection_end_to_end_markdown(monkeypatch, capsys, tmp_pa
     assert '- basis event: `created` at' in out
     assert '- policy: `owned-lifecycle`' in out
     assert 'Rollback uses the previous generation pointer.' in out
+    assert '## Annotations' in out
+    assert '`2026-08-29T12:00:00Z` by `codex`' in out
+    assert 'Verified against the recovery implementation.' in out
+    assert abbreviate(annotated_event.event_id) in out
+    assert abbreviate(annotation['target_id']) in out
+    assert '- evidence:' in out
     # The operator audit event validated against the vocabulary and landed.
     audit = tmp_path / 'home' / 'audit.jsonl'
     assert f'- audit_log: `{audit}`' in out

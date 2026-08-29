@@ -260,6 +260,7 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
         store,
         target.id,
         content="Checked against the implementation.",
+        evidence_refs=[target.id],
         runtime="codex",
         now=NOW + timedelta(seconds=1),
     )
@@ -276,7 +277,21 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     assert summary["content"] == "Checked against the implementation."
     assert "class" not in summary
     assert summary["event_id"].startswith("evt_")
-    assert any(event.event_type is MemoryEventType.ANNOTATED for event in store.list_events())
+    annotated_event = next(
+        event
+        for event in store.list_events()
+        if event.event_type is MemoryEventType.ANNOTATED
+    )
+    assert annotated_event.reason == 'annotation added'
+    assert annotated_event.metadata['content'] == 'Checked against the implementation.'
+
+    # Public readers return an isolated copy without the recursive-copy cost
+    # on every recall hit. Mutating either nested level cannot alter storage.
+    summary['content'] = 'caller mutation'
+    summary['evidence_refs'].append(mem_ref('caller'))
+    stored = annotations_for(store.get(target.id))[-1]
+    assert stored['content'] == 'Checked against the implementation.'
+    assert stored['evidence_refs'] == [target.id]
 
 
 def test_annotations_are_fifo_capped(store) -> None:

@@ -33,12 +33,18 @@ from daecore.memory.lifecycle import (
     tier_for_mode,
 )
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
-from daecore.time_utils import format_time, utc_now
+from daecore.time_utils import (
+    format_time,
+    utc_now,
+)
+from daecore.time_utils import (
+    parse_time as parse_canonical_time,
+)
 
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 2
+MEMORY_RECORD_VALIDATOR_REVISION = 3
 
 # An annotation is one additive note about an otherwise coherent memory. The
 # note is denormalized onto the record for O(1) recall rendering and linked to
@@ -49,6 +55,7 @@ ANNOTATIONS_KEY = 'annotations'
 ANNOTATIONS_STALE_KEY = 'annotations_stale'
 ANNOTATIONS_CAP = 16
 ANNOTATION_CONTENT_MAX = 512
+ANNOTATION_EVIDENCE_REFS_MAX = 32
 ANNOTATION_ENTRY_FIELDS = frozenset({
     'event_id', 'content', 'evidence_refs', 'runtime', 'at',
 })
@@ -60,9 +67,10 @@ ANNOTATION_EVENT_FIELDS = frozenset({
 def _validate_annotation_refs(raw: object) -> list[str]:
     if not isinstance(raw, list) or any(type(ref) is not str for ref in raw):
         raise ValueError('annotation evidence_refs must be a list of references')
-    if len(raw) > 32 or len(set(raw)) != len(raw):
+    if len(raw) > ANNOTATION_EVIDENCE_REFS_MAX or len(set(raw)) != len(raw):
         raise ValueError(
-            'annotation evidence_refs must contain at most 32 distinct references'
+            'annotation evidence_refs must contain at most '
+            f'{ANNOTATION_EVIDENCE_REFS_MAX} distinct references'
         )
     for ref in raw:
         require_canonical_kind(
@@ -84,6 +92,12 @@ def _validate_annotation_content(raw: object) -> str:
     return raw
 
 
+def _validate_annotation_runtime(raw: object) -> str:
+    if type(raw) is not str or not raw.strip():
+        raise ValueError('annotation runtime must be a non-empty string')
+    return raw
+
+
 def validate_annotation_entry(raw: object) -> dict[str, Any]:
     """Validate one denormalized annotation against the sole current shape."""
 
@@ -99,15 +113,16 @@ def validate_annotation_entry(raw: object) -> dict[str, Any]:
     )
     _validate_annotation_content(raw['content'])
     _validate_annotation_refs(raw['evidence_refs'])
-    if type(raw['runtime']) is not str or not raw['runtime'].strip():
-        raise ValueError('annotation runtime must be a non-empty string')
+    _validate_annotation_runtime(raw['runtime'])
     if (
         type(raw['at']) is not str
         or not raw['at']
         or raw['at'] != raw['at'].strip()
     ):
         raise ValueError('annotation timestamp must be a non-empty formatted string')
-    parse_time(raw['at'])
+    parsed_at = parse_canonical_time(raw['at'])
+    if parsed_at is None or format_time(parsed_at) != raw['at']:
+        raise ValueError('annotation timestamp must use the canonical UTC format')
     return dict(raw)
 
 
@@ -121,8 +136,7 @@ def validate_annotation_event_metadata(raw: object) -> dict[str, Any]:
         )
     _validate_annotation_content(raw['content'])
     _validate_annotation_refs(raw['evidence_refs'])
-    if type(raw['runtime']) is not str or not raw['runtime'].strip():
-        raise ValueError('annotation runtime must be a non-empty string')
+    _validate_annotation_runtime(raw['runtime'])
     if raw['session'] is not None and (
         type(raw['session']) is not str or not raw['session'].strip()
     ):
@@ -851,10 +865,6 @@ class MemoryEvent:
             TierMode(str(raw_tier_mode))
         if self.event_type is MemoryEventType.ANNOTATED:
             validate_annotation_event_metadata(self.metadata)
-        if self.event_type is MemoryEventType.SUPERSEDED:
-            snapshot = self.metadata.get('snapshot')
-            if isinstance(snapshot, dict):
-                validate_annotation_collections(snapshot.get('metadata') or {})
 
     def to_dict(self) -> dict[str, Any]:
         return {

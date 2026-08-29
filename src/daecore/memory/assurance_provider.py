@@ -194,22 +194,19 @@ def inspect_memory_connection(
         seen_annotation_events: set[str] = set()
         for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
             annotations = metadata.get(key) or []
-            if not isinstance(annotations, list):
-                correction_faults += 1
-                continue
             for annotation in annotations:
-                if not isinstance(annotation, dict):
-                    correction_faults += 1
-                    continue
-                event_id = str(annotation.get("event_id") or "")
+                # decode_record already enforced the closed annotation shape.
+                # This independent check only proves the event link and the
+                # denormalized values agree with the authoritative event.
+                event_id = annotation["event_id"]
                 if event_id in seen_annotation_events or annotation_events.get(
                     event_id
                 ) != (
                     record.id,
-                    str(annotation.get("content") or ""),
-                    tuple(annotation.get("evidence_refs") or ()),
-                    str(annotation.get("runtime") or ""),
-                    str(annotation.get("at") or ""),
+                    annotation["content"],
+                    tuple(annotation["evidence_refs"]),
+                    annotation["runtime"],
+                    annotation["at"],
                 ):
                     correction_faults += 1
                 seen_annotation_events.add(event_id)

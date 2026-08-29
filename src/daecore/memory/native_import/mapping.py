@@ -267,6 +267,9 @@ def _import_chunk(
         _annotations = deepcopy(prior_meta.get(ANNOTATIONS_KEY) or [])
         _stale = deepcopy(prior_meta.get(ANNOTATIONS_STALE_KEY) or [])
         if prior.content == stored_content:
+            # ``prior`` came through the current record validator, so its live
+            # list already obeys the cap. Only the changed-body path combines
+            # two lists and therefore needs to take the newest capped tail.
             if _annotations:
                 metadata[ANNOTATIONS_KEY] = _annotations
         elif _annotations:

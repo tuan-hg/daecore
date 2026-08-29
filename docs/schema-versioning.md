@@ -24,8 +24,8 @@ The current runtime declares retrieval-index `SCHEMA_VERSION` **20**,
 canonical-store `ENCRYPTED_SCHEMA_VERSION` **10**, memory-payload
 `MEMORY_SCHEMA_VERSION` **9**, and encrypted-meta
 `ENCRYPTED_META_SCHEMA_VERSION` **4**. These are independent equality tokens;
-their matching decimal values do not make them one version. Store/payload
-Payload schema 8 and index schema 20 are the typed-evidence-identity cut: durable
+their matching decimal values do not make them one version. Payload schema 8
+and index schema 20 are the typed-evidence-identity cut: durable
 references carry their owning namespace and a full-width body, while removed
 tables are absent from current canonical state. Store schema 9 fenced lifecycle
 events to the exact vocabulary the runtime reads and writes. Store schema 10

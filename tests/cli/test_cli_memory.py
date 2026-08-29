@@ -348,6 +348,8 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     from daecore.memory.store import MemoryStore
     from tests._helpers.records import make_record
 
+    assert MEMORY_MAP_SCHEMA_VERSION == 3
+
     # Seed through the same single-authority resolver cmd_memory_map uses.
     store = MemoryStore(_load_config(types.SimpleNamespace()))
     record = make_record(
@@ -371,6 +373,7 @@ def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
     assert dashboard['ok'] is True
     assert dashboard['schema_version'] == MEMORY_MAP_SCHEMA_VERSION
     assert dashboard['totals']['total_records'] == 1
+    assert 'by_class' not in dashboard['annotations']
 
     assert cmd_memory_map(_args(type='trap', json=True)) == 0
     listing = json.loads(capsys.readouterr().out)

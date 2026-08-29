@@ -118,6 +118,21 @@ def _render_markdown(payload: dict) -> str:
         for prior in (lineage.get('predecessors') or [])
         if prior.get('memory_id')
     )
+    record = payload.get('record') or {}
+    annotations = (
+        lineage.get('annotations')
+        if lineage
+        else (record.get('metadata') or {}).get('annotations')
+    ) or []
+    for annotation in annotations:
+        peers.extend(
+            str(value)
+            for value in (
+                annotation.get('event_id'),
+                *(annotation.get('evidence_refs') or []),
+            )
+            if value
+        )
     events = payload.get('events') or {}
     for event in events.get('rows') or []:
         peers.extend(
@@ -162,6 +177,24 @@ def _render_markdown(payload: dict) -> str:
             record['content'],
             "",
         ]
+        if annotations:
+            lines += ["## Annotations", ""]
+            for annotation in annotations:
+                content = ' '.join(
+                    str(annotation.get('content') or '').splitlines()
+                )[:120]
+                lines.append(
+                    f"- `{annotation.get('at')}` by "
+                    f"`{annotation.get('runtime')}` "
+                    f"(`{shown(annotation.get('event_id'))}`): {content}"
+                )
+                evidence_refs = annotation.get('evidence_refs') or []
+                if evidence_refs:
+                    lines.append(
+                        "  - evidence: "
+                        + ', '.join(f"`{shown(ref)}`" for ref in evidence_refs)
+                    )
+            lines.append("")
         posteriors = record.get('facet_posteriors')
         if posteriors:
             lines += [
@@ -230,10 +263,6 @@ def _render_markdown(payload: dict) -> str:
             if lineage.get('merge_of'):
                 lines.append(
                     f"- merge_of: `{', '.join(shown(item) for item in lineage['merge_of'])}`"
-                )
-            for annotation in lineage.get('annotations') or []:
-                lines.append(
-                    f"- annotation: {(annotation.get('content') or '')[:120]}"
                 )
             lines.append("")
         elif payload.get('lineage_note'):

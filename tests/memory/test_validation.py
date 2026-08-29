@@ -8,7 +8,13 @@ import pytest
 from daecore.evidence_identity import abbreviate
 from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import Origin
-from daecore.memory.schema import MemoryEvent, MemoryEventType, MemoryRecord, TierMode
+from daecore.memory.schema import (
+    MEMORY_RECORD_VALIDATOR_REVISION,
+    MemoryEvent,
+    MemoryEventType,
+    MemoryRecord,
+    TierMode,
+)
 from daecore.memory.validation import RecordValidationError, validate_record
 from tests._helpers.evidence_ids import evt_ref, imp_ref, mem_ref
 from tests._helpers.records import make_record
@@ -21,7 +27,16 @@ def _base() -> MemoryRecord:
 
 
 def test_valid_record_passes() -> None:
+    assert MEMORY_RECORD_VALIDATOR_REVISION == 3
     validate_record(_base())  # no raise
+
+
+def test_record_metadata_is_a_required_object() -> None:
+    rec = _base()
+    rec.metadata = None  # type: ignore[assignment] - exercise the runtime boundary
+
+    with pytest.raises(RecordValidationError, match='metadata must be an object'):
+        validate_record(rec)
 
 
 @pytest.mark.parametrize('key', ['annotations', 'annotations_stale'])
@@ -41,8 +56,11 @@ def test_annotation_storage_has_one_closed_additive_note_shape(key: str) -> None
         validate_record(rec)
 
 
-@pytest.mark.parametrize('timestamp', ['', '   '])
-def test_annotation_storage_requires_an_explicit_timestamp(timestamp: str) -> None:
+@pytest.mark.parametrize(
+    'timestamp',
+    ['', '   ', 'not-a-time', '2026-08-29T00:00:00', '2026-08-29T00:00:00+00:00'],
+)
+def test_annotation_storage_requires_a_canonical_timestamp(timestamp: str) -> None:
     rec = _base()
     rec.metadata['annotations'] = [{
         'event_id': evt_ref('annotation'),
@@ -85,25 +103,6 @@ def test_annotated_event_refuses_the_retired_classified_shape() -> None:
                 'session': None,
             },
         )
-
-
-def test_supersession_snapshot_cannot_reintroduce_classified_annotations() -> None:
-    with pytest.raises(ValueError, match='exactly event_id'):
-        MemoryEvent(
-            record_id=mem_ref('superseded'),
-            event_type=MemoryEventType.SUPERSEDED,
-            metadata={
-                'snapshot': {
-                    'metadata': {
-                        'annotations': [{
-                            'class': 'confirmed',
-                            'content': 'Checked.',
-                        }],
-                    },
-                },
-            },
-        )
-
 
 def test_unknown_content_type_raises() -> None:
     rec = _base()

@@ -184,6 +184,9 @@ def validate_record(record: MemoryRecord) -> None:
                     'mirrored memory must not carry owned lifecycle field '
                     f'{field_name!r}'
                 )
+    # Deserialization normalizes an absent/null metadata field to ``{}``.
+    # Inside the durable record contract, metadata itself is always an object;
+    # accepting None only here would fail later at serialization.
     try:
         validate_annotation_collections(record.metadata)
     except (TypeError, ValueError) as exc:

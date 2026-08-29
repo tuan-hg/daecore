@@ -7,11 +7,12 @@ import textwrap
 from daecore import term
 from daecore.cli import exit_codes, machine
 
-# Version 2 drops the retired reinforcement-counter (`usage`) and working-cap
-# (`budget`) blocks and adds the derived lifecycle view: `lifecycle`
+# Version 3 removes the classified-annotation tally; annotations are additive
+# notes and no longer carry a class. Version 2 dropped the `usage` and `budget`
+# blocks and added the derived lifecycle view: `lifecycle`
 # .current_by_tier_mode / .auto_promoted_long, `totals.active_records`, and
 # top-level `by_tier_mode`.
-MEMORY_MAP_SCHEMA_VERSION = 2
+MEMORY_MAP_SCHEMA_VERSION = 3
 
 
 def cmd_memory_map(args):
