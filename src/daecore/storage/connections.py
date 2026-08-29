@@ -45,26 +45,30 @@ def open_db(
     generation file the pointer names instead of ``db_path`` itself. This is
     what lets every consumer keep passing the logical ``config.index_path``
     while builds install side-by-side generations; explicit temp/generation
-    paths and direct isolated databases pass through untouched.
+    paths, direct isolated databases, and SQLite's exact ``:memory:`` target
+    pass through untouched.
     """
     from daecore.storage.index_generations import logical_index_base, resolve_index_path
     from daecore.storage.index_key import key_for_open
 
     requested_path = Path(db_path)
-    logical_base = logical_index_base(requested_path)
-    db_path = (
+    in_memory = str(db_path) == ':memory:'
+    logical_base = (
+        requested_path if in_memory else logical_index_base(requested_path)
+    )
+    resolved_path = (
         requested_path
-        if requested_path != logical_base
+        if in_memory or requested_path != logical_base
         else resolve_index_path(logical_base)
     )
     if encryption_key is None:
         encryption_key = key_for_open(
             logical_base=logical_base,
-            resolved_path=db_path,
+            resolved_path=resolved_path,
         )
     from daecore.storage.encrypted import open_encrypted_db
 
-    conn = open_encrypted_db(db_path, encryption_key)
+    conn = open_encrypted_db(resolved_path, encryption_key)
     conn.enable_load_extension(True)
     _load_sqlite_vec(conn)
     conn.enable_load_extension(False)

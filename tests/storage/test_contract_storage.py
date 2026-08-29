@@ -86,6 +86,18 @@ class IdempotentOpenTests(unittest.TestCase):
         finally:
             conn2.close()
 
+    def test_open_db_preserves_sqlite_in_memory_target(self) -> None:
+        """The SQLite memory sentinel never enters file-generation routing."""
+        from daecore import storage
+        from tests._helpers.crypto import TEST_KEY
+
+        conn = storage.open_db(':memory:', encryption_key=TEST_KEY)
+        try:
+            database = conn.execute('PRAGMA database_list').fetchone()
+            self.assertEqual(database[2], '')
+        finally:
+            conn.close()
+
     def test_init_schema_twice_no_duplicate_tables(self) -> None:
         """init_schema called twice must not duplicate any table or raise."""
         from daecore import storage
