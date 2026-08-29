@@ -131,6 +131,7 @@ class ReconcilePlanProbeTests(unittest.TestCase):
         })
         self.assertNotIn('PYTHONPATH', env)
         self.assertNotIn('PYTHONHOME', env)
+        self.assertEqual(env['DAECORE_UPDATE_CONVERGENCE'], '1')
 
     def _probe(self, *, returncode=3, stdout=None, expected_version='9.9.9'):
         completed = mock.Mock(

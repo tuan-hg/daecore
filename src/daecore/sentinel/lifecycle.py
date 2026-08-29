@@ -373,9 +373,9 @@ def status(
     elif user_off:
         notes.append(
             'Daecore is disabled installation-wide. Hooks + MCP server stay '
-            'quiet in every workspace; inspection commands remain available '
-            'and everything that would act refuses. Run `daecore enable` to '
-            'restore.'
+            'quiet in every workspace. Inspection, uninstall, and explicit '
+            'update or repair remain available; other actions refuse. Run '
+            '`daecore enable` to restore normal operation.'
         )
     elif project_off:
         notes.append(

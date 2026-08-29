@@ -473,36 +473,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertTrue(str(request.predecessor_exe).endswith('daecore.exe')
                         or str(request.predecessor_exe).endswith('daecore'))
 
-    def test_disabled_update_keeps_the_daemon_stopped(self):
-        with mock.patch(
-            'daecore.sentinel.lifecycle.is_disabled_any',
-            return_value=True,
-        ):
-            rc, _calls = self._run_full()
-
-        self.assertEqual(rc, 0)
-        self.assertFalse(self._requests[0].restart_daemon)
-
-    def test_disabled_update_receipt_names_the_enable_boundary(self):
-        with mock.patch.object(up.term, 'panel') as panel, mock.patch.object(
-            up.term, 'summary',
-        ):
-            up._update_receipt(
-                '0.1.0',
-                '0.2.0',
-                '1.0s',
-                host_rc=0,
-                restarted=False,
-                ok=True,
-                remains_disabled=True,
-            )
-
-        rows = panel.call_args.args[1]
-        self.assertIn(
-            ('daemon', 'remains stopped until `daecore enable`'),
-            rows,
-        )
-
     def test_source_build_wheel_once_feeds_a_pip_install_closure(self):
         # A local --source tree builds its wheel exactly once and hands the
         # transition owner a REAL pip_install closure (not None) — the
@@ -593,7 +563,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(self._transition_calls, 1)
         self.assertEqual(self._marker_writes, 1)
-        self.assertIn('runtime updated and current', output.getvalue())
+        self.assertIn('Daecore is updated', output.getvalue())
         self.assertTrue(any(
             c[-4:] == ['setup', '--refresh-templates', '--yes', '--force']
             for c in calls
@@ -605,7 +575,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
             rc, _calls = self._run_full(reused_existing=True)
 
         self.assertEqual(rc, 0)
-        self.assertIn('adopted existing daecore-9.9.9', output.getvalue())
+        self.assertIn('used existing daecore-9.9.9', output.getvalue())
 
     def test_failed_transition_names_the_activation_failure_without_a_receipt(self):
         from daecore.cli import exit_codes
@@ -618,7 +588,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
         self.assertEqual(rc, exit_codes.FAILED)
         rendered = stderr.getvalue()
-        self.assertIn('runtime activation failed', rendered)
+        self.assertIn('could not switch to the new version', rendered)
         self.assertIn('a staged candidate was left behind', rendered)
         self.assertEqual(self._marker_writes, 0)
         self.assertEqual(calls, [])
@@ -643,11 +613,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
         self.assertEqual(rc, exit_codes.FAILED)
         rendered = stderr.getvalue()
-        self.assertIn('automatic restoration is incomplete', rendered)
+        self.assertIn('previous version was not fully restored', rendered)
         self.assertIn('fix: daecore update', rendered)
         self.assertIn('fix: daecore doctor', rendered)
-        self.assertNotIn('runtime activation failed', rendered)
-        self.assertNotIn('the previous runtime was restored', rendered)
+        self.assertNotIn('could not switch to the new version', rendered)
+        self.assertNotIn('the previous version was restored', rendered)
         self.assertEqual(self._marker_writes, 0)
 
     def test_staged_pending_exits_ok_and_names_the_completing_command(self):
@@ -671,7 +641,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
         self.assertEqual(rc, exit_codes.FAILED)
         rendered = stderr.getvalue()
-        self.assertIn('runtime downgrade refused', rendered)
+        self.assertIn('older version refused', rendered)
         self.assertIn('the candidate runtime is 9.9.8', rendered)
         self.assertEqual(self._marker_writes, 0)
 
@@ -683,7 +653,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
             rc, _calls = self._run_full(status='refused-state')
 
         self.assertEqual(rc, exit_codes.FAILED)
-        self.assertIn('runtime activation refused', stderr.getvalue())
+        self.assertIn('could not switch to the new version', stderr.getvalue())
         self.assertNotIn('downgrade', stderr.getvalue())
 
     def test_refused_maintenance_emits_the_owner_lifecycle_payload(self):
@@ -770,10 +740,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-2:] == ['refresh', '--all'] for c in calls), calls)
         rendered = output.getvalue()
-        self.assertEqual(rendered.count('lifecycle: Update installation'), 1)
+        self.assertEqual(rendered.count('lifecycle: Update Daecore'), 1)
         self.assertNotIn('lifecycle: daecore reconcile', rendered)
         self.assertNotIn('data migration pending', rendered)
-        self.assertIn('runtime updated and current', rendered)
+        self.assertIn('Daecore is updated', rendered)
 
     def test_migration_convergence_records_update_currency(self):
         rc, calls = self._run_full(remaining_rules=['schema'])
@@ -831,7 +801,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rendered = output.getvalue().lower()
         self.assertIn('failed', rendered)
         self.assertNotIn('data migration  pending', rendered)
-        self.assertNotIn('runtime updated and current', rendered)
+        self.assertNotIn('Daecore is updated', rendered)
         self.assertNotIn('runtime updated\n', rendered)
 
     def test_nonempty_reprobe_fails_instead_of_claiming_convergence(self):

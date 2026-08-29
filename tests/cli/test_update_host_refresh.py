@@ -75,8 +75,9 @@ def test_refresh_host_configs_uses_an_empty_project_context() -> None:
             '--yes',
             '--force',
         ],
-        check=False,
-        quiet=True,
-        isolated_python=True,
+            check=False,
+            quiet=True,
+            env={'DAECORE_UPDATE_CONVERGENCE': '1'},
+            isolated_python=True,
         cwd=mock.ANY,
     )

@@ -89,3 +89,11 @@ def test_an_unlisted_operation_is_refused_and_a_condition_is_honored():
     # An unconditional row ignores the dry-run flag entirely.
     assert while_disabled_permission('daecore.cli.status', dry_run=False)
     assert while_disabled_permission('daecore.cli.status', dry_run=True)
+    # Update-owned children need both their policy row and proven live update
+    # ownership; the marker/lock check is supplied by CLI dispatch.
+    assert not while_disabled_permission(
+        'daecore.cli.setup', dry_run=False, active_update=False,
+    )
+    assert while_disabled_permission(
+        'daecore.cli.setup', dry_run=False, active_update=True,
+    )

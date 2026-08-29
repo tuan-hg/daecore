@@ -182,6 +182,13 @@ _REGISTRY: dict[str, EnvVar] = {
         'pidfile interpreter is available',
         OwnerCategory.DAEMON,
     ),
+    'DAECORE_UPDATE_CONVERGENCE': EnvVar(
+        'DAECORE_UPDATE_CONVERGENCE', str, None,
+        'Set only on candidate-runtime children launched by a live update. '
+        'The disabled-command gate also requires a live update-lock owner, so '
+        'this marker alone grants nothing (process plumbing, not an operator knob)',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(
         'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', bool, False,
         'Allow setup to render MCP host configs from an editable/source runtime',

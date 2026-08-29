@@ -8,6 +8,7 @@ at call time so those patches keep intercepting.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -174,8 +175,25 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
         return None
     args._daecore_lifecycle_fenced = True
     from daecore.operations.registry import while_disabled_permission
+    active_update_child = False
+    try:
+        from daecore.daemon.update import (
+            UPDATE_CONVERGENCE_ENV_VAR,
+            update_in_progress,
+        )
+
+        active_update_child = (
+            os.environ.get(UPDATE_CONVERGENCE_ENV_VAR) == '1'
+            and update_in_progress()
+        )
+    except (OSError, ValueError):
+        # Failure to prove live update ownership keeps conditional children
+        # fenced. Ordinary unconditional inspection exemptions are unaffected.
+        active_update_child = False
     if while_disabled_permission(
-        operation_type, dry_run=bool(getattr(args, 'dry_run', False)),
+        operation_type,
+        dry_run=bool(getattr(args, 'dry_run', False)),
+        active_update=active_update_child,
     ):
         return None
 

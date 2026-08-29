@@ -29,6 +29,7 @@ applies.
 | `DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH` | str | _(unset)_ | Escape hatch: let `daecore serve` bind even when this installation is not the promoted runtime (the gate otherwise hands the port to runtime/current). For deliberate testing of an old install only — a stale daemon can read/write retired artifact formats |
 | `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
 | `DAECORE_UPDATE_CHECK` | bool | `True` | Allow passive stable-release checks and notices; set to 0 to disable. Explicit daecore update always checks live. |
+| `DAECORE_UPDATE_CONVERGENCE` | str | _(unset)_ | Set only on candidate-runtime children launched by a live update. The disabled-command gate also requires a live update-lock owner, so this marker alone grants nothing (process plumbing, not an operator knob) |
 
 ## observability
 

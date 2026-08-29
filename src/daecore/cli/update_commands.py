@@ -265,6 +265,25 @@ def _isolated_runtime_env(overrides: dict | None = None) -> dict[str, str]:
     return env
 
 
+def _update_convergence_env() -> dict[str, str]:
+    """Mark candidate children that belong to this live update process."""
+    from daecore.daemon.update import UPDATE_CONVERGENCE_ENV_VAR
+
+    return {UPDATE_CONVERGENCE_ENV_VAR: '1'}
+
+
+def _installation_fenced_for_update() -> bool:
+    """Keep the shared daemon down only for the installation-wide fence.
+
+    A workspace-only disable must not stop other workspaces from regaining the
+    shared daemon after an installation update. An unreadable user sentinel
+    fails closed and keeps the daemon stopped.
+    """
+    from daecore.sentinel.lifecycle import sentinel_state
+
+    return sentinel_state(scope='user') != 'enabled'
+
+
 @contextmanager
 def _isolated_setup_project():
     """Give managed update one empty project context for setup probes/applies."""
@@ -287,7 +306,7 @@ def _templates_current(daecore_exe: str) -> bool:
             [daecore_exe, 'setup', '--check'],
             cwd=project_root, capture_output=True, text=True,
             encoding='utf-8', errors='replace',
-            env=_isolated_runtime_env(),
+            env=_isolated_runtime_env(_update_convergence_env()),
         )
     return proc.returncode == 0
 
@@ -406,7 +425,7 @@ def _remaining_reconcile_rules(
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', cwd=cwd,
-                              env=_isolated_runtime_env(),
+                              env=_isolated_runtime_env(_update_convergence_env()),
                               timeout=_DRIFT_PLAN_TIMEOUT_SEC)
         if proc.returncode not in (0, 3):
             return None
@@ -511,6 +530,7 @@ def _converge_data_migrations(
                 command,
                 check=False,
                 quiet=True,
+                env=_update_convergence_env(),
                 isolated_python=True,
                 cwd=cwd,
             )
@@ -616,6 +636,7 @@ def _refresh_host_configs(exe: str) -> int:
             [exe, 'setup', '--refresh-templates', '--yes', '--force'],
             check=False,
             quiet=True,
+            env=_update_convergence_env(),
             isolated_python=True,
             cwd=project_root,
         )
@@ -892,17 +913,41 @@ def _update_receipt(
         daemon_state = 'remains stopped until `daecore enable`'
     else:
         daemon_state = (
-            'restarted on new runtime'
+            'restarted with the updated version'
             if restarted
-            else 'relaunches on next tool call'
+            else 'will start on the next tool call'
         )
     rows.append(('daemon', daemon_state))
-    term.panel('changed', rows, stream=sys.stdout)
+    term.panel('updated', rows, stream=sys.stdout)
     if not connected:
         term.summary(
-            'runtime updated and current',
+            'Daecore is updated',
             elapsed=elapsed, stream=sys.stdout,
         )
+
+
+def _unfinished_update_detail(
+    *,
+    host_rc: int = 0,
+    launcher_error: str | None = None,
+    migration_error: str | None = None,
+    intent_error: str | None = None,
+    state_error: str | None = None,
+) -> str:
+    """Name every unfinished post-install step in one plain closing line."""
+    unfinished: list[str] = []
+    if host_rc:
+        unfinished.append('agent connections')
+    if launcher_error is not None:
+        unfinished.append('the Daecore command')
+    if migration_error is not None:
+        unfinished.append('stored data')
+    if intent_error is not None:
+        unfinished.append('health-check settings')
+    if state_error is not None:
+        unfinished.append('the installed-version record')
+    joined = ', '.join(unfinished) if unfinished else 'final verification'
+    return f'Daecore was installed, but setup did not finish: {joined}'
 
 
 def _note_embed_graph_posture(plan, candidate_python: str) -> None:
@@ -1022,7 +1067,7 @@ def cmd_update(args) -> int:
     def _activate_flow():
         nonlocal rail
         if rail is None:
-            rail = term.lifecycle('Update installation', stream=sys.stdout)
+            rail = term.lifecycle('Update Daecore', stream=sys.stdout)
             rail.__enter__()
         return rail
 
@@ -1033,7 +1078,11 @@ def cmd_update(args) -> int:
         if rail is not None and not rail.finished:
             rail.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
-                detail='update did not reach a verified receipt',
+                detail=(
+                    'update finished without a final check'
+                    if rc == exit_codes.OK
+                    else 'update stopped before it finished; see the error above'
+                ),
             )
         return rc
     finally:
@@ -1428,19 +1477,19 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         if not code_current:
             convergence_detail = 'code update required'
         elif runtime_repair_pending:
-            convergence_detail = f'runtime repair required · {runtime_repair_detail}'
+            convergence_detail = f'installed files need repair · {runtime_repair_detail}'
         elif accelerator_pending:
-            convergence_detail = 'accelerator runtime update required'
+            convergence_detail = 'hardware support needs updating'
         else:
-            convergence_detail = 'host or data convergence required'
+            convergence_detail = 'agent connections or stored data need updating'
         flow.stage(
             'resolved',
-            'Resolving update plan',
+            'Checking the update source',
             detail=f'{mode} · {plan.install_spec}',
         )
         flow.stage(
             'preflight',
-            'Assessing update currency',
+            'Checking what needs to change',
             detail=convergence_detail,
         )
         if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
@@ -1490,15 +1539,15 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             if flow is not None:
                 flow.stage(
                     'apply',
-                    'Refreshing host configurations',
-                    detail='template drift on current runtime',
+                    'Updating agent connections',
+                    detail='installed connection files need an update',
                 )
             setup_rc = _refresh_host_configs(daecore_exe_pre)
             if setup_rc != 0:
                 term.step(
                     'fail',
-                    'host configuration refresh',
-                    detail=f'setup exit {setup_rc} — host configs may be stale',
+                    'agent connection update',
+                    detail=f'setup exited with code {setup_rc}',
                     stream=sys.stdout,
                 )
                 term.fix_hint(
@@ -1509,7 +1558,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             launcher_error = _refresh_stable_launcher(current_rt)
             if launcher_error is not None:
                 term.step(
-                    'fail', 'stable launcher refresh', detail=launcher_error,
+                    'fail', 'Daecore command update', detail=launcher_error,
                     stream=sys.stderr,
                 )
         migration_error: str | None = None
@@ -1522,14 +1571,14 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             )
             if migration_error is not None:
                 term.step(
-                    'fail', 'data migration', detail=migration_error,
+                    'fail', 'stored data update', detail=migration_error,
                     stream=sys.stderr,
                 )
         intent_error = _reconcile_assurance_intents() if intent_pending else None
         if intent_error is not None:
             term.step(
                 'fail',
-                'assurance intent registry',
+                'health-check settings',
                 detail=intent_error,
                 stream=sys.stderr,
             )
@@ -1539,20 +1588,28 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             or migration_error is not None
             or intent_error is not None
         ):
+            detail = _unfinished_update_detail(
+                host_rc=setup_rc,
+                launcher_error=launcher_error,
+                migration_error=migration_error,
+                intent_error=intent_error,
+            )
             if flow is None:
-                term.summary('update failed', ok=False, stream=sys.stdout)
+                term.summary(detail, ok=False, stream=sys.stdout)
+            else:
+                flow.finish('failed', detail=detail)
             return exit_codes.FAILED
         if flow is not None:
-            flow.stage('verify', 'Verifying convergence', detail='code current; drift cleared')
-            flow.finish('complete', detail='all up to date')
+            flow.stage('verify', 'Checking the result', detail='all update steps finished')
+            flow.finish('complete', detail='Daecore is updated')
         else:
-            term.summary('already up to date', ok=True, stream=sys.stdout)
+            term.summary('Daecore is already up to date', ok=True, stream=sys.stdout)
         return exit_codes.OK
 
     if adopting_runtime:
         term.step(
-            'info', 'runtime adoption',
-            detail='provisioning the side-by-side runtime root', stream=sys.stdout,
+            'info', 'preparing managed updates',
+            detail='creating the versioned install directory', stream=sys.stdout,
         )
 
     # --- Resolve the target: build the wheel (--source) or PyPI latest. ---
@@ -1560,15 +1617,15 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     if flow is not None:
         flow.stage(
             'preflight',
-            'Resolving update artifact',
-            detail='building one local wheel, or selecting the newest stable release',
+            'Preparing the update',
+            detail='building the local source or selecting the newest stable release',
         )
     try:
         built = _build_wheel_once(plan.install_spec)
     except RuntimeError as e:
         term.step(
-            'fail', 'update artifact build failed',
-            detail=f'{e}; the active runtime is unchanged', stream=sys.stderr,
+            'fail', 'could not build the update',
+            detail=f'{e}; the current version is unchanged', stream=sys.stderr,
         )
         return exit_codes.FAILED
     if built is not None:
@@ -1584,7 +1641,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             term.step(
                 'fail',
                 'could not resolve a published update target',
-                detail='the active runtime is unchanged',
+                detail='the current version is unchanged',
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
@@ -1617,8 +1674,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
 
     _stage(
         'apply',
-        f'Installing runtime daecore-{display_target_version}',
-        'side-by-side staging + journaled pair activation',
+        f'Installing Daecore {display_target_version}',
+        'preparing and checking the new copy before switching',
     )
 
     def _notify(kind: str, label: str, detail: str | None = None) -> None:
@@ -1647,9 +1704,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
         ),
         checked_at=time.time(),
     )
-    from daecore.sentinel.lifecycle import is_disabled_any
-
-    remains_disabled = is_disabled_any(project_root=Path.cwd())
+    remains_disabled = _installation_fenced_for_update()
     request = activation.UpdateActivationRequest(
         target_version=target_version,
         candidate_version=candidate_version,
@@ -1692,38 +1747,51 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
                 'kind': 'daecore.lifecycle.maintenance',
                 **payload,
             }, sort_keys=True), stream=sys.stderr)
+        if flow is not None:
+            flow.finish('failed', detail='another maintenance operation is active')
         return exit_codes.FAILED
     if outcome.status in ('refused-state', 'refused-downgrade'):
         for note in outcome.notes:
-            term.step('warn', 'activation cleanup', detail=note, stream=sys.stderr)
+            term.step('warn', 'cleanup', detail=note, stream=sys.stderr)
         term.step(
             'fail',
-            'runtime activation refused'
+            'could not switch to the new version'
             if outcome.status == 'refused-state'
-            else 'runtime downgrade refused',
+            else 'older version refused',
             detail=outcome.detail,
             stream=sys.stderr,
         )
+        if flow is not None:
+            flow.finish(
+                'failed',
+                detail=(
+                    'the new version is older than the running version'
+                    if outcome.status == 'refused-downgrade'
+                    else 'the new version could not be selected safely'
+                ),
+            )
         return exit_codes.FAILED
     if outcome.status == 'failed':
         for note in outcome.notes:
-            term.step('warn', 'activation cleanup', detail=note, stream=sys.stderr)
+            term.step('warn', 'cleanup', detail=note, stream=sys.stderr)
         term.step(
             'fail',
-            'runtime activation failed',
+            'could not switch to the new version',
             detail=outcome.detail,
             stream=sys.stderr,
         )
+        if flow is not None:
+            flow.finish('failed', detail='the new version could not be installed safely')
         return exit_codes.FAILED
     if outcome.status == 'restoration-failed':
         # A failed restoration is never an ordinary update failure: the
         # transition journal still holds the exact predecessor, and the next
         # update resumes recovery rather than starting fresh.
         for note in outcome.notes:
-            term.step('warn', 'restoration', detail=note, stream=sys.stderr)
+            term.step('warn', 'recovery', detail=note, stream=sys.stderr)
         term.step(
             'fail',
-            'update failed and automatic restoration is incomplete',
+            'update failed and the previous version was not fully restored',
             detail=outcome.detail,
             stream=sys.stderr,
         )
@@ -1733,38 +1801,40 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             flow.finish(
                 'failed',
                 detail=(
-                    'restoration incomplete; the transition journal was '
-                    'preserved'
+                    'recovery is incomplete; the recovery record was kept'
                 ),
             )
         return exit_codes.FAILED
     if outcome.status == 'failed-restored':
         for note in outcome.notes:
-            term.step('warn', 'activation rollback', detail=note, stream=sys.stdout)
+            term.step('warn', 'recovery', detail=note, stream=sys.stdout)
         term.step(
             'fail',
-            'update failed; the previous runtime was restored',
+            'update failed; the previous version was restored',
             detail=outcome.detail,
             stream=sys.stderr,
         )
+        if flow is not None:
+            flow.finish('failed', detail='the previous version is running again')
         return exit_codes.FAILED
     if outcome.status == 'staged-pending':
         _stage(
             'apply',
-            'Recording pending profile transition',
-            f'{target_profile.profile_id} staged; rebuild required',
+            'Saving the pending hardware change',
+            f'{target_profile.label} is ready; the index still needs rebuilding',
         )
         term.step(
             'warn',
-            'profile transition is pending an index rebuild',
+            'hardware change is waiting for an index rebuild',
             detail=outcome.detail,
             stream=sys.stdout,
         )
         term.fix_hint('daecore refresh', stream=sys.stdout)
-        term.summary(
-            'candidate staged; run `daecore refresh` to activate',
-            stream=sys.stdout,
-        )
+        detail = 'new hardware settings are ready; run `daecore refresh` to finish'
+        if flow is not None:
+            flow.finish('complete', detail=detail)
+        else:
+            term.summary(detail, stream=sys.stdout)
         return exit_codes.OK
 
     if outcome.status != 'committed':
@@ -1774,6 +1844,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             detail=f'status {outcome.status!r}; the update did not converge',
             stream=sys.stderr,
         )
+        if flow is not None:
+            flow.finish('failed', detail='the updater returned an unknown result')
         return exit_codes.FAILED
     new_venv = outcome.target_dir
     assert new_venv is not None
@@ -1791,13 +1863,13 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     # update failure, but it never rolls the committed pair back — a defect
     # after commit is corrected forward.
     state_error: str | None = None
-    _stage('apply', 'Refreshing host configurations', 'through the new runtime')
+    _stage('apply', 'Updating agent connections', 'using the new Daecore version')
     host_rc = _refresh_host_configs(new_exe)
     if host_rc != 0:
         term.step(
             'fail',
-            'host configuration refresh',
-            detail=f'setup exit {host_rc}; host configs may be stale',
+            'agent connection update',
+            detail=f'setup exited with code {host_rc}',
             stream=sys.stdout,
         )
         term.fix_hint(
@@ -1805,11 +1877,11 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
             stream=sys.stdout,
         )
 
-    _stage('apply', 'Refreshing stable launcher', 'verified pipx handoff')
+    _stage('apply', 'Updating the Daecore command', 'keeping the stable command current')
     launcher_error = _refresh_stable_launcher(new_venv)
     if launcher_error is not None:
         term.step(
-            'fail', 'stable launcher refresh', detail=launcher_error,
+            'fail', 'Daecore command update', detail=launcher_error,
             stream=sys.stderr,
         )
 
@@ -1819,8 +1891,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     )
     if migration_rules:
         _stage(
-            'apply', 'Converging package data',
-            'normal cache-aware rebuild; --cold is never automatic',
+            'apply', 'Updating stored data',
+            'reusing compatible index work',
         )
     _migration_ok, migration_error = _converge_data_migrations(
         new_exe,
@@ -1830,7 +1902,7 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     )
     if migration_error is not None:
         term.step(
-            'fail', 'data migration did not converge',
+            'fail', 'stored data update',
             detail=(
                 f'{migration_error}. `refresh --all --cold` was not run; use it '
                 'only when an explicit clean-room rebuild is intended'
@@ -1842,14 +1914,14 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     if intent_error is not None:
         term.step(
             'fail',
-            'assurance intent registry',
+            'health-check settings',
             detail=intent_error,
             stream=sys.stderr,
         )
 
     # Provenance is part of the journaled commit. Read it back here rather than
     # publishing a second, non-transactional receipt after the commit point.
-    _stage('apply', 'Checking update currency', 'verifying the managed runtime receipt')
+    _stage('apply', 'Checking the installed version', 'reading back the update record')
     version_after = new_installed_version
     current_after = runtime.current_target()
     if version_after is None or current_after is None:
@@ -1897,8 +1969,8 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     total = term._fmt_secs(time.monotonic() - t_start)
     _stage(
         'verify',
-        'Verifying update receipt',
-        f'target={version_after or "unknown"}; elapsed={total}',
+        'Finishing the update',
+        f'version {version_after or "unknown"}',
     )
     # Content-addressed source identity stays in the update-state receipt
     # and runtime directory; normal CLI copy shows the package version.
@@ -1913,20 +1985,16 @@ def _cmd_update(args, *, activate_flow=None, update_lock) -> int:
     )
     if flow is not None:
         complete_detail = (
-            f'adopted existing daecore-{display_target_version}; runtime current'
+            f'used existing daecore-{display_target_version}; Daecore is updated'
             if outcome.reused_existing
-            else 'runtime updated and current'
+            else 'Daecore is updated'
         )
-        failure_detail = (
-            'runtime receipt was not verified; inspect the preceding error'
-            if state_error is not None
-            else 'runtime updated; stable launcher refresh failed'
-            if launcher_error is not None
-            else 'runtime updated; required data migration failed'
-            if migration_error is not None
-            else 'runtime updated; host configuration refresh failed'
-            if host_rc != 0
-            else 'runtime updated; assurance intent reconciliation failed'
+        failure_detail = _unfinished_update_detail(
+            host_rc=host_rc,
+            launcher_error=launcher_error,
+            migration_error=migration_error,
+            intent_error=intent_error,
+            state_error=state_error,
         )
         flow.finish(
             'complete' if final_rc == exit_codes.OK else 'failed',

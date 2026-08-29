@@ -932,11 +932,15 @@ class WhileDisabledRule:
     registry construction refuses a rule whose live descriptor claims more, so
     widening an operation's authority closes its exemption instead of silently
     widening the kill switch. ``dry_run_only`` admits the planning half of an
-    operation whose execution half stays fenced.
+    operation whose execution half stays fenced. ``active_update_only`` is
+    evaluated by dispatch from both a candidate-child marker and a live owner
+    of ``update.lock``.
     """
 
     permitted_claims: frozenset[AuthorityClaim]
-    condition: Literal["always", "dry_run_only"] = "always"
+    condition: Literal[
+        "always", "dry_run_only", "active_update_only",
+    ] = "always"
 
 
 def _permits(*pairs: tuple[Authority, Effect]) -> frozenset[AuthorityClaim]:
@@ -1070,6 +1074,35 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
         "daecore.cli.models.prepare": WhileDisabledRule(
             _MODEL_PREPARE_WHILE_DISABLED_PERMITTED,
         ),
+        # These are not general disabled-mode escapes. Dispatch admits them
+        # only for a marked candidate child while this installation's live
+        # updater still owns update.lock. Together they let an explicit update
+        # converge host wiring and package-owned data without starting the
+        # daemon or weakening ordinary command refusal.
+        "daecore.cli.setup": WhileDisabledRule(
+            _permits(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.HOST_INTEGRATION, Effect.MUTATE),
+            ),
+            condition="active_update_only",
+        ),
+        "daecore.cli._drift_plan": WhileDisabledRule(
+            _READ_PERMITTED,
+            condition="active_update_only",
+        ),
+        "daecore.cli.refresh": WhileDisabledRule(
+            _permits(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+            ),
+            condition="active_update_only",
+        ),
+        "daecore.cli.memory.reclassify.apply": WhileDisabledRule(
+            frozenset(_OFFLINE_REPLACE_CLAIMS),
+            condition="active_update_only",
+        ),
         # A kill switch must not trap the operator inside the installation.
         # Uninstall keeps its existing blast-radius-specific authority; each
         # row is an exact ceiling so a future expansion closes the exemption
@@ -1103,12 +1136,21 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
 )
 
 
-def while_disabled_permission(operation_type: str, *, dry_run: bool) -> bool:
+def while_disabled_permission(
+    operation_type: str,
+    *,
+    dry_run: bool,
+    active_update: bool = False,
+) -> bool:
     """Whether ``operation_type`` may run while a lifecycle sentinel is set."""
     rule = WHILE_DISABLED_POLICY.get(operation_type)
     if rule is None:
         return False
-    return rule.condition != "dry_run_only" or dry_run
+    if rule.condition == "dry_run_only":
+        return dry_run
+    if rule.condition == "active_update_only":
+        return active_update
+    return True
 
 
 _REGISTRY_GENERATION: str | None = None

@@ -95,10 +95,11 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         ))
 
         self.assertEqual(result.rc, exit_codes.OK)
-        self.assertIn('pending an index rebuild', result.stdout)
+        self.assertIn('waiting for an index rebuild', result.stdout)
         self.assertIn('different corpus embedding execution', result.stdout)
         self.assertIn('fix: daecore refresh', result.stdout)
-        self.assertIn('candidate staged', result.stdout)
+        self.assertIn('new hardware settings are ready', result.stdout)
+        self.assertNotIn('without a final check', result.stdout)
         # Staged is not promoted: the run is OK, but no provenance is claimed.
         result.receipt.assert_not_called()
 
@@ -132,11 +133,11 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         ))
 
         self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertIn('the previous runtime was restored', result.stderr)
+        self.assertIn('the previous version was restored', result.stderr)
         self.assertIn('never proved its profile', result.stderr)
         # Cleanup notes are advisory next to a healthy predecessor, so they
         # ride the ordinary output stream, not the failure stream.
-        self.assertIn('activation rollback', result.stdout)
+        self.assertIn('recovery', result.stdout)
         self.assertIn('staged runtime directory', result.stdout)
 
     def test_incomplete_restoration_earns_its_own_lifecycle_verdict(self):
@@ -147,11 +148,11 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         ))
 
         self.assertEqual(result.rc, exit_codes.FAILED)
-        self.assertIn('restoration', result.stderr)
+        self.assertIn('previous version was not fully restored', result.stderr)
         self.assertIn('the profile record still names the candidate', result.stderr)
         # The lifecycle rail must close on the preserved journal, because the
         # next `daecore update` resumes recovery instead of starting fresh.
-        self.assertIn('the transition journal was preserved', result.stdout)
+        self.assertIn('the recovery record was kept', result.stdout)
 
     def test_incomplete_restoration_never_claims_the_predecessor_is_serving(self):
         result = self._render(activation.ActivationOutcome(
@@ -160,9 +161,9 @@ class RenderedTransitionOutcomeTests(unittest.TestCase):
         ))
 
         rendered = result.stderr
-        self.assertIn('automatic restoration is incomplete', rendered)
-        self.assertNotIn('the previous runtime was restored', rendered)
-        self.assertNotIn('runtime activation failed', rendered)
+        self.assertIn('previous version was not fully restored', rendered)
+        self.assertNotIn('the previous version was restored', rendered)
+        self.assertNotIn('could not switch to the new version', rendered)
         self.assertIn('fix: daecore update', rendered)
         self.assertIn('fix: daecore doctor', rendered)
 

@@ -36,7 +36,57 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
     assert 'a' * 16 not in rendered
     assert '0.2.0' in rendered
     assert 'D A E C' not in rendered
-    assert rendered.count('runtime updated') == 1
+    assert rendered.count('Daecore is updated') == 1
+
+
+def test_disabled_update_receipt_names_the_enable_boundary() -> None:
+    with mock.patch.object(update.term, 'panel') as panel, mock.patch.object(
+        update.term, 'summary',
+    ):
+        update._update_receipt(
+            '0.1.0', '0.2.0', '1.0s',
+            host_rc=0, restarted=False, ok=True, remains_disabled=True,
+        )
+
+    assert ('daemon', 'remains stopped until `daecore enable`') in (
+        panel.call_args.args[1]
+    )
+
+
+def test_final_failure_names_every_unfinished_step() -> None:
+    detail = update._unfinished_update_detail(
+        host_rc=5,
+        launcher_error='launcher failed',
+        migration_error='migration failed',
+        intent_error='intent failed',
+        state_error='state failed',
+    )
+
+    assert detail == (
+        'Daecore was installed, but setup did not finish: agent connections, '
+        'the Daecore command, stored data, health-check settings, '
+        'the installed-version record'
+    )
+
+
+def test_only_the_installation_fence_keeps_the_daemon_down() -> None:
+    with mock.patch(
+        'daecore.sentinel.lifecycle.sentinel_state', return_value='disabled',
+    ) as state:
+        assert update._installation_fenced_for_update() is True
+    state.assert_called_once_with(scope='user')
+
+    with mock.patch(
+        'daecore.sentinel.lifecycle.sentinel_state', return_value='enabled',
+    ):
+        assert update._installation_fenced_for_update() is False
+
+
+def test_unreadable_installation_fence_keeps_the_daemon_down() -> None:
+    with mock.patch(
+        'daecore.sentinel.lifecycle.sentinel_state', return_value='indeterminate',
+    ):
+        assert update._installation_fenced_for_update() is True
 
 
 def test_data_migration_child_does_not_render_a_second_lifecycle() -> None:

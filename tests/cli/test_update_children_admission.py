@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from daecore.cli import update_commands
+from daecore.daemon import activation, update
 from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
@@ -38,6 +39,28 @@ _CHILD_ADMISSION_PROBE = textwrap.dedent(
         context = admit_operation(operation_type, initiator=Initiator.CLI)
         context.close()
     print('CHILDREN_ADMITTED')
+    """
+)
+
+_DISABLED_UPDATE_CHILD_PROBE = textwrap.dedent(
+    """
+    import sys
+    from unittest import mock
+
+    import daecore.cli.parser as parser
+
+    reached = []
+    handlers = parser._build_command_handlers()
+    handlers['setup'] = lambda _args: reached.append('setup') or 0
+    sys.argv = ['daecore', 'setup']
+    with (
+        mock.patch.object(parser, '_build_command_handlers', return_value=handlers),
+        mock.patch.object(parser, '_maybe_autonomous_forget_sweep'),
+        mock.patch.object(parser, '_maybe_capture_drift'),
+    ):
+        result = parser._dispatch()
+    print(f'CHILD_RESULT={result};REACHED={reached!r}')
+    raise SystemExit(result)
     """
 )
 
@@ -61,6 +84,19 @@ def _run_child_probe() -> subprocess.CompletedProcess[str]:
     env['PYTHONPATH'] = _SRC + os.pathsep + env.get('PYTHONPATH', '')
     return subprocess.run(
         [sys.executable, '-c', _CHILD_ADMISSION_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+
+
+def _run_disabled_update_child() -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env['PYTHONPATH'] = _SRC + os.pathsep + env.get('PYTHONPATH', '')
+    env[update.UPDATE_CONVERGENCE_ENV_VAR] = '1'
+    return subprocess.run(
+        [sys.executable, '-c', _DISABLED_UPDATE_CHILD_PROBE],
         capture_output=True,
         text=True,
         timeout=120,
@@ -150,3 +186,20 @@ def test_update_yields_shared_admission_to_its_offline_migration(
     assert ok is True
     assert error is None
     assert child_entered_exclusive is True
+
+
+def test_live_update_lock_admits_its_marked_child_through_the_disabled_gate(
+    isolated_control: None,
+) -> None:
+    home = Path(os.environ['DAECORE_HOME'])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / 'disabled').write_text('{}', encoding='utf-8')
+    lock = update.acquire_update_lock(activation.update_lock_path())
+    assert lock is not None
+    try:
+        result = _run_disabled_update_child()
+    finally:
+        lock.release()
+
+    assert result.returncode == 0, result.stderr
+    assert "CHILD_RESULT=0;REACHED=['setup']" in result.stdout

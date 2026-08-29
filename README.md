@@ -102,6 +102,10 @@ stable release and may cross a major-version boundary because the command itself
 is the operator's approval. To install from a reviewed local checkout instead,
 run `daecore update --source <local-tree>`.
 
+`daecore update` also works while Daecore is disabled. It completes the owned
+file and data updates but leaves the daemon stopped; `daecore enable` starts
+the updated version later.
+
 `--yes` approves the same already-resolved binary install plan as an
 interactive yes. It does not select newly detected Claude/Codex memory
 sources; use `--confirm-detected` only when every detected source should be

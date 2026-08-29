@@ -42,6 +42,12 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.reports.telemetry.view',
 })
 _DRY_RUN_ONLY_OPERATIONS = frozenset({'daecore.cli.doctor.fix'})
+_UPDATE_CHILD_OPERATIONS = frozenset({
+    'daecore.cli.setup',
+    'daecore.cli._drift_plan',
+    'daecore.cli.refresh',
+    'daecore.cli.memory.reclassify.apply',
+})
 
 # One argv per exempt operation, so the declared set is checked against argv a
 # person actually types rather than against itself.
@@ -150,6 +156,10 @@ def test_the_exempt_operation_set_is_exactly_the_declared_leaves():
     assert {t for t in every if while_disabled_permission(t, dry_run=True)} == (
         _EXEMPT_OPERATIONS | _DRY_RUN_ONLY_OPERATIONS
     )
+    assert {
+        t for t in every
+        if while_disabled_permission(t, dry_run=False, active_update=True)
+    } == _EXEMPT_OPERATIONS | _UPDATE_CHILD_OPERATIONS
 
 
 @pytest.mark.parametrize('argv', _EXEMPT_ARGV, ids=lambda a: ' '.join(a[1:]))
@@ -312,6 +322,42 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
     assert code == exit_codes.DISABLED
     cmd_setup.assert_not_called()
     assert 'Daecore is disabled' in capsys.readouterr().err
+
+
+def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
+    disabled_home, monkeypatch,
+):
+    from daecore.daemon import update
+
+    reached: list[str] = []
+    monkeypatch.setenv(update.UPDATE_CONVERGENCE_ENV_VAR, '1')
+    monkeypatch.setattr(update, 'update_in_progress', lambda: True)
+
+    code = _run(
+        ['daecore', 'setup'],
+        monkeypatch,
+        handlers=_reaching_handlers('setup', reached),
+    )
+
+    assert code == exit_codes.OK
+    assert reached == ['setup']
+
+
+def test_update_child_marker_without_a_live_update_stays_fenced(
+    disabled_home, monkeypatch,
+):
+    from daecore.daemon import update
+
+    monkeypatch.setenv(update.UPDATE_CONVERGENCE_ENV_VAR, '1')
+    monkeypatch.setattr(update, 'update_in_progress', lambda: False)
+
+    code = _run(
+        ['daecore', 'setup'],
+        monkeypatch,
+        handlers=_exploding_handlers('setup'),
+    )
+
+    assert code == exit_codes.DISABLED
 
 
 def test_project_scope_sentinel_gates_commands_inside_that_project(

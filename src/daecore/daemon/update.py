@@ -1032,6 +1032,14 @@ the seed identity across the redirect lets the running runtime compare
 versions and report the drift; convergence stays on the managed path
 (`daecore update` installs side-by-side and flips as usual)."""
 
+UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'
+"""Mark a candidate-runtime child launched by the live update coordinator.
+
+The disabled-command gate accepts this marker only while ``update.lock`` is
+owned by a live process, and only for the closed set of post-commit convergence
+operations. The marker alone is never an override.
+"""
+
 
 @dataclass(frozen=True)
 class SeedDrift:
@@ -1371,6 +1379,7 @@ __all__ = [
     'POLL_TIMEOUT_SEC',
     'PYPI_JSON_URL',
     'UPDATE_STATE_SCHEMA_VERSION',
+    'UPDATE_CONVERGENCE_ENV_VAR',
     'UpdateState',
     'UpdateStateError',
     'VersionPollResult',

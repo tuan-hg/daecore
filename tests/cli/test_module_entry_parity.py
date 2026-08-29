@@ -108,7 +108,9 @@ def test_both_spellings_redirect_to_the_same_runtime_with_the_same_exit_code(tmp
     for seen in (console_seen, module_seen):
         assert seen["marker"] == "REDIRECTED"
         assert seen["reexec"] == "1"
-        assert seen["seed_set"] is True
+        # A direct module/venv invocation is not the stable pipx seed. Both
+        # spellings must omit that identity rather than inventing a launcher.
+        assert seen["seed_set"] is False
         assert seen["home"] == str(home)
         # The redirected copy consumed `-c <program>`; the surviving tail
         # proves the whole argv reached the target executable in order.

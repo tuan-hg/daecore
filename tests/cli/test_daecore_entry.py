@@ -22,6 +22,7 @@ elsewhere (``tests/core/test_smoke.py``).
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -170,9 +171,13 @@ def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["daecore", "status"])
     target = _make_runtime_target(tmp_path)
     _write_text_pointer(tmp_path, target)
-    assert Path(sys.executable).resolve().parent.parent != target.resolve(), (
-        "test precondition: the real interpreter's venv must differ from the fake target"
-    )
+    seed = tmp_path / "pipx" / "venvs" / "daecore"
+    seed_python = seed / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    seed.mkdir(parents=True)
+    (seed / "pipx_metadata.json").write_text(json.dumps({
+        "main_package": {"apps": ["daecore.exe"]},
+    }), encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", str(seed_python))
 
     expected_exe = str(target / ("Scripts/daecore.exe" if os.name == "nt" else "bin/daecore"))
 
@@ -187,7 +192,7 @@ def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
         call_env = run_mock.call_args.kwargs["env"]
     # The seed identity travels with the redirect so the runtime can detect an
     # external pipx upgrade that changed the seed behind the pointer.
-    expected_seed = str(Path(sys.executable).resolve().parent.parent)
+    expected_seed = str(seed)
 
     if os.name == "nt":
         assert cmd == [expected_exe, "status"]
@@ -204,6 +209,33 @@ def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
         assert env_arg["DAECORE_REEXEC"] == "1"
         assert env_arg["DAECORE_HOME"] == str(tmp_path)
         assert env_arg["DAECORE_SEED_VENV"] == expected_seed
+
+
+def test_direct_module_redirect_does_not_claim_its_venv_is_the_pipx_seed(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.delenv("DAECORE_REEXEC", raising=False)
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    monkeypatch.setenv("DAECORE_SEED_VENV", "C:/stale-seed")
+    monkeypatch.setattr(sys, "argv", ["python", "-m", "daecore", "status"])
+    target = _make_runtime_target(tmp_path)
+    _write_text_pointer(tmp_path, target)
+    direct = tmp_path / "dev-venv" / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
+    monkeypatch.setattr(sys, "executable", str(direct))
+
+    if os.name == "nt":
+        with mock.patch("subprocess.run", return_value=mock.Mock(returncode=0)) as run:
+            with pytest.raises(SystemExit):
+                _daecore_entry.main()
+        child_env = run.call_args.kwargs["env"]
+    else:
+        with mock.patch("os.execve") as execve:
+            _daecore_entry.main()
+        child_env = execve.call_args.args[2]
+
+    assert "DAECORE_SEED_VENV" not in child_env
 
 
 def test_main_falls_through_when_already_reexeced(tmp_path, monkeypatch):

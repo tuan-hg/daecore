@@ -23,6 +23,7 @@ runtime.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -45,6 +46,27 @@ _REEXEC_ENV_VAR = "DAECORE_REEXEC"
 # keeps the stub decision-free — the comparison and any reporting happen in
 # the real CLI, never here.
 _SEED_ENV_VAR = "DAECORE_SEED_VENV"
+
+
+def _managed_seed_venv(venv: Path) -> Path | None:
+    """Return ``venv`` only when pipx records Daecore as one of its apps.
+
+    ``python -m daecore`` uses this same entry module, but its interpreter is
+    not the stable pipx seed. Publishing an ordinary development venv as a
+    seed makes the redirected runtime inspect a launcher that cannot exist
+    there and turns a successful source update into a false failure.
+    """
+    try:
+        payload = json.loads(
+            (venv / "pipx_metadata.json").read_text(encoding="utf-8")
+        )
+        apps = payload["main_package"]["apps"]
+    except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(apps, list):
+        return None
+    normalized = {str(app).lower() for app in apps}
+    return venv if normalized.intersection({"daecore", "daecore.exe"}) else None
 
 
 def _daecore_home() -> Path:
@@ -162,7 +184,10 @@ def main() -> None:
 
     target_exe = _runtime_exe(target)
     own_venv = Path(sys.executable).resolve().parent.parent
-    env = {**os.environ, _REEXEC_ENV_VAR: "1", _SEED_ENV_VAR: str(own_venv)}
+    env = {**os.environ, _REEXEC_ENV_VAR: "1"}
+    env.pop(_SEED_ENV_VAR, None)
+    if (seed := _managed_seed_venv(own_venv)) is not None:
+        env[_SEED_ENV_VAR] = str(seed)
     argv_tail = sys.argv[1:]
 
     if os.name == "nt":
