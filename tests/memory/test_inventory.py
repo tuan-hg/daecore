@@ -14,7 +14,7 @@ from daecore.memory.inventory import filter_memory_records, memory_inventory_rep
 from daecore.memory.lifecycle import TierMode
 from daecore.memory.schema import memory_id
 from daecore.memory.store import MemoryStore
-from tests._helpers.evidence_ids import imp_ref, mem_ref
+from tests._helpers.evidence_ids import evt_ref, imp_ref, mem_ref
 from tests._helpers.memory_state import set_exact_record_state
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
@@ -221,21 +221,25 @@ def test_a_long_pinned_record_is_not_counted_as_held_long_by_delivery() -> None:
     assert report["lifecycle"]["auto_promoted_long"] == 1
 
 
-def test_annotations_block_separates_assessed_records_from_untested_ones() -> None:
-    """An unannotated record is untested, not wrong — the report must say so."""
-    assessed = _record(mem_ref("assessed"))
-    assessed.metadata = {
-        "annotations": [{"class": "confirmed", "note": "still true"}],
+def test_annotations_block_counts_records_with_additive_context() -> None:
+    annotated = _record(mem_ref("annotated"))
+    annotated.metadata = {
+        "annotations": [{
+            "event_id": evt_ref("inventory annotation"),
+            "content": "Still useful with this qualification.",
+            "evidence_refs": [],
+            "runtime": "test",
+            "at": "2026-07-14T00:00:00Z",
+        }],
     }
     untested = _record(mem_ref("untested"))
 
     annotations = memory_inventory_report(
-        [assessed, untested], now=NOW,
+        [annotated, untested], now=NOW,
     )["annotations"]
 
     assert annotations["annotated_records"] == 1
     assert annotations["unannotated_current"] == 1
-    assert annotations["by_class"] == {"confirmed": 1}
 
 
 def test_classification_pending_excludes_a_completely_stamped_record() -> None:
@@ -287,7 +291,13 @@ def test_retired_annotations_do_not_hide_untested_current_records() -> None:
         current=False,
         metadata={
             "annotations": [
-                {"class": "confirmed", "content": "historical evidence"}
+                {
+                    "event_id": evt_ref("retired annotation"),
+                    "content": "historical evidence",
+                    "evidence_refs": [],
+                    "runtime": "test",
+                    "at": "2026-07-14T00:00:00Z",
+                }
             ]
         },
     )

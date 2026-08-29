@@ -40,12 +40,13 @@ def inspect_memory_connection(
 ) -> MemoryInspection:
     """Fully validate lifecycle links on an already read-only connection."""
     from daecore.memory.correction import (
-        ANNOTATIONS_KEY,
         SAC_CORRECTION_PROVENANCE_KEY,
         SAC_PENDING_WINNER_MARKER,
     )
     from daecore.memory.record_holds import decode_record, payload_sha256
     from daecore.memory.schema import (
+        ANNOTATIONS_KEY,
+        ANNOTATIONS_STALE_KEY,
         MemoryEvent,
         MemoryEventType,
         format_time,
@@ -143,7 +144,7 @@ def inspect_memory_connection(
     correction_faults = 0
     corrections: dict[str, list[Any]] = {}
     reverted: set[str] = set()
-    annotation_events: set[tuple[str, str, str, str]] = set()
+    annotation_events: dict[str, tuple[str, str, tuple[str, ...], str, str]] = {}
     for _rowid, event in parsed_events:
         metadata = event.metadata or {}
         correction_id = metadata.get("correction_id")
@@ -161,13 +162,12 @@ def inspect_memory_connection(
         ):
             reverted.add(correction_id)
         elif event.event_type is MemoryEventType.ANNOTATED:
-            annotation_events.add(
-                (
-                    event.record_id,
-                    str(metadata.get("annotation_class") or ""),
-                    str(metadata.get("content") or ""),
-                    format_time(event.created_at),
-                )
+            annotation_events[event.event_id] = (
+                event.record_id,
+                str(metadata.get("content") or ""),
+                tuple(metadata.get("evidence_refs") or ()),
+                str(metadata.get("runtime") or ""),
+                format_time(event.created_at),
             )
     for correction_id, events in corrections.items():
         if correction_id in reverted:
@@ -191,18 +191,28 @@ def inspect_memory_connection(
         provenance = metadata.get(SAC_CORRECTION_PROVENANCE_KEY)
         if isinstance(provenance, dict) and provenance.get("correction_id") not in corrections:
             correction_faults += 1
-        annotations = metadata.get(ANNOTATIONS_KEY) or []
-        if not isinstance(annotations, list):
-            correction_faults += 1
-            continue
-        for annotation in annotations:
-            if not isinstance(annotation, dict) or (
-                record.id,
-                str(annotation.get("class") or ""),
-                str(annotation.get("content") or ""),
-                str(annotation.get("at") or ""),
-            ) not in annotation_events:
+        seen_annotation_events: set[str] = set()
+        for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
+            annotations = metadata.get(key) or []
+            if not isinstance(annotations, list):
                 correction_faults += 1
+                continue
+            for annotation in annotations:
+                if not isinstance(annotation, dict):
+                    correction_faults += 1
+                    continue
+                event_id = str(annotation.get("event_id") or "")
+                if event_id in seen_annotation_events or annotation_events.get(
+                    event_id
+                ) != (
+                    record.id,
+                    str(annotation.get("content") or ""),
+                    tuple(annotation.get("evidence_refs") or ()),
+                    str(annotation.get("runtime") or ""),
+                    str(annotation.get("at") or ""),
+                ):
+                    correction_faults += 1
+                seen_annotation_events.add(event_id)
 
     dangling_edges = int(
         connection.execute(

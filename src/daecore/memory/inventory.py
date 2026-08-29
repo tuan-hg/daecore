@@ -168,7 +168,6 @@ def memory_inventory_report(
     retired_records = 0
     superseding = 0          # current records carrying correction provenance
     superseded_out = 0       # retired revisions linked to a successor
-    annotation_classes: Counter[str] = Counter()
     annotated_records = 0
     annotated_current_records = 0
     by_tier_mode: Counter[str] = Counter()
@@ -229,18 +228,12 @@ def memory_inventory_report(
                 current_newest = record.created_at
             if (now - record.created_at).days < 7:
                 current_recent_7d += 1
-        # `annotations_for` owns the storage shape; its entries key the class
-        # as 'class'. Reading metadata directly here is what produced an
-        # all-"unclassified" tally against real annotated records.
+        # Count the validated additive-note collection through its owner.
         annotations = annotations_for(record)
         if annotations:
             annotated_records += 1
             if record.is_current:
                 annotated_current_records += 1
-            for annotation in annotations:
-                annotation_classes[
-                    str(annotation.get('class') or 'unclassified')
-                ] += 1
         if (record_tier := record.effective_tier(now)) is not None:
             by_tier[record_tier.value] += 1
         if (record_mode := record.tier_mode) is not None:
@@ -287,15 +280,14 @@ def memory_inventory_report(
             'current_by_tier_mode': dict(current_by_tier_mode),
             'auto_promoted_long': auto_long_records,
         },
-        # What has been validated versus contested. Annotations are evidence
-        # ABOUT a record, so an unannotated record is untested, not wrong.
+        # An annotation is additive context about an otherwise coherent
+        # record. It is not a truth, lifecycle, or ranking classification.
         'annotations': {
             'annotated_records': annotated_records,
             'unannotated_current': max(
                 0,
                 current_records - annotated_current_records,
             ),
-            'by_class': dict(annotation_classes),
         },
         # Store versus served index. The index is a projection: every current
         # record belongs in it. A mismatch here is the signal that a

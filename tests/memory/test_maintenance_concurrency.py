@@ -1,11 +1,9 @@
 """Clobber-safety for concurrent lifecycle writes.
 
-The retired model had two background writers (a decay sweep and a budget
-compaction) that could overwrite an operator's validation mid-flight. The
-successor has no sweep at all — dormancy is a derived deadline — so the
-clobber surface is now the lifecycle writers themselves: every one of them
-re-materializes the whole record from its events under the store lock, and a
-lost event or a stale projection would be invisible until something read it.
+The retired model had two background writers that could overwrite another
+record mutation mid-flight. The successor serializes additive annotations and
+lifecycle changes under the same store lock, so neither writer may clobber the
+other's record fields or event.
 """
 from __future__ import annotations
 
@@ -63,25 +61,24 @@ def test_a_tier_change_does_not_revive_a_dormant_revision(tmp_path) -> None:
         store.close()
 
 
-def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
+def test_concurrent_annotation_and_tier_writes_lose_no_events_or_state(
     tmp_path,
 ) -> None:
     iterations = 30
     store = MemoryStore(tmp_path)
     try:
-        record = store.remember("hot record kept alive by confirmations").record
+        record = store.remember("a record with concurrent additive notes").record
         start = threading.Barrier(2)
         errors: list[Exception] = []
 
-        def confirmer() -> None:
+        def annotator() -> None:
             try:
                 start.wait()
                 for index in range(iterations):
                     annotate_record(
                         store,
                         record.id,
-                        annotation_class='confirmed',
-                        content=f'concurrent confirmation {index}',
+                        content=f'concurrent annotation {index}',
                     )
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
@@ -99,7 +96,7 @@ def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
 
         contexts = [contextvars.copy_context(), contextvars.copy_context()]
         threads = [
-            threading.Thread(target=contexts[0].run, args=(confirmer,)),
+            threading.Thread(target=contexts[0].run, args=(annotator,)),
             threading.Thread(target=contexts[1].run, args=(pinner,)),
         ]
         for thread in threads:
@@ -109,11 +106,11 @@ def test_concurrent_lifecycle_writers_lose_no_events_and_leave_no_stale_state(
 
         assert errors == []
         events = store.subject_events_for_record(record.id)
-        confirmations = [
+        annotations = [
             event for event in events
             if event.event_type is MemoryEventType.ANNOTATED
         ]
-        assert len(confirmations) == iterations
+        assert len(annotations) == iterations
         # Whichever order the two writers interleaved in, the record must end
         # up storing exactly what its own ledger derives.
         assert _derived_matches_stored(

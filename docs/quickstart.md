@@ -266,7 +266,7 @@ through their dedicated source writers.
   errors.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `revert_correction(correction_id)`.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — consolidate ≥2 duplicate or fragment memories into one corrected record (the N→1 sibling of supersede); one atomic, reversible correction.
-- `annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)` — attach a non-mutating signal to a generated memory without disposing it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canon disagreement when certainty is insufficient to supersede.
+- `annotate_memory(target_memory_id, content, evidence_refs?)` — append attributed context when the original memory remains coherent. The note preserves the original body and does not change lifecycle, tier, or ranking.
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `daecore://capabilities` is the content-free map of
   shipped capability families, positive and negative use boundaries, exact

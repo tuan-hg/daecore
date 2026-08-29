@@ -233,8 +233,7 @@ def _render_markdown(payload: dict) -> str:
                 )
             for annotation in lineage.get('annotations') or []:
                 lines.append(
-                    f"- annotation [{annotation.get('class')}] "
-                    f"{(annotation.get('content') or '')[:120]}"
+                    f"- annotation: {(annotation.get('content') or '')[:120]}"
                 )
             lines.append("")
         elif payload.get('lineage_note'):

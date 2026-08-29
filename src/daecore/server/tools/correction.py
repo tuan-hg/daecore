@@ -647,24 +647,19 @@ def revert_correction(
 @mcp_tool_guard('annotate_memory')
 def annotate_memory(
     target_memory_id: str,
-    annotation_class: str,
     content: str,
     evidence_refs: list[str] | None = None,
     ctx: Context | None = None,
 ) -> str:
-    """Attach a non-mutating signal to a generated memory.
+    """Append context to a coherent memory without rewriting it.
 
-    **Intent it answers:** "a recalled memory needs a signal recorded about
-    it WITHOUT changing it" — the core claim remains correct but needs an additive
-    qualification, it was confirmed, it conflicts with a canonical chunk, or an
-    agent grounded an action on it. This is the successor to ``flag_conflict``: to
-    flag a memory↔canonical disagreement, annotate the *memory* with class
-    ``conflicts_with`` and reference the canonical chunk in ``evidence_refs``.
+    **Intent it answers:** "the core claim is still coherent, but future users
+    need this additional context without changing the original text." The note
+    may cite related memory or corpus evidence through ``evidence_refs``.
 
-    **Non-mutating.** Lifecycle, state, facet confidence, and ranking are untouched —
-    the signal is denormalised onto the record and surfaces on future recalls. If
-    the core durable claim itself is actually *wrong or stale*, use
-    ``supersede_memory`` (hard correction), not annotate.
+    **Additive only.** Content, lifecycle, tier, facet confidence, and ranking
+    are untouched. The attributed note surfaces on future recalls. If the core
+    durable claim itself is wrong or stale, use ``supersede_memory`` instead.
 
     **Refused for corpus-anchored memory.** ``canonical`` and
     ``expertise_canonical`` records are refused — their content re-syncs from a
@@ -675,13 +670,10 @@ def annotate_memory(
 
     Args:
         target_memory_id: id of the memory to annotate (e.g. `mem_abc123…`).
-        annotation_class: one of stale / confirmed / rejected / corrected /
-            grounded / conflicts_with / custom.
-        content: ≤512-char justification — what the signal means.
-        evidence_refs: optional supporting ids (memory ids, or a canonical chunk
-            id for a ``conflicts_with`` annotation).
+        content: ≤512-character additive note.
+        evidence_refs: optional related memory or canonical-corpus ids.
 
-    Returns: a confirmation with the class and the record's annotation count.
+    Returns: a confirmation with the note and the record's annotation count.
     """
     import daecore.server as _s
     from daecore.memory.action_preflight import (
@@ -690,7 +682,6 @@ def annotate_memory(
         prepare_memory_action,
     )
     from daecore.memory.correction import (
-        ANNOTATION_CLASSES,
         CorrectionError,
         annotate_record,
         is_annotate_denied,
@@ -698,22 +689,14 @@ def annotate_memory(
 
     if not target_memory_id or not isinstance(target_memory_id, str):
         return "ERROR: target_memory_id must be a non-empty string."
-    if not annotation_class or not isinstance(annotation_class, str):
-        return "ERROR: annotation_class must be a non-empty string."
-    if annotation_class not in ANNOTATION_CLASSES:
-        return (
-            f"ERROR: annotation_class must be one of {sorted(ANNOTATION_CLASSES)}, "
-            f"got {annotation_class!r}."
-        )
     if not content or not isinstance(content, str):
-        return "ERROR: content must be a non-empty string explaining the signal."
+        return "ERROR: content must be a non-empty annotation."
 
     store = _s._get_memory_store()
     prepared = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
         store=store,
         target_memory_ids=[target_memory_id],
-        annotation_class=annotation_class,
         content=content,
         evidence_refs=evidence_refs,
         evidence_ref_resolver=_resolve_corpus_evidence_ref,
@@ -721,8 +704,6 @@ def annotate_memory(
     if isinstance(prepared, MemoryActionRefusal):
         return prepared.as_text()
     target_memory_id = prepared.target_memory_ids[0]
-    assert prepared.annotation_class is not None
-    annotation_class = prepared.annotation_class
     assert prepared.content is not None
     content = prepared.content
     evidence_refs = list(prepared.evidence_refs)
@@ -743,7 +724,6 @@ def annotate_memory(
         result = annotate_record(
             store,
             target_memory_id,
-            annotation_class=annotation_class,
             content=content,
             evidence_refs=evidence_refs,
             runtime=agent_runtime,
@@ -754,7 +734,7 @@ def annotate_memory(
         return f"ERROR: {e}"
 
     body = (
-        f"Annotated `{target_memory_id}` [{annotation_class}]\n"
+        f"Annotated `{target_memory_id}`\n"
         f"  {content[:120] + ('…' if len(content) > 120 else '')}\n"
         f"  annotations on record: {result['annotation_count']}"
     )

@@ -137,7 +137,7 @@ def test_near_duplicate_probe_failure_is_fail_soft_and_visible(tmp_path: Path) -
     assert result.warnings == ("near_duplicate_probe_unavailable",)
 
 
-def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
+def test_annotate_allows_active_and_dormant_targets_and_validates_evidence(
     tmp_path: Path,
 ) -> None:
     store = MemoryStore(tmp_path)
@@ -148,7 +148,6 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
         MemoryActionIntent.ANNOTATE,
         store=store,
         target_memory_ids=[target.id],
-        annotation_class="confirmed",
         content="checked against the deployed config",
         evidence_refs=[evidence.id],
     )
@@ -159,7 +158,6 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
             MemoryActionIntent.ANNOTATE,
             store=store,
             target_memory_ids=[target.id],
-            annotation_class="confirmed",
             content="checked",
             evidence_refs=["missing-evidence"],
         )
@@ -171,7 +169,6 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
             MemoryActionIntent.ANNOTATE,
             store=store,
             target_memory_ids=[target.id],
-            annotation_class="confirmed",
             content="checked",
             evidence_refs=[mem_ref("absent evidence")],
         )
@@ -186,7 +183,6 @@ def test_annotate_allows_active_and_dormant_targets_and_requires_evidence(
         MemoryActionIntent.ANNOTATE,
         store=store,
         target_memory_ids=[target.id],
-        annotation_class="grounded",
         content="used during recovery",
     )
     assert isinstance(dormant, PreparedMemoryAction)
@@ -210,7 +206,6 @@ def test_evidence_ambiguity_and_store_failure_remain_distinct_refusals(
         MemoryActionIntent.ANNOTATE,
         store=store,
         target_memory_ids=[target.id],
-        annotation_class="confirmed",
         content="checked",
         evidence_refs=[f"corp_{shared}"],
         evidence_ref_resolver=ambiguous,
@@ -225,7 +220,6 @@ def test_evidence_ambiguity_and_store_failure_remain_distinct_refusals(
         MemoryActionIntent.ANNOTATE,
         store=store,
         target_memory_ids=[target.id],
-        annotation_class="confirmed",
         content="checked",
         evidence_refs=[first],
         evidence_ref_resolver=unavailable,
@@ -252,7 +246,6 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
             MemoryActionIntent.ANNOTATE,
             store=store,
             target_memory_ids=[target.id],
-            annotation_class="corrected",
             content="historical correction verified",
         )
     )
@@ -265,7 +258,6 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
         annotate_record(
             store,
             prepared.target_memory_ids[0],
-            annotation_class=prepared.annotation_class or "",
             content=prepared.content or "",
             evidence_refs=list(prepared.evidence_refs),
         )
@@ -274,7 +266,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
     assert after is not None
     assert not after.is_current
     assert after.attention_state() is Attention.ACTIVE
-    assert annotations_for(after)[0]["class"] == "corrected"
+    assert annotations_for(after)[0]["content"] == "historical correction verified"
 
 
 def test_prepared_values_are_normalized_immutable_and_commit_exactly(
@@ -289,7 +281,6 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
             MemoryActionIntent.ANNOTATE,
             store=store,
             target_memory_ids=[f"  {target.id}  "],
-            annotation_class="confirmed",
             content="  checked against current evidence  ",
             evidence_refs=[raw_ref, raw_ref],
         )
@@ -314,7 +305,6 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
         annotate_record(
             store,
             prepared.target_memory_ids[0],
-            annotation_class=prepared.annotation_class or "",
             content=prepared.content,
             evidence_refs=list(prepared.evidence_refs),
         )
@@ -465,7 +455,6 @@ def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
             MemoryActionIntent.ANNOTATE,
             store=store,
             target_memory_ids=[target.id],
-            annotation_class="confirmed",
             content="checked",
             evidence_refs=[evidence],
             evidence_ref_resolver=lambda ref: ref if ref in available else None,
@@ -477,7 +466,6 @@ def test_commit_rechecks_stale_corpus_evidence(tmp_path: Path) -> None:
         annotate_record(
             store,
             prepared.target_memory_ids[0],
-            annotation_class=prepared.annotation_class or "",
             content=prepared.content or "",
             evidence_refs=list(prepared.evidence_refs),
             evidence_ref_resolver=lambda ref: ref if ref in available else None,
@@ -556,7 +544,6 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
             MemoryActionIntent.ANNOTATE,
             store=store,
             target_memory_ids=[imported.id],
-            annotation_class="confirmed",
             content="checked against the ledger format doc",
             evidence_refs=[evidence.id],
         )
@@ -564,11 +551,10 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
     committed = annotate_record(
         store,
         ready.target_memory_ids[0],
-        annotation_class=ready.annotation_class,
         content=ready.content,
         evidence_refs=list(ready.evidence_refs),
     )
-    assert committed["annotation_class"] == "confirmed"
+    assert committed["target_id"] == imported.id
 
     for intent, targets in (
         (MemoryActionIntent.SUPERSEDE, [imported.id]),

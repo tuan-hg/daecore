@@ -23,6 +23,7 @@ superseded". SAC emits ``SUPERSEDED`` with a revert snapshot.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
@@ -32,8 +33,10 @@ from daecore.memory.action_preflight import (
     ensure_evidence_refs_available,
 )
 from daecore.memory.coordinate_runtime import correction_rights
-from daecore.memory.lifecycle import is_qualifying_event, materialize_lifecycle
 from daecore.memory.schema import (
+    ANNOTATION_CONTENT_MAX,
+    ANNOTATIONS_CAP,
+    ANNOTATIONS_KEY,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
@@ -78,27 +81,6 @@ SAC_CORRECTION_PROVENANCE_KEY = '_sac_correction'
 # replacement which points back at its one restored target.
 SAC_MERGE_MARKER = '_sac_merges'
 
-# Annotate — non-mutating signals denormalised onto the record (capped) so recall
-# surfaces them O(1) without scanning the event log. The FIFO cap is also the
-# structural rate-cap: a record cannot accumulate unbounded annotations.
-ANNOTATIONS_KEY = 'annotations'
-_ANNOTATIONS_CAP = 16
-
-# Stale-archive sibling of ANNOTATIONS_KEY. An annotation is a judgment about a
-# specific body (confirmed/rejected/corrected describe the text it was attached
-# to), so when an import re-sync rebuilds a record with NEW content the live
-# annotations move here instead of silently re-attaching to text the operator
-# never judged. No live reader consults this key — annotations_for /
-# annotation_summary read ANNOTATIONS_KEY only — it exists so the operator
-# signal stays auditable after a content-changing re-sync. Bounded by the same
-# FIFO cap as the live list.
-ANNOTATIONS_STALE_KEY = 'annotations_stale'
-_ANNOTATION_CONTENT_MAX = 512
-ANNOTATION_CLASSES = frozenset({
-    'stale', 'confirmed', 'rejected', 'corrected',
-    'grounded', 'conflicts_with', 'custom',
-})
-
 _REASON_MAX = 256
 
 
@@ -132,7 +114,7 @@ def is_source_anchored(record: MemoryRecord) -> bool:
 
 
 def is_annotate_denied(record: MemoryRecord) -> bool:
-    """Return whether origin authority denies a non-mutating annotation."""
+    """Return whether origin authority denies an additive annotation."""
 
     _supersede, _merge, annotate = correction_rights(
         origin=record.origin.value,
@@ -911,31 +893,21 @@ def _revert_merge(
 
 
 # --------------------------------------------------------------------------
-# Annotate (non-mutating signal)
+# Annotate (additive context)
 # --------------------------------------------------------------------------
 
 def annotations_for(record: MemoryRecord) -> list[dict[str, Any]]:
-    return list((record.metadata or {}).get(ANNOTATIONS_KEY) or [])
+    return deepcopy(list((record.metadata or {}).get(ANNOTATIONS_KEY) or []))
 
 
 def _append_annotation(record: MemoryRecord, entry: dict[str, Any]) -> None:
     chain = annotations_for(record)
     chain.append(entry)
-    if len(chain) > _ANNOTATIONS_CAP:
-        chain = chain[-_ANNOTATIONS_CAP:]
+    if len(chain) > ANNOTATIONS_CAP:
+        chain = chain[-ANNOTATIONS_CAP:]
     meta = dict(record.metadata or {})
     meta[ANNOTATIONS_KEY] = chain
     record.metadata = meta
-
-
-def annotation_summary(record: MemoryRecord) -> list[dict[str, Any]]:
-    """Compact per-record annotation signals for recall surfacing — class +
-    content (already capped) + when, oldest→newest. Empty list when none.
-    """
-    return [
-        {'class': a.get('class'), 'content': a.get('content'), 'at': a.get('at')}
-        for a in annotations_for(record)
-    ]
 
 
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
@@ -968,7 +940,6 @@ def annotate_record(
     store: Any,
     target_id: str,
     *,
-    annotation_class: str,
     content: str,
     evidence_refs: list[str] | None = None,
     runtime: str | None = None,
@@ -976,31 +947,26 @@ def annotate_record(
     evidence_ref_resolver: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Record a non-mutating signal against a memory record.
+    """Append context to a coherent memory without rewriting its content.
 
     Denormalises a capped entry onto the record (so recall surfaces it O(1)) and
-    appends an ``ANNOTATED`` audit event. Content and facet confidence are
-    deliberately untouched — a memory that is *wrong* is fixed with supersede,
-    not nudged. A ``grounded``/``confirmed`` annotation is an explicit
-    assessment and so resets the dormancy anchor; every other class leaves the
-    lifecycle alone. Refused only for the corpus-anchored
-    classes (``canonical`` / ``expertise_canonical``): their content re-syncs
+    appends an ``ANNOTATED`` audit event. Content, lifecycle, facet confidence,
+    and ranking are deliberately untouched — a memory that is *wrong* is fixed
+    with supersede, not nudged. Refused only for corpus-anchored
+    records (``canonical`` / ``expertise_canonical``): their content re-syncs
     from the source, so the signal would be lost; reference the source via
     ``evidence_refs`` (e.g. a canonical chunk id) instead. ``imported`` records
     ARE annotatable, though ``supersede_record`` / ``merge_records`` still
-    refuse them. This is the replacement for ``flag_conflict``'s
-    ``conflicts_with`` use.
+    refuse them.
     """
     now = now or utc_now()
-    if annotation_class not in ANNOTATION_CLASSES:
-        raise CorrectionError(
-            f'unknown annotation_class {annotation_class!r}; '
-            f'expected one of {sorted(ANNOTATION_CLASSES)}'
-        )
     content = (content or '').strip()
     if not content:
         raise CorrectionError('annotate requires non-empty content')
-    content = content[:_ANNOTATION_CONTENT_MAX]
+    if len(content) > ANNOTATION_CONTENT_MAX:
+        raise CorrectionError(
+            f'annotation content exceeds {ANNOTATION_CONTENT_MAX} characters'
+        )
 
     def _mutate(records):
         _recheck_evidence_refs(records, evidence_refs, evidence_ref_resolver)
@@ -1016,48 +982,29 @@ def annotate_record(
                 'content re-syncs from a source document, so an annotation would be '
                 'lost on reindex — reference the source via evidence_refs instead'
             )
-        entry: dict[str, Any] = {
-            'class': annotation_class,
-            'content': content,
-            'evidence_refs': list(evidence_refs or []),
-            'runtime': runtime or 'unknown',
-            'at': format_time(now),
-        }
-        _append_annotation(target, entry)
-        target.updated_at = now
+        agent_runtime = (runtime or '').strip() or 'unknown'
+        agent_session = (session or '').strip() or None
         event = MemoryEvent(
             record_id=target.id,
             event_type=MemoryEventType.ANNOTATED,
             created_at=now,
-            reason=f'{annotation_class}: {content[:120]}',
+            reason=content[:120],
             metadata={
-                'annotation_class': annotation_class,
                 'content': content,
                 'evidence_refs': list(evidence_refs or []),
-                'runtime': runtime,
-                'session': session,
+                'runtime': agent_runtime,
+                'session': agent_session,
             },
         )
-        # A grounded/confirmed annotation is an explicit assessment, so it is
-        # a qualifying lifecycle event: rematerialize the derived deadlines
-        # from this revision's own events plus the pending one. Every other
-        # class stays a non-mutating signal that leaves lifecycle untouched.
-        if (
-            is_qualifying_event(event)
-            and target.is_current
-            and target.is_owned
-        ):
-            own_events = [
-                past
-                for past in store.subject_events_for_record(target.id)
-                if past.record_id == target.id
-            ]
-            materialize_lifecycle(
-                target, events=[*own_events, event], now=now,
-            )
+        _append_annotation(target, {
+            'event_id': event.event_id,
+            'content': content,
+            'evidence_refs': list(evidence_refs or []),
+            'runtime': agent_runtime,
+            'at': format_time(now),
+        })
         result = {
             'target_id': target.id,
-            'annotation_class': annotation_class,
             'annotation_count': len(annotations_for(target)),
         }
         return [event], result, [target]
@@ -1066,8 +1013,6 @@ def annotate_record(
 
 
 __all__ = [
-    'ANNOTATION_CLASSES',
-    'ANNOTATIONS_KEY',
     'AUTHORS_KEY',
     'CorrectionError',
     'SAC_CORRECTION_PROVENANCE_KEY',
@@ -1075,7 +1020,6 @@ __all__ = [
     'SAC_PENDING_WINNER_MARKER',
     'SAC_REPLACEMENT_MARKER',
     'annotate_record',
-    'annotation_summary',
     'annotations_for',
     'append_author',
     'apply_supersession_fields',

@@ -17,10 +17,10 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
 
 
-def test_confirmation_qualifies_without_rewriting_classifier_evidence(tmp_path) -> None:
+def test_annotation_changes_neither_lifecycle_nor_classifier_evidence(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     record = store.remember(
-        'Confirmed use changes lifecycle evidence, not classifier output.',
+        'Annotations add context without changing lifecycle or classifier output.',
         content_types=['constraint'],
         facet_posteriors={'constraint': 0.73},
         classifier_version='classifier-v1',
@@ -32,29 +32,27 @@ def test_confirmation_qualifies_without_rewriting_classifier_evidence(tmp_path) 
     annotate_record(
         store,
         record.id,
-        annotation_class='confirmed',
         content='Verified against the source.',
         now=NOW,
     )
-    confirmed = store.get(record.id)
+    annotated = store.get(record.id)
 
-    assert confirmed is not None
-    assert confirmed.attention_state(NOW) is Attention.ACTIVE
-    assert confirmed.dormancy_basis_event_type == 'annotated'
-    assert confirmed.dormant_at > before
-    assert confirmed.facet_confidence == 0.73
-    assert confirmed.facet_posteriors == {'constraint': 0.73}
-    assert confirmed.classifier_version == 'classifier-v1'
+    assert annotated is not None
+    assert annotated.attention_state(NOW) is Attention.ACTIVE
+    assert annotated.dormancy_basis_event_type == 'created'
+    assert annotated.dormant_at == before
+    assert annotated.facet_confidence == 0.73
+    assert annotated.facet_posteriors == {'constraint': 0.73}
+    assert annotated.classifier_version == 'classifier-v1'
 
 
-def test_tier_change_recomputes_from_latest_confirmation(tmp_path) -> None:
+def test_tier_change_recomputes_from_lifecycle_evidence_not_annotation(tmp_path) -> None:
     store = MemoryStore(tmp_path)
     record = store.remember('a durable claim', now=NOW - timedelta(days=1)).record
     annotate_record(
         store,
         record.id,
-        annotation_class='confirmed',
-        content='Confirmed before the tier change.',
+        content='Context added before the tier change.',
         now=NOW,
     )
     for item in store.backend.pending_projection():
@@ -64,7 +62,7 @@ def test_tier_change_recomputes_from_latest_confirmation(tmp_path) -> None:
 
     assert pinned.tier_mode is TierMode.PINNED_LONG
     assert pinned.effective_tier(NOW) is MemoryTier.LONG
-    assert pinned.dormant_at == NOW + LONG_DORMANCY
+    assert pinned.dormant_at == record.created_at + LONG_DORMANCY
     assert store.backend.pending_projection() == []
 
 

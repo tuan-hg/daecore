@@ -38,7 +38,118 @@ from daecore.time_utils import format_time, utc_now
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 1
+MEMORY_RECORD_VALIDATOR_REVISION = 2
+
+# An annotation is one additive note about an otherwise coherent memory. The
+# note is denormalized onto the record for O(1) recall rendering and linked to
+# its authoritative event by id. There is deliberately no class/kind field:
+# callers explain the qualification in ``content`` and nothing in the product
+# branches on a caller-supplied interpretation.
+ANNOTATIONS_KEY = 'annotations'
+ANNOTATIONS_STALE_KEY = 'annotations_stale'
+ANNOTATIONS_CAP = 16
+ANNOTATION_CONTENT_MAX = 512
+ANNOTATION_ENTRY_FIELDS = frozenset({
+    'event_id', 'content', 'evidence_refs', 'runtime', 'at',
+})
+ANNOTATION_EVENT_FIELDS = frozenset({
+    'content', 'evidence_refs', 'runtime', 'session',
+})
+
+
+def _validate_annotation_refs(raw: object) -> list[str]:
+    if not isinstance(raw, list) or any(type(ref) is not str for ref in raw):
+        raise ValueError('annotation evidence_refs must be a list of references')
+    if len(raw) > 32 or len(set(raw)) != len(raw):
+        raise ValueError(
+            'annotation evidence_refs must contain at most 32 distinct references'
+        )
+    for ref in raw:
+        require_canonical_kind(
+            ref,
+            (EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS),
+            operation='durable annotation evidence',
+        )
+    return list(raw)
+
+
+def _validate_annotation_content(raw: object) -> str:
+    if type(raw) is not str or not raw.strip():
+        raise ValueError('annotation content must be a non-empty string')
+    if raw != raw.strip() or len(raw) > ANNOTATION_CONTENT_MAX:
+        raise ValueError(
+            f'annotation content must be trimmed and at most '
+            f'{ANNOTATION_CONTENT_MAX} characters'
+        )
+    return raw
+
+
+def validate_annotation_entry(raw: object) -> dict[str, Any]:
+    """Validate one denormalized annotation against the sole current shape."""
+
+    if not isinstance(raw, dict) or set(raw) != ANNOTATION_ENTRY_FIELDS:
+        raise ValueError(
+            'annotation entry must contain exactly event_id, content, '
+            'evidence_refs, runtime, and at'
+        )
+    require_canonical_kind(
+        raw['event_id'],
+        EvidenceKind.EVENT,
+        operation='durable annotation storage',
+    )
+    _validate_annotation_content(raw['content'])
+    _validate_annotation_refs(raw['evidence_refs'])
+    if type(raw['runtime']) is not str or not raw['runtime'].strip():
+        raise ValueError('annotation runtime must be a non-empty string')
+    if (
+        type(raw['at']) is not str
+        or not raw['at']
+        or raw['at'] != raw['at'].strip()
+    ):
+        raise ValueError('annotation timestamp must be a non-empty formatted string')
+    parse_time(raw['at'])
+    return dict(raw)
+
+
+def validate_annotation_event_metadata(raw: object) -> dict[str, Any]:
+    """Validate the authoritative event metadata for one annotation note."""
+
+    if not isinstance(raw, dict) or set(raw) != ANNOTATION_EVENT_FIELDS:
+        raise ValueError(
+            'annotated event metadata must contain exactly content, '
+            'evidence_refs, runtime, and session'
+        )
+    _validate_annotation_content(raw['content'])
+    _validate_annotation_refs(raw['evidence_refs'])
+    if type(raw['runtime']) is not str or not raw['runtime'].strip():
+        raise ValueError('annotation runtime must be a non-empty string')
+    if raw['session'] is not None and (
+        type(raw['session']) is not str or not raw['session'].strip()
+    ):
+        raise ValueError('annotation session must be null or a non-empty string')
+    return dict(raw)
+
+
+def validate_annotation_collections(metadata: object) -> None:
+    """Enforce the note shape anywhere record metadata is durably embedded."""
+
+    if not isinstance(metadata, dict):
+        raise ValueError('memory metadata must be an object')
+    seen_event_ids: set[str] = set()
+    for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
+        raw_annotations = metadata.get(key, [])
+        if not isinstance(raw_annotations, list):
+            raise ValueError(f'{key} must be a list')
+        if len(raw_annotations) > ANNOTATIONS_CAP:
+            raise ValueError(f'{key} must contain at most {ANNOTATIONS_CAP} notes')
+        for annotation in raw_annotations:
+            validated = validate_annotation_entry(annotation)
+            event_id = validated['event_id']
+            if event_id in seen_event_ids:
+                raise ValueError(
+                    'one annotation event cannot appear more than once on a record'
+                )
+            seen_event_ids.add(event_id)
 
 
 def _require_current_payload_schema(
@@ -218,11 +329,9 @@ class MemoryEventType(str, Enum):
     # `correction_id` so a revert is matched to exactly one prior SUPERSEDED
     # event and is idempotent (a second revert is refused).
     CORRECTION_REVERTED = 'correction_reverted'
-    # Emitted by the SAC annotate verb — a non-mutating signal (stale /
-    # confirmed / rejected / corrected / grounded / conflicts_with / custom)
-    # recorded against a generated memory. The signal is denormalised onto the
-    # record's metadata for O(1) recall surfacing and audited here. A
-    # grounded/confirmed annotation is a qualifying lifecycle assessment.
+    # Emitted by the annotate verb — one additive note about an otherwise
+    # coherent memory. The note is denormalised onto the record's metadata for
+    # O(1) recall surfacing and audited here. It never changes lifecycle state.
     ANNOTATED = 'annotated'
     SOURCE_WITHDRAWN = 'source_withdrawn'
     HOLD_CREATED = 'hold_created'
@@ -740,6 +849,12 @@ class MemoryEvent:
             raise ValueError('tier_mode_changed event is missing tier_mode')
         if raw_tier_mode is not None:
             TierMode(str(raw_tier_mode))
+        if self.event_type is MemoryEventType.ANNOTATED:
+            validate_annotation_event_metadata(self.metadata)
+        if self.event_type is MemoryEventType.SUPERSEDED:
+            snapshot = self.metadata.get('snapshot')
+            if isinstance(snapshot, dict):
+                validate_annotation_collections(snapshot.get('metadata') or {})
 
     def to_dict(self) -> dict[str, Any]:
         return {

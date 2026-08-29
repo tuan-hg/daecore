@@ -12,7 +12,7 @@ from daecore.memory.correction import (
     SAC_PENDING_WINNER_MARKER,
     CorrectionError,
     annotate_record,
-    annotation_summary,
+    annotations_for,
     author_chain,
     correction_summary,
     merge_records,
@@ -221,27 +221,25 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
     annotation = annotate_record(
         store,
         imported.id,
-        annotation_class="grounded",
         content="Used during verification.",
         now=NOW + timedelta(seconds=1),
     )
 
-    assert annotation["annotation_class"] == "grounded"
-    assert annotation_summary(store.get(imported.id))[-1]["content"] == (
+    assert annotation["target_id"] == imported.id
+    assert annotations_for(store.get(imported.id))[-1]["content"] == (
         "Used during verification."
     )
     with pytest.raises(CorrectionError, match="source-anchored"):
         supersede_record(store, imported.id, reason="Cannot own this.", now=NOW)
 
 
-def test_annotation_does_not_change_validity_or_currency(store) -> None:
+def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     target = _remember(store, "Keep this fact.")
     before = store.get(target.id)
 
     annotate_record(
         store,
         target.id,
-        annotation_class="confirmed",
         content="Checked against the implementation.",
         runtime="codex",
         now=NOW + timedelta(seconds=1),
@@ -251,34 +249,14 @@ def test_annotation_does_not_change_validity_or_currency(store) -> None:
     assert after.is_current == before.is_current
     assert after.invalid_at is None
     assert after.content == before.content
-    assert annotation_summary(after)[-1]["class"] == "confirmed"
+    assert after.updated_at == before.updated_at
+    assert after.dormant_at == before.dormant_at
+    assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
+    summary = annotations_for(after)[-1]
+    assert summary["content"] == "Checked against the implementation."
+    assert "class" not in summary
+    assert summary["event_id"].startswith("evt_")
     assert any(event.event_type is MemoryEventType.ANNOTATED for event in store.list_events())
-
-
-def test_a_qualifying_annotation_re_anchors_dormancy_and_others_do_not(store) -> None:
-    """`confirmed` and `grounded` are explicit operator assessments that the
-    lifecycle derivation treats as fresh evidence of usefulness, so they move
-    the dormancy deadline. `conflicts_with` records a dispute — that is not an
-    assertion the record is still good, so it must NOT extend its life.
-    """
-    qualifying = _remember(store, "A fact worth confirming.")
-    disputed = _remember(store, "A fact under dispute.")
-    baseline = store.get(qualifying.id).dormant_at
-    assert store.get(disputed.id).dormant_at == baseline
-
-    later = NOW + timedelta(days=3)
-    annotate_record(
-        store, qualifying.id, annotation_class="confirmed",
-        content="Still true.", runtime="codex", now=later,
-    )
-    annotate_record(
-        store, disputed.id, annotation_class="conflicts_with",
-        content="Canon says otherwise.", runtime="codex", now=later,
-    )
-
-    assert store.get(qualifying.id).dormant_at > baseline
-    assert store.get(qualifying.id).dormancy_basis_event_type == "annotated"
-    assert store.get(disputed.id).dormant_at == baseline
 
 
 def test_annotations_are_fifo_capped(store) -> None:
@@ -287,15 +265,30 @@ def test_annotations_are_fifo_capped(store) -> None:
         annotate_record(
             store,
             target.id,
-            annotation_class="custom",
             content=f"annotation-{index}",
             now=NOW + timedelta(seconds=index),
         )
 
-    annotations = annotation_summary(store.get(target.id))
+    annotations = annotations_for(store.get(target.id))
     assert len(annotations) == 16
     assert annotations[0]["content"] == "annotation-4"
     assert annotations[-1]["content"] == "annotation-19"
+
+
+def test_annotation_refuses_oversized_content_without_partial_storage(store) -> None:
+    target = _remember(store, "Bounded annotation target.")
+    before_events = list(store.list_events())
+
+    with pytest.raises(CorrectionError, match='exceeds 512 characters'):
+        annotate_record(
+            store,
+            target.id,
+            content=('x' * 511) + ' ' + 'tail',
+            now=NOW,
+        )
+
+    assert annotations_for(store.get(target.id)) == []
+    assert store.list_events() == before_events
 
 
 def test_correction_commit_failure_persists_neither_record_nor_event(store, monkeypatch) -> None:

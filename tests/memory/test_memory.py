@@ -9,7 +9,6 @@ from unittest import mock
 import pytest
 
 from daecore.memory import Attention, MemoryEventType
-from daecore.memory.correction import annotate_record
 from daecore.memory.lifecycle import SHORT_DORMANCY, TierMode
 from daecore.memory.schema import memory_id
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
@@ -262,13 +261,13 @@ def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:
         store.close()
 
 
-def test_an_untouched_record_goes_dormant_while_a_confirmed_one_stays_active(
+def test_an_untouched_record_goes_dormant_while_a_reaffirmed_one_stays_active(
     tmp_path,
 ) -> None:
     """Dormancy is a deadline, not a swept score.
 
     Nothing runs to demote the weak record: its anchor is simply old. The
-    confirmed record's anchor moved, so the same clock reads it as active.
+    reaffirmed record's anchor moved, so the same clock reads it as active.
     """
     now = datetime(2026, 5, 7, tzinfo=UTC)
     with _store(tmp_path) as store:
@@ -280,12 +279,9 @@ def test_an_untouched_record_goes_dormant_while_a_confirmed_one_stays_active(
             "Mirror parity check is required after Daecore changes.",
             now=now - timedelta(days=150),
         ).record
-        annotate_record(
-            store,
-            strong.id,
+        store.remember(
+            strong.content,
             now=now - timedelta(days=5),
-            annotation_class='confirmed',
-            content='Confirmed by a mirror parity run.',
         )
         strong = store.get(strong.id)
         assert strong is not None

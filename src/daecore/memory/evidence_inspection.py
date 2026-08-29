@@ -24,13 +24,12 @@ from typing import Any
 from daecore.memory.coordinates import governance as _governance
 from daecore.memory.coordinates import standing as _standing
 from daecore.memory.correction import (
-    ANNOTATIONS_KEY,
     AUTHORS_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_MERGE_MARKER,
     SAC_REPLACEMENT_MARKER,
 )
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.schema import ANNOTATIONS_KEY, MemoryRecord
 from daecore.storage import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 

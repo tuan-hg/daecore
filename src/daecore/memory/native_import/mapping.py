@@ -8,6 +8,7 @@ time, so patches applied to the facade keep intercepting.
 from __future__ import annotations
 
 import hashlib
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,9 @@ from daecore.memory.coordinates import (
     primary_content_type,
 )
 from daecore.memory.schema import (
+    ANNOTATIONS_CAP,
+    ANNOTATIONS_KEY,
+    ANNOTATIONS_STALE_KEY,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEvent,
     MemoryEventType,
@@ -250,33 +254,25 @@ def _import_chunk(
     # Preserve operator-authored signal across a re-sync, bound to what each
     # signal actually describes. The authorship chain binds to the record
     # identity (who acted on this record), so it always carries forward.
-    # Annotations are judgments about a specific BODY — confirmed/rejected/
-    # corrected describe the text they were attached to — so they stay live
-    # only while the body is unchanged; when the re-sync rewrites the content
-    # they move to the stale-archive key instead of silently re-attaching to
-    # text the operator never judged (a carried 'confirmed' on new content
-    # would misstate its trust), and instead of being dropped, so the signal
-    # stays auditable.
+    # Annotations add context to a specific BODY, so they stay live only while
+    # that body is unchanged. When re-sync rewrites the content they move to
+    # the stale archive instead of silently qualifying text the caller never
+    # annotated, and instead of being dropped, so the note stays auditable.
     if prior is not None:
-        from daecore.memory.correction import (
-            _ANNOTATIONS_CAP,
-            ANNOTATIONS_KEY,
-            ANNOTATIONS_STALE_KEY,
-            AUTHORS_KEY,
-        )
+        from daecore.memory.correction import AUTHORS_KEY
         prior_meta = prior.metadata or {}
         _authors = prior_meta.get(AUTHORS_KEY)
         if _authors:
             metadata[AUTHORS_KEY] = _authors
-        _annotations = prior_meta.get(ANNOTATIONS_KEY)
-        _stale = list(prior_meta.get(ANNOTATIONS_STALE_KEY) or [])
+        _annotations = deepcopy(prior_meta.get(ANNOTATIONS_KEY) or [])
+        _stale = deepcopy(prior_meta.get(ANNOTATIONS_STALE_KEY) or [])
         if prior.content == stored_content:
             if _annotations:
                 metadata[ANNOTATIONS_KEY] = _annotations
         elif _annotations:
             _stale.extend(_annotations)
         if _stale:
-            metadata[ANNOTATIONS_STALE_KEY] = _stale[-_ANNOTATIONS_CAP:]
+            metadata[ANNOTATIONS_STALE_KEY] = _stale[-ANNOTATIONS_CAP:]
 
     primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
     now = datetime.now(tz=UTC)

@@ -21,7 +21,7 @@ from html import escape
 from typing import Any
 
 from daecore.memory.coordinates import governance, standing
-from daecore.memory.correction import annotation_summary, correction_summary
+from daecore.memory.correction import annotations_for, correction_summary
 from daecore.memory.lifecycle import Attention
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.search import MemorySearchHit, score_memory, search_memory
@@ -121,7 +121,6 @@ STRICT_ROLE_TABLE_ID = 'mb5-v0-interim-contract'
 # reason is structurally present in the delivered atom — never speculatively.
 HINT_CORRECTION_LINEAGE = 'correction_lineage'
 HINT_LONG_INACTIVE = 'long_inactive_evidence'
-HINT_CONFLICT_MARKER = 'conflict_marker'
 HINT_STITCH_GAP = 'stitched_gap'
 _ACCOUNTING_KEY = '_composer_atom_ids'
 
@@ -212,7 +211,7 @@ def _memory_item(hit: MemorySearchHit, *, pipeline: str, now=None) -> dict[str, 
         'classifier_version': record.classifier_version,
         'tau_version': record.tau_version,
         'lifecycle': lifecycle,
-        'annotations_summary': annotation_summary(record),
+        'annotations_summary': annotations_for(record),
         # Winner-side correction provenance ("corrected mem_X: <reason>"), O(1)
         # from denormalized metadata; None unless this record superseded another.
         'correction': correction_summary(record),
@@ -755,14 +754,6 @@ def _inspection_hints(
             continue
         if atom.get('correction'):
             hints.append({'memory_id': str(reference), 'reason': HINT_CORRECTION_LINEAGE})
-            continue
-        annotations = atom.get('annotations_summary') or []
-        if any(
-            str(annotation.get('class')) in {'conflicts_with', 'rejected'}
-            for annotation in annotations
-            if isinstance(annotation, dict)
-        ):
-            hints.append({'memory_id': str(reference), 'reason': HINT_CONFLICT_MARKER})
             continue
         if atom.get('stitch_gaps'):
             hints.append({'memory_id': str(reference), 'reason': HINT_STITCH_GAP})

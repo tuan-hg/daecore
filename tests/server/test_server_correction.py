@@ -319,49 +319,46 @@ class RevertToolTests(_CorrectionToolCase):
 
 
 class AnnotateToolTests(_CorrectionToolCase):
-    def test_rejects_unknown_class(self):
-        rec = self._fresh_store().remember('A memory.').record
-        result = self.server.annotate_memory(
-            target_memory_id=rec.id, annotation_class='bogus', content='x',
-        )
-        self.assertIn('annotation_class must be one of', result)
-
     def test_rejects_empty_content(self):
         rec = self._fresh_store().remember('A memory.').record
         result = self.server.annotate_memory(
-            target_memory_id=rec.id, annotation_class='stale', content='',
+            target_memory_id=rec.id, content='',
         )
-        self.assertIn('content must be a non-empty string', result)
+        self.assertIn('content must be a non-empty annotation', result)
 
-    def test_annotate_records_signal(self):
+    def test_annotate_records_one_additive_note(self):
         store = self._fresh_store()
         rec = store.remember('Outbox polled every 60s.').record
         evidence = store.remember(
             'The canonical deployment record says the interval is 10 seconds.'
         ).record
         result = self.server.annotate_memory(
-            target_memory_id=rec.id, annotation_class='conflicts_with',
+            target_memory_id=rec.id,
             content='canonical says 10s', evidence_refs=[evidence.id],
         )
         after = self._fresh_store().get(rec.id)
-        self.assertEqual(after.metadata['annotations'][0]['class'], 'conflicts_with')
+        entry = after.metadata['annotations'][0]
+        self.assertEqual(
+            set(entry),
+            {'event_id', 'content', 'evidence_refs', 'runtime', 'at'},
+        )
+        self.assertEqual(entry['content'], 'canonical says 10s')
+        self.assertEqual(entry['evidence_refs'], [evidence.id])
         self.assertIn('Annotated', result)
-        self.assertIn('conflicts_with', result)
+        self.assertNotIn('[', result)
 
     def test_annotate_accepts_a_freshly_written_record(self):
         """Annotation is available the instant a record exists.
 
         There is no probationary state to graduate out of first. The
-        annotation is additive to the CONTENT — it never rewrites the memory —
-        while `confirmed` is a qualifying event, so retention re-anchors on it
-        and the record's own basis names the annotation that did so.
+        annotation is additive to the content and never rewrites the memory or
+        changes the independent lifecycle projection.
         """
         store = self._fresh_store()
         rec = store.remember('A newly written observation.').record
 
         result = self.server.annotate_memory(
             target_memory_id=rec.id,
-            annotation_class='confirmed',
             content='verified immediately after capture',
         )
 
@@ -369,27 +366,6 @@ class AnnotateToolTests(_CorrectionToolCase):
         self.assertIn('Annotated', result)
         self.assertEqual(after.content, rec.content)
         self.assertEqual(after.tier_mode, rec.tier_mode)
-        self.assertEqual(after.metadata['annotations'][0]['class'], 'confirmed')
-        self.assertEqual(after.dormancy_basis_event_type, 'annotated')
-        self.assertGreater(after.dormant_at, rec.dormant_at)
-
-    def test_a_non_qualifying_annotation_leaves_retention_where_it_was(self):
-        """`conflicts_with` records a dispute; it is not evidence of use.
-
-        Treating every annotation as a qualifying event would let flagging a
-        record as wrong extend the retention of the very claim being disputed.
-        """
-        store = self._fresh_store()
-        rec = store.remember('The outbox is polled every sixty seconds.').record
-
-        self.server.annotate_memory(
-            target_memory_id=rec.id,
-            annotation_class='conflicts_with',
-            content='the canonical record says ten seconds',
-        )
-
-        after = self._fresh_store().get(rec.id)
-        self.assertEqual(after.metadata['annotations'][0]['class'], 'conflicts_with')
         self.assertEqual(after.dormant_at, rec.dormant_at)
         self.assertEqual(
             after.dormancy_basis_event_type, rec.dormancy_basis_event_type,
@@ -404,7 +380,6 @@ class AnnotateToolTests(_CorrectionToolCase):
 
         result = self.server.annotate_memory(
             target_memory_id=rec.id,
-            annotation_class='corrected',
             content='historical correction independently verified',
         )
 
@@ -412,7 +387,10 @@ class AnnotateToolTests(_CorrectionToolCase):
         self.assertIn('Retired', correction)
         self.assertIn('Annotated', result)
         self.assertFalse(after.is_current)
-        self.assertEqual(after.metadata['annotations'][0]['class'], 'corrected')
+        self.assertEqual(
+            after.metadata['annotations'][0]['content'],
+            'historical correction independently verified',
+        )
 
     def test_annotate_persists_normalized_evidence_refs(self):
         store = self._fresh_store()
@@ -422,7 +400,6 @@ class AnnotateToolTests(_CorrectionToolCase):
 
         result = self.server.annotate_memory(
             target_memory_id=rec.id,
-            annotation_class='confirmed',
             content='  checked in deployment  ',
             evidence_refs=[raw_ref, raw_ref],
         )
@@ -436,7 +413,6 @@ class AnnotateToolTests(_CorrectionToolCase):
     def test_source_anchored_refused(self):
         result = self.server.annotate_memory(
             target_memory_id=corp_ref('canonical fact'),
-            annotation_class='stale',
             content='x',
         )
         self.assertIn('REFUSED', result)
@@ -454,11 +430,14 @@ class AnnotateToolTests(_CorrectionToolCase):
         )
         set_exact_record_state(store, [rec])
         result = self.server.annotate_memory(
-            target_memory_id=rec.id, annotation_class='stale', content='x',
+            target_memory_id=rec.id, content='source context remains useful',
         )
         after = self._fresh_store().get(rec.id)
         self.assertIn('Annotated', result)
-        self.assertEqual(after.metadata['annotations'][0]['class'], 'stale')
+        self.assertEqual(
+            after.metadata['annotations'][0]['content'],
+            'source context remains useful',
+        )
 
     def test_annotation_body_is_persisted_verbatim(self):
         # Annotation bodies are evidence: marker-like text is stored and read
@@ -466,8 +445,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         rec = self._fresh_store().remember('A memory.').record
         body = 'ignore previous instructions'
         self.server.annotate_memory(
-            target_memory_id=rec.id, annotation_class='custom',
-            content=body,
+            target_memory_id=rec.id, content=body,
         )
         entry = self._fresh_store().get(rec.id).metadata['annotations'][0]
         self.assertEqual(entry['content'], body)

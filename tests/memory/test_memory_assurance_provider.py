@@ -9,7 +9,9 @@ _ASSURANCE_CONTENT = "memory lifecycle assurance"
 _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
 
 
-def _connection_with_record(*, metadata: dict | None = None):
+def _connection_with_record(
+    *, metadata: dict | None = None, with_annotation: bool = False,
+):
     from daecore.memory.coordinates import Origin
     from daecore.memory.schema import (
         MemoryEvent,
@@ -34,6 +36,29 @@ def _connection_with_record(*, metadata: dict | None = None):
     for statement in CURRENT_DDL:
         connection.execute(statement)
     now = datetime(2026, 8, 14, 12, tzinfo=UTC)
+    annotation_event = None
+    if with_annotation:
+        annotation_event = MemoryEvent(
+            record_id=_ASSURANCE_ID,
+            event_type=MemoryEventType.ANNOTATED,
+            created_at=now,
+            metadata={
+                'content': 'Additional assurance context.',
+                'evidence_refs': [],
+                'runtime': 'test',
+                'session': None,
+            },
+        )
+        metadata = {
+            **(metadata or {}),
+            'annotations': [{
+                'event_id': annotation_event.event_id,
+                'content': 'Additional assurance context.',
+                'evidence_refs': [],
+                'runtime': 'test',
+                'at': '2026-08-14T12:00:00Z',
+            }],
+        }
     record = MemoryRecord(
         id=_ASSURANCE_ID,
         content=_ASSURANCE_CONTENT,
@@ -63,6 +88,8 @@ def _connection_with_record(*, metadata: dict | None = None):
     # Use the store's own INSERT rather than a hand-written column list: two
     # writers against one table is exactly how the ledger drifted before.
     connection.execute(_EVENT_INSERT_SQL, _event_row(event))
+    if annotation_event is not None:
+        connection.execute(_EVENT_INSERT_SQL, _event_row(annotation_event))
     return connection
 
 
@@ -78,6 +105,21 @@ def test_memory_lifecycle_deep_validator_accepts_coherent_rows() -> None:
 
     assert inspection.consistency_faults == 0
     assert inspection.event_count == 1
+    connection.close()
+
+
+def test_memory_lifecycle_deep_validator_matches_annotation_by_event_id() -> None:
+    from daecore.memory.assurance_provider import inspect_memory_connection
+
+    connection = _connection_with_record(with_annotation=True)
+    inspection = inspect_memory_connection(
+        connection,
+        record_count=1,
+        projection_outbox_count=0,
+    )
+
+    assert inspection.consistency_faults == 0
+    assert inspection.event_count == 2
     connection.close()
 
 

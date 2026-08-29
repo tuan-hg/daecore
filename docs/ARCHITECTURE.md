@@ -282,7 +282,7 @@ the only writers for their respective namespaces.
 - `daecore verify events [--home PATH] [--format markdown|json]` (hidden from default help; `DAECORE_SHOW_DEV=1` reveals the `verify` group) — operator/CI lint for local event logs. It checks Daecore's semantic event-name registry and payload schemas for MCP, daemon, reindex, query, and audit logs without sending logs anywhere.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` / `revert_correction(correction_id)` — hard-correction path for generated memory: retire a wrong record (omit `new_content`) or replace it with corrected content. Reversible at any time.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — N→1 consolidation: supersede ≥2 duplicate or fragment memories in favour of one corrected record, as a single reversible correction (one `revert_correction` restores them all).
-- `annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)` — non-mutating signal attached to a generated memory without retiring it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canonical-corpus disagreement when certainty is insufficient to supersede. Other classes: `stale`, `confirmed`, `rejected`, `corrected`, `grounded`, `custom`.
+- `annotate_memory(target_memory_id, content, evidence_refs?)` — append attributed context when the original memory remains coherent. One authoritative event backs the denormalized note; no annotation changes content, lifecycle, tier, or ranking.
 - `refresh_archive()` — rebuild the index in-process (cache-hot)
 - `health()` — diagnostic: chunk_count, embedder, schema_version, fusion mode, per-source breakdown
 

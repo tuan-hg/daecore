@@ -162,6 +162,17 @@ class RealMcpImportTests:
             "    pass\n"
             "else:\n"
             "    raise AssertionError('remember accepted forged provenance')\n"
+            "annotate = tools['annotate_memory']\n"
+            "assert set(annotate.parameters['properties']) == "
+            "{'target_memory_id', 'content', 'evidence_refs'}, annotate.parameters\n"
+            "try:\n"
+            "    annotate.fn_metadata.arg_model.model_validate({"
+            "'target_memory_id': 'mem_' + 'a' * 64, 'content': 'note', "
+            "'annotation_class': 'confirmed'})\n"
+            "except ValidationError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('annotate accepted the retired class field')\n"
             "print('OK')\n"
         )
         result = _run(probe)

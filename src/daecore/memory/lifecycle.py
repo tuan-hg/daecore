@@ -21,10 +21,10 @@ Exact rules (``owned-lifecycle``):
   180 days. ``dormant_at`` is the exact instant dormancy takes (or took)
   effect; attention is ``active`` while ``now < dormant_at``.
 - current qualifying events: revision creation; receipt-backed delivery of the
-  exact revision at final rank 1-5; an explicit grounded/confirmed annotation;
-  or exact-duplicate reaffirmation through ``remember``. Each resets the
-  dormancy anchor, including on a dormant revision, which thereby becomes
-  active again.
+  exact revision at final rank 1-5; or exact-duplicate reaffirmation through
+  ``remember``. Each resets the dormancy anchor, including on a dormant
+  revision, which thereby becomes active again. An annotation is additive
+  context only and never changes lifecycle state.
 - an auto revision promotes to long after receipt-backed top-five delivery on
   three distinct UTC dates inside a rolling 30-day window (at most one
   qualifying delivery per UTC date counts toward that rule). Promotion sets
@@ -73,10 +73,6 @@ DELIVERY_RANK_METADATA_KEY = 'rank'
 # would have silently stopped crediting rather than failing.
 OUTCOME_COMMITTED = 'committed'
 OUTCOME_DUPLICATE = 'duplicate'
-
-# Annotation classes whose explicit assessment resets the dormancy timer.
-QUALIFYING_ANNOTATION_CLASSES = frozenset({'grounded', 'confirmed'})
-
 
 class MemoryTier(str, Enum):
     """Effective durable-usefulness tier of one owned revision."""
@@ -149,11 +145,6 @@ def is_qualifying_event(event: MemoryEvent) -> bool:
         return True
     if kind is MemoryEventType.DELIVERED:
         return _is_credit_delivery(event)
-    if kind is MemoryEventType.ANNOTATED:
-        return (
-            str(event.metadata.get('annotation_class') or '')
-            in QUALIFYING_ANNOTATION_CLASSES
-        )
     return False
 
 
@@ -371,7 +362,6 @@ __all__ = [
     'LONG_DORMANCY',
     'LifecycleState',
     'MemoryTier',
-    'QUALIFYING_ANNOTATION_CLASSES',
     'SHORT_DORMANCY',
     'TierMode',
     'derive_lifecycle',

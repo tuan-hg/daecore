@@ -171,11 +171,12 @@ profile (`daecore install --accelerator` / `daecore update --accelerator
 auto|cpu|dml|cuda`), which selects among release-registered profiles only.
 Automatic synchronization is controlled
 installation-wide with `daecore sync --auto` or `daecore sync --off`.
-Owned-memory lifecycle is derived from creation, acknowledged delivery,
-reaffirmation, and qualifying annotations against a dormancy deadline, so
-there is no decay sweep to arm or disarm. Qualifying evidence reactivates a
-dormant memory by moving its derived deadline; reactivation is part of the
-same lifecycle derivation, not a separate control.
+Owned-memory lifecycle is derived from creation, acknowledged delivery, and
+exact reaffirmation against a dormancy deadline, so there is no decay sweep
+to arm or disarm. Qualifying evidence reactivates a dormant memory by moving
+its derived deadline; reactivation is part of the same lifecycle derivation,
+not a separate control. An annotation is additive context only and never
+moves that deadline.
 
 Generated/imported memory remains installation-global regardless of
 `[recall.cross_workspace]`; that setting scopes only canonical corpus recall.

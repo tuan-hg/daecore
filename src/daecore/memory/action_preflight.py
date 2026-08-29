@@ -23,13 +23,12 @@ from daecore.evidence_identity import (
     require_canonical_kind,
 )
 from daecore.memory.reference import resolve_record_reference
-from daecore.memory.schema import MemoryRecord
+from daecore.memory.schema import ANNOTATION_CONTENT_MAX, MemoryRecord
 
 EvidenceRefResolver = Callable[[str], str | None]
 _MAX_EVIDENCE_REFS = 32
 _MAX_EVIDENCE_REF_BYTES = 512
 _MAX_REASON_CHARS = 256
-_MAX_ANNOTATION_CHARS = 512
 
 
 class MemoryActionIntent(str, Enum):
@@ -59,7 +58,6 @@ class PreparedMemoryAction:
     action: MemoryActionIntent
     content: str | None = None
     target_memory_ids: tuple[str, ...] = ()
-    annotation_class: str | None = None
     correction_reason: str | None = None
     evidence_refs: tuple[str, ...] = ()
     correction_id: str | None = None
@@ -320,7 +318,6 @@ def prepare_memory_action(
     store: Any,
     content: str | None = None,
     target_memory_ids: list[str] | None = None,
-    annotation_class: str | None = None,
     correction_reason: str | None = None,
     evidence_refs: list[str] | None = None,
     correction_id: str | None = None,
@@ -458,7 +455,7 @@ def prepare_memory_action(
     assert refs is not None
 
     if intent is MemoryActionIntent.ANNOTATE:
-        from daecore.memory.correction import ANNOTATION_CLASSES, is_annotate_denied
+        from daecore.memory.correction import is_annotate_denied
 
         target = targets[0]
         if is_annotate_denied(target):
@@ -467,12 +464,6 @@ def prepare_memory_action(
                 "action_preflight.authority_denied",
                 f"{target.id!r} is corpus-anchored; annotate the source evidence instead.",
             )
-        if annotation_class not in ANNOTATION_CLASSES:
-            return _refuse(
-                intent,
-                "action_preflight.invalid_annotation_class",
-                f"annotation_class must be one of {sorted(ANNOTATION_CLASSES)}.",
-            )
         if not isinstance(content, str) or not content.strip():
             return _refuse(
                 intent,
@@ -480,17 +471,16 @@ def prepare_memory_action(
                 "annotation content must be a non-empty string.",
             )
         normalized_content = content.strip()
-        if len(normalized_content) > _MAX_ANNOTATION_CHARS:
+        if len(normalized_content) > ANNOTATION_CONTENT_MAX:
             return _refuse(
                 intent,
                 "action_preflight.invalid_content",
-                f"annotation content exceeds {_MAX_ANNOTATION_CHARS} characters.",
+                f"annotation content exceeds {ANNOTATION_CONTENT_MAX} characters.",
             )
         return PreparedMemoryAction(
             action=intent,
             content=normalized_content,
             target_memory_ids=target_ids,
-            annotation_class=annotation_class,
             evidence_refs=refs,
         )
 

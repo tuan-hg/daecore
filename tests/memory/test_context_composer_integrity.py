@@ -8,6 +8,31 @@ from daecore.retrieval import context_composer
 from daecore.retrieval.context_composer import compose_context_bundle
 
 
+class ComposerInspectionHintTests(unittest.TestCase):
+    def test_additive_annotations_do_not_claim_a_conflict(self):
+        hints = context_composer._inspection_hints([{
+            'memory_id': 'mem_' + ('a' * 64),
+            'annotations_summary': [{
+                'content': 'Related context.',
+                'event_id': 'evt_' + ('b' * 64),
+            }],
+        }])
+
+        self.assertEqual(hints, [])
+
+    def test_correction_lineage_still_requests_inspection(self):
+        memory_id = 'mem_' + ('a' * 64)
+        hints = context_composer._inspection_hints([{
+            'memory_id': memory_id,
+            'correction': {'corrected_memory_id': 'mem_' + ('b' * 64)},
+        }])
+
+        self.assertEqual(hints, [{
+            'memory_id': memory_id,
+            'reason': context_composer.HINT_CORRECTION_LINEAGE,
+        }])
+
+
 class ComposerExactDuplicateTests(unittest.TestCase):
     def test_long_corpus_rows_with_only_a_shared_display_prefix_remain_distinct(self):
         prefix = 'x' * 500

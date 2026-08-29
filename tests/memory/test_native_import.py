@@ -699,16 +699,12 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     """An annotation is a judgment about a specific body: a content-changing
     re-sync must NOT re-attach it live to text the operator never judged.
 
-    A carried 'confirmed' on new content would misstate its trust. The
-    annotation moves to the stale-archive key (auditable, no live reader)
+    Carrying a note onto new content would claim it describes text the caller
+    never saw. The annotation moves to the stale-archive key (auditable, no live reader)
     while the authorship chain — bound to record identity, not body —
     carries forward."""
-    from daecore.memory.correction import (
-        ANNOTATIONS_STALE_KEY,
-        AUTHORS_KEY,
-        annotate_record,
-        annotations_for,
-    )
+    from daecore.memory.correction import AUTHORS_KEY, annotate_record, annotations_for
+    from daecore.memory.schema import ANNOTATIONS_STALE_KEY
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -723,7 +719,6 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     record = store.list_records(include_inactive=True)[0]
     annotate_record(
         store, record.id,
-        annotation_class='confirmed',
         content='operator verified this note',
     )
     annotated = store.get(record.id)
@@ -766,7 +761,6 @@ def test_resync_preserves_annotations_when_the_body_is_unchanged(
     record = store.list_records(include_inactive=True)[0]
     annotate_record(
         store, record.id,
-        annotation_class='confirmed',
         content='operator verified this note',
     )
 
@@ -1049,7 +1043,6 @@ def test_positive_file_removal_withdraws_and_reactivation_preserves_annotation(
     annotate_record(
         store,
         record.id,
-        annotation_class='confirmed',
         content='operator verified this note',
     )
     source_file.unlink()
@@ -1101,7 +1094,6 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     annotate_record(
         store,
         record.id,
-        annotation_class='grounded',
         content='used while implementing the mirror safety contract',
     )
     source_file.unlink()
@@ -1114,7 +1106,9 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     assert report.records_withdrawn == 0
     assert len(records) == 1
     assert records[0].is_current
-    assert annotations_for(records[0])[0]['class'] == 'grounded'
+    assert annotations_for(records[0])[0]['content'] == (
+        'used while implementing the mirror safety contract'
+    )
     assert states[records[0].id].transient_unavailable is True
 
 

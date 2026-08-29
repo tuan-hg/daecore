@@ -203,8 +203,9 @@ def test_daemon_backend_lifecycle_neutral_on_a_real_store(
 
     store = MemoryStore(SimpleNamespace(repo_root=tmp_path))
     record = store.remember('Ledger postings must use Decimal precision.').record
-    annotate_record(store, record.id, content='Confirmed against the ledger policy.',
-                    annotation_class='confirmed')
+    annotate_record(
+        store, record.id, content='Context from the ledger policy.',
+    )
     before = store.get(record.id)
     events_before = len(store.subject_events_for_record(record.id))
 

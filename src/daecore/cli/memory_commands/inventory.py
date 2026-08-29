@@ -694,11 +694,11 @@ def _render_memory_inventory(report, *, stream) -> None:
     annotations = report['annotations']
     activity_rows: list[tuple[str, str]] = [
         (
-            'Assessments',
+            'Annotations',
             separator.join([
                 f"{int(annotations.get('annotated_records') or 0):,} annotated",
                 f"{int(annotations.get('unannotated_current') or 0):,} "
-                'current unassessed',
+                'current without notes',
             ]),
         ),
         (

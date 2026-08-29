@@ -17,10 +17,10 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 
-# Version 9 is the target-only lifecycle-vocabulary cut. The events table
-# admits exactly the event types the current runtime can read and write;
-# noncurrent event rows cannot pass the store boundary.
-ENCRYPTED_SCHEMA_VERSION = 9
+# Version 10 replaces classified annotations with one additive-note shape.
+# Record metadata links each note to its authoritative event, and annotations
+# no longer alter the independent lifecycle projection.
+ENCRYPTED_SCHEMA_VERSION = 10
 
 _SQL_TOKEN = re.compile(
     r"""

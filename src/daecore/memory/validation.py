@@ -24,6 +24,7 @@ from daecore.memory.schema import (
     correction_revision_identity,
     derive_facet_confidence,
     memory_id,
+    validate_annotation_collections,
     validate_content_types,
 )
 
@@ -183,6 +184,10 @@ def validate_record(record: MemoryRecord) -> None:
                     'mirrored memory must not carry owned lifecycle field '
                     f'{field_name!r}'
                 )
+    try:
+        validate_annotation_collections(record.metadata)
+    except (TypeError, ValueError) as exc:
+        raise RecordValidationError(f'invalid annotation metadata: {exc}') from exc
 
 
 __all__ = [
