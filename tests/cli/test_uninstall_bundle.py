@@ -929,11 +929,12 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     monkeypatch,
 ):
     from daecore.cli import setup_commands
-    from daecore.daemon import uninstall_transaction
+    from daecore.daemon import activation, uninstall_transaction
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
     monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    monkeypatch.setattr(activation, 'request_daemon_stop', lambda: False)
     original_apply = setup_commands._apply_uninstall_plan
     attempts = {'count': 0}
 
@@ -956,7 +957,6 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     assert pending.disposition == 'recovery_required'
 
     recovered = uninstall_transaction.recover_uninstall_transaction()
-
     assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED
     assert recovered.spawn_allowed is False
     assert not (home / 'index.db.gen-0001').exists()
