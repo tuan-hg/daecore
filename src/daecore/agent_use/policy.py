@@ -88,9 +88,12 @@ AGENT_USE_POLICY = AgentUsePolicy(
             "AUP-5",
             "Use memory actions only on proven durable need",
             "Do nothing when no durable reusable information changed. Do not rewrite "
-            "a correct memory when an additive qualification suffices, and do not "
-            "apply owned-memory lifecycle actions to corpus or mirrored evidence. "
-            "Each memory tool description owns the exact action boundary.",
+            "a correct memory when an additive note suffices, and never use a note "
+            "to keep a wrong or stale core claim active. Imported memory may receive "
+            "a note, but its source-owned content cannot be replaced; corpus evidence "
+            "changes at its source. Do not apply owned-memory lifecycle actions to "
+            "corpus or imported evidence. Each memory tool description owns the exact "
+            "action boundary.",
         ),
         PolicyClause(
             "AUP-6",

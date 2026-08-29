@@ -1,4 +1,4 @@
-"""Correction MCP tools: supersede_memory, revert_correction.
+"""MCP tools for correction, consolidation, additive notes, and reversal.
 
 Supersession-as-Correction (SAC) — the agent-facing, per-record hard-correction
 surface that pairs with `forget` as the only two ways a memory leaves recall.
@@ -77,10 +77,9 @@ def supersede_memory(
         (inheriting the target's authorship lineage) and the target is
         superseded in its favour.
 
-    **Generated-only.** Source-anchored memory (`canonical` / `imported` /
-    `expertise_canonical`) is refused: its content re-syncs from a source
-    document, so a supersede would be undone by the next reindex. Edit the
-    source document instead — the tool tells you so.
+    **Owned-memory only.** The target must be a current ``mem_`` reference.
+    Imported ``imp_`` memory and corpus ``corp_`` evidence remain source-owned;
+    change their source instead of superseding them here.
 
     **Trust model — supersede, don't delete.** The target's validity interval
     closes (hiding it from default recall) but it is never erased; only
@@ -326,9 +325,9 @@ def merge_memories(
     consolidation and brings every merged memory back. N separate supersedes would
     need N separate reverts and could leave a torn half-merged state.
 
-    **Generated-only.** Any source-anchored target (`canonical` / `imported` /
-    `expertise_canonical`) is refused — its content re-syncs from a source document,
-    so the merge would be undone by the next reindex. Edit the source instead.
+    **Owned-memory only.** Every target must be a current ``mem_`` reference.
+    Imported ``imp_`` memory and corpus ``corp_`` evidence remain source-owned;
+    change their source instead of merging them here.
 
     **Trust model — supersede, don't delete.** Each target's validity interval
     closes but its row is never erased; the merge
@@ -661,17 +660,16 @@ def annotate_memory(
     are untouched. The attributed note surfaces on future recalls. If the core
     durable claim itself is wrong or stale, use ``supersede_memory`` instead.
 
-    **Refused for corpus-anchored memory.** ``canonical`` and
-    ``expertise_canonical`` records are refused — their content re-syncs from a
-    source document, so the annotation would be lost on reindex. ``imported``
-    records ARE annotatable, though ``supersede_memory`` / ``merge_memories``
-    still refuse them. Reference the source via ``evidence_refs`` instead of
-    annotating a refused record.
+    **Typed target boundary.** Owned ``mem_`` and imported ``imp_`` memory may
+    receive a note. A note on ``imp_`` is local context and never rewrites its
+    source-owned content. Corpus ``corp_`` evidence is not annotatable; update
+    its source instead. Related memory or corpus evidence may still be cited
+    through ``evidence_refs``.
 
     Args:
         target_memory_id: id of the memory to annotate (e.g. `mem_abc123…`).
         content: ≤512-character additive note.
-        evidence_refs: optional related memory or canonical-corpus ids.
+        evidence_refs: optional related memory or corpus evidence ids.
 
     Returns: a confirmation with the note and the record's annotation count.
     """

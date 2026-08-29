@@ -84,9 +84,18 @@ def assurance_declarations() -> FeatureDeclarations:
                 family_id="memory.stewardship",
                 capability_id=_CAPABILITY_ID,
                 title="Durable memory stewardship",
-                purpose="Create, correct, qualify, or consolidate Daecore-owned memory.",
-                use_when="reusable knowledge changed or an owned memory needs correction.",
-                avoid_when="nothing durable changed, the claim is unverified, or the target is corpus or mirrored evidence.",
+                purpose=(
+                    "Create, correct, consolidate, or restore owned memory, and append "
+                    "notes to owned or imported memory."
+                ),
+                use_when=(
+                    "reusable knowledge changed, owned memory needs correction, or "
+                    "owned or imported memory needs additional context."
+                ),
+                avoid_when=(
+                    "nothing durable changed, the claim is unverified, or the target "
+                    "is corpus evidence."
+                ),
             ),
         ),
     )

@@ -963,12 +963,10 @@ def annotate_record(
     Denormalises a capped entry onto the record (so recall surfaces it O(1)) and
     appends an ``ANNOTATED`` audit event. Content, lifecycle, facet confidence,
     and ranking are deliberately untouched — a memory that is *wrong* is fixed
-    with supersede, not nudged. Refused only for corpus-anchored
-    records (``canonical`` / ``expertise_canonical``): their content re-syncs
-    from the source, so the signal would be lost; reference the source via
-    ``evidence_refs`` (e.g. a canonical chunk id) instead. ``imported`` records
-    ARE annotatable, though ``supersede_record`` / ``merge_records`` still
-    refuse them.
+    with supersede, not nudged. Owned ``mem_`` and imported ``imp_`` records may
+    receive notes; an imported note is local context and never rewrites its
+    source-owned content. Corpus ``corp_`` evidence changes at its source and is
+    not an annotation target, though it may be cited through ``evidence_refs``.
     """
     now = now or utc_now()
     content = (content or '').strip()

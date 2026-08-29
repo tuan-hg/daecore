@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import re
 
 import pytest
@@ -191,6 +192,24 @@ def test_catalog_digest_and_compact_summary_are_stable_and_bounded() -> None:
     )
     assert "Read tools: `recall`, `recall_history`, `recall_timeline`." in recall_line
     assert "Change tools (not authorized merely by the family trigger): `refresh_archive`" in recall_line
+
+
+def test_memory_guidance_matches_the_typed_annotation_contract() -> None:
+    memory = build_adoption_snapshot().capability("memory.stewardship")
+    assert "owned or imported memory" in memory.purpose
+    assert "owned or imported memory needs additional context" in memory.use_when
+    assert "corpus evidence" in memory.avoid_when
+    assert "mirrored evidence" not in memory.avoid_when
+
+    from daecore.server.tools.correction import annotate_memory
+
+    tool_contract = inspect.getdoc(annotate_memory) or ""
+    for reference_kind in ("`mem_`", "`imp_`", "`corp_`"):
+        assert reference_kind in tool_contract
+    assert "wrong or stale" in tool_contract
+    assert "supersede_memory" in tool_contract
+    assert "canonical" not in tool_contract
+    assert "expertise_canonical" not in tool_contract
 
 
 def test_summary_uses_resolved_posture_not_required_applicability() -> None:
