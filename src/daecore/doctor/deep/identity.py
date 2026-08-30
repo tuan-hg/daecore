@@ -10,6 +10,8 @@ import stat as stat_module
 import sys
 from pathlib import Path
 
+from daecore.assurance.deep import sqlite_wal_identity
+
 _SMALL_FILE_LIMIT = 4 * 1024 * 1024
 
 
@@ -104,7 +106,9 @@ class DeepSubjectIdentity:
                             path.parent.name.encode("utf-8", errors="surrogatepass")
                         ).hexdigest(),
                         "file": _file_identity(path),
-                        "wal": _file_identity(path.with_name(path.name + "-wal")),
+                        "wal": sqlite_wal_identity(
+                            path.with_name(path.name + "-wal")
+                        ),
                     }
                 )
 
@@ -114,7 +118,7 @@ class DeepSubjectIdentity:
                 "generation": generation.generation,
                 "token": list(generation.token),
                 "served": _file_identity(generation.path),
-                "served_wal": _file_identity(
+                "served_wal": sqlite_wal_identity(
                     generation.path.with_name(generation.path.name + "-wal")
                 ),
             }
@@ -127,7 +131,7 @@ class DeepSubjectIdentity:
 
         meta = self._home / "meta.enc"
         material = {
-            "schema": "daecore.deep-subject.v1",
+            "schema": "daecore.deep-subject.v2",
             "runtime": {
                 "daecore_version": str(__version__),
                 "python": platform.python_version(),
@@ -155,7 +159,7 @@ class DeepSubjectIdentity:
             },
             "meta_store": {
                 "main": _file_identity(meta),
-                "wal": _file_identity(meta.with_name(meta.name + "-wal")),
+                "wal": sqlite_wal_identity(meta.with_name(meta.name + "-wal")),
             },
             "project_stores": projects,
             "generation": generation_identity,

@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from daecore.assurance.contracts import HealthContract
-from daecore.assurance.deep import DeepEstimate, digest_identity, path_identity
+from daecore.assurance.deep import (
+    DeepEstimate,
+    digest_identity,
+    path_identity,
+    sqlite_wal_identity,
+)
 from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
@@ -383,7 +388,7 @@ def inspect_memory_lifecycle_deep(home: Path, master_key: bytes) -> MemoryInspec
 
 class MemoryLifecycleProvider:
     provider_id = "memory.lifecycle.provider"
-    provider_version = "2"
+    provider_version = "3"
 
     def __init__(
         self,
@@ -453,7 +458,7 @@ class MemoryLifecycleProvider:
         self._require_health(health)
         path = self._home / "projects" / "default" / "store.enc"
         main = path_identity(path)
-        wal = path_identity(path.with_name(path.name + "-wal"))
+        wal = sqlite_wal_identity(path.with_name(path.name + "-wal"))
         work = sum(
             int(item.get("size", 0))
             for item in (main, wal)
@@ -462,7 +467,7 @@ class MemoryLifecycleProvider:
         return DeepEstimate(
             identity_digest=digest_identity(
                 {
-                    "schema": "daecore.memory-assurance-subject.v1",
+                    "schema": "daecore.memory-assurance-subject.v2",
                     "main": main,
                     "wal": wal,
                 }

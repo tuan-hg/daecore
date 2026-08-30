@@ -12,6 +12,7 @@ from daecore.assurance.deep import (
     DeepProviderAdapter,
     digest_identity,
     path_identity,
+    sqlite_wal_identity,
 )
 from daecore.assurance.providers import ProviderRegistry
 
@@ -54,13 +55,18 @@ def _path_estimate(
     paths: tuple[Path, ...],
     *,
     hash_small_files: bool = False,
+    normalize_empty_sqlite_wals: bool = False,
 ) -> DeepEstimate:
     facts = []
     work = 0
     for path in sorted(paths, key=lambda value: str(value).casefold()):
-        identity = path_identity(
-            path,
-            hash_content_at_most=1_048_576 if hash_small_files else 0,
+        identity = (
+            sqlite_wal_identity(path)
+            if normalize_empty_sqlite_wals and path.name.endswith("-wal")
+            else path_identity(
+                path,
+                hash_content_at_most=1_048_576 if hash_small_files else 0,
+            )
         )
         if identity.get("state") == "file":
             work += int(identity.get("size", 0))
@@ -250,8 +256,9 @@ def build_assurance_provider_set(
         DeepProviderAdapter(
             by_id["storage.integrity-signals.provider"],
             estimate=lambda _health: _path_estimate(
-                "daecore.storage-assurance-subject.v1",
+                "daecore.storage-assurance-subject.v2",
                 _storage_assurance_paths(resolved_home, config),
+                normalize_empty_sqlite_wals=True,
             ),
             action="Checking encrypted stores . . .",
             observe=by_id["storage.integrity-signals.provider"].observe_deep,

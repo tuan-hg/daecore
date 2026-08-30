@@ -40,3 +40,28 @@ def test_subject_identity_is_stable_for_an_unchanged_absent_home(tmp_path) -> No
     )
 
     assert identity.capture() == identity.capture()
+
+
+def test_empty_sqlite_wal_creation_does_not_change_subject_identity(tmp_path) -> None:
+    """A read-only SQLite open may create an empty sidecar without changing data."""
+    from daecore.doctor.deep.identity import DeepSubjectIdentity
+
+    home = tmp_path / "home"
+    store = home / "projects" / "default" / "store.enc"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"encrypted-store")
+    identity = DeepSubjectIdentity(
+        home,
+        catalog_digest="c" * 64,
+        master_key=b"s" * 32,
+        key_backend="machine_derived",
+        index_base=home / "index.db",
+    )
+
+    before = identity.capture()
+    store.with_name("store.enc-wal").touch()
+
+    assert identity.capture() == before
+
+    store.with_name("store.enc-wal").write_bytes(b"committed-frame")
+    assert identity.capture() != before

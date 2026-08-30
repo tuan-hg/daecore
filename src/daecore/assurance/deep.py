@@ -81,6 +81,33 @@ def path_identity(
     return result
 
 
+def sqlite_wal_identity(path: Path | str) -> dict[str, object]:
+    """Normalize SQLite's absent and zero-byte WAL states as equivalent.
+
+    SQLite and SQLCipher may create an empty ``-wal`` sidecar during a
+    read-only open. It contains no committed frames, so treating its inode and
+    timestamp as subject data makes a Deep inspection invalidate itself. A
+    non-empty, unreadable, linked, or unusual sidecar keeps the ordinary exact
+    path identity.
+    """
+    target = Path(path)
+    try:
+        if target.is_symlink():
+            return path_identity(target)
+        stat = target.stat()
+    except FileNotFoundError:
+        return {"state": "empty"}
+    except OSError as exc:
+        return {"state": "unreadable", "error": type(exc).__name__}
+    if (
+        stat_module.S_ISREG(stat.st_mode)
+        and stat.st_size == 0
+        and stat.st_nlink == 1
+    ):
+        return {"state": "empty"}
+    return path_identity(target)
+
+
 @dataclass(frozen=True, slots=True)
 class DeepEstimate:
     """A provider's bounded preflight estimate and subject watermark."""
@@ -220,4 +247,5 @@ __all__ = [
     "DeepWorkPlan",
     "digest_identity",
     "path_identity",
+    "sqlite_wal_identity",
 ]

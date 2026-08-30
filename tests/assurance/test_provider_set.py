@@ -32,6 +32,54 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
     )
 
 
+def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
+    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.assurance.provider_set import build_assurance_provider_set
+
+    class Registry:
+        def ids(self):
+            return ()
+
+    home = tmp_path / "home"
+    store = home / "projects" / "default" / "store.enc"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"encrypted-store")
+    catalog = build_builtin_catalog()
+    providers = build_assurance_provider_set(
+        home=home,
+        config=SimpleNamespace(index_path=home / "index.db"),
+        key_verdict=SimpleNamespace(key=b"k" * 32),
+        ledger=SimpleNamespace(),
+        catalog=catalog,
+        repair_registry=Registry(),
+        checkpoint_engine=SimpleNamespace(),
+        workspace_count=0,
+    )
+    provider = providers.deep.require("storage.integrity-signals.provider")
+    health = catalog.health_contracts["storage.integrity-signals.health"]
+    before = provider.plan(health).identity_digest
+
+    store.with_name("store.enc-wal").touch()
+
+    assert provider.plan(health).identity_digest == before
+
+
+def test_sqlite_wal_identity_keeps_a_linked_empty_sidecar_exact(tmp_path) -> None:
+    import os
+
+    from daecore.assurance.deep import sqlite_wal_identity
+
+    source = tmp_path / "shared-empty"
+    wal = tmp_path / "store.enc-wal"
+    source.touch()
+    os.link(source, wal)
+
+    identity = sqlite_wal_identity(wal)
+
+    assert identity["state"] == "file"
+    assert identity["size"] == 0
+
+
 def test_runtime_context_uses_registered_workspaces_independent_of_cwd(
     monkeypatch,
     tmp_path,

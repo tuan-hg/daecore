@@ -286,6 +286,37 @@ def test_retrieval_provider_names_generation_consistency_faults() -> None:
     assert result.counts["generation"] == 29
 
 
+def test_retrieval_deep_identity_ignores_empty_sqlite_wal_creation(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from daecore.retrieval.assurance_provider import RetrievalProvider
+
+    generation = tmp_path / "index.db.gen-0001"
+    generation.write_bytes(b"encrypted-index")
+    monkeypatch.setattr(
+        "daecore.storage.index_generations.capture_generation_snapshot",
+        lambda _base: SimpleNamespace(
+            path=generation,
+            generation=1,
+            token=(1, 2, 3),
+        ),
+    )
+    provider = RetrievalProvider(
+        SimpleNamespace(index_path=tmp_path / "index.db"),
+        b"r" * 32,
+        workspace_count=1,
+    )
+    health = _health(provider.provider_id)
+    before = provider.deep_estimate(health).identity_digest
+
+    generation.with_name(generation.name + "-wal").touch()
+
+    assert provider.deep_estimate(health).identity_digest == before
+
+
 def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
     tmp_path, monkeypatch,
 ) -> None:

@@ -95,6 +95,23 @@ def _connection_with_record(
     return connection
 
 
+def test_memory_deep_identity_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
+    from daecore.assurance.builtin import build_builtin_catalog
+    from daecore.memory.assurance_provider import MemoryLifecycleProvider
+
+    home = tmp_path / "home"
+    store = home / "projects" / "default" / "store.enc"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"encrypted-store")
+    provider = MemoryLifecycleProvider(home, b"k" * 32)
+    health = build_builtin_catalog().health_contracts["memory.lifecycle.health"]
+    before = provider.deep_estimate(health).identity_digest
+
+    store.with_name("store.enc-wal").touch()
+
+    assert provider.deep_estimate(health).identity_digest == before
+
+
 def test_memory_lifecycle_deep_validator_accepts_coherent_rows() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 

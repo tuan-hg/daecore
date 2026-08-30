@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.assurance.contracts import HealthContract
-from daecore.assurance.deep import DeepEstimate, digest_identity, path_identity
+from daecore.assurance.deep import (
+    DeepEstimate,
+    digest_identity,
+    path_identity,
+    sqlite_wal_identity,
+)
 from daecore.assurance.providers import (
     ObservationVerdict,
     ProviderResult,
@@ -302,7 +307,7 @@ def inspect_retrieval_generation_deep(
 
 class RetrievalProvider:
     provider_id = "index.retrieval.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(
         self,
@@ -393,7 +398,7 @@ class RetrievalProvider:
 
         snapshot = capture_generation_snapshot(self._config.index_path)
         main = path_identity(snapshot.path)
-        wal = path_identity(snapshot.path.with_name(snapshot.path.name + "-wal"))
+        wal = sqlite_wal_identity(snapshot.path.with_name(snapshot.path.name + "-wal"))
         work = sum(
             int(item.get("size", 0))
             for item in (main, wal)
@@ -402,7 +407,7 @@ class RetrievalProvider:
         return DeepEstimate(
             identity_digest=digest_identity(
                 {
-                    "schema": "daecore.retrieval-assurance-subject.v1",
+                    "schema": "daecore.retrieval-assurance-subject.v2",
                     "generation": snapshot.generation,
                     "token": list(snapshot.token),
                     "main": main,

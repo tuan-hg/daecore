@@ -117,7 +117,7 @@ class StorageIntegrityProvider:
     """Translate native storage probes into content-free assurance evidence."""
 
     provider_id = "storage.integrity-signals.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(
         self,
