@@ -51,7 +51,7 @@ class VisibilityClass(str, Enum):
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Indexing & workspace intake
     'sync': VisibilityClass.OPERATOR,
-    'refresh': VisibilityClass.OPERATOR,
+    'refresh': VisibilityClass.INTERNAL,
     'absorb': VisibilityClass.OPERATOR,
     # Retrieval & memory core
     'search': VisibilityClass.OPERATOR,
@@ -112,8 +112,6 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 # census required one, which is why its help rendered argparse's brace wall.
 _STORE_IMPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'archive': VisibilityClass.OPERATOR,
-    'list': VisibilityClass.OPERATOR,
-    'detach': VisibilityClass.OPERATOR,
 }
 
 _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -152,7 +150,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'tier': VisibilityClass.DEV_ONLY,
     'reclassify': VisibilityClass.DEV_ONLY,
     'map': VisibilityClass.OPERATOR,
-    'sync-native': VisibilityClass.OPERATOR,
     'revert-correction': VisibilityClass.OPERATOR,
 }
 
@@ -201,6 +198,13 @@ class RecoveryDisclosure:
 
 
 _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
+    'refresh': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Source-state, publication, and configuration findings print the '
+        'exact repair command.',
+        owner='cli/sync_catchup.py',
+        evidence='daecore refresh',
+    ),
     'restart': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Sync, refresh, and runtime findings print it when the live daemon '

@@ -47,6 +47,20 @@ def _screen_commands(stdout: str) -> set[str]:
     return commands
 
 
+def test_refresh_is_hidden_from_normal_and_developer_help() -> None:
+    """Refresh stays callable; findings print its spelling. Help never lists it."""
+    from daecore.cli.parser import build_parser
+
+    for env in (None, {'DAECORE_SHOW_DEV': '1'}):
+        result = _run_cli('--help', env=env)
+        assert result.returncode == 0
+        commands = _screen_commands(result.stdout)
+        assert 'refresh' not in commands
+        assert '    refresh' not in result.stdout
+    assert build_parser().parse_args(['refresh']).cmd == 'refresh'
+    assert build_parser().parse_args(['refresh', '--all', '--cold']).rebuild_global is True
+
+
 def test_default_help_hides_dev_only_commands() -> None:
     result = _run_cli('--help')
 
@@ -107,7 +121,7 @@ def test_default_memory_help_hides_dev_only_subcommands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == {'search', 'map', 'sync-native', 'revert-correction'}
+    assert commands == {'search', 'map', 'revert-correction'}
 
 
 def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
@@ -118,7 +132,6 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
     assert commands == {
         'search',
         'map',
-        'sync-native',
         'revert-correction',
         'tier',
         'reclassify',

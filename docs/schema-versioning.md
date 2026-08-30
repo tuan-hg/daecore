@@ -40,12 +40,15 @@ runtime owner for each current contract.
 | Constant | Owner | Persistent surface |
 |---|---|---|
 | `AUTHORITY_SCHEMA_VERSION` | `daecore.config.authority` | Installation authority `~/.daecore/daecore.toml` |
-| `SOURCE_CONFIG_SCHEMA_VERSION` | `daecore.config.schema` | Nested normalized source payloads used by one-time intake and generation manifests; not a second live config file |
+| `SOURCE_CONFIG_SCHEMA_VERSION` | `daecore.config.schema` | Nested normalized source payloads carried by generation manifests; not a second live config file |
 | `SCHEMA_VERSION` | `daecore.storage.schema` | Encrypted retrieval-index generations |
 | `ENCRYPTED_SCHEMA_VERSION` | `daecore.storage.encrypted_schema` | Canonical `store.enc` tables |
 | `MEMORY_SCHEMA_VERSION` | `daecore.schema_versions` (re-exported by `daecore.memory.schema`) | Memory record and event payloads inside `store.enc` |
 | `ENCRYPTED_META_SCHEMA_VERSION` | `daecore.storage.encrypted_meta_schema` | Installation-global `meta.enc` tables |
 | `SYNC_POLICY_SCHEMA_VERSION` | `daecore.daemon.sync_policy` | Installation-global `~/.daecore/sync-policy.json` automatic-sync choice |
+| `REGISTRY_VERSION` | `daecore.workspace.registry` | Installation-global workspace registry in `~/.daecore/config.toml` |
+| `CONSENT_SCHEMA_VERSION` | `daecore.memory.native_import` | Native-memory consent and lifecycle state in `~/.daecore/external_imports.json` |
+| `DISCOVERY_SCHEMA_VERSION` | `daecore.sync.discovery` | Read-only native-source discovery evidence in `~/.daecore/native-discovery.json` |
 
 Protocol envelopes, backups, portable archives, and evaluation artifacts own
 their own versions near their serializers. They are not aliases for the live
@@ -64,6 +67,16 @@ and payload schema 9 replaced classified annotations with one event-linked
 additive-note shape. Store schema 11 and payload schema 10 add an opaque
 record-incarnation identity plus the reverse reference index used by final
 erasure; the public content-derived identity is unchanged.
+
+Workspace registry schema 2 and native-consent schema 2 are one coordinated
+native-source identity cut. The registry now persists each workspace's stable
+human source reference, and consent rows carry exact provider, source, path,
+segment, and lifecycle identity. The runtime reads only those current shapes;
+it does not derive missing fields from predecessor files. A milestone-scoped,
+preview-first converter binds schema 1 to schema 2 and is removed after the
+supported installation is converted. `REGISTRY_SIGNATURE_VERSION` separately
+owns the corpus-membership digest recipe, so adding registry metadata does not
+re-key an unchanged workspace population.
 
 Record-hold validation has a separate validator revision. Changing parser or
 validator semantics can therefore recheck held rows without pretending the

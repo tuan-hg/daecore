@@ -144,6 +144,12 @@ def test_no_production_module_imports_an_unshipped_package():
     )
 
 
+def test_sync_consent_domain_import_does_not_load_the_cli():
+    modules = _fresh_process('import daecore.sync.consent')
+
+    assert not any(_imports_package(name, 'daecore.cli') for name in modules)
+
+
 def test_no_module_imports_a_retired_sink():
     retired = set(_DELETED_MODULES)
     offenders = sorted(

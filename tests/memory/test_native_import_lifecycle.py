@@ -1,0 +1,924 @@
+"""Native-import reconciliation, consent, and visibility boundary tests."""
+from __future__ import annotations
+
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from daecore.memory.native_import import (
+    CONSENT_SCHEMA_VERSION,
+    SOURCE_CLAUDE,
+    SOURCE_CODEX,
+    NativeConsentError,
+    consent_state,
+    discover_native_memory_sources,
+    has_consent,
+    import_native_memory_sources,
+    native_mirror_record_ids,
+    remove_native_mirror,
+)
+from daecore.memory.record_holds import PayloadFailure, create_hold
+from daecore.memory.store import MemoryStore
+from tests._helpers.native_import import (
+    _claude_project_dir_name,
+    _config,
+    _grant_consent,
+    _reconciliation,
+    _revoke_consent,
+    _select_consented_sources,
+    _wire_home,
+)
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def test_parser_amplified_input_is_split_below_the_ceiling(tmp_path, monkeypatch):
+    # The intake gate admits by file size. The parser must count its title frame
+    # before splitting so a large title produces bounded deterministic records
+    # instead of oversized records or silent truncation.
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        '# ' + ('T' * 200000) + '\n\n## Body\n\nshort body line\n',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+
+    report = import_native_memory_sources(cfg, [source])
+
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    assert len(records) > 1
+    assert report.records_imported == len(records)
+    assert all(
+        len(record.content.encode('utf-8')) <= MAX_MEMORY_CONTENT_BYTES
+        for record in records
+    )
+    assert report.skipped_oversize == 0
+    assert sum(len(record.content) for record in records) >= 200000
+
+    # Repeated sync must recognize the same bounded parser identities.
+    again = import_native_memory_sources(cfg, [source])
+
+    assert again.records_imported == 0
+    assert again.records_updated == 0
+    assert again.skipped_oversize == 0
+    assert again.records_withdrawn == 0
+    assert again.records_pending_removal == 0
+    assert len(MemoryStore(cfg).list_records(include_inactive=True)) == len(records)
+
+
+def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
+    tmp_path,
+    monkeypatch,
+):
+    import hashlib
+
+    from daecore.memory.native_import import NativeMemoryChunk, mapping
+    from daecore.memory.schema import MAX_MEMORY_CONTENT_BYTES
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = fake_home / '.codex' / 'memories'
+    memory.mkdir(parents=True)
+    source_file = memory / 'raw_memories.md'
+    source_file.write_text('Last verified native mirror.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    try:
+        prior = store.list_records(include_inactive=True)[0]
+    finally:
+        store.close()
+    oversized = 'x' * (MAX_MEMORY_CONTENT_BYTES + 1)
+    monkeypatch.setattr(
+        mapping,
+        '_parse_native_chunks',
+        lambda *_args: [NativeMemoryChunk(
+            content=oversized,
+            index=0,
+            count=1,
+            chunk_hash='sha256:' + hashlib.sha256(oversized.encode()).hexdigest(),
+        )],
+    )
+
+    report = import_native_memory_sources(
+        cfg,
+        [discover_native_memory_sources(fake_home)[0]],
+        classifier=None,
+        reconciliation=_reconciliation(1),
+    )
+
+    store = MemoryStore(cfg)
+    try:
+        records = store.list_records(include_inactive=True)
+    finally:
+        store.close()
+    assert report.skipped_oversize == 1
+    assert report.records_withdrawn == 0
+    assert [(record.id, record.is_current) for record in records] == [
+        (prior.id, True)
+    ]
+
+
+def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('Native memory that will be removed.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+
+    first = import_native_memory_sources(
+        cfg,
+        [source],
+        classifier=None,
+        reconciliation=_reconciliation(0),
+    )
+    source_file.unlink()
+    missing = discover_native_memory_sources(fake_home, include_empty=True)[0]
+    first_miss = import_native_memory_sources(
+        cfg,
+        [missing],
+        classifier=None,
+        reconciliation=_reconciliation(1),
+    )
+    retry = import_native_memory_sources(
+        cfg,
+        [missing],
+        classifier=None,
+        reconciliation=_reconciliation(1),
+    )
+    second_miss = import_native_memory_sources(
+        cfg,
+        [missing],
+        classifier=None,
+        reconciliation=_reconciliation(2),
+    )
+
+    store = MemoryStore(cfg)
+    records = store.list_records(include_inactive=True)
+    states = store._backend.read_mirror_presence_states()
+    assert first.records_imported == 1
+    assert first_miss.records_pending_removal == 1
+    assert first_miss.records_withdrawn == 0
+    assert retry.records_pending_removal == 1
+    assert retry.records_withdrawn == 0
+    assert second_miss.records_withdrawn == 1
+    assert len(records) == 1
+    assert not records[0].is_current
+    assert states[records[0].id].missing_readable_epochs == 2
+    assert states[records[0].id].last_missing_epoch_id == 'test-epoch-2'
+
+
+def test_positive_file_removal_withdraws_and_reactivation_preserves_annotation(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.memory.correction import annotate_record, annotations_for
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('Native memory that can reappear.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    record = store.list_records(include_inactive=True)[0]
+    annotate_record(
+        store,
+        record.id,
+        content='operator verified this note',
+    )
+    source_file.unlink()
+    missing = discover_native_memory_sources(fake_home, include_empty=True)[0]
+    withdrawn = import_native_memory_sources(
+        cfg,
+        [missing],
+        classifier=None,
+        reconciliation=_reconciliation(
+            1,
+            positive_removed_paths=(source_file,),
+        ),
+    )
+    source_file.write_text('Native memory that can reappear.', encoding='utf-8')
+    restored = import_native_memory_sources(
+        cfg,
+        [discover_native_memory_sources(fake_home)[0]],
+        classifier=None,
+        reconciliation=_reconciliation(2),
+    )
+
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    assert withdrawn.records_withdrawn == 1
+    assert restored.records_updated == 1
+    assert restored.skipped_unchanged == 0
+    assert len(records) == 1
+    assert records[0].is_current
+    assert annotations_for(records[0])[0]['content'] == 'operator verified this note'
+
+
+def test_missing_source_directory_is_transient_and_preserves_annotations(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.memory.correction import annotate_record, annotations_for
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('Native memory from a removable source.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    record = store.list_records(include_inactive=True)[0]
+    annotate_record(
+        store,
+        record.id,
+        content='used while implementing the mirror safety contract',
+    )
+    source_file.unlink()
+    codex_memory.rmdir()
+    selected = _select_consented_sources(fake_home)
+    report = import_native_memory_sources(cfg, selected)
+
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    states = MemoryStore(cfg)._backend.read_mirror_presence_states()
+    assert report.transient_unavailable_sources == 1
+    assert report.records_withdrawn == 0
+    assert len(records) == 1
+    assert records[0].is_current
+    assert annotations_for(records[0])[0]['content'] == (
+        'used while implementing the mirror safety contract'
+    )
+    assert states[records[0].id].transient_unavailable is True
+
+
+def test_one_unreadable_file_does_not_block_another_files_withdrawal(
+    tmp_path,
+    monkeypatch,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = fake_home / '.codex' / 'memories'
+    memory.mkdir(parents=True)
+    blocked = memory / 'memory_summary.md'
+    removed = memory / 'raw_memories.md'
+    blocked.write_text('Keep this mirror while the file is unreadable.', encoding='utf-8')
+    removed.write_text('Withdraw this deleted mirror.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(
+        cfg, [source], classifier=None, reconciliation=_reconciliation(1),
+    )
+    removed.unlink()
+    original_is_file = Path.is_file
+
+    def guarded_is_file(path):
+        if path == blocked:
+            raise OSError('access denied')
+        return original_is_file(path)
+
+    monkeypatch.setattr(Path, 'is_file', guarded_is_file)
+    refreshed = discover_native_memory_sources(fake_home, include_empty=True)[0]
+    report = import_native_memory_sources(
+        cfg,
+        [refreshed],
+        classifier=None,
+        reconciliation=_reconciliation(
+            2,
+            positive_removed_paths=(removed,),
+        ),
+    )
+
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    by_path = {
+        Path(record.metadata['_daecore_source_path']).name: record
+        for record in records
+    }
+    assert report.records_withdrawn == 1
+    assert report.skipped_oversize == 0
+    assert len(report.errors) == 1
+    assert by_path['memory_summary.md'].is_current is True
+    assert by_path['raw_memories.md'].is_current is False
+
+
+def test_unreadable_directory_preserves_only_its_mirrored_subtree(
+    tmp_path,
+    monkeypatch,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    workspace = tmp_path / 'workspace'
+    memory = (
+        fake_home / '.claude' / 'projects'
+        / _claude_project_dir_name(workspace) / 'memory'
+    )
+    blocked_dir = memory / 'nested'
+    blocked_dir.mkdir(parents=True)
+    blocked = blocked_dir / 'user_blocked.md'
+    removed = memory / 'project_removed.md'
+    blocked.write_text('Preserve this inaccessible subtree.', encoding='utf-8')
+    removed.write_text('Withdraw this confirmed deletion.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(
+        cfg, [source], classifier=None, reconciliation=_reconciliation(1),
+    )
+
+    refreshed = replace(
+        source,
+        files=(),
+        scan_complete=False,
+        withdrawal_safe=True,
+        blocked_files=(blocked_dir.resolve(),),
+    )
+    report = import_native_memory_sources(
+        cfg,
+        [refreshed],
+        classifier=None,
+        reconciliation=_reconciliation(
+            2,
+            positive_removed_paths=(removed,),
+        ),
+    )
+
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    by_path = {
+        Path(record.metadata['_daecore_source_path']).name: record
+        for record in records
+    }
+    assert report.records_withdrawn == 1
+    assert by_path['user_blocked.md'].is_current is True
+    assert by_path['project_removed.md'].is_current is False
+
+
+def test_consent_is_codex_user_wide_and_unregistered_claude_per_project(
+    tmp_path, monkeypatch
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'user_profile.md').write_text('User context.', encoding='utf-8')
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
+    sources = discover_native_memory_sources(fake_home)
+
+    _grant_consent(*sources)
+
+    state = consent_state()
+    assert 'imported:codex' in state
+    assert 'imported:claude-code:-tmp-project' in state
+    assert all(has_consent(source, state) for source in sources)
+    payload = json.loads((fake_home / '.daecore' / 'external_imports.json').read_text(
+        encoding='utf-8',
+    ))
+    assert payload['schema_version'] == CONSENT_SCHEMA_VERSION
+
+
+@pytest.mark.parametrize(
+    'schema_version',
+    [None, True, str(CONSENT_SCHEMA_VERSION), 0, CONSENT_SCHEMA_VERSION + 1],
+)
+def test_consent_reader_refuses_noncurrent_schema(
+    tmp_path,
+    monkeypatch,
+    schema_version,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    receipt = fake_home / '.daecore' / 'external_imports.json'
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(
+        json.dumps({
+            'schema_version': schema_version,
+            'sources': [{
+                'consent_key': 'imported:codex',
+                'kind': SOURCE_CODEX,
+                'enabled': True,
+            }],
+        }),
+        encoding='utf-8',
+    )
+
+    with pytest.raises(NativeConsentError, match='unsupported schema'):
+        consent_state()
+
+
+def test_corrupt_consent_never_deletes_an_imported_projection(
+    tmp_path, monkeypatch,
+):
+    from daecore.memory import index_projection
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        'Projection must survive an unreadable consent ledger.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    try:
+        record = store.list_records()[0]
+    finally:
+        store.close()
+    (fake_home / '.daecore' / 'external_imports.json').write_text(
+        '{broken', encoding='utf-8',
+    )
+    monkeypatch.setattr(
+        index_projection,
+        'remove_record',
+        lambda *_args: pytest.fail('uncertain consent deleted an index row'),
+    )
+
+    with pytest.raises(NativeConsentError, match='unreadable'):
+        index_projection.project_record(object(), record, [])
+
+
+def test_memory_search_reads_consent_once_for_the_whole_imported_population(
+    tmp_path, monkeypatch,
+):
+    from daecore.memory import native_import as ni
+    from daecore.memory.search import search_memory
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        '# Notes\n\n## One\nShared query token alpha.\n\n'
+        '## Two\nShared query token beta.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    real_consent_state = ni.consent_state
+    reads = 0
+
+    def counted_consent_state():
+        nonlocal reads
+        reads += 1
+        return real_consent_state()
+
+    monkeypatch.setattr(ni, 'consent_state', counted_consent_state)
+    store = MemoryStore(cfg)
+    try:
+        assert search_memory(store, 'shared query token', limit=None)
+    finally:
+        store.close()
+
+    assert reads == 1
+
+
+def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.eval.memory import evaluate_memory_cases
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        '# Notes\n\n## One\nShared evaluation token alpha.\n\n'
+        '## Two\nShared evaluation token beta.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    real_consent_state = ni.consent_state
+    reads = 0
+
+    def counted_consent_state():
+        nonlocal reads
+        reads += 1
+        return real_consent_state()
+
+    monkeypatch.setattr(ni, 'consent_state', counted_consent_state)
+    store = MemoryStore(cfg)
+    try:
+        expected = store.list_records()[0]
+        evaluate_memory_cases(store, [{
+            'id': 'consent-read-count',
+            'query': 'shared evaluation token',
+            'expected_ids': [expected.id],
+            'type': 'short_recall',
+            'split': 'diagnostic',
+            'top_k': 5,
+        }])
+    finally:
+        store.close()
+
+    assert reads == 2
+
+
+def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
+    tmp_path, monkeypatch,
+):
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
+    from daecore.memory.as_of import apply_as_of
+    from daecore.memory.correction import CorrectionError, annotate_record
+    from daecore.memory.evidence_inspection import (
+        StaleEvidenceReference,
+        inspect_memory,
+    )
+    from daecore.memory.explain import MemoryExplainError, explain_memory_record
+    from daecore.memory.search import MemorySearchHit, search_memory
+    from daecore.retrieval.context_composer import retrieve_memory_context
+    from daecore.server.search.timeline import _memory_timeline_items
+    from daecore.sync.consent import filter_consent_eligible_records
+    from daecore.time_utils import utc_now
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        'Revoked native evidence must stop serving before mirror cleanup.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    try:
+        record = store.list_records()[0]
+        _revoke_consent(source)
+
+        assert search_memory(store, 'revoked native evidence', limit=None) == []
+        prefetched = [MemorySearchHit(record=record, score=1.0, reasons=['hybrid=1'])]
+        context = retrieve_memory_context(
+            store,
+            'revoked native evidence',
+            prefetched=True,
+            prefetched_hits=prefetched,
+        )
+        assert context['items'] == []
+        assert context['filtered_reasons'] == {'source_consent_revoked': 1}
+        assert filter_consent_eligible_records([record]) == []
+        historical, _substituted, dropped, _expanded = apply_as_of(
+            [{'memory_id': record.id, 'text': record.content}],
+            utc_now(),
+            store,
+        )
+        assert historical == []
+        assert dropped == 1
+        prepared = prepare_memory_action(
+            MemoryActionIntent.ANNOTATE,
+            store=store,
+            target_memory_ids=[record.id],
+            content='must not annotate disconnected content',
+        )
+        assert isinstance(prepared, MemoryActionRefusal)
+        assert prepared.code == 'action_preflight.source_disconnected'
+        with pytest.raises(CorrectionError, match='disconnected native source'):
+            annotate_record(
+                store,
+                record.id,
+                content='must also fail at the commit boundary',
+            )
+        with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
+            inspect_memory(record.id, store=store)
+        with pytest.raises(MemoryExplainError, match='disconnected native source'):
+            explain_memory_record(store, record.id)
+        monkeypatch.setattr('daecore.server._get_memory_store', lambda: store)
+        assert _memory_timeline_items(
+            'revoked',
+            since=None,
+            until=None,
+            max_results=5,
+        ) == []
+    finally:
+        store.close()
+
+
+def test_consent_reader_requires_explicit_current_key(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    receipt = fake_home / '.daecore' / 'external_imports.json'
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(
+        json.dumps({
+            'schema_version': CONSENT_SCHEMA_VERSION,
+            'sources': [{
+                'kind': SOURCE_CODEX,
+                'source_path': str(fake_home / '.codex' / 'memories'),
+                'enabled': True,
+            }],
+        }),
+        encoding='utf-8',
+    )
+
+    with pytest.raises(NativeConsentError, match='has no consent_key'):
+        consent_state()
+
+
+def test_concurrent_consent_updates_preserve_every_source(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'user_profile.md').write_text('User context.', encoding='utf-8')
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
+    sources = discover_native_memory_sources(fake_home)
+    overlap = threading.Barrier(len(sources))
+
+    def _record(source):
+        overlap.wait(timeout=5)
+        _grant_consent(source)
+
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        list(pool.map(_record, sources))
+
+    state = consent_state()
+    assert set(state) == {source.consent_key for source in sources}
+    assert list((fake_home / '.daecore').glob('.external_imports.json.*.tmp')) == []
+
+
+def test_native_mirror_ids_are_read_only_before_store_provisioning(
+    tmp_path,
+    monkeypatch,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+
+    record_ids = native_mirror_record_ids(_config(tmp_path), 'imported:codex')
+
+    assert record_ids == ()
+    assert list((fake_home / '.daecore').rglob('store.enc')) == []
+
+
+def test_native_mirror_removal_deletes_only_the_reviewed_source(
+    tmp_path,
+    monkeypatch,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text(
+        'Claude-specific durable rule.',
+        encoding='utf-8',
+    )
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        'Codex-specific durable note.',
+        encoding='utf-8',
+    )
+    sources = discover_native_memory_sources(fake_home)
+    _grant_consent(*sources)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, sources, classifier=None)
+    before = MemoryStore(cfg)
+    codex_ids = {
+        record.id
+        for record in before.list_records(include_inactive=True)
+        if record.origin_subtype == SOURCE_CODEX
+    }
+    claude_ids = {
+        record.id
+        for record in before.list_records(include_inactive=True)
+        if record.origin_subtype == SOURCE_CLAUDE
+    }
+    before.close()
+
+    record_ids = native_mirror_record_ids(cfg, 'imported:codex')
+    _revoke_consent(
+        next(source for source in sources if source.kind == SOURCE_CODEX)
+    )
+    deleted = remove_native_mirror(cfg, 'imported:codex', record_ids)
+
+    after = MemoryStore(cfg)
+    records = after.list_records(include_inactive=True)
+    events = after.list_events()
+    obligations = after.backend.pending_projection()
+    after.close()
+    assert deleted == len(codex_ids) == len(record_ids)
+    assert {record.id for record in records} == claude_ids
+    assert all(event.record_id not in codex_ids for event in events)
+    assert {
+        obligation.record_id
+        for obligation in obligations
+        if obligation.op == 'delete'
+    } == codex_ids
+    assert consent_state()['imported:codex']['enabled'] is False
+    assert consent_state()['imported:claude-code:-tmp-project']['enabled'] is True
+
+    selected = _select_consented_sources(fake_home)
+    sync_report = import_native_memory_sources(cfg, selected)
+    assert sync_report.records_imported == 0
+    assert {
+        record.id
+        for record in MemoryStore(cfg).list_records(include_inactive=True)
+    } == claude_ids
+
+
+def test_revoked_source_cannot_repopulate_a_reviewed_native_mirror(
+    tmp_path,
+    monkeypatch,
+):
+    """A late importer cannot recreate rows after disconnect revokes consent."""
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    source_file = codex_memory / 'raw_memories.md'
+    source_file.write_text('# Notes\n\n## One\nInitial note.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    record_ids = native_mirror_record_ids(cfg, 'imported:codex')
+    _revoke_consent(source)
+
+    (codex_memory / 'memory_summary.md').write_text(
+        'A second imported record arrived after the preview.',
+        encoding='utf-8',
+    )
+    changed_source = discover_native_memory_sources(fake_home)[0]
+    late = import_native_memory_sources(cfg, [changed_source], classifier=None)
+
+    assert late.records_imported == 0
+    assert late.errors == ['imported:codex: native source is not connected']
+    assert native_mirror_record_ids(cfg, 'imported:codex') == record_ids
+    assert remove_native_mirror(cfg, 'imported:codex', record_ids) == len(record_ids)
+    with pytest.raises(ValueError, match='changed after removal planning'):
+        remove_native_mirror(cfg, 'imported:codex', record_ids)
+
+    assert consent_state()['imported:codex']['enabled'] is False
+    assert MemoryStore(cfg).list_records(include_inactive=True) == []
+
+
+def test_mirror_removal_refuses_when_consent_state_disappears(
+    tmp_path,
+    monkeypatch,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        'A mirror that still requires consent authority.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    record_ids = native_mirror_record_ids(cfg, 'imported:codex')
+    (fake_home / '.daecore' / 'external_imports.json').unlink()
+
+    with pytest.raises(ValueError, match='changed after removal planning'):
+        remove_native_mirror(cfg, 'imported:codex', record_ids)
+
+    assert native_mirror_record_ids(cfg, 'imported:codex') == record_ids
+
+
+def test_native_mirror_removal_includes_a_held_imported_record(
+    tmp_path,
+    monkeypatch,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'memory_summary.md').write_text(
+        'A mirrored record that will be held.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    record = store.list_records(include_inactive=True)[0]
+    conn = store.backend._connection()
+    raw = conn.execute(
+        'SELECT payload FROM records WHERE id = ?',
+        (record.id,),
+    ).fetchone()['payload']
+    payload = json.loads(raw)
+    payload['schema_version'] = -1
+    held_payload = json.dumps(payload, sort_keys=True)
+    conn.execute(
+        'UPDATE records SET payload = ? WHERE id = ?',
+        (held_payload, record.id),
+    )
+    assert create_hold(
+        conn,
+        record_id=record.id,
+        raw_payload=held_payload,
+        failure=PayloadFailure('payload_schema_invalid', -1),
+        current_runtime_identity='native-mirror-test',
+    )
+    conn.commit()
+    store.close()
+
+    record_ids = native_mirror_record_ids(cfg, 'imported:codex')
+    assert record_ids == (record.id,)
+    _revoke_consent(source)
+
+    assert remove_native_mirror(cfg, 'imported:codex', record_ids) == 1
+    after = MemoryStore(cfg)
+    assert after.backend._connection().execute(
+        'SELECT COUNT(*) FROM records WHERE id = ?',
+        (record.id,),
+    ).fetchone()[0] == 0
+    assert after.backend._connection().execute(
+        'SELECT COUNT(*) FROM record_holds WHERE record_id = ?',
+        (record.id,),
+    ).fetchone()[0] == 0
+    after.close()
+
+
+def test_confirm_detected_never_reconnects_a_disconnected_source(
+    tmp_path,
+    monkeypatch,
+):
+    """Detaching is an operator decision; sync must not quietly undo it.
+
+    `--confirm-detected` decided "newly detected" against the ENABLED source
+    list, so a disconnected source — absent from that list but emphatically not
+    undecided — looked new. One global sync then re-consented it and reimported
+    every record the operator had just removed.
+    """
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    root = tmp_path / 'alpha'
+    root.mkdir()
+    memory = (fake_home / '.claude' / 'projects'
+              / _claude_project_dir_name(root) / 'memory')
+    memory.mkdir(parents=True)
+    (memory / 'feedback_rules.md').write_text('alpha rule.', encoding='utf-8')
+    claude = [
+        s for s in ni.discover_native_memory_sources(fake_home)
+        if s.kind == SOURCE_CLAUDE
+    ]
+    assert claude, 'fixture must produce a Claude source'
+    _grant_consent(*claude)
+    for source in claude:
+        _revoke_consent(source)
+
+    selected = _select_consented_sources(fake_home)
+
+    assert selected == [], 'a disconnected source must stay disconnected'
+    state = ni.consent_state()
+    for source in claude:
+        assert state[source.consent_key]['enabled'] is False
+    contents = {r.content for r in MemoryStore(_config(tmp_path)).list_records()}
+    assert not any('alpha rule' in c for c in contents)
+
+
+def test_sync_never_consents_a_genuinely_new_source(tmp_path, monkeypatch):
+    """Catch-up never grants consent; new sources stay unconsented."""
+    from daecore.memory import native_import as ni
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    cfg = _config(tmp_path)
+    root = cfg.repo_root
+    root.mkdir()
+    memory = (fake_home / '.claude' / 'projects'
+              / _claude_project_dir_name(root) / 'memory')
+    memory.mkdir(parents=True)
+    (memory / 'feedback_rules.md').write_text('beta rule.', encoding='utf-8')
+    assert not ni.consent_state(), 'ledger starts empty'
+
+    selected = _select_consented_sources(fake_home)
+
+    assert selected == []
+    assert not ni.consent_state()
+    contents = {r.content for r in MemoryStore(cfg).list_records()}
+    assert not any('beta rule' in c for c in contents)

@@ -43,8 +43,6 @@ EXPECTED_ROUTED_SEAMS: dict[str, tuple[str, ...]] = {
     'native_memory': (
         'NativeMemoryPlan',
         'PlanApplyOutcome',
-        '_apply_native_memory_plan',
-        '_resolve_native_memory_plan',
     ),
     'planning': (
         'AcceleratorInstallPlan',

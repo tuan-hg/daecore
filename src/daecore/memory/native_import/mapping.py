@@ -1,10 +1,4 @@
-"""Native file parsing and memory-record creation for imports.
-
-Module of the :mod:`daecore.memory.native_import` package. The facade
-re-exports every function defined here, and bodies resolve the patched
-collaborator seams back through ``daecore.memory.native_import`` at call
-time, so patches applied to the facade keep intercepting.
-"""
+"""Native file parsing and memory-record creation for imports."""
 from __future__ import annotations
 
 import hashlib
@@ -19,6 +13,7 @@ from daecore.memory.coordinates import (
     Origin,
     primary_content_type,
 )
+from daecore.memory.native_import.consent import _utc_now
 from daecore.memory.schema import (
     ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
@@ -41,34 +36,53 @@ if TYPE_CHECKING:
     )
 
 
+def _str_or_none(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def _import_file(
     store: MemoryStore,
     source: NativeMemorySource,
     item: NativeMemoryFile,
     report: NativeImportReport,
     classifier: FacetClassifier | None,
-) -> set[str] | None:
+) -> tuple[set[str], bool]:
     import daecore.memory.native_import as _pkg
     raw = item.path.read_bytes()
     if len(raw) > _pkg.MAX_NATIVE_MEMORY_BYTES:
-        return None
+        report.skipped_oversize += 1
+        return set(), False
     if b'\0' in raw:
-        return None
+        report.errors.append(f'{item.path}: NUL bytes are not supported')
+        return set(), False
     try:
         content = raw.decode('utf-8')
-    except UnicodeDecodeError:
-        return None
+    except UnicodeDecodeError as exc:
+        report.errors.append(f'{item.path}: invalid UTF-8: {exc}')
+        return set(), False
     if not content.strip():
-        return set()
+        return set(), True
 
     content_hash = 'sha256:' + hashlib.sha256(raw).hexdigest()
     source_path = str(item.path)
     seen: set[str] = set()
     chunks = _parse_native_chunks(source, item, content)
+    try:
+        if item.path.read_bytes() != raw:
+            report.errors.append(
+                f'{item.path}: source changed while it was being parsed; retrying later'
+            )
+            return set(), False
+    except OSError as exc:
+        report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
+        return set(), False
+    complete = True
     for chunk in chunks:
         record_id = _native_record_id(source, item, chunk)
-        seen.add(record_id)
-        _import_chunk(
+        accepted = _import_chunk(
             store,
             source,
             item,
@@ -78,7 +92,11 @@ def _import_file(
             report,
             classifier,
         )
-    return seen
+        if accepted:
+            seen.add(record_id)
+        else:
+            complete = False
+    return seen, complete
 
 
 def _parse_native_chunks(
@@ -124,11 +142,11 @@ def _parse_native_chunks(
             chunk_hash='sha256:' + hashlib.sha256(
                 chunk_content.encode('utf-8')
             ).hexdigest(),
-            section_path=_pkg._str_or_none(raw_chunk.get('section_path')),
-            title=_pkg._str_or_none(raw_chunk.get('title')),
-            date=_pkg._str_or_none(raw_chunk.get('date')),
-            parser_type=_pkg._str_or_none(raw_chunk.get('type')),
-            parser_source_path=_pkg._str_or_none(raw_chunk.get('source_path')),
+            section_path=_str_or_none(raw_chunk.get('section_path')),
+            title=_str_or_none(raw_chunk.get('title')),
+            date=_str_or_none(raw_chunk.get('date')),
+            parser_type=_str_or_none(raw_chunk.get('type')),
+            parser_source_path=_str_or_none(raw_chunk.get('source_path')),
         ))
     return chunks
 
@@ -176,7 +194,7 @@ def _import_chunk(
     source_path: str,
     report: NativeImportReport,
     classifier: FacetClassifier | None,
-) -> None:
+) -> bool:
     # Classify-only: the classifier is the sole source of an
     # imported record's routing facets — and therefore of its lifecycle tier,
     # not its canonical bytes. Parser output is already bounded and must remain
@@ -189,7 +207,6 @@ def _import_chunk(
     # produce a chunk above the per-record ceiling. Refuse those chunks here,
     # before classification and before any store mutation: the ceiling is a hard
     # bound and content is never truncated to fit.
-    import daecore.memory.native_import as _pkg
     try:
         stored_content = validate_memory_content(chunk.content)
     except (TypeError, ValueError) as exc:
@@ -200,7 +217,7 @@ def _import_chunk(
             report.skipped_oversize += 1
         else:
             report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
-        return
+        return False
     record_id = _native_record_id(source, item, chunk)
     existing = store.get(record_id)
     prior = existing
@@ -217,7 +234,7 @@ def _import_chunk(
         and existing.content == stored_content
     ):
         report.skipped_unchanged += 1
-        return
+        return True
 
     routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
         chunk.content, classifier,
@@ -227,7 +244,7 @@ def _import_chunk(
         'type': item.memory_type,
         '_daecore_provenance': source.provenance,
         '_daecore_source_path': source_path,
-        '_daecore_imported_at': _pkg._utc_now(),
+        '_daecore_imported_at': _utc_now(),
         '_daecore_imported_prefix': item.prefix,
         '_daecore_content_hash': content_hash,
         '_daecore_chunk_hash': chunk.chunk_hash,
@@ -257,7 +274,7 @@ def _import_chunk(
     if prior is not None:
         from daecore.memory.correction import AUTHORS_KEY
         prior_meta = prior.metadata or {}
-        _authors = prior_meta.get(AUTHORS_KEY)
+        _authors = deepcopy(prior_meta.get(AUTHORS_KEY))
         if _authors:
             metadata[AUTHORS_KEY] = _authors
         _annotations = deepcopy(prior_meta.get(ANNOTATIONS_KEY) or [])
@@ -318,6 +335,7 @@ def _import_chunk(
         report.records_imported += 1
     else:
         report.records_updated += 1
+    return True
 
 
 def _native_source_uid(
@@ -344,9 +362,10 @@ def _source_relative_key(
     item: NativeMemoryFile,
 ) -> str:
     try:
-        return item.path.relative_to(source.path).as_posix()
+        relative = item.path.relative_to(source.path).as_posix()
     except ValueError:
-        return item.basename
+        relative = item.basename
+    return f'{source.segment_key}/{relative}' if source.segment_key else relative
 
 
 def _save_native_record(

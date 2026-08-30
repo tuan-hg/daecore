@@ -949,7 +949,7 @@ def _exercise_sync(drive: runner.Runner) -> None:
     # 'automatic' is the report's own row label: finding it proves the
     # policy panel rendered rather than an empty report, and no more --
     # which value it holds is not something this profile knows to expect.
-    reported = drive.run('sync', '--status', timeout=600)
+    reported = drive.run('sync', 'status', timeout=600)
     rendered = 'automatic' in (reported.stdout + reported.stderr)
     if not (reported.accepted and rendered):
         drive.retain_for_diagnosis(reported)

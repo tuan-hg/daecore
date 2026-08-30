@@ -100,6 +100,7 @@ CONTRACTED: frozenset[str] = frozenset({
     'reports',             # bare form is the contracted stats view
     'reports stats',       # capability + index report (absorbed `report info`)
     'reports ingestion',
+    'sync',
 })
 """Stable surfaces using the shared ``schema_version`` + ``ok`` envelope."""
 
@@ -118,8 +119,6 @@ UNSTABLE: frozenset[str] = frozenset({
     'maintenance status', 'maintenance recover',
     'memory search',
     'memory map',
-    'memory sync-native',
-    'store import list', 'store import detach',
 })
 """Surfaces that emit JSON best-effort and declare themselves unstable in help.
 

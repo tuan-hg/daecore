@@ -136,11 +136,13 @@ def _memory_filter_reason(
     hit: MemorySearchHit,
     *,
     include_dormant: bool,
+    consent: dict | None = None,
     now=None,
 ) -> str | None:
     return memory_context_filter_reason(
         hit.record,
         include_dormant=include_dormant,
+        consent=consent,
         now=now,
     )
 
@@ -271,6 +273,17 @@ def retrieve_memory_context(
 
     at = now or utc_now()
     raw_hits = None
+    consent: dict | None = None
+
+    def consent_for(record) -> dict | None:
+        nonlocal consent
+        from daecore.memory.coordinates import Origin
+
+        if record.origin is Origin.IMPORTED and consent is None:
+            from daecore.memory.native_import import consent_state
+
+            consent = consent_state()
+        return consent
     ranking_pipeline = 'memory_lexical_fallback'
     degradation_reason: str | None = 'searcher_unavailable'
     if prefetched:
@@ -326,7 +339,11 @@ def retrieve_memory_context(
             for record in pending_reader(limit=max(1, int(limit))):
                 if record.id in seen_ids:
                     continue
-                hit = score_memory(record, query)
+                hit = score_memory(
+                    record,
+                    query,
+                    consent=consent_for(record),
+                )
                 if hit is not None:
                     raw_hits.append(hit)
                     seen_ids.add(record.id)
@@ -336,7 +353,10 @@ def retrieve_memory_context(
     items: list[dict[str, Any]] = []
     for hit in raw_hits:
         reason = _memory_filter_reason(
-            hit, include_dormant=include_dormant, now=at,
+            hit,
+            include_dormant=include_dormant,
+            consent=consent_for(hit.record),
+            now=at,
         )
         if reason:
             filtered_reasons[reason] += 1

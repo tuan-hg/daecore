@@ -6,11 +6,12 @@ parsed and validated by ``config.authority``): corpus sources and ignore
 policy live in per-workspace stanzas there, never in repository-local
 files. A fresh home (no registry, no index, no memory store) falls back to
 the packaged configuration template; an established installation with a
-missing authority file fails closed. Schema-v1 parsing exists only for bounded
-repository intake while registering a workspace.
+missing authority file fails closed. Repository-local ``daecore.toml``
+files are leftover configuration and are refused at first workspace
+intake; they are not imported.
 
-Legacy schema-v1 shape (explicit-path loads only; sections optional unless
-marked required):
+Internal normalized source shape (used by frozen build inputs and tests;
+sections are optional unless marked required):
 
     schema_version = 1                    # SOURCE_CONFIG_SCHEMA_VERSION
 
@@ -39,7 +40,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import tomllib
 from pathlib import Path
 
 from daecore.config.schema import (
@@ -393,35 +393,6 @@ def load_config(*, repo_root: str | Path | None = None) -> Config:
 
     doc = _load_authority_or_template()
     return _build_config(doc.raw, doc.path, explicit_root, authority_doc=doc)
-
-
-def load_legacy_workspace_policy(
-    config_path: str | Path,
-    *,
-    repo_root: str | Path | None = None,
-) -> Config:
-    """Load only the repository fields that may enter a workspace stanza.
-
-    Installation-wide tables in a repository intake file cannot silently
-    govern the intake build and then disappear after registration. They must
-    already live in the configuration authority.
-    """
-    found_path = Path(config_path).expanduser().resolve()
-    try:
-        data = tomllib.loads(found_path.read_text(encoding='utf-8'))
-    except FileNotFoundError as exc:
-        raise ConfigError(f"legacy daecore.toml not found at {found_path}") from exc
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ConfigError(f'{found_path}: invalid legacy configuration ({exc})') from exc
-    unsupported = sorted(set(data) - {'schema_version', 'sources', 'discovery'})
-    if unsupported:
-        raise ConfigError(
-            f'{found_path}: installation-wide table(s) '
-            f'{", ".join(unsupported)} cannot live in a workspace import; '
-            'move them to ~/.daecore/daecore.toml before importing the workspace'
-        )
-    explicit_root = Path(repo_root) if repo_root is not None else None
-    return _build_config(data, found_path, explicit_root)
 
 
 def _installation_is_established() -> bool:

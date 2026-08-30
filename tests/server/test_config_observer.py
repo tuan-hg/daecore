@@ -742,7 +742,7 @@ def test_failed_automatic_rebuild_stops_at_a_durable_manual_boundary(_home):
 
 
 def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes(_home):
-    from daecore.daemon.sync_policy import write_sync_policy
+    from daecore.daemon.sync_policy import replace_sync_policy
 
     _register('ws-a')
     _authority_bytes(workspace_ids=('ws-a',))
@@ -768,11 +768,11 @@ def test_sync_off_parks_a_failed_retry_until_automatic_sync_resumes(_home):
     _settle(observer, ticks=2)
     assert attempts == ['ws-a']
 
-    write_sync_policy(automatic=False)
+    replace_sync_policy(automatic=False)
     observer.poll()
     assert attempts == ['ws-a']
 
-    write_sync_policy(automatic=True)
+    replace_sync_policy(automatic=True)
     observer.poll()
     assert attempts == ['ws-a', 'ws-a']
 
@@ -906,11 +906,11 @@ def test_unreadable_authority_pauses_without_restoring_over_it(_home):
 
 
 def test_sync_off_validates_and_backs_up_without_rebuilding(_home):
-    from daecore.daemon.sync_policy import write_sync_policy
+    from daecore.daemon.sync_policy import replace_sync_policy
 
     _register('ws-a', 'ws-b')
     _authority_bytes()
-    write_sync_policy(automatic=False)
+    replace_sync_policy(automatic=False)
     recorder = _Recorder()
     observer = _observer(recorder)
 
@@ -984,7 +984,7 @@ def test_geometry_change_stages_refresh_without_corpus_work(_home):
     assert len(change) == 1
     assert change[0]['staged_refresh'] is True
     assert change[0]['changed_workspaces'] == 0
-    # The staged action is visible as a stamp divergence (sync --status /
+    # The staged action is visible as a stamp divergence (sync status /
     # doctor compare exactly these groups).
     live = runtime_config_stamp_payload(load_authority_document())
     assert live['geometry_hash'] != boot_stamp['geometry_hash']

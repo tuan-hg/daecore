@@ -1,13 +1,6 @@
-"""Reconciliation of imported native records against live sources.
-
-Module of the :mod:`daecore.memory.native_import` package. The facade
-re-exports every function defined here, and bodies resolve the patched
-collaborator seams back through ``daecore.memory.native_import`` at call
-time, so patches applied to the facade keep intercepting.
-"""
+"""Reconciliation of imported native records against live sources."""
 from __future__ import annotations
 
-import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,27 +30,38 @@ def _new_reconciliation(config: Any) -> NativeReconciliation:
 
 
 def _path_identity(path: str | Path) -> str:
-    return os.path.normcase(str(Path(path).resolve(strict=False)))
+    from daecore.workspace.identity import normalize_root, root_key
+
+    return root_key(normalize_root(path))
 
 
 def _reconcile_native_records(
     store: MemoryStore,
-    source: NativeMemorySource,
+    sources: tuple[NativeMemorySource, ...],
     seen_record_ids: set[str],
+    blocked_source_paths: set[Path],
     report: NativeImportReport,
     *,
     reconciliation: NativeReconciliation,
-    readable: bool,
-) -> None:
+) -> int:
     """Apply fail-open per-record mirror evidence in one store transaction."""
 
     from daecore.memory.validation import validate_record
 
+    if not sources:
+        return 0
+    source = sources[0]
+    if any(item.consent_key != source.consent_key for item in sources[1:]):
+        raise ValueError('native reconciliation sources must share one consent key')
     positive_paths = {
         _path_identity(path) for path in reconciliation.positive_removed_paths
     }
-    if not readable:
-        report.transient_unavailable_sources += 1
+    blocked_roots = tuple(
+        _path_identity(path).rstrip('/') for path in blocked_source_paths
+    )
+    report.transient_unavailable_sources += sum(
+        not item.withdrawal_authoritative for item in sources
+    )
     changed_records: list[MemoryRecord] = []
     withdrawal_events: list[MemoryEvent] = []
     state_updates: dict[str, Any | None] = {}
@@ -69,12 +73,34 @@ def _reconcile_native_records(
                 continue
             metadata = record.metadata or {}
             source_path = metadata.get('_daecore_source_path')
+            route = _route_for_record(source_path, sources)
+            if route is None:
+                continue
             present = record.id in seen_record_ids
+            source_identity = (
+                _path_identity(str(source_path)) if source_path else None
+            )
+            source_blocked = bool(
+                source_identity
+                and any(
+                    source_identity == root
+                    or source_identity.startswith(root + '/')
+                    for root in blocked_roots
+                )
+            )
+            readable = bool(
+                present
+                or (
+                    route.withdrawal_authoritative
+                    and source_identity
+                    and not source_blocked
+                )
+            )
             positive_removal = bool(
                 readable
                 and not present
-                and source_path
-                and _path_identity(str(source_path)) in positive_paths
+                and source_identity
+                and source_identity in positive_paths
             )
             state = observe_mirror_presence(
                 prior_states.get(record.id),
@@ -128,6 +154,27 @@ def _reconcile_native_records(
                 states=state_updates,
             )
     report.records_withdrawn += len(changed_records)
+    return sum(
+        record.is_current and _record_belongs_to_native_source(record, source)
+        for record in records.values()
+    )
+
+
+def _route_for_record(
+    source_path: object,
+    sources: tuple[NativeMemorySource, ...],
+) -> NativeMemorySource | None:
+    """Find the scanned physical root that owns one mirrored record."""
+    if not isinstance(source_path, str) or not source_path:
+        return None
+    matches = [
+        source
+        for source in sources
+        if _path_within_or_equal(source_path, source.path)
+    ]
+    if not matches:
+        return None
+    return max(matches, key=lambda source: len(_path_identity(source.path)))
 
 
 def _record_belongs_to_native_source(
@@ -135,17 +182,10 @@ def _record_belongs_to_native_source(
     source: NativeMemorySource,
 ) -> bool:
     metadata = record.metadata or {}
-    if metadata.get('_daecore_source_consent_key') == source.consent_key:
-        return True
-    if metadata.get('_daecore_source_uid') == source.consent_key:
-        return True
-    if metadata.get('_daecore_provenance') != source.provenance:
-        return False
-    source_path = metadata.get('_daecore_source_path')
-    return bool(source_path and _path_within_or_equal(source_path, source.path))
+    return metadata.get('_daecore_source_consent_key') == source.consent_key
 
 
 def _path_within_or_equal(path: str | Path, root: str | Path) -> bool:
-    path_text = os.path.normcase(os.path.abspath(os.fspath(path)))
-    root_text = os.path.normcase(os.path.abspath(os.fspath(root)))
-    return path_text == root_text or path_text.startswith(root_text + os.sep)
+    path_text = _path_identity(path)
+    root_text = _path_identity(root)
+    return path_text == root_text or path_text.startswith(root_text + '/')

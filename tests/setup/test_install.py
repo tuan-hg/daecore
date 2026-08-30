@@ -541,7 +541,7 @@ class OrchestratorTests:
     def test_invalid_legacy_workspace_config_is_refused_without_mutation(
         self, tmp_path,
     ):
-        """Install never repairs or moves repository-local intake inputs."""
+        """Install never reads, repairs, or moves leftover repository files."""
         from daecore.setup import install
 
         workspace = tmp_path / 'ws_corrupt_toml'
@@ -560,9 +560,10 @@ class OrchestratorTests:
         plan = install._resolve_workspace_intake_plan(opts)
 
         assert plan.status == 'error'
-        assert 'legacy daecore.toml import is invalid' in plan.detail
+        assert 'repository-local source configuration is no longer read' in plan.detail
         assert config_path.read_bytes() == original
         assert not list(workspace.glob('*.malformed.*'))
+
 
     def test_registered_workspace_never_reimports_repository_policy(
         self, tmp_path, monkeypatch,
@@ -591,50 +592,6 @@ class OrchestratorTests:
 
         assert plan.status == 'already-registered'
 
-    def test_workspace_intake_plan_freezes_repository_preimages(
-        self, tmp_path, monkeypatch,
-    ):
-        """Approval covers the exact one-time TOML and ignore bytes."""
-        from daecore.setup import install
-
-        workspace = tmp_path / 'prospective'
-        docs = workspace / 'docs'
-        docs.mkdir(parents=True)
-        (docs / 'guide.md').write_text('# Guide\n', encoding='utf-8')
-        config_path = workspace / 'daecore.toml'
-        config_payload = (
-            '[[sources]]\nname = "docs"\npath = "docs"\nglob = "*.md"\n'
-            '\n[discovery]\ncascade = false\n'
-        )
-        config_path.write_text(config_payload, encoding='utf-8')
-        ignore_path = workspace / '.daecoreignore'
-        ignore_path.write_text('*.tmp\n', encoding='utf-8')
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-        opts = install.InstallOptions(
-            skip=frozenset(),
-            yes=True,
-            refresh_templates=False,
-            project_root=workspace,
-            host=('detected',),
-        )
-
-        plan = install._resolve_workspace_intake_plan(opts)
-
-        assert plan.status == 'register'
-        assert [source.name for source in plan.declared_config.sources] == ['docs']
-        assert plan.ignore_patterns == ('*.tmp',)
-        assert plan.projected_authority_payload is not None
-        assert install._validate_workspace_intake_plan(plan) is None
-
-        config_path.write_text(config_payload + '# changed\n', encoding='utf-8')
-        assert 'daecore.toml changed after approval' in (
-            install._validate_workspace_intake_plan(plan) or ''
-        )
-        config_path.write_text(config_payload, encoding='utf-8')
-        ignore_path.write_text('*.cache\n', encoding='utf-8')
-        assert '.daecoreignore changed after approval' in (
-            install._validate_workspace_intake_plan(plan) or ''
-        )
 
 
 class InstallReadinessTests:
@@ -1323,6 +1280,8 @@ def _install_docs_stanza(workspace_id: str) -> str:
     )
 
 
+
+
 class InstallPlanApprovalTests:
     """The install mutation boundary consumes one unchanged resolved intent."""
 
@@ -1344,7 +1303,16 @@ class InstallPlanApprovalTests:
         from daecore.setup import install
 
         finding = SimpleNamespace(kind='dropbox-fs')
-        source = SimpleNamespace(path=tmp_path / 'memory.md')
+        source = SimpleNamespace(
+            path=tmp_path / 'memory.md',
+            consent_key='imported:codex',
+            kind='codex',
+            workspace_id=None,
+            files=(),
+            segment_key='',
+            readable=True,
+            scan_complete=True,
+        )
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory'))
         monkeypatch.setattr(
@@ -1358,7 +1326,7 @@ class InstallPlanApprovalTests:
         monkeypatch.setattr(
             install,
             '_resolve_native_memory_plan',
-            lambda _opts: install.NativeMemoryPlan(
+            lambda _opts, **_kwargs: install.NativeMemoryPlan(
                 discovered=(source,),
                 selected=(source,),
                 newly_selected=(source,),
@@ -1380,7 +1348,10 @@ class InstallPlanApprovalTests:
         monkeypatch.setattr(
             install,
             '_apply_native_memory_plan',
-            lambda _plan, *, project_root: applied.append('native-memory'),
+            lambda _plan, *, project_root: (
+                applied.append('native-memory'),
+                install.PlanApplyOutcome(True),
+            )[1],
         )
 
         class Tty:
@@ -1410,7 +1381,10 @@ class InstallPlanApprovalTests:
         monkeypatch.setattr(
             install,
             '_apply_native_memory_plan',
-            lambda _plan, *, project_root: applied.append('native-memory'),
+            lambda _plan, *, project_root: (
+                applied.append('native-memory'),
+                install.PlanApplyOutcome(True),
+            )[1],
         )
 
         assert install.run_install(self._opts(tmp_path, yes=True)) == 4
@@ -1446,13 +1420,16 @@ class InstallPlanApprovalTests:
         monkeypatch.setattr(
             install,
             '_resolve_native_memory_plan',
-            lambda _opts: install.NativeMemoryPlan(),
+            lambda _opts, **_kwargs: install.NativeMemoryPlan(),
         )
         monkeypatch.setattr(
             install,
             '_resolve_workspace_intake_plan',
             lambda _opts: install.WorkspaceIntakePlan(
-                'not-indexable', tmp_path, 'test workspace',
+                'already-registered',
+                tmp_path,
+                'test workspace',
+                indexable=False,
             ),
         )
         applied: list[str] = []
@@ -1527,7 +1504,7 @@ class InstallPlanApprovalTests:
         monkeypatch.setattr(
             install,
             '_resolve_native_memory_plan',
-            lambda _opts: install.NativeMemoryPlan(),
+            lambda _opts, **_kwargs: install.NativeMemoryPlan(),
         )
 
         frozen_roots = []
@@ -1761,8 +1738,20 @@ class InstallPlanApprovalTests:
         from daecore.memory import native_import
         from daecore.setup import install
 
-        source = SimpleNamespace(path=tmp_path / 'memory.md')
-        monkeypatch.setattr(native_import, 'record_consent', lambda *_a, **_kw: None)
+        source = SimpleNamespace(
+            path=tmp_path / 'memory.md',
+            consent_key='imported:codex',
+            kind='codex',
+            workspace_id=None,
+            files=(),
+            segment_key='',
+            readable=True,
+            scan_complete=True,
+        )
+        monkeypatch.setattr(
+            'daecore.sync.consent.grant_install_sources',
+            lambda *_a, **_kw: None,
+        )
         monkeypatch.setattr(
             native_import,
             'import_native_memory_sources',
@@ -1810,7 +1799,11 @@ class InstallPlanApprovalTests:
         )
 
         assert outcome.ok is True
-        assert seen == [(tmp_path, [source], {'touch_unchanged': False})]
+        assert seen == [(
+            tmp_path,
+            [source],
+            {'touch_unchanged': False, 'complete_source_set': False},
+        )]
 
     def test_native_source_picker_cancellation_aborts_resolution(
         self, tmp_path, monkeypatch,
@@ -2079,7 +2072,7 @@ class AcceleratorPreflightTests:
             plan,
             self._opts(tmp_path, yes=True),
         ) == 0
-        assert 'approved workspace is not registered' in capsys.readouterr().out
+        assert 'workspace refresh not needed' in capsys.readouterr().out
 
     def test_run_refresh_skips_when_no_workspace_was_approved(
         self, tmp_path, capsys, monkeypatch,
@@ -2500,13 +2493,16 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             install,
             '_resolve_native_memory_plan',
-            lambda _opts: install.NativeMemoryPlan(),
+            lambda _opts, **_kwargs: install.NativeMemoryPlan(),
         )
         monkeypatch.setattr(
             install,
             '_resolve_workspace_intake_plan',
             lambda _opts: install.WorkspaceIntakePlan(
-                'not-indexable', tmp_path, 'test workspace',
+                'already-registered',
+                tmp_path,
+                'test workspace',
+                indexable=False,
             ),
         )
         applied: list[str] = []
@@ -2547,13 +2543,16 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             install,
             '_resolve_native_memory_plan',
-            lambda _opts: install.NativeMemoryPlan(),
+            lambda _opts, **_kwargs: install.NativeMemoryPlan(),
         )
         monkeypatch.setattr(
             install,
             '_resolve_workspace_intake_plan',
             lambda _opts: install.WorkspaceIntakePlan(
-                'not-indexable', tmp_path, 'test workspace',
+                'already-registered',
+                tmp_path,
+                'test workspace',
+                indexable=False,
             ),
         )
         monkeypatch.setattr(
@@ -2658,13 +2657,16 @@ class AcceleratorPreflightTests:
         monkeypatch.setattr(
             install,
             '_resolve_native_memory_plan',
-            lambda _opts: install.NativeMemoryPlan(),
+            lambda _opts, **_kwargs: install.NativeMemoryPlan(),
         )
         monkeypatch.setattr(
             install,
             '_resolve_workspace_intake_plan',
             lambda _opts: install.WorkspaceIntakePlan(
-                'not-indexable', tmp_path, 'test workspace',
+                'already-registered',
+                tmp_path,
+                'test workspace',
+                indexable=False,
             ),
         )
         monkeypatch.setattr(
@@ -2774,7 +2776,11 @@ class InstallDependencyGraphTests:
         monkeypatch.setattr(install, '_resolve_runtime_config_plan', lambda *_args: runtime_config)
         monkeypatch.setattr(install, '_resolve_acceleration_plan', lambda _opts: install.AcceleratorInstallPlan())
         monkeypatch.setattr(install, '_resolve_setup_plan', lambda _opts: (setup_plan, None))
-        monkeypatch.setattr(install, '_resolve_native_memory_plan', lambda _opts: install.NativeMemoryPlan())
+        monkeypatch.setattr(
+            install,
+            '_resolve_native_memory_plan',
+            lambda _opts, **_kwargs: install.NativeMemoryPlan(),
+        )
         monkeypatch.setattr(
             install,
             '_resolve_workspace_intake_plan',

@@ -19,7 +19,7 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
             title = 'Deep Doctor could not get a stable view'
             detail = (
                 'Another Daecore task did not finish within five minutes, so '
-                'the scan did not run. Check `daecore sync --status`, then '
+                'the scan did not run. Check `daecore sync status`, then '
                 'run `daecore doctor --deep` again.'
             )
         else:

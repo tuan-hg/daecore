@@ -1,10 +1,4 @@
-"""Native-memory source discovery: host scanning and workspace mapping.
-
-Module of the :mod:`daecore.memory.native_import` package. The facade
-re-exports every function defined here, and bodies resolve the patched
-collaborator seams back through ``daecore.memory.native_import`` at call
-time, so patches applied to the facade keep intercepting.
-"""
+"""Native-memory source discovery, host scanning, and workspace mapping."""
 from __future__ import annotations
 
 import os
@@ -12,11 +6,24 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from daecore.memory.native_import.providers import (
+    NATIVE_MEMORY_PROVIDERS,
+    SOURCE_CLAUDE,
+    SOURCE_CODEX,
+    provider_for_consent_key,
+    provider_for_kind,
+    validate_provider_identity,
+)
+from daecore.workspace.identity import root_key
+
 if TYPE_CHECKING:
     from daecore.memory.native_import import (
         NativeMemoryFile,
         NativeMemorySource,
     )
+
+_SKIP_DIR_NAMES = {'.git', 'rollout_summaries', 'skills', 'extensions', '__pycache__'}
+_TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
 
 
 def discover_native_memory_sources(
@@ -24,82 +31,101 @@ def discover_native_memory_sources(
     *,
     project_root: Path | None = None,
     include_empty: bool = False,
+    registry: object | None = None,
 ) -> list[NativeMemorySource]:
-    """Discover importable Claude Code and Codex native-memory directories."""
+    """Discover native-memory directories for every catalogued provider."""
     root = home_dir or Path.home()
     sources: list[NativeMemorySource] = []
-    sources.extend(_discover_claude_sources(
-        root,
-        project_root=project_root,
-        include_empty=include_empty,
-    ))
-    codex = _discover_codex_source(root, include_empty=include_empty)
-    if codex is not None:
-        sources.append(codex)
+    for provider in NATIVE_MEMORY_PROVIDERS:
+        sources.extend(provider.discover(
+            root,
+            project_root=project_root,
+            include_empty=include_empty,
+            registry=registry,
+        ))
     if include_empty:
         return sources
     return [source for source in sources if source.files]
 
 
-def consented_native_memory_sources(
-    home_dir: Path | None = None,
+def select_consented_native_memory_sources(
+    discovered: list[NativeMemorySource],
     *,
-    project_root: Path | None = None,
+    state: dict[str, dict[str, object]],
+    include_all_consent: bool,
 ) -> list[NativeMemorySource]:
-    """Return enabled sources, retaining missing directories as unavailable."""
+    """Select enabled sources from one already-completed discovery pass."""
     import daecore.memory.native_import as _pkg
 
-    discovered = discover_native_memory_sources(
-        home_dir,
-        project_root=project_root,
-        include_empty=True,
-    )
-    by_key = {source.consent_key: source for source in discovered}
-    state = _pkg.consent_state()
-    allowed_keys = {f'imported:{_pkg.SOURCE_CODEX}'}
-    if project_root is None:
+    by_key: dict[str, list[NativeMemorySource]] = {}
+    for source in discovered:
+        by_key.setdefault(source.consent_key, []).append(source)
+    allowed_keys = {
+        provider.consent_key_base
+        for provider in NATIVE_MEMORY_PROVIDERS
+        if not provider.workspace_scoped
+    }
+    if include_all_consent:
         allowed_keys.update(
-            key for key in state if key.startswith(f'imported:{_pkg.SOURCE_CLAUDE}:')
+            key for key in state if _supported_consent_key(key)
         )
     else:
-        allowed_keys.add(
-            f'imported:{_pkg.SOURCE_CLAUDE}:{_encode_claude_project_dir(project_root)}'
-        )
+        allowed_keys.update(source.consent_key for source in discovered)
     out: list[NativeMemorySource] = []
     for consent_key in sorted(allowed_keys):
         entry = state.get(consent_key)
         if not entry or entry.get('enabled') is not True:
             continue
-        source = by_key.get(consent_key)
-        if source is not None:
+        live_sources = by_key.get(consent_key, [])
+        if live_sources:
             # Registry attribution is best-effort. A transient read failure (or
             # an temporarily absent registration) must not turn a successfully
             # resolved, consented source into unattributed data on the next
             # automatic sync. Keep the last durable provenance until a newer
             # non-null resolution supersedes it.
             prior_workspace = entry.get('workspace_id')
-            if source.workspace_id is None and prior_workspace:
-                source = replace(
-                    source,
-                    workspace_id=str(prior_workspace),
-                )
-            out.append(source)
-            continue
-        source_path = entry.get('source_path')
+            for source in live_sources:
+                if source.workspace_id is None and prior_workspace:
+                    source = replace(
+                        source,
+                        workspace_id=str(prior_workspace),
+                    )
+                out.append(source)
+        source_paths = entry.get('source_paths')
+        source_segments = entry.get('source_segments')
+        if not isinstance(source_segments, dict):
+            raise _pkg.NativeConsentError(
+                f'native source {consent_key!r} has no segment identity map'
+            )
         kind = str(entry.get('kind') or '')
-        if not source_path or kind not in {_pkg.SOURCE_CLAUDE, _pkg.SOURCE_CODEX}:
+        if not isinstance(source_paths, list) or not source_paths:
             continue
-        out.append(_pkg.NativeMemorySource(
-            kind=kind,
-            path=Path(str(source_path)),
-            files=(),
-            consent_key=consent_key,
-            workspace_id=(
-                str(entry['workspace_id']) if entry.get('workspace_id') else None
-            ),
-            readable=False,
-        ))
+        validate_provider_identity(kind, consent_key)
+        if live_sources and not include_all_consent:
+            continue
+        live_path_keys = {
+            _route_path_key(source.path)
+            for source in live_sources
+        }
+        for source_path in source_paths:
+            if _route_path_key(source_path) in live_path_keys:
+                continue
+            out.append(_pkg.NativeMemorySource(
+                kind=kind,
+                path=Path(str(source_path)),
+                files=(),
+                consent_key=consent_key,
+                workspace_id=(
+                    str(entry['workspace_id']) if entry.get('workspace_id') else None
+                ),
+                readable=False,
+                segment_key=str(source_segments[str(source_path)]),
+            ))
     return out
+
+
+def _route_path_key(path: Path | str) -> str:
+    return root_key(path)
 
 
 def consented_native_memory_routes() -> list[NativeMemorySource]:
@@ -118,24 +144,32 @@ def consented_native_memory_routes() -> list[NativeMemorySource]:
         if entry.get('enabled') is not True:
             continue
         kind = str(entry.get('kind') or '')
-        source_path = entry.get('source_path')
-        if kind not in {_pkg.SOURCE_CLAUDE, _pkg.SOURCE_CODEX} or not source_path:
+        source_paths = entry.get('source_paths')
+        source_segments = entry.get('source_segments')
+        if not isinstance(source_segments, dict):
+            raise _pkg.NativeConsentError(
+                f'native source {consent_key!r} has no segment identity map'
+            )
+        if not isinstance(source_paths, list) or not source_paths:
             continue
-        path = Path(str(source_path)).expanduser()
-        try:
-            readable = path.is_dir()
-        except OSError:
-            readable = False
-        routes.append(_pkg.NativeMemorySource(
-            kind=kind,
-            path=path,
-            files=(),
-            consent_key=consent_key,
-            workspace_id=(
-                str(entry['workspace_id']) if entry.get('workspace_id') else None
-            ),
-            readable=readable,
-        ))
+        validate_provider_identity(kind, consent_key)
+        for source_path in source_paths:
+            path = Path(str(source_path)).expanduser()
+            try:
+                readable = path.is_dir()
+            except OSError:
+                readable = False
+            routes.append(_pkg.NativeMemorySource(
+                kind=kind,
+                path=path,
+                files=(),
+                consent_key=consent_key,
+                workspace_id=(
+                    str(entry['workspace_id']) if entry.get('workspace_id') else None
+                ),
+                readable=readable,
+                segment_key=str(source_segments[str(source_path)]),
+            ))
     return routes
 
 
@@ -143,10 +177,28 @@ def refresh_native_memory_source(
     source: NativeMemorySource,
 ) -> NativeMemorySource:
     """Refresh one consent route's current files immediately before import."""
-    import daecore.memory.native_import as _pkg
+    files, readable, scan_complete, withdrawal_safe, blocked_files = (
+        _scan_importable_files(
+            source.path,
+            source.kind,
+        )
+    )
+    return replace(
+        source,
+        files=tuple(files),
+        readable=readable,
+        scan_complete=scan_complete,
+        withdrawal_safe=withdrawal_safe,
+        blocked_files=tuple(blocked_files),
+    )
 
-    files, readable = _pkg._scan_importable_files(source.path, source.kind)
-    return replace(source, files=tuple(files), readable=readable)
+
+def refresh_consented_native_memory_sources() -> list[NativeMemorySource]:
+    """Scan only the physical roots already named by durable consent."""
+    return [
+        refresh_native_memory_source(route)
+        for route in consented_native_memory_routes()
+    ]
 
 
 def _discover_claude_sources(
@@ -154,47 +206,82 @@ def _discover_claude_sources(
     *,
     project_root: Path | None,
     include_empty: bool,
+    registry: object | None = None,
 ) -> list[NativeMemorySource]:
     import daecore.memory.native_import as _pkg
     projects_root = root / '.claude' / 'projects'
     if not projects_root.is_dir():
         return []
+    registered_workspaces = _claude_project_workspaces(registry)
     expected_project_dir = (
         _encode_claude_project_dir(project_root) if project_root is not None else None
     )
-    # Only needed for the global sweep; skip the registry read when one root
-    # was named, since that root resolves directly below.
-    registered_workspaces = (
-        () if project_root is not None else _claude_project_workspaces()
+    target_workspace_id = (
+        _workspace_containing_path(project_root, registered_workspaces)
+        if project_root is not None
+        else None
+    )
+    workspace_consent_keys = _claude_workspace_consent_keys(
+        registered_workspaces,
     )
     sources: list[NativeMemorySource] = []
     for project_dir in sorted(p for p in projects_root.iterdir() if p.is_dir()):
+        encoded_project = project_dir.name
+        workspace = _workspace_for_claude_project(
+            encoded_project,
+            registered_workspaces,
+        )
         if (
-            expected_project_dir is not None
-            and project_dir.name.lower() != expected_project_dir.lower()
+            target_workspace_id is not None
+            and (workspace is None or workspace[0] != target_workspace_id)
+        ):
+            continue
+        if (
+            target_workspace_id is None
+            and expected_project_dir is not None
+            and encoded_project.lower() != expected_project_dir.lower()
         ):
             continue
         memory_dir = project_dir / 'memory'
         if not memory_dir.is_dir():
             continue
-        files, readable = _pkg._scan_importable_files(memory_dir, _pkg.SOURCE_CLAUDE)
+        (
+            files,
+            readable,
+            scan_complete,
+            withdrawal_safe,
+            blocked_files,
+        ) = _scan_importable_files(memory_dir, SOURCE_CLAUDE)
         if files or include_empty:
-            encoded_project = project_dir.name
+            workspace_id = workspace[0] if workspace is not None else None
+            consent_segment = workspace[1] if workspace is not None else encoded_project
+            persisted = workspace_consent_keys.get(workspace_id or '')
+            consent_key = (
+                persisted[0]
+                if persisted is not None
+                else f'imported:{SOURCE_CLAUDE}:{consent_segment}'
+            )
+            proposed_segment = workspace[2] if workspace is not None else ''
+            segment_key = (
+                _persisted_segment_for_path(
+                    persisted[1], memory_dir, default=proposed_segment,
+                )
+                if persisted is not None
+                else proposed_segment
+            )
             sources.append(_pkg.NativeMemorySource(
-                kind=_pkg.SOURCE_CLAUDE,
+                kind=SOURCE_CLAUDE,
                 path=memory_dir,
                 files=tuple(files),
-                workspace_id=(
-                    _workspace_id_for_root(project_root)
-                    if project_root is not None
-                    else _workspace_id_for_claude_project(
-                        encoded_project,
-                        registered_workspaces,
-                    )
-                ),
-                consent_key=f'imported:{_pkg.SOURCE_CLAUDE}:{encoded_project}',
+                workspace_id=workspace_id,
+                consent_key=consent_key,
                 readable=readable,
+                scan_complete=scan_complete,
+                withdrawal_safe=withdrawal_safe,
+                blocked_files=tuple(blocked_files),
+                segment_key=segment_key,
             ))
+    _reject_segment_collisions(sources)
     return sources
 
 
@@ -205,26 +292,34 @@ def _discover_codex_source(root: Path, *, include_empty: bool) -> NativeMemorySo
     memory_dir = codex_home / 'memories'
     if not memory_dir.is_dir():
         return None
-    files, readable = _pkg._scan_importable_files(memory_dir, _pkg.SOURCE_CODEX)
+    (
+        files,
+        readable,
+        scan_complete,
+        withdrawal_safe,
+        blocked_files,
+    ) = _scan_importable_files(memory_dir, SOURCE_CODEX)
     if not files and not include_empty:
         return None
     return _pkg.NativeMemorySource(
-        kind=_pkg.SOURCE_CODEX,
+        kind=SOURCE_CODEX,
         path=memory_dir,
         files=tuple(files),
         workspace_id=None,
-        consent_key=f'imported:{_pkg.SOURCE_CODEX}',
+        consent_key=f'imported:{SOURCE_CODEX}',
         readable=readable,
+        scan_complete=scan_complete,
+        withdrawal_safe=withdrawal_safe,
+        blocked_files=tuple(blocked_files),
     )
 
 
 def is_importable_native_memory_file(kind: str, path: Path | str) -> bool:
     """Return true if ``path`` is a known native-memory file for ``kind``."""
-    import daecore.memory.native_import as _pkg
     candidate = Path(path)
     if candidate.name == 'MEMORY.md':
         return False
-    if candidate.suffix.lower() not in _pkg._TEXT_SUFFIXES:
+    if candidate.suffix.lower() not in _TEXT_SUFFIXES:
         return False
     return _map_native_file(kind, candidate.name) is not None
 
@@ -232,33 +327,50 @@ def is_importable_native_memory_file(kind: str, path: Path | str) -> bool:
 def _scan_importable_files(
     memory_dir: Path,
     kind: str,
-) -> tuple[list[NativeMemoryFile], bool]:
+) -> tuple[list[NativeMemoryFile], bool, bool, bool, tuple[Path, ...]]:
     import daecore.memory.native_import as _pkg
     root = _safe_resolve(memory_dir)
     if root is None:
-        return [], False
+        return [], False, False, False, ()
     items: list[NativeMemoryFile] = []
     readable = True
+    complete = True
+    withdrawal_safe = True
+    blocked_files: list[Path] = []
+    seen_files: set[str] = set()
     try:
         paths = sorted(memory_dir.rglob('*'))
     except OSError:
-        return [], False
+        return [], False, False, False, ()
     for path in paths:
         try:
             is_file = path.is_file()
         except OSError:
-            readable = False
+            complete = False
+            # The inaccessible entry may be a directory. Preserve any mirrored
+            # rows below it without making unrelated deletions ambiguous.
+            blocked_files.append(Path(os.path.abspath(path)))
             continue
         if not is_file:
             continue
         resolved = _safe_resolve(path)
         if resolved is None:
-            readable = False
+            complete = False
+            blocked_files.append(Path(os.path.abspath(path)))
             continue
         if not _is_within(resolved, root):
+            # An import-shaped symlink that escapes the source is not evidence
+            # that a previously mirrored file at this lexical path was deleted.
+            if is_importable_native_memory_file(kind, path):
+                complete = False
+                blocked_files.append(Path(os.path.abspath(path)))
             continue
+        resolved_key = root_key(resolved)
+        if resolved_key in seen_files:
+            continue
+        seen_files.add(resolved_key)
         rel_parts = resolved.relative_to(root).parts
-        if any(part in _pkg._SKIP_DIR_NAMES for part in rel_parts[:-1]):
+        if any(part in _SKIP_DIR_NAMES for part in rel_parts[:-1]):
             continue
         if not is_importable_native_memory_file(kind, resolved):
             continue
@@ -267,9 +379,12 @@ def _scan_importable_files(
         try:
             stat = resolved.stat()
         except OSError:
-            readable = False
+            complete = False
+            blocked_files.append(resolved)
             continue
         if stat.st_size > _pkg.MAX_NATIVE_MEMORY_BYTES:
+            complete = False
+            blocked_files.append(resolved)
             continue
         items.append(_pkg.NativeMemoryFile(
             path=resolved,
@@ -277,22 +392,11 @@ def _scan_importable_files(
             prefix=mapped[0],
             memory_type=mapped[1],
         ))
-    return items, readable
+    return items, readable, complete, withdrawal_safe, tuple(blocked_files)
 
 
 def _map_native_file(kind: str, filename: str) -> tuple[str, str] | None:
-    import daecore.memory.native_import as _pkg
-    if kind == _pkg.SOURCE_CLAUDE:
-        for prefix in ('feedback', 'user', 'reference', 'project'):
-            if filename.startswith(f'{prefix}_') and filename.endswith('.md'):
-                return prefix, 'constraint' if prefix != 'project' else 'observation'
-        return None
-    if kind == _pkg.SOURCE_CODEX:
-        if filename == 'memory_summary.md':
-            return 'memory_summary', 'constraint'
-        if filename == 'raw_memories.md':
-            return 'raw_memories', 'observation'
-    return None
+    return provider_for_kind(kind).classify_file(filename)
 
 
 def _encode_claude_project_dir(project_root: Path) -> str:
@@ -300,7 +404,9 @@ def _encode_claude_project_dir(project_root: Path) -> str:
     return ''.join('-' if char in {':', '\\', '/', ' '} else char for char in text)
 
 
-def _claude_project_workspaces() -> tuple[tuple[str, Path, str], ...]:
+def _claude_project_workspaces(
+    registry: object | None = None,
+) -> tuple[tuple[str, Path, str], ...]:
     """Registered roots prepared for Claude project-dir attribution.
 
     A global sweep visits every consented project dir at once, so attribution
@@ -313,42 +419,69 @@ def _claude_project_workspaces() -> tuple[tuple[str, Path, str], ...]:
     workspace, because Claude's encoding is lossy and a string-prefix match
     alone can confuse a sibling path with a child path.
     """
-    try:
-        from daecore.workspace.registry import load_registry
+    from daecore.workspace.registry import load_registry
 
-        entries = [
-            (
-                _encode_claude_project_dir(Path(entry.root_path)).lower(),
-                Path(entry.root_path).expanduser().resolve(),
-                entry.workspace_id,
-            )
-            for entry in load_registry().workspaces
-            if entry.root_path
-        ]
-        return tuple(sorted(entries, key=lambda item: len(item[0]), reverse=True))
-    except Exception:  # noqa: BLE001 — attribution is best-effort provenance
+    if registry is not None:
+        return _workspace_attribution_rows(registry)
+    try:
+        return _workspace_attribution_rows(load_registry())
+    except Exception:  # noqa: BLE001 — durable consent preserves prior attribution
         return ()
 
 
-def _workspace_id_for_claude_project(
+def _workspace_attribution_rows(
+    registry: object,
+) -> tuple[tuple[str, Path, str], ...]:
+    entries = [
+        (
+            _encode_claude_project_dir(Path(entry.root_path)).lower(),
+            Path(entry.root_path).expanduser().resolve(),
+            entry.workspace_id,
+        )
+        for entry in registry.workspaces
+        if entry.root_path
+    ]
+    return tuple(sorted(entries, key=lambda item: len(item[0]), reverse=True))
+
+
+def _workspace_for_claude_project(
     encoded_project: str,
     workspaces: tuple[tuple[str, Path, str], ...],
-) -> str | None:
-    """Resolve one encoded Claude project without inventing containment."""
+) -> tuple[str, str, str] | None:
+    """Resolve a Claude directory to workspace id, root key, and relative cwd."""
     target = encoded_project.lower()
     for encoded_root, root, workspace_id in workspaces:
         if target == encoded_root:
-            return workspace_id
-        if (
-            target.startswith(f'{encoded_root}-')
-            and _encoded_descendant_exists(root, target)
-        ):
-            return workspace_id
+            return workspace_id, _encode_claude_project_dir(root), ''
+        if target.startswith(f'{encoded_root}-'):
+            descendant = _encoded_descendant(root, target)
+            if descendant is not None:
+                relative = descendant.relative_to(root.resolve()).as_posix()
+                return workspace_id, _encode_claude_project_dir(root), relative
     return None
 
 
-def _encoded_descendant_exists(root: Path, target: str) -> bool:
-    """Return whether a real descendant of ``root`` has ``target`` encoding.
+def _workspace_containing_path(
+    path: Path,
+    workspaces: tuple[tuple[str, Path, str], ...],
+) -> str | None:
+    """Return the deepest registered workspace containing one real path."""
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return None
+    owners: list[tuple[int, str]] = []
+    for _encoded_root, root, workspace_id in workspaces:
+        try:
+            resolved.relative_to(root.resolve())
+        except (OSError, ValueError):
+            continue
+        owners.append((len(root.parts), workspace_id))
+    return max(owners)[1] if owners else None
+
+
+def _encoded_descendant(root: Path, target: str) -> Path | None:
+    """Return the real descendant whose Claude encoding is ``target``.
 
     Only branches whose encoded path is a prefix of the target are visited, so
     this does not turn native-memory discovery into a recursive workspace scan.
@@ -356,7 +489,7 @@ def _encoded_descendant_exists(root: Path, target: str) -> bool:
     try:
         resolved_root = root.resolve()
     except OSError:
-        return False
+        return None
     pending = [resolved_root]
     seen = {resolved_root}
     while pending:
@@ -378,29 +511,122 @@ def _encoded_descendant_exists(root: Path, target: str) -> bool:
             seen.add(resolved)
             encoded = _encode_claude_project_dir(resolved).lower()
             if encoded == target:
-                return True
+                return resolved
             if target.startswith(f'{encoded}-'):
                 pending.append(resolved)
-    return False
+    return None
 
 
-def _workspace_id_for_root(project_root: Path | None) -> str | None:
-    """The registered workspace containing ``project_root``, or None.
+def _claude_workspace_consent_keys(
+    workspaces: tuple[tuple[str, Path, str], ...],
+) -> dict[str, tuple[str, dict[str, str]]]:
+    """Persist one Claude source identity per registered workspace.
 
-    Attribution never invents identity: an unknown or unregistered root
-    imports unattributed rather than under a synthesized label.
+    A Claude directory may have been connected before its root was absorbed.
+    Once that root belongs to a workspace, reuse the existing consent unit when
+    exactly one maps there. Several previously independent consent units cannot
+    be merged without changing durable imported-record identities, so refuse
+    and require an explicit disconnect/reconnect instead of minting a third
+    identity or choosing one arbitrarily.
     """
-    if project_root is None:
-        return None
-    try:
-        from daecore.workspace.registry import load_registry
+    import daecore.memory.native_import as _pkg
 
-        entry = load_registry().workspace_for_path(
-            str(Path(project_root).expanduser().resolve())
-        )
-        return entry.workspace_id if entry is not None else None
-    except Exception:  # noqa: BLE001 — attribution is best-effort provenance
-        return None
+    candidates: dict[str, list[tuple[str, str, dict[str, str], bool]]] = {}
+    for consent_key, entry in _pkg.consent_state().items():
+        if str(entry.get('kind') or '') != SOURCE_CLAUDE:
+            continue
+        workspace_id = entry.get('workspace_id')
+        if not isinstance(workspace_id, str) or not workspace_id:
+            source_paths = entry.get('source_paths')
+            if not isinstance(source_paths, list) or not source_paths or not workspaces:
+                continue
+            resolved = []
+            for source_path in source_paths:
+                if not isinstance(source_path, str) or not source_path:
+                    resolved = []
+                    break
+                owner = _workspace_for_claude_project(
+                    Path(source_path).parent.name,
+                    workspaces,
+                )
+                if owner is None:
+                    resolved = []
+                    break
+                resolved.append(owner[0])
+            if not resolved or len(set(resolved)) != 1:
+                continue
+            workspace_id = resolved[0]
+        raw_segments = entry.get('source_segments')
+        if not isinstance(raw_segments, dict):
+            raise _pkg.NativeConsentError(
+                f'native source {consent_key!r} has no segment identity map'
+            )
+        candidates.setdefault(workspace_id, []).append((
+            consent_key,
+            str(entry.get('source_ref') or consent_key),
+            {str(path): str(segment) for path, segment in raw_segments.items()},
+            bool(
+                entry.get('enabled') is True
+                and entry.get('lifecycle') not in {'disconnecting', 'disconnected'}
+            ),
+        ))
+
+    keys: dict[str, tuple[str, dict[str, str]]] = {}
+    for workspace_id, rows in candidates.items():
+        active = [row for row in rows if row[3]]
+        if len(active) > 1:
+            refs = ', '.join(sorted({source_ref for _, source_ref, _, _ in active}))
+            raise _pkg.NativeConsentError(
+                f'workspace {workspace_id!r} now contains multiple connected '
+                f'Claude sources ({refs}); Daecore will not merge their stored '
+                'identities. Disconnect all of them, run `daecore sync`, then '
+                'connect the single workspace source it reports'
+            )
+        selected = active[0] if active else rows[0] if len(rows) == 1 else None
+        if selected is not None:
+            keys[workspace_id] = (selected[0], selected[2])
+    return keys
+
+
+def _reject_segment_collisions(sources: list[NativeMemorySource]) -> None:
+    """Refuse physical roots that would mint the same record identity."""
+    owners: dict[tuple[str, str], str] = {}
+    for source in sources:
+        key = (source.consent_key, source.segment_key)
+        path = str(source.path)
+        prior = owners.get(key)
+        if prior is not None and prior != path:
+            import daecore.memory.native_import as _pkg
+
+            raise _pkg.NativeConsentError(
+                f'native source {source.consent_key!r} maps both {prior!r} and '
+                f'{path!r} to segment {source.segment_key!r}; disconnect and '
+                'reconnect that source before syncing'
+            )
+        owners[key] = path
+
+
+def _persisted_segment_for_path(
+    segments: dict[str, str],
+    path: Path,
+    *,
+    default: str,
+) -> str:
+    """Preserve route identity across case-only path spelling changes."""
+
+    key = _route_path_key(path)
+    for stored_path, segment in segments.items():
+        if _route_path_key(stored_path) == key:
+            return segment
+    return default
+
+
+def _supported_consent_key(consent_key: str) -> bool:
+    try:
+        provider_for_consent_key(consent_key)
+    except ValueError:
+        return False
+    return True
 
 
 def _safe_resolve(path: Path) -> Path | None:

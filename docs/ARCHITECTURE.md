@@ -347,7 +347,13 @@ to the serving generation for identity and data-loss guards. This is not the
 durable paid-label identity: retrieval judgments bind to `qrel_target_id` and
 its source/revision/atom coordinates. The default-on automatic source watcher
 applies observed corpus and consented native-memory changes and replays edits
-or deletions that landed during a daemon replacement. `daecore sync` is the
+or deletions that landed during a daemon replacement. Native-memory support is
+a closed provider catalog (currently Claude Code and Codex), not a generic home
+scan. Startup refreshes only consented roots; bare `daecore sync` and the daily
+automatic pass run the complete catalog discovery. Discovery publishes new
+sources as unconsented evidence and never grants permission. Claude physical
+project directories are grouped by their deepest registered Daecore workspace,
+so one workspace is one logical Claude consent unit. `daecore sync` is the
 complete catch-up/control surface; `refresh` remains the explicit generation
 rebuild and repair surface. A plain refresh detects staged hard geometry and
 automatically selects the required all-workspace cold build; explicit
@@ -408,12 +414,9 @@ moved intact to a journal-bound preserved path before the source is restored.
 |---|---|
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model preparation, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
 | `daecore setup` | Connect or repair Daecore in supported agent hosts (Claude Code, Cursor, Codex CLI, GitHub Copilot CLI); user-scoped continuity rendering plus MCP registration |
-| `daecore sync [--auto \| --off \| --status]` | Catch up registered corpus sources and consented native-memory mirrors, or control and inspect automatic synchronization |
-| `daecore refresh [--all [--cold]]` | Explicitly rebuild or repair an index generation; plain refresh automatically selects an all-workspace cold build for staged hard geometry, while explicit `--all --cold` forces clean-room recomputation |
+| `daecore sync [--auto \| --off]` / `daecore sync status` / `daecore sync connect SOURCE` / `daecore sync disconnect SOURCE` | Catch up registered corpus sources and consented native-memory mirrors, inspect source state, or control automatic synchronization and later consent |
 | `daecore store export --format portable FILE` | Export a portable generated-memory archive |
 | `daecore store import archive FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
-| `daecore store import list` | Inspect native-memory import families, consent, and source availability |
-| `daecore store import detach FAMILY [--dry-run] [--yes]` | Revoke consent and remove one reviewed native-memory family |
 | `daecore store backup DIR [--force]` | Create an encrypted canonical-state checkpoint |
 | `daecore store restore DIR [--force]` | Restore canonical state and rebuild the derived index |
 | `daecore reports inspect REFERENCE [--format json]` | Inspect the retained evidence behind one exact recall reference — owned-memory lineage, posteriors, tier/attention derivation and revision events, or a corpus occurrence with its surrounding source context |

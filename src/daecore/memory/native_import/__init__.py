@@ -14,99 +14,67 @@ the universal parser so large or structured native files become stable memory
 chunks, but they are not embedded into the canonical corpus SQLite index
 during import; recall consumes them through the generated-memory store.
 
-The implementation lives in this package's modules — `intake` (source
-discovery, scanning, workspace mapping), `consent` (consent
-state), `mapping` (file parsing and record creation), and `reconcile`
-(record reconciliation) — while this `__init__` remains the sole import
-and patch surface: it re-exports every function those modules define, and
-their bodies resolve the patched collaborator seams back through
-`daecore.memory.native_import` at call time, so patches on those names
-keep intercepting. Helpers outside that seam roster bind module-locally;
-patch the owning module to intercept them.
+The implementation lives in this package's modules: `intake` owns discovery,
+scanning, and workspace mapping; `consent` owns the ledger; `mapping` owns file
+parsing and record construction; and `reconcile` owns mirror convergence. This
+initializer exposes the supported shared seam used by product callers.
 """
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from daecore.memory.coordinates import Origin
 from daecore.memory.native_import.consent import (  # noqa: F401
-    _consent_path,
-    _consent_write_guard,
-    _save_consent_entries,
-    _state_write_guard,
+    NativeConsentError,
     consent_state,
     has_consent,
-    record_consent,
     record_import_complete,
 )
 from daecore.memory.native_import.intake import (  # noqa: F401
-    _claude_project_workspaces,
-    _discover_claude_sources,
-    _discover_codex_source,
-    _encode_claude_project_dir,
-    _encoded_descendant_exists,
-    _is_within,
-    _map_native_file,
-    _safe_resolve,
-    _scan_importable_files,
-    _workspace_id_for_claude_project,
-    _workspace_id_for_root,
     consented_native_memory_routes,
-    consented_native_memory_sources,
     discover_native_memory_sources,
     is_importable_native_memory_file,
+    refresh_consented_native_memory_sources,
     refresh_native_memory_source,
+    select_consented_native_memory_sources,
 )
-from daecore.memory.native_import.mapping import (  # noqa: F401
-    _classify_import,
-    _import_chunk,
-    _import_file,
-    _native_chunk_from_content,
-    _native_record_id,
-    _native_source_uid,
-    _parse_native_chunks,
-    _save_native_record,
-    _source_relative_key,
+from daecore.memory.native_import.mapping import _import_file
+from daecore.memory.native_import.providers import (  # noqa: F401
+    NATIVE_MEMORY_PROVIDERS,
+    SOURCE_CLAUDE,
+    SOURCE_CODEX,
+    NativeMemoryProvider,
+    UnsupportedNativeProviderError,
+    provider_for_consent_key,
+    provider_for_kind,
+    validate_provider_identity,
 )
-from daecore.memory.native_import.reconcile import (  # noqa: F401
+from daecore.memory.native_import.reconcile import (
     _new_reconciliation,
-    _path_identity,
-    _path_within_or_equal,
     _reconcile_native_records,
-    _record_belongs_to_native_source,
 )
-from daecore.memory.schema import MemoryRecord
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 from daecore.paths import home
 
-SOURCE_CLAUDE = 'claude-code'
-SOURCE_CODEX = 'codex'
 CONSENT_FILENAME = 'external_imports.json'
-CONSENT_SCHEMA_VERSION = 1
+CONSENT_SCHEMA_VERSION = 2
 # Source-FILE intake ceiling. A separate policy from the per-record content
 # ceiling, bounded by it: admitting a file larger than one record could hold
 # would guarantee refused chunks. Section parsing can still amplify an admitted
 # file past the record ceiling (the title is prepended to every chunk), so
-# `_import_chunk` validates each chunk independently.
+# every normalized chunk is validated independently.
 MAX_NATIVE_MEMORY_BYTES = 200 * 1024
 DEFAULT_MIRROR_EPOCH_SEPARATION = timedelta(seconds=10)
-
-_SKIP_DIR_NAMES = {'.git', 'rollout_summaries', 'skills', 'extensions', '__pycache__'}
-_TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
 
 # Default for `import_native_memory_sources(classifier=...)`: resolve via
 # `load_default()`. An explicit instance (seam tests inject a deterministic one)
 # or `None` (force the observation-residual degraded path) is used verbatim.
 _AUTO_CLASSIFIER: Any = object()
-_CONSENT_WRITE_LOCK = threading.RLock()
-_CONSENT_LOCK_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -136,7 +104,7 @@ class NativeMemoryChunk:
 
 @dataclass(frozen=True)
 class NativeMemorySource:
-    """A consent unit for one host memory directory."""
+    """One physical directory belonging to a logical native source."""
 
     kind: str
     path: Path
@@ -147,10 +115,25 @@ class NativeMemorySource:
     # is unknown or unregistered (never an invented identity).
     workspace_id: str | None = None
     readable: bool = True
+    scan_complete: bool = True
+    # A complete scan is also authoritative for deletion by default. A known
+    # per-file refusal can make the import incomplete without making unrelated
+    # files unsafe to reconcile; blocked_files preserves only those rows.
+    withdrawal_safe: bool | None = None
+    blocked_files: tuple[Path, ...] = ()
+    # Claude can create one physical project directory for each cwd used inside
+    # a workspace.  Those directories share one workspace-level consent unit,
+    # while this key keeps same-named files in different directories distinct.
+    segment_key: str = ''
 
     @property
     def provenance(self) -> str:
         return f'imported:{self.kind}'
+
+    @property
+    def withdrawal_authoritative(self) -> bool:
+        safe = self.scan_complete if self.withdrawal_safe is None else self.withdrawal_safe
+        return self.readable and safe
 
     @property
     def prefix_counts(self) -> dict[str, int]:
@@ -203,257 +186,68 @@ class NativeReconciliation:
             raise ValueError('native reconciliation separation must not be negative')
 
 
-@dataclass(frozen=True)
-class NativeImportFamily:
-    family: str
-    kind: str
-    record_count: int
-    source_paths: tuple[str, ...]
-    last_sync_at: str | None
-    consent_enabled: bool
-    transient_unavailable_records: int
-
-
-@dataclass(frozen=True)
-class NativeDetachPlan:
-    family: str
-    record_ids: tuple[str, ...]
-    source_paths: tuple[str, ...]
-    consent_enabled: bool
-
-
-def _record_import_family(record: MemoryRecord) -> str | None:
-    if record.origin is not Origin.IMPORTED:
-        return None
-    metadata = record.metadata or {}
-    family = metadata.get('_daecore_source_consent_key')
-    return str(family) if family else None
-
-
-def _native_import_inventory(
+def native_mirror_record_ids(
     config_or_root: Any,
-) -> tuple[list[NativeImportFamily], dict[str, tuple[str, ...]]]:
-    """One-pass family inventory plus per-family record ids (one store open)."""
+    consent_key: str,
+) -> tuple[str, ...]:
+    """Return exact record ids for one native consent unit, held rows included."""
 
     cfg = _memory_store_config(config_or_root)
-    consent = consent_state()
-    records_by_family: dict[str, list[MemoryRecord]] = {}
-    states: dict[str, Any] = {}
     try:
         store = MemoryStore(cfg, create=False)
     except StoreNotProvisionedError:
-        store = None
-    if store is not None:
-        try:
-            for record in store.list_records(include_inactive=True):
-                family = _record_import_family(record)
-                if family:
-                    records_by_family.setdefault(family, []).append(record)
-            states = store.backend.read_mirror_presence_states()
-        finally:
-            store.close()
-    families = set(consent) | set(records_by_family)
-    out: list[NativeImportFamily] = []
-    for family in sorted(families):
-        entry = consent.get(family, {})
-        records = records_by_family.get(family, [])
-        source_paths = {
-            str((record.metadata or {}).get('_daecore_source_path'))
-            for record in records
-            if (record.metadata or {}).get('_daecore_source_path')
-        }
-        if entry.get('source_path'):
-            source_paths.add(str(entry['source_path']))
-        kind = str(entry.get('kind') or '')
-        if not kind and records:
-            kind = str((records[0].metadata or {}).get('_daecore_source_kind') or '')
-        out.append(NativeImportFamily(
-            family=family,
-            kind=kind,
-            record_count=len(records),
-            source_paths=tuple(sorted(source_paths)),
-            last_sync_at=(
-                str(entry['last_indexed_at'])
-                if entry.get('last_indexed_at')
-                else None
-            ),
-            consent_enabled=entry.get('enabled') is True,
-            transient_unavailable_records=sum(
-                1
-                for record in records
-                if states.get(record.id) is not None
-                and states[record.id].transient_unavailable
-            ),
-        ))
-    record_ids_by_family = {
-        family: tuple(sorted(record.id for record in records))
-        for family, records in records_by_family.items()
-    }
-    return out, record_ids_by_family
-
-
-def list_native_import_families(config_or_root: Any) -> list[NativeImportFamily]:
-    """Inventory native import families across consent and encrypted records."""
-
-    return _native_import_inventory(config_or_root)[0]
-
-
-def _resolve_import_family(
-    families: list[NativeImportFamily], token: str,
-) -> NativeImportFamily:
-    value = token.strip()
-    if not value:
-        raise ValueError('native import family must not be empty')
-    exact = [family for family in families if family.family == value]
-    if exact:
-        return exact[0]
-    matches = [
-        family
-        for family in families
-        if family.kind == value or family.family.removeprefix('imported:') == value
-    ]
-    if len(matches) == 1:
-        return matches[0]
-    if not matches:
-        raise ValueError(f'unknown native import family {value!r}')
-    raise ValueError(f'native import family {value!r} is ambiguous; use its full id')
-
-
-def plan_native_import_detach(
-    config_or_root: Any,
-    family: str,
-) -> NativeDetachPlan:
-    # One inventory pass supplies both the resolved family and its record ids
-    # — the encrypted store is opened and scanned exactly once per plan.
-    families, record_ids_by_family = _native_import_inventory(config_or_root)
-    resolved = _resolve_import_family(families, family)
-    return NativeDetachPlan(
-        family=resolved.family,
-        record_ids=record_ids_by_family.get(resolved.family, ()),
-        source_paths=resolved.source_paths,
-        consent_enabled=resolved.consent_enabled,
-    )
-
-
-def _set_family_consent(family: str, *, enabled: bool) -> None:
-    with _consent_write_guard():
-        entries = consent_state()
-        entry = entries.get(family)
-        if entry is None:
-            return
-        updated = dict(entry)
-        updated['enabled'] = enabled
-        updated['updated_at'] = _utc_now()
-        if enabled:
-            updated.pop('detached_at', None)
-        else:
-            updated['detached_at'] = updated['updated_at']
-        entries[family] = updated
-        _save_consent_entries(entries)
-
-
-def detach_native_import_family(
-    config_or_root: Any,
-    plan: NativeDetachPlan,
-) -> int:
-    """Revoke consent and delete exactly the operator-reviewed family set."""
-
-    cfg = _memory_store_config(config_or_root)
-    _set_family_consent(plan.family, enabled=False)
+        return ()
     try:
-        try:
-            store = MemoryStore(cfg, create=False)
-        except StoreNotProvisionedError:
-            if plan.record_ids:
-                raise ValueError(
-                    'native import store changed after detach planning; re-run the plan'
-                ) from None
-            return 0
-        try:
-            with store._locked():
-                current_ids = {
-                    record.id
-                    for record in store.backend.read_records().values()
-                    if _record_import_family(record) == plan.family
-                }
-                if current_ids != set(plan.record_ids):
-                    raise ValueError(
-                        'native import family changed after detach planning; '
-                        're-run the plan'
-                    )
-                return store.backend.commit_import_detach(current_ids)
-        finally:
-            store.close()
-    except Exception:
-        if plan.consent_enabled:
-            _set_family_consent(plan.family, enabled=True)
-        raise
+        return store.backend.read_native_mirror_record_ids(consent_key).get(
+            consent_key,
+            (),
+        )
+    finally:
+        store.close()
 
 
-def sync_native_memory_sources(
+def remove_native_mirror(
     config_or_root: Any,
-    *,
-    home_dir: Path | None = None,
-    project_root: Path | None = None,
-    confirm_detected: bool = False,
-) -> NativeImportReport:
-    """Synchronize consented native Claude/Codex memory sources.
+    consent_key: str,
+    record_ids: tuple[str, ...],
+) -> int:
+    """Delete exactly the operator-reviewed family set after consent is revoked.
 
-    This is the non-interactive path used by ``daecore memory sync-native``
-    and the daemon watcher. It imports only sources that already have consent
-    unless ``confirm_detected`` is true, in which case newly detected sources
-    are consented and imported as the operator's explicit CLI action.
+    The caller owns consent revocation. This function deletes only the exact
+    mirror population approved by the caller.
     """
+
     cfg = _memory_store_config(config_or_root)
-    # Reconciliation is global by default. Generated and imported memory is
-    # installation-global — `workspace_id` is provenance, not a scope — so
-    # every already-consented source remains synchronized regardless of cwd.
-    # Explicit consent is narrower: `--confirm-detected` authorizes newly
-    # discovered Claude memory only for the calling repo. Conflating those
-    # scopes made one project command consent every Claude source on the host.
-    root = Path(project_root) if project_root is not None else None
-    discovered = discover_native_memory_sources(
-        home_dir,
-        project_root=root,
-        include_empty=True,
-    )
-    selected = consented_native_memory_sources(
-        home_dir,
-        project_root=root,
-    )
-    if confirm_detected:
-        consent_root = root or Path(cfg.repo_root)
-        confirmable = (
-            discovered
-            if root is not None
-            else discover_native_memory_sources(
-                home_dir,
-                project_root=consent_root,
-                include_empty=True,
+    consent = consent_state().get(consent_key)
+    if consent is None:
+        if record_ids:
+            raise ValueError(
+                'native import consent changed after removal planning; re-run the plan'
             )
+        return 0
+    if (
+        consent.get('enabled') is True
+        or consent.get('lifecycle') not in {'disconnecting', 'disconnected'}
+    ):
+        raise ValueError(
+            'native import consent must be revoked before mirror cleanup'
         )
-        # "Newly detected" is decided against the FULL consent ledger, not the
-        # enabled subset. A detached family is absent from `selected` but is
-        # emphatically not undecided — reading `selected` made every detached
-        # source look new, so one `--confirm-detected` sync re-consented and
-        # reimported exactly what an operator had detached. Re-attaching is a
-        # deliberate act with its own verb; it is never a side effect of sync.
-        known_keys = set(consent_state())
-        for source in confirmable:
-            if source.consent_key in known_keys or not source.files:
-                continue
-            record_consent(source, enabled=True)
-            selected.append(source)
-            known_keys.add(source.consent_key)
-    if not selected:
-        return NativeImportReport(
-            sources_detected=len(discovered),
-            sources_selected=0,
-            files_seen=sum(len(source.files) for source in discovered),
-        )
-    report = import_native_memory_sources(cfg, selected)
-    report.sources_detected = len(discovered)
-    return report
+    try:
+        store = MemoryStore(cfg, create=False)
+    except StoreNotProvisionedError:
+        if record_ids:
+            raise ValueError(
+                'native mirror store changed after removal planning; re-run the plan'
+            ) from None
+        return 0
+    try:
+        with store._locked():
+            return store.backend.commit_native_mirror_removal(
+                consent_key,
+                set(record_ids),
+            )
+    finally:
+        store.close()
 
 
 def import_native_memory_sources(
@@ -464,6 +258,7 @@ def import_native_memory_sources(
     touch_unchanged: bool = True,
     store: Any = None,
     reconciliation: NativeReconciliation | None = None,
+    complete_source_set: bool = True,
     mutation_scope: (
         Callable[
             [NativeMemorySource, NativeMemoryFile | None],
@@ -488,6 +283,11 @@ def import_native_memory_sources(
     mode so an already-ready rerun remains non-mutating; explicit sync keeps
     the default timestamped scan receipt.
 
+    ``complete_source_set=False`` marks a watcher-sized refresh containing
+    only the changed physical directory. Its successful receipt merges that
+    route into the saved consent inventory instead of replacing unscanned
+    sibling directories. Full discovery and catch-up keep the default.
+
     Classify-only: `classifier` defaults to the resolved comprehension
     classifier (``load_default()``), threaded down so every imported record's
     routing facets come from the classifier, not the declared `memory_type`.
@@ -496,7 +296,7 @@ def import_native_memory_sources(
 
     ``mutation_scope`` lets a daemon caller admit each source file as one
     externally coordinated mutation unit. It is entered once per file and
-    once more with ``item=None`` for that source's reconciliation and receipt.
+    once more with ``item=None`` for that logical source's reconciliation and receipt.
     The default keeps direct import behavior unchanged.
     """
     cfg = _memory_store_config(config_or_root)
@@ -513,53 +313,106 @@ def import_native_memory_sources(
                 classifier = _cc.load_default()
             except Exception:  # noqa: BLE001 — classifier load must never block import
                 classifier = None
+        grouped_sources: dict[str, list[NativeMemorySource]] = {}
+        for source in sources:
+            grouped_sources.setdefault(source.consent_key, []).append(source)
         report = NativeImportReport(
-            sources_detected=len(sources),
-            sources_selected=len(sources),
+            sources_detected=len(grouped_sources),
+            sources_selected=len(grouped_sources),
             files_seen=sum(len(source.files) for source in sources),
         )
-        consent_before = consent_state()
-        for source in sources:
-            changed_before = report.changed_records
-            seen_record_ids: set[str] = set()
-            reconciliation_readable = source.readable
-            for item in source.files:
-                unit = (
-                    mutation_scope(source, item)
+        from daecore.sync.consent import _source_transition_guard
+        from daecore.sync.identity import native_source_id
+
+        for consent_key, source_group in grouped_sources.items():
+            with _source_transition_guard(native_source_id(consent_key)):
+                current_consent = consent_state().get(consent_key)
+                if not current_consent or current_consent.get('enabled') is not True:
+                    report.errors.append(
+                        f'{consent_key}: native source is not connected'
+                    )
+                    continue
+                changed_before = report.changed_records
+                errors_before = len(report.errors)
+                oversize_before = report.skipped_oversize
+                seen_record_ids: set[str] = set()
+                blocked_source_paths = {
+                    Path(path)
+                    for source in source_group
+                    for path in source.blocked_files
+                }
+                for blocked_path in sorted(blocked_source_paths):
+                    try:
+                        blocked_size = blocked_path.stat().st_size
+                    except OSError as exc:
+                        report.errors.append(
+                            f'{blocked_path}: {type(exc).__name__}: {exc}'
+                        )
+                    else:
+                        if blocked_size > MAX_NATIVE_MEMORY_BYTES:
+                            report.skipped_oversize += 1
+                        else:
+                            report.errors.append(
+                                f'{blocked_path}: source file could not be read safely'
+                            )
+                reconciliation_complete = all(
+                    source.readable and source.scan_complete
+                    for source in source_group
+                )
+                for source in source_group:
+                    for item in source.files:
+                        unit = (
+                            mutation_scope(source, item)
+                            if mutation_scope is not None
+                            else nullcontext()
+                        )
+                        with unit:
+                            try:
+                                imported, file_complete = _import_file(
+                                    store, source, item, report, classifier,
+                                )
+                                seen_record_ids.update(imported)
+                                if not file_complete:
+                                    blocked_source_paths.add(item.path)
+                                    reconciliation_complete = False
+                            except Exception as exc:  # noqa: BLE001 - fail-open import surface
+                                report.errors.append(
+                                    f'{item.path}: {type(exc).__name__}: {exc}'
+                                )
+                                blocked_source_paths.add(item.path)
+                                reconciliation_complete = False
+                representative = source_group[0]
+                final_unit = (
+                    mutation_scope(representative, None)
                     if mutation_scope is not None
                     else nullcontext()
                 )
-                with unit:
-                    try:
-                        imported = _import_file(store, source, item, report, classifier)
-                        if imported is None:
-                            reconciliation_readable = False
-                        else:
-                            seen_record_ids.update(imported)
-                    except Exception as exc:  # noqa: BLE001 - fail-open import surface
-                        report.errors.append(f'{item.path}: {type(exc).__name__}: {exc}')
-                        reconciliation_readable = False
-            final_unit = (
-                mutation_scope(source, None)
-                if mutation_scope is not None
-                else nullcontext()
-            )
-            with final_unit:
-                _reconcile_native_records(
-                    store,
-                    source,
-                    seen_record_ids,
-                    report,
-                    reconciliation=reconciliation,
-                    readable=reconciliation_readable,
-                )
-                prior_receipt = consent_before.get(source.consent_key, {})
-                if (
-                    touch_unchanged
-                    or report.changed_records > changed_before
-                    or not prior_receipt.get('last_indexed_at')
-                ):
-                    record_import_complete(source)
+                with final_unit:
+                    imported_count = _reconcile_native_records(
+                        store,
+                        tuple(source_group),
+                        seen_record_ids,
+                        blocked_source_paths,
+                        report,
+                        reconciliation=reconciliation,
+                    )
+                    prior_receipt = current_consent
+                    complete = (
+                        reconciliation_complete
+                        and len(report.errors) == errors_before
+                        and report.skipped_oversize == oversize_before
+                    )
+                    if complete and (
+                        touch_unchanged
+                        or report.changed_records > changed_before
+                        or not prior_receipt.get('last_indexed_at')
+                        or type(prior_receipt.get('imported_count')) is not int
+                    ):
+                        record_import_complete(
+                            source_group,
+                            imported_count=imported_count,
+                            complete_source_set=complete_source_set,
+                        )
         return report
     finally:
         if owned_store:
@@ -578,42 +431,34 @@ def _memory_store_config(config_or_root: Any) -> Any:
     )
 
 
-def _str_or_none(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _utc_now() -> str:
-    return datetime.now(tz=UTC).isoformat(timespec='seconds').replace('+00:00', 'Z')
-
-
 __all__ = [
     'CONSENT_FILENAME',
     'CONSENT_SCHEMA_VERSION',
     'MAX_NATIVE_MEMORY_BYTES',
-    'NativeDetachPlan',
-    'NativeImportFamily',
+    'NativeConsentError',
     'NativeImportReport',
     'NativeMemoryChunk',
     'NativeMemoryFile',
+    'NativeMemoryProvider',
     'NativeMemorySource',
     'NativeReconciliation',
+    'NATIVE_MEMORY_PROVIDERS',
     'SOURCE_CLAUDE',
     'SOURCE_CODEX',
     'consent_state',
     'consented_native_memory_routes',
-    'consented_native_memory_sources',
-    'detach_native_import_family',
     'discover_native_memory_sources',
     'has_consent',
     'import_native_memory_sources',
     'is_importable_native_memory_file',
-    'list_native_import_families',
-    'plan_native_import_detach',
-    'record_consent',
+    'native_mirror_record_ids',
+    'remove_native_mirror',
+    'provider_for_consent_key',
+    'provider_for_kind',
     'record_import_complete',
+    'refresh_consented_native_memory_sources',
     'refresh_native_memory_source',
-    'sync_native_memory_sources',
+    'select_consented_native_memory_sources',
+    'UnsupportedNativeProviderError',
+    'validate_provider_identity',
 ]

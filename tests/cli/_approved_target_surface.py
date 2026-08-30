@@ -80,11 +80,8 @@ APPROVED_RETIREMENTS: frozenset[str] = frozenset({
     # Owned-memory surface shrinks to remember / forget / revert-correction
     'memory search',
     'memory map',
-    'memory sync-native',
     # Storage: transfer replaces archives
     'store import archive',
-    'store import list',
-    'store import detach',
     # Maintenance internals leave the product surface
     'maintenance status',
     'maintenance recover',

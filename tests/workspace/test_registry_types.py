@@ -3,13 +3,14 @@ import re
 
 import pytest
 
-from daecore.workspace.registry import load_registry, registry_path
+from daecore.workspace.registry import REGISTRY_VERSION, load_registry, registry_path
 
 _ENTRY = (
-    'registry_version = 1\n'
+    f'registry_version = {REGISTRY_VERSION}\n'
     '[[workspaces]]\n'
     'workspace_id = "ws"\n'
     'root_path = "/x"\n'
+    'source_ref = "ws@ws"\n'
 )
 
 
@@ -17,11 +18,11 @@ _ENTRY = (
     ('field', 'body'),
     [
         ('registry_version', ''),
-        ('registry_version', 'registry_version = "1"\n'),
+        ('registry_version', f'registry_version = "{REGISTRY_VERSION}"\n'),
         ('registry_version', 'registry_version = true\n'),
-        ('registry_version', 'registry_version = 2\n'),
-        ('workspaces', 'registry_version = 1\nworkspaces = "bad"\n'),
-        ('workspaces[0]', 'registry_version = 1\nworkspaces = [1]\n'),
+        ('registry_version', f'registry_version = {REGISTRY_VERSION - 1}\n'),
+        ('workspaces', f'registry_version = {REGISTRY_VERSION}\nworkspaces = "bad"\n'),
+        ('workspaces[0]', f'registry_version = {REGISTRY_VERSION}\nworkspaces = [1]\n'),
         ('workspace_id', _ENTRY.replace('"ws"', '7')),
         ('workspace_id', _ENTRY.replace('"ws"', '""')),
         ('root_path', _ENTRY.replace('"/x"', '7')),
@@ -30,8 +31,10 @@ _ENTRY = (
         ('git_remote', _ENTRY + 'git_remote = 7\n'),
         ('added_at', _ENTRY + 'added_at = 7\n'),
         ('disabled', _ENTRY + 'disabled = "false"\n'),
+        ('source_ref', _ENTRY.replace('source_ref = "ws@ws"\n', '')),
+        ('source_ref', _ENTRY.replace('"ws@ws"', '"ws@wrong"')),
         ('sources_origin', _ENTRY + 'sources_origin = "autodetect"\n'),
-        ('extra', 'registry_version = 1\nextra = true\n'),
+        ('extra', f'registry_version = {REGISTRY_VERSION}\nextra = true\n'),
     ],
 )
 def test_invalid_registry_values_are_not_coerced(tmp_path, monkeypatch, field, body):
@@ -44,6 +47,8 @@ def test_invalid_registry_values_are_not_coerced(tmp_path, monkeypatch, field, b
 
 def test_explicit_version_without_workspaces_is_valid(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    registry_path().write_text('registry_version = 1\n', encoding='utf-8')
+    registry_path().write_text(
+        f'registry_version = {REGISTRY_VERSION}\n', encoding='utf-8',
+    )
 
     assert load_registry().workspaces == ()

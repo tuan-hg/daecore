@@ -148,17 +148,20 @@ the absence window.
 Ordinary source edits should not require a rebuild command. Automatic sync is
 on by default and watches every enabled registered corpus plus consented
 native-memory mirrors. It also replays edits and deletions that happened while
-the daemon was being replaced. Check it with `daecore sync --status`.
+the daemon was being replaced. Check it with `daecore sync status`.
 
 Run bare `daecore sync` for an explicit complete catch-up. It reconciles every
 enabled registered corpus and consented native-memory mirror, uses the normal
-cache-aware build path, and never selects `--cold`. `daecore sync --auto`
+cache-aware build path, never selects `--cold`, and checks the full built-in
+native provider catalog for newly available sources. The default-on daily pass
+performs the same discovery; new sources still require explicit `sync connect`
+consent. `daecore sync --auto`
 catches up first and enables automatic sync only after every source succeeds;
 `daecore sync --off` turns both automatic lanes off while leaving the daemon,
 MCP, and manual reads available.
 
 A bare `daecore refresh` re-indexes ONLY the current workspace (the repo
-resolved from your cwd); `daecore refresh --all` (alias `--global`) rebuilds
+resolved from your cwd); `daecore refresh --all` rebuilds
 every registered workspace. Both normally reuse compatible classifier facets
 and vectors, so a refresh with no source changes may perform no model
 inference; an embedder or classifier change invalidates the corresponding
@@ -195,7 +198,7 @@ next daemon start, and an unavailable workspace resumes automatically when its
 root returns.
 
 Model, index-path, LoRA, or other hard geometry changes do not half-apply in
-the background. `daecore sync --status` reports `daecore refresh`; running that
+the background. `daecore sync status` reports `daecore refresh`; running that
 plain command automatically selects the required all-workspace cold build.
 The previous generation remains readable until the verified pointer flip.
 

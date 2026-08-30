@@ -75,7 +75,6 @@ from daecore.setup.install.native_memory import (  # noqa: F401
     _print_native_memory_sources,
     _prompt_native_memory_sources,
     _resolve_native_memory_plan,
-    _run_native_memory_import,
 )
 from daecore.setup.install.planning import (  # noqa: F401
     _approve_install_plan,
@@ -329,14 +328,15 @@ class WorkspaceIntakePlan:
     intake_authority_existed: bool | None = None
     intake_authority_hash: str | None = None
     projected_authority_payload: bytes | None = None
+    indexable: bool | None = None
 
 
 @dataclass(frozen=True)
 class RefreshInstallPlan:
     """Approved single-workspace refresh blast-radius ceiling.
 
-    ``workspace_id`` is None when the intake leg yielded no workspace (declined,
-    skipped, or nothing indexable) — the refresh leg is then skipped outright.
+    ``workspace_id`` is None when the refresh leg has no populated corpus to
+    build (intake was skipped, declined, or registered an empty workspace).
     It is never an empty string: a falsey id that still compares as an identity
     is how a guard silently stops guarding.
     """
@@ -666,13 +666,26 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
         return 1
     setup_hosts = setup_plan.selected_hosts if setup_plan is not None else ()
 
-    # Native source selection is intentionally separate from binary approval.
-    # It is read-only until the whole plan below is approved.
-    native_plan = _resolve_native_memory_plan(opts)
     workspace_plan = (
         WorkspaceIntakePlan('skipped', opts.project_root, '--skip flag')
         if 'absorb' in opts.skip
         else _resolve_workspace_intake_plan(opts)
+    )
+    # Native source selection is intentionally separate from binary approval.
+    # It resolves against the prospective registry but stays read-only until
+    # the whole plan below is approved.
+    native_registry = workspace_plan.registry
+    if workspace_plan.status == 'register' and workspace_plan.entry is not None:
+        from daecore.workspace.registry import project_registry_with_entry
+
+        native_registry, _ = project_registry_with_entry(
+            workspace_plan.registry,
+            workspace_plan.entry,
+        )
+    native_plan = (
+        NativeMemoryPlan()
+        if workspace_plan.status == 'error'
+        else _resolve_native_memory_plan(opts, registry=native_registry)
     )
     if (
         workspace_plan.status == 'register'
@@ -729,7 +742,10 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             _registered.workspace_id if _registered is not None
             else (
                 workspace_plan.entry.workspace_id
-                if workspace_plan.entry is not None
+                if (
+                    workspace_plan.entry is not None
+                    and workspace_plan.indexable is not False
+                )
                 else None
             )
         )
@@ -960,20 +976,6 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
     if fs_rc is not None:
         _cleanup_install_refresh_inputs(plan)
         return 1
-    native_outcome = _apply_native_memory_plan(
-        plan.native_memory,
-        project_root=plan.options.project_root,
-    )
-    results.append(StepResult(
-        name='native-memory',
-        status=(
-            'ok'
-            if native_outcome is None or native_outcome.ok
-            else 'failed'
-        ),
-        rc=0 if native_outcome is None or native_outcome.ok else 1,
-        note=native_outcome.detail if native_outcome is not None else '',
-    ))
     approved_opts = replace(plan.options, yes=True)
     from daecore.cli import exit_codes
 
@@ -1098,6 +1100,35 @@ def _run_install(opts: InstallOptions, *, flow) -> int:
             _print_step_blocked(name, blockers)
             continue
         results.append(execute_step(name))
+
+    absorb_result = next(
+        (result for result in results if result.name == 'absorb'),
+        None,
+    )
+    if (
+        plan.workspace_intake.status in {'register', 'error'}
+        and (
+            absorb_result is None
+            or absorb_result.status not in {'ok', 'advisory', 'unfinished'}
+        )
+    ):
+        results.append(StepResult(
+            name='native-memory',
+            status='blocked',
+            rc=1,
+            note='blocked because the approved workspace identity was not registered',
+        ))
+    else:
+        native_outcome = _apply_native_memory_plan(
+            plan.native_memory,
+            project_root=plan.options.project_root,
+        )
+        results.append(StepResult(
+            name='native-memory',
+            status='ok' if native_outcome.ok else 'failed',
+            rc=0 if native_outcome.ok else 1,
+            note=native_outcome.detail,
+        ))
 
     if (
         'models' not in opts.skip

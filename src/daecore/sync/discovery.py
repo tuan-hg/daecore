@@ -1,0 +1,436 @@
+"""Persisted native-memory discovery evidence.
+
+Installation, daemon startup, watchers, and explicit catch-up may refresh
+this file. ``sync status`` may only read it. A missing file is empty
+evidence, not a live scan.
+"""
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from daecore._atomic_file import atomic_write_bytes
+from daecore.memory.native_import.providers import validate_provider_identity
+from daecore.paths import home
+from daecore.sync.identity import consent_identity_fields
+from daecore.time_utils import parse_time, utc_now
+
+DISCOVERY_SCHEMA_VERSION = 1
+DISCOVERY_FILENAME = 'native-discovery.json'
+FULL_DISCOVERY_INTERVAL_SECONDS = 24 * 60 * 60
+_DISCOVERY_WRITE_LOCK = threading.RLock()
+
+
+class NativeDiscoveryError(RuntimeError):
+    """Persisted native discovery cannot be trusted."""
+
+
+@dataclass(frozen=True)
+class DiscoveredNativeSource:
+    source_id: str
+    source_ref: str
+    kind: str
+    consent_key: str
+    paths: tuple[str, ...]
+    segments: tuple[tuple[str, str], ...]
+    workspace_id: str | None
+    file_count: int | None
+    readable: bool
+    scan_complete: bool
+    discovered_at: str
+
+
+@dataclass(frozen=True)
+class NativeDiscoveryState:
+    sources: tuple[DiscoveredNativeSource, ...]
+    last_complete_scan_at: str | None
+
+
+def discovery_path() -> Path:
+    return home() / DISCOVERY_FILENAME
+
+
+def read_native_discovery() -> tuple[DiscoveredNativeSource, ...]:
+    """Read persisted discovery. Missing state is empty; corrupt state fails."""
+    return read_native_discovery_state().sources
+
+
+def read_native_discovery_state() -> NativeDiscoveryState:
+    """Read sources and the durable full-catalog discovery watermark."""
+    path = discovery_path()
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return NativeDiscoveryState((), None)
+    except OSError as exc:
+        raise NativeDiscoveryError(
+            f'native discovery is unreadable at {path}: '
+            f'{type(exc).__name__}: {exc}'
+        ) from exc
+    try:
+        payload = json.loads(raw)
+        expected_keys = {
+            'schema_version',
+            'updated_at',
+            'last_complete_scan_at',
+            'sources',
+        }
+        if not isinstance(payload, dict) or set(payload) != expected_keys:
+            raise ValueError('discovery document fields do not match the current schema')
+        if payload.get('schema_version') != DISCOVERY_SCHEMA_VERSION:
+            raise ValueError('unsupported schema version')
+        if parse_time(payload.get('updated_at')) is None:
+            raise ValueError('updated_at must be a timezone-qualified timestamp')
+        last_complete_scan_at = payload.get('last_complete_scan_at')
+        if last_complete_scan_at is not None and parse_time(last_complete_scan_at) is None:
+            raise ValueError('last_complete_scan_at must be a timezone-qualified timestamp')
+        rows = payload.get('sources')
+        if not isinstance(rows, list):
+            raise TypeError('sources must be an array')
+        parsed = tuple(_row_from_payload(row) for row in rows)
+        if len({row.consent_key for row in parsed}) != len(parsed):
+            raise ValueError('sources contain duplicate consent keys')
+        if len({row.source_id for row in parsed}) != len(parsed):
+            raise ValueError('sources contain duplicate source identities')
+        return NativeDiscoveryState(parsed, last_complete_scan_at)
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise NativeDiscoveryError(
+            f'native discovery is unreadable at {path}: {exc}'
+        ) from exc
+
+
+def seconds_until_native_discovery(*, now: datetime | None = None) -> float:
+    """Return the restart-stable delay until the next full provider scan."""
+    state = read_native_discovery_state()
+    if state.last_complete_scan_at is None:
+        return 0.0
+    completed = parse_time(state.last_complete_scan_at)
+    if completed is None:  # read_native_discovery_state already refuses this
+        raise NativeDiscoveryError('native discovery watermark is invalid')
+    current = now or utc_now()
+    elapsed = (current - completed).total_seconds()
+    return max(0.0, FULL_DISCOVERY_INTERVAL_SECONDS - elapsed)
+
+
+def persist_native_discovery(
+    sources: Iterable[Any],
+    *,
+    complete_scan: bool,
+    workspace_display: dict[str, str] | None = None,
+    existing_consent: dict[str, dict[str, Any]] | None = None,
+) -> tuple[DiscoveredNativeSource, ...]:
+    """Publish one serialized discovery update under configuration authority."""
+    from daecore.memory.native_import.consent import _state_write_guard
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import domain_authority_scope
+
+    source_rows = tuple(sources)
+    if not complete_scan:
+        existing_rows = read_native_discovery_state().sources
+        preview = _project_discovery_rows(
+            source_rows,
+            complete_scan=False,
+            workspace_display=workspace_display,
+            existing_consent=existing_consent,
+            existing_rows=existing_rows,
+        )
+        if preview == existing_rows:
+            return preview
+
+    path = discovery_path()
+    with domain_authority_scope(
+        internal_operation_type=INTERNAL_OPERATION_TYPES['configuration-mutation'],
+        authority=Authority.CONFIGURATION,
+        effect=Effect.MUTATE,
+    ):
+        require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _state_write_guard(path, _DISCOVERY_WRITE_LOCK):
+            return _persist_native_discovery_locked(
+                source_rows,
+                complete_scan=complete_scan,
+                workspace_display=workspace_display,
+                existing_consent=existing_consent,
+            )
+
+
+def _persist_native_discovery_locked(
+    sources: Iterable[Any],
+    *,
+    complete_scan: bool,
+    workspace_display: dict[str, str] | None,
+    existing_consent: dict[str, dict[str, Any]] | None,
+) -> tuple[DiscoveredNativeSource, ...]:
+    now = datetime.now(UTC).isoformat()
+    existing_state = read_native_discovery_state()
+    existing_rows = existing_state.sources
+    rows = _project_discovery_rows(
+        sources,
+        complete_scan=complete_scan,
+        workspace_display=workspace_display,
+        existing_consent=existing_consent,
+        existing_rows=existing_rows,
+        discovered_at=now,
+    )
+    if rows == existing_rows and not complete_scan:
+        return rows
+    path = discovery_path()
+    payload = {
+        'schema_version': DISCOVERY_SCHEMA_VERSION,
+        'updated_at': now,
+        'last_complete_scan_at': (
+            now if complete_scan else existing_state.last_complete_scan_at
+        ),
+        'sources': [
+            {
+                'source_id': row.source_id,
+                'source_ref': row.source_ref,
+                'kind': row.kind,
+                'consent_key': row.consent_key,
+                'paths': list(row.paths),
+                'segments': dict(row.segments),
+                'workspace_id': row.workspace_id,
+                'file_count': row.file_count,
+                'readable': row.readable,
+                'scan_complete': row.scan_complete,
+                'discovered_at': row.discovered_at,
+            }
+            for row in rows
+        ],
+    }
+    encoded = (
+        json.dumps(payload, sort_keys=True, separators=(',', ':')) + '\n'
+    ).encode('utf-8')
+    if not atomic_write_bytes(path, encoded):
+        raise NativeDiscoveryError(f'could not persist native discovery at {path}')
+    return rows
+
+
+def _project_discovery_rows(
+    sources: Iterable[Any],
+    *,
+    complete_scan: bool,
+    workspace_display: dict[str, str] | None,
+    existing_consent: dict[str, dict[str, Any]] | None,
+    existing_rows: tuple[DiscoveredNativeSource, ...],
+    discovered_at: str | None = None,
+) -> tuple[DiscoveredNativeSource, ...]:
+    now = discovered_at or datetime.now(UTC).isoformat()
+    names = workspace_display or {}
+    consent = existing_consent or {}
+    existing_by_key = {row.consent_key: row for row in existing_rows}
+    grouped: dict[str, list[Any]] = {}
+    for source in sources:
+        grouped.setdefault(source.consent_key, []).append(source)
+    rows: list[DiscoveredNativeSource] = []
+    for consent_key, source_group in grouped.items():
+        source = source_group[0]
+        if any(
+            item.kind != source.kind or item.workspace_id != source.workspace_id
+            for item in source_group[1:]
+        ):
+            raise NativeDiscoveryError(
+                f'native source {consent_key!r} spans incompatible source identities'
+            )
+        prior = existing_by_key.get(consent_key)
+        previous = consent.get(consent_key, {})
+        if not previous and prior is not None:
+            previous = {
+                'source_id': prior.source_id,
+                'source_ref': prior.source_ref,
+            }
+        identity = consent_identity_fields(
+            kind=source.kind,
+            consent_key=consent_key,
+            workspace_display=names.get(source.workspace_id or ''),
+            workspace_id=source.workspace_id,
+            existing=previous,
+        )
+        file_count = sum(len(item.files) for item in source_group)
+        segments: dict[str, str] = {}
+        from daecore.workspace.identity import root_key
+
+        segment_owners: dict[str, str] = {}
+        for item in source_group:
+            path = str(item.path)
+            segment = str(getattr(item, 'segment_key', ''))
+            key = root_key(path)
+            if key in segment_owners:
+                raise NativeDiscoveryError(
+                    f'native source path {path!r} duplicates '
+                    f'{segment_owners[key]!r}'
+                )
+            segment_owners[key] = path
+            segments[path] = segment
+        persisted_segments = previous.get('source_segments')
+        missing_persisted_path = False
+        if complete_scan and isinstance(persisted_segments, dict):
+            discovered_keys = {
+                root_key(path)
+                for path in segments
+            }
+            missing_persisted_path = any(
+                root_key(path) not in discovered_keys
+                for path in persisted_segments
+            )
+        row = DiscoveredNativeSource(
+            source_id=identity['source_id'],
+            source_ref=identity['source_ref'],
+            kind=source.kind,
+            consent_key=consent_key,
+            paths=tuple(sorted(segments)),
+            segments=tuple(sorted(segments.items())),
+            workspace_id=source.workspace_id,
+            file_count=file_count,
+            readable=any(
+                bool(getattr(item, 'readable', True)) for item in source_group
+            ),
+            scan_complete=all(
+                bool(getattr(item, 'scan_complete', True)) for item in source_group
+            ) and not missing_persisted_path,
+            discovered_at=now,
+        )
+        if not complete_scan and prior is not None:
+            current_segments = dict(row.segments)
+            current_keys = {
+                root_key(path) for path in current_segments
+            }
+            merged_segments = {
+                path: segment
+                for path, segment in prior.segments
+                if root_key(path) not in current_keys
+            }
+            merged_segments.update(current_segments)
+            all_observed = {
+                root_key(path) for path in merged_segments
+            } == current_keys
+            row = replace(
+                row,
+                paths=tuple(sorted(merged_segments)),
+                segments=tuple(sorted(merged_segments.items())),
+                workspace_id=row.workspace_id or prior.workspace_id,
+                file_count=row.file_count if all_observed else None,
+                readable=row.readable or prior.readable,
+                scan_complete=row.scan_complete and prior.scan_complete,
+            )
+        if prior is not None and replace(row, discovered_at=prior.discovered_at) == prior:
+            row = replace(row, discovered_at=prior.discovered_at)
+        rows.append(row)
+    if not complete_scan:
+        merged = {row.consent_key: row for row in existing_rows}
+        merged.update({row.consent_key: row for row in rows})
+        rows = list(merged.values())
+    rows.sort(key=lambda row: (row.kind, row.source_ref, row.source_id))
+    return tuple(rows)
+
+
+def _row_from_payload(row: object) -> DiscoveredNativeSource:
+    if not isinstance(row, dict):
+        raise TypeError('discovery row must be an object')
+    expected_keys = {
+        'source_id',
+        'source_ref',
+        'kind',
+        'consent_key',
+        'paths',
+        'segments',
+        'workspace_id',
+        'file_count',
+        'readable',
+        'scan_complete',
+        'discovered_at',
+    }
+    if set(row) != expected_keys:
+        raise TypeError('discovery row fields do not match the current schema')
+    file_count = row.get('file_count')
+    if file_count is not None and (
+        type(file_count) is not int or file_count < 0
+    ):
+        raise TypeError('file_count must be an integer or null')
+    workspace_id = row.get('workspace_id')
+    if workspace_id is not None and (
+        not isinstance(workspace_id, str) or not workspace_id
+    ):
+        raise TypeError('workspace_id must be a string or null')
+    for field in ('source_id', 'source_ref', 'kind', 'consent_key', 'discovered_at'):
+        if not isinstance(row.get(field), str) or not row[field]:
+            raise TypeError(f'{field} must be a non-empty string')
+    if type(row.get('readable')) is not bool:
+        raise TypeError('readable must be true or false')
+    if type(row.get('scan_complete')) is not bool:
+        raise TypeError('scan_complete must be true or false')
+    paths = row.get('paths')
+    if (
+        not isinstance(paths, list)
+        or not paths
+        or any(not isinstance(path, str) or not path for path in paths)
+        or len(paths) != len(set(paths))
+    ):
+        raise TypeError('paths must be a non-empty string array')
+    from daecore.workspace.identity import root_key
+
+    path_keys = [root_key(path) for path in paths]
+    if len(path_keys) != len(set(path_keys)):
+        raise TypeError('paths must not repeat one filesystem root')
+    segments = row.get('segments')
+    if (
+        not isinstance(segments, dict)
+        or set(segments) != set(paths)
+        or any(
+            not isinstance(path, str)
+            or not path
+            or not isinstance(segment, str)
+            for path, segment in segments.items()
+        )
+    ):
+        raise TypeError('segments must map every source path to a string')
+    kind = str(row['kind'])
+    consent_key = str(row['consent_key'])
+    provider = validate_provider_identity(kind, consent_key)
+    from daecore.sync.identity import native_source_id
+
+    if row['source_id'] != native_source_id(consent_key):
+        raise TypeError('source_id does not match the native consent identity')
+    if parse_time(row['discovered_at']) is None:
+        raise TypeError('discovered_at must be a timezone-qualified timestamp')
+    if not provider.valid_source_ref(
+        str(row['source_ref']),
+        source_id=str(row['source_id']),
+        workspace_id=workspace_id,
+    ):
+        raise TypeError('source_ref does not belong to the native provider')
+    return DiscoveredNativeSource(
+        source_id=str(row['source_id']),
+        source_ref=str(row['source_ref']),
+        kind=kind,
+        consent_key=consent_key,
+        paths=tuple(paths),
+        segments=tuple(sorted(segments.items())),
+        workspace_id=workspace_id,
+        file_count=file_count,
+        readable=row['readable'],
+        scan_complete=row['scan_complete'],
+        discovered_at=str(row['discovered_at']),
+    )
+
+
+__all__ = [
+    'DISCOVERY_FILENAME',
+    'DISCOVERY_SCHEMA_VERSION',
+    'FULL_DISCOVERY_INTERVAL_SECONDS',
+    'DiscoveredNativeSource',
+    'NativeDiscoveryState',
+    'NativeDiscoveryError',
+    'discovery_path',
+    'persist_native_discovery',
+    'read_native_discovery',
+    'read_native_discovery_state',
+    'seconds_until_native_discovery',
+]

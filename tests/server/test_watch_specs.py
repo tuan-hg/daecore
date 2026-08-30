@@ -7,6 +7,7 @@ use proportional to workspaces rather than sources.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -345,9 +346,8 @@ def test_native_event_matching_uses_ledger_routes_not_full_discovery(
         lambda _config: [source],
     )
     monkeypatch.setattr(
-        watcher,
-        '_consented_native_memory_sources',
-        lambda _config: pytest.fail(
+        'daecore.memory.native_import.discover_native_memory_sources',
+        lambda *_args, **_kwargs: pytest.fail(
             'hot event routing must not run recursive source discovery',
         ),
     )
@@ -360,6 +360,54 @@ def test_native_event_matching_uses_ledger_routes_not_full_discovery(
     assert matched is source
 
 
+def test_native_event_router_reads_routes_from_the_consent_owner(
+    tmp_path,
+    monkeypatch,
+):
+    """Package cleanup must not silently turn every native event into no route."""
+    import json
+
+    import daecore.server.watcher as watcher
+    from daecore.sync.identity import native_source_id
+
+    memory_root = tmp_path / 'native'
+    memory_root.mkdir()
+    consent_path = tmp_path / 'external_imports.json'
+    consent_key = 'imported:codex'
+    consent_path.write_text(
+        json.dumps({
+            'schema_version': 2,
+            'sources': [{
+                'consent_key': consent_key,
+                'consented_at': '2026-08-30T00:00:00Z',
+                'enabled': True,
+                'imported_count': 0,
+                'kind': 'codex',
+                'last_indexed_at': '2026-08-30T00:00:00Z',
+                'lifecycle': 'current',
+                'source_id': native_source_id(consent_key),
+                'source_paths': [str(memory_root)],
+                'source_ref': 'codex',
+                'source_segments': {str(memory_root): ''},
+                'updated_at': '2026-08-30T00:00:00Z',
+                'workspace_id': None,
+            }],
+        }),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(
+        'daecore.memory.native_import.consent._consent_path',
+        lambda: consent_path,
+    )
+    monkeypatch.setattr(watcher, '_native_routes_memo', None)
+
+    routes = watcher._consented_native_memory_routes(SimpleNamespace())
+
+    assert [(route.kind, route.path) for route in routes] == [
+        ('codex', memory_root),
+    ]
+
+
 def test_native_event_enqueues_only_the_matched_route(
     tmp_path,
     monkeypatch,
@@ -370,8 +418,24 @@ def test_native_event_enqueues_only_the_matched_route(
     path = tmp_path / 'native' / 'raw_memories.md'
     path.parent.mkdir()
     path.write_text('new memory', encoding='utf-8')
-    route = SimpleNamespace(path=path.parent, kind='codex', files=())
-    refreshed = SimpleNamespace(path=path.parent, kind='codex', files=(path,))
+    route = SimpleNamespace(
+        path=path.parent,
+        kind='codex',
+        consent_key='imported:codex',
+        files=(),
+    )
+    refreshed = SimpleNamespace(
+        path=path.parent,
+        kind='codex',
+        consent_key='imported:codex',
+        files=(path,),
+    )
+    sibling = SimpleNamespace(
+        path=tmp_path / 'native-sibling',
+        kind='codex',
+        consent_key='imported:codex',
+        files=(),
+    )
     enqueued = []
 
     class _QueueStub:
@@ -384,6 +448,13 @@ def test_native_event_enqueues_only_the_matched_route(
         watcher,
         '_matching_native_memory_source',
         lambda _config, _path: route,
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_consented_native_memory_routes',
+        lambda _config: pytest.fail(
+            'one file notification must not scan sibling roots',
+        ),
     )
     monkeypatch.setattr(
         native_import,
@@ -399,7 +470,8 @@ def test_native_event_enqueues_only_the_matched_route(
 
     watcher._enqueue_event(str(path))
 
-    assert enqueued == [(str(path), str(path.parent), refreshed)]
+    assert enqueued == [(str(path), str(path.parent), (refreshed,))]
+    assert sibling.path != route.path
 
 
 def test_startup_change_sweep_covers_every_watched_workspace(
@@ -466,10 +538,10 @@ def test_corrupt_sync_policy_latches_a_visible_pause_before_dropping_event(
 
 def test_operator_off_policy_drops_event_before_any_route(tmp_path, monkeypatch):
     import daecore.server.watcher as watcher
-    from daecore.daemon.sync_policy import write_sync_policy
+    from daecore.daemon.sync_policy import replace_sync_policy
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    write_sync_policy(automatic=False)
+    replace_sync_policy(automatic=False)
     monkeypatch.setattr(watcher, '_get_config', lambda: SimpleNamespace())
     monkeypatch.setattr(
         watcher,
@@ -495,3 +567,181 @@ def test_watcher_health_distinguishes_corrupt_policy_from_operator_off(
     assert snapshot['corpus']['enabled'] is None
     assert snapshot['corpus']['state'] == 'policy_error'
     assert 'unreadable' in snapshot['corpus']['policy_error']
+
+
+def test_daemon_startup_scans_only_already_consented_native_roots(monkeypatch):
+    import daecore.memory.native_import as native_import
+    import daecore.server.watcher as watcher
+
+    config = SimpleNamespace()
+    consented = [SimpleNamespace(consent_key='imported:codex')]
+    observed = []
+    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        lambda *_args, **_kwargs: nullcontext(True),
+    )
+    monkeypatch.setattr(
+        native_import,
+        'refresh_consented_native_memory_sources',
+        lambda: consented,
+    )
+    monkeypatch.setattr(
+        native_import,
+        'discover_native_memory_sources',
+        lambda **_kwargs: pytest.fail('startup must not run full provider discovery'),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_sync_native_memory_owned',
+        lambda cfg, sources, *, startup: (
+            observed.append((cfg, sources, startup)) or True
+        ),
+    )
+
+    watcher._sync_native_memory_on_startup(config)
+
+    assert observed == [(config, consented, True)]
+
+
+def test_daily_native_sync_runs_the_full_provider_catalog_discovery(monkeypatch):
+    import daecore.memory.native_import as native_import
+    import daecore.server.watcher as watcher
+    import daecore.sync.discovery as discovery
+
+    config = SimpleNamespace()
+    detected = [SimpleNamespace(consent_key='imported:codex')]
+    consented = [SimpleNamespace(consent_key='imported:codex')]
+    persisted = []
+    observed = []
+    assert discovery.FULL_DISCOVERY_INTERVAL_SECONDS == 24 * 60 * 60
+    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        lambda *_args, **_kwargs: nullcontext(True),
+    )
+    monkeypatch.setattr(
+        native_import,
+        'discover_native_memory_sources',
+        lambda **kwargs: detected if kwargs == {'include_empty': True} else [],
+    )
+    monkeypatch.setattr(
+        native_import,
+        'select_consented_native_memory_sources',
+        lambda *_args, **_kwargs: consented,
+    )
+    monkeypatch.setattr(native_import, 'consent_state', lambda: {})
+    monkeypatch.setattr(
+        discovery,
+        'persist_native_discovery',
+        lambda sources, **kwargs: persisted.append((sources, kwargs)),
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: SimpleNamespace(workspaces=()),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_sync_native_memory_owned',
+        lambda cfg, sources, *, startup: (
+            observed.append((cfg, sources, startup)) or True
+        ),
+    )
+
+    watcher._sync_native_memory_on_startup(config, startup=False)
+
+    assert persisted == [(
+        detected,
+        {
+            'complete_scan': True,
+            'workspace_display': {},
+            'existing_consent': {},
+        },
+    )]
+    assert observed == [(config, consented, False)]
+
+
+def test_failed_daily_sync_retries_before_rechecking_the_daily_watermark(
+    monkeypatch,
+):
+    import daecore.server.watcher as watcher
+
+    schedule_calls = 0
+    sync_results = iter((False, True))
+    sleeps = []
+
+    def schedule():
+        nonlocal schedule_calls
+        schedule_calls += 1
+        if schedule_calls > 1:
+            raise SystemExit
+        return 0.0
+
+    monkeypatch.setattr(
+        'daecore.sync.discovery.seconds_until_native_discovery', schedule,
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_sync_native_memory_on_startup',
+        lambda *_args, **_kwargs: next(sync_results),
+    )
+    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
+    monkeypatch.setattr(watcher.time, 'sleep', sleeps.append)
+
+    with pytest.raises(SystemExit):
+        watcher._run_periodic_native_memory_sync(SimpleNamespace())
+
+    assert schedule_calls == 2
+    assert sleeps == [watcher.NATIVE_DISCOVERY_RETRY_SECONDS]
+
+
+def test_periodic_native_discovery_exits_when_automatic_sync_is_off(
+    monkeypatch,
+):
+    import daecore.server.watcher as watcher
+
+    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: False)
+    monkeypatch.setattr(
+        'daecore.sync.discovery.seconds_until_native_discovery',
+        lambda: pytest.fail('an off policy must not poll the discovery watermark'),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_sync_native_memory_on_startup',
+        lambda *_args, **_kwargs: pytest.fail('an off policy must not synchronize'),
+    )
+
+    watcher._run_periodic_native_memory_sync(SimpleNamespace())
+
+
+def test_daily_discovery_defers_its_sidecar_write_during_maintenance(monkeypatch):
+    import daecore.memory.native_import as native_import
+    import daecore.server.watcher as watcher
+
+    monkeypatch.setattr(watcher, '_automatic_sync_enabled', lambda: True)
+    monkeypatch.setattr(
+        native_import,
+        'discover_native_memory_sources',
+        lambda **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: SimpleNamespace(workspaces=()),
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.maintenance.quiescence.background_mutation_unit',
+        lambda *_args, **_kwargs: nullcontext(False),
+    )
+    monkeypatch.setattr(
+        'daecore.sync.discovery.persist_native_discovery',
+        lambda *_args, **_kwargs: pytest.fail('fenced discovery mutated state'),
+    )
+    monkeypatch.setattr(
+        watcher,
+        '_sync_native_memory_owned',
+        lambda *_args, **_kwargs: pytest.fail('fenced discovery imported state'),
+    )
+
+    assert watcher._sync_native_memory_on_startup(
+        SimpleNamespace(), startup=False,
+    ) is False

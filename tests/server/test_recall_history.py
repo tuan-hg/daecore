@@ -276,7 +276,6 @@ class RecentMemoryItemsTests(unittest.TestCase):
 
     def test_updated_at_ordering_newest_first(self):
         """Records are sorted newest updated_at first."""
-        from daecore.memory.coordinates import Origin
         from daecore.server.search import _recent_memory_items
 
         t_old = datetime(2026, 6, 10, 0, 0, 0, tzinfo=UTC)
@@ -286,9 +285,7 @@ class RecentMemoryItemsTests(unittest.TestCase):
         recs = [
             self._make_record('old', t_old),
             self._make_record('new', t_new),
-            self._make_record(
-                'mid', t_mid, origin=Origin.IMPORTED, origin_subtype='claude',
-            ),
+            self._make_record('mid', t_mid),
         ]
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: recs,

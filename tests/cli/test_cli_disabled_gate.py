@@ -58,7 +58,7 @@ _EXEMPT_ARGV = [
     ['daecore', 'disable'],
     ['daecore', 'status'],
     ['daecore', 'version'],
-    ['daecore', 'sync', '--status'],
+    ['daecore', 'sync', 'status'],
     ['daecore', 'sync', '--off'],
     ['daecore', 'doctor'],
     ['daecore', 'doctor', '--deep'],
@@ -520,9 +520,9 @@ def test_format_json_leaf_also_gets_the_machine_channel(
     # `--format json` is the other machine spelling; a refusal must not emit
     # human chrome onto a stream a parser owns.
     code = _run(
-        ['daecore', 'store', 'import', 'list', '--format', 'json'],
+        ['daecore', 'sync', '--json'],
         monkeypatch,
-        handlers=_exploding_handlers('store'),
+        handlers=_exploding_handlers('sync'),
     )
 
     captured = capsys.readouterr()

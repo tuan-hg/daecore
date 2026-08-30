@@ -33,7 +33,7 @@ def test_probe_uses_live_home_without_source_import_overrides(
         'schema_version = 2\n', encoding='utf-8',
     )
     (live_home / 'config.toml').write_text(
-        'registry_version = 1\n', encoding='utf-8',
+        'registry_version = 2\n', encoding='utf-8',
     )
     monkeypatch.setenv('DAECORE_HOME', str(live_home))
     monkeypatch.setenv('PYTHONPATH', 'C:/wrong/source')

@@ -290,20 +290,37 @@ def _delegated_subcommand_from_argv(argv: list[str]) -> str | None:
     return None
 
 
-def _forget_ordered_argv(argv: list[str]) -> list[str] | None:
-    """Reorder `forget` tokens so a flag between its positionals still parses.
+def _validate_sync_args(parser: argparse.ArgumentParser, args) -> None:
+    action = getattr(args, 'sync_action', None)
+    source = getattr(args, 'source_ref', None)
+    mode = getattr(args, 'sync_mode', 'manual')
+    dry_run = bool(getattr(args, 'dry_run', False))
+    if action not in {None, 'status', 'connect', 'disconnect'}:
+        parser.error(
+            f'unknown sync action {action!r}; use status, connect, or disconnect'
+        )
+    if mode in {'auto', 'off'} and action is not None:
+        parser.error(f'sync --{mode} cannot be combined with {action}')
+    if action in {'connect', 'disconnect'} and not source:
+        parser.error(f'sync {action} requires exactly one SOURCE')
+    if action in {None, 'status'} and source:
+        parser.error('SOURCE is valid only with sync connect or sync disconnect')
+    if dry_run and action not in {'connect', 'disconnect'}:
+        parser.error('--dry-run is valid only with sync connect or sync disconnect')
+    if bool(getattr(args, 'yes', False)) and action not in {'connect', 'disconnect'}:
+        parser.error('--yes is valid only with sync connect or sync disconnect')
 
-    The forget leaf carries two optional positionals (the action word, then a
-    request id). argparse consumes consecutive positional strings in one
-    greedy match, so ``forget undo --json fg_1`` binds ``undo`` alone and
-    rejects ``fg_1`` as unrecognized — an ordering trap on the one command a
-    user runs to cancel a permanent erasure. Moving flags after the
-    positionals is a pure reorder (``--workspace`` keeps its value attached;
-    nothing is added, dropped, or rewritten) and makes every documented
-    ordering parse identically. Returns None for every other command so
-    ``parse_args`` keeps reading ``sys.argv`` untouched.
+
+def _ordered_leaf_argv(argv: list[str]) -> list[str] | None:
+    """Keep option placement from changing two-positional leaf parsing.
+
+    ``forget`` and ``sync`` each carry two optional positionals. Argparse
+    otherwise treats a flag between them as the end of the positional run.
+    Move flags after the positionals without adding, dropping, or rewriting
+    tokens; ``--workspace`` keeps its value attached. Other commands return
+    None so parse_args keeps reading sys.argv untouched.
     """
-    if not argv or argv[0] != 'forget':
+    if not argv or argv[0] not in {'forget', 'sync'}:
         return None
     positionals: list[str] = []
     flags: list[str] = []
@@ -318,7 +335,7 @@ def _forget_ordered_argv(argv: list[str]) -> list[str] | None:
             flags.append(token)
         else:
             positionals.append(token)
-    return ['forget', *positionals, *flags]
+    return [argv[0], *positionals, *flags]
 
 
 def _dispatch() -> int:
@@ -347,7 +364,7 @@ def _dispatch() -> int:
     bare_rc = _designed_bare_screens(parser, sys.argv[1:])
     if bare_rc is not None:
         return bare_rc
-    args = parser.parse_args(_forget_ordered_argv(sys.argv[1:]))
+    args = parser.parse_args(_ordered_leaf_argv(sys.argv[1:]))
     if (
         args.cmd == 'refresh'
         and bool(getattr(args, 'cold', False))
@@ -357,6 +374,8 @@ def _dispatch() -> int:
             '--cold requires --all; use `daecore refresh --all --cold` for a '
             'clean-room rebuild'
         )
+    if args.cmd == 'sync':
+        _validate_sync_args(parser, args)
     # The gate reads the LIVE operation type, before residency can rewrite it:
     # exemption is a property of the work the operator asked for, not of the
     # fenced sibling an offline escalation would run it under.

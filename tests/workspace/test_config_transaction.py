@@ -131,10 +131,10 @@ def test_prior_recovery_and_new_intake_share_one_writer_lock_scope(monkeypatch):
 
 def test_existing_stanza_composes_nothing_and_still_registers():
     _seed_installation()
-    entry = _entry('ws-existing2')
+    entry = _entry('ws-second')
     write_authority(
         home(),
-        workspace_ids=('ws-existing', 'ws-existing2'),
+        workspace_ids=('ws-existing', 'ws-second'),
         top_level=_PREIMAGE_COMMENT,
     )
     before = (home() / 'daecore.toml').read_bytes()
@@ -145,7 +145,7 @@ def test_existing_stanza_composes_nothing_and_still_registers():
         compose_authority=lambda _updated: None,
     )
 
-    assert load_registry().get('ws-existing2') is not None
+    assert load_registry().get('ws-second') is not None
     assert (home() / 'daecore.toml').read_bytes() == before
     assert not txn.config_transaction_path().exists()
 
@@ -424,6 +424,21 @@ def test_corrupt_journal_fails_closed():
             expected_registry=load_registry(),
             compose_authority=lambda _updated: None,
         )
+
+
+def test_current_journal_schema_rejects_unknown_outer_fields():
+    _seed_installation()
+    _write_registered_journal(_entry())
+    path = txn.config_transaction_path()
+    record = json.loads(path.read_text(encoding='utf-8'))
+    record['future_field'] = 'must not be ignored'
+    record['record_sha256'] = txn._record_sha256(record)
+    path.write_text(json.dumps(record), encoding='utf-8')
+
+    outcome = txn.recover_config_transaction()
+
+    assert outcome.status == 'corrupt'
+    assert 'fields do not match' in outcome.detail
 
 
 def test_daemon_boot_refuses_a_corrupt_transaction(monkeypatch):

@@ -135,7 +135,7 @@ def _wire_store(store_sub):
     export_p.set_defaults(store_func=lazy('portable_commands', 'cmd_export'))
     import_p = store_sub.add_parser(
         'import',
-        help='Import portable archives or manage native-memory families',
+        help='Import a portable generated-memory archive',
     )
     import_sub = import_p.add_subparsers(dest='import_cmd', required=True)
     import_archive_p = import_sub.add_parser(
@@ -162,43 +162,6 @@ def _wire_store(store_sub):
              'be paired with --non-interactive',
     )
     import_archive_p.set_defaults(store_func=lazy('portable_commands', 'cmd_import'))
-    import_list_p = import_sub.add_parser(
-        'list',
-        help='List native-memory import families, sources, consent, and health',
-    )
-    import_list_p.add_argument(
-        '--format',
-        choices=['markdown', 'json'],
-        default='markdown',
-        help=_unstable_json_help(),
-    )
-    import_list_p.set_defaults(
-        store_func=lazy('native_import_commands', 'cmd_store_import_list'),
-    )
-    import_detach_p = import_sub.add_parser(
-        'detach',
-        help='Revoke native-source consent and delete its imported records',
-    )
-    import_detach_p.add_argument('family', help='Family id from `store import list`')
-    import_detach_p.add_argument(
-        '--dry-run',
-        action='store_true',
-        help='Show the exact consent and record set without changing it',
-    )
-    import_detach_p.add_argument(
-        '--yes',
-        action='store_true',
-        help='Approve the resolved detach plan without an interactive prompt',
-    )
-    import_detach_p.add_argument(
-        '--format',
-        choices=['markdown', 'json'],
-        default='markdown',
-        help=_unstable_json_help(),
-    )
-    import_detach_p.set_defaults(
-        store_func=lazy('native_import_commands', 'cmd_store_import_detach'),
-    )
     backup_p = store_sub.add_parser(
         'backup',
         help='Create an encrypted canonical-state checkpoint directory',
@@ -599,25 +562,6 @@ def _wire_memory(memory_sub):
     )
     memory_map_p.set_defaults(
         memory_func=lazy('memory_commands.inventory', 'cmd_memory_map'),
-    )
-
-    memory_sync_native_p = memory_sub.add_parser(
-        'sync-native',
-        help='Synchronize consented Claude/Codex native-memory files',
-    )
-    memory_sync_native_p.add_argument(
-        '--confirm-detected',
-        action='store_true',
-        help='Consent and import newly detected native-memory sources',
-    )
-    memory_sync_native_p.add_argument(
-        '--format',
-        choices=['markdown', 'json'],
-        default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_sync_native_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_sync_native'),
     )
 
     memory_reclassify_p = memory_sub.add_parser(

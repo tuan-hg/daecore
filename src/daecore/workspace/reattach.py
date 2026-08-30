@@ -27,7 +27,19 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+from daecore.workspace.config_transaction import _entry_from_payload, _entry_payload
+
+SCHEMA_VERSION = 2
+_RECORD_KEYS = frozenset({
+    'schema_version',
+    'transaction_id',
+    'phase',
+    'workspace_id',
+    'entry_preimage',
+    'entry_postimage',
+    'old_root',
+    'new_root',
+})
 
 
 def reattach_journal_path() -> Path:
@@ -79,6 +91,7 @@ def _write_record(record: dict) -> None:
         record,
         schema_version=SCHEMA_VERSION,
         label='reattachment',
+        record_keys=_RECORD_KEYS,
     )
 
 
@@ -89,30 +102,7 @@ def _read_record() -> dict | None:
         reattach_journal_path(),
         schema_version=SCHEMA_VERSION,
         label='reattachment',
-    )
-
-
-def _entry_payload(entry) -> dict:
-    return {
-        'workspace_id': entry.workspace_id,
-        'display_name': entry.display_name,
-        'root_path': entry.root_path,
-        'git_remote': entry.git_remote,
-        'added_at': entry.added_at,
-        'disabled': bool(entry.disabled),
-    }
-
-
-def _entry_from_payload(payload: dict):
-    from daecore.workspace.registry import WorkspaceEntry
-
-    return WorkspaceEntry(
-        workspace_id=payload['workspace_id'],
-        display_name=payload['display_name'],
-        root_path=payload['root_path'],
-        git_remote=payload.get('git_remote'),
-        added_at=payload.get('added_at') or '',
-        disabled=bool(payload.get('disabled')),
+        record_keys=_RECORD_KEYS,
     )
 
 

@@ -5,17 +5,17 @@ contracts of the N=1 workspace model:
 
   1. `daecore refresh` on an EMPTY registry rejects (rc != 0) and hints at
      `daecore absorb`.
-  2. `daecore absorb` on an empty / no-docs target rejects (rc != 0), hints,
-     and does NOT register a workspace.
+  2. `daecore absorb` on an empty / no-docs target registers without indexing.
   3. A single `daecore absorb <repo>` then `daecore refresh` produces a
      populated index whose chunks carry the absorbed `workspace_id` (the N=1
      path through the SOLE global build core).
 
 Isolation: `DAECORE_HOME` is pointed at a per-test temp dir so the operator's
-real `~/.daecore/{config.toml,index.db}` is never read or written. Sources are
-`embedding_eligible = false` so the build never invokes the comprehension
+real `~/.daecore/{config.toml,index.db}` is never read or written. The fixture
+clears `DAECORE_CLASSIFIER_DIR` so the build never loads the comprehension
 classifier (whose ONNX kernel crashes natively on this Windows box — orthogonal
-to the N=1 workspace model itself).
+to the N=1 workspace model itself). First intake uses convention discovery;
+leftover repository-local `daecore.toml` is refused.
 """
 from __future__ import annotations
 
@@ -36,20 +36,20 @@ def _isolated_home(tmp_path, monkeypatch):
     home = tmp_path / "daecore-home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     # Stop git identity-derivation from reaching out to the real daecore repo
     # when a fixture repo has no .git of its own (keeps ids path-derived &
     # deterministic per test). Not strictly required but avoids surprises.
     return home
 
 
-def _make_repo(root: Path, *, docs: int = 2, with_toml: bool = True,
+def _make_repo(root: Path, *, docs: int = 2, leftover_toml: bool = False,
                empty_source_dir: bool = False) -> Path:
     """Build a minimal indexable repo fixture under `root`.
 
     docs: number of markdown files to write into docs/.
-    with_toml: emit a daecore.toml declaring a single non-eligible source.
-    empty_source_dir: create the source dir but write ZERO docs into it (the
-        toml-declares-a-source-but-it's-empty adversarial case).
+    leftover_toml: emit a leftover repository-local daecore.toml (refused).
+    empty_source_dir: create the source dir but write ZERO docs into it.
     """
     root.mkdir(parents=True, exist_ok=True)
     docs_dir = root / "docs"
@@ -60,15 +60,14 @@ def _make_repo(root: Path, *, docs: int = 2, with_toml: bool = True,
                 f"# Note {i}\n\nDurable lesson number {i} about the system.\n",
                 encoding="utf-8",
             )
-    if with_toml:
+    if leftover_toml:
         (root / "daecore.toml").write_text(
             "schema_version = 1\n\n"
             "[[sources]]\n"
             'name = "docs"\n'
             'path = "docs"\n'
             'glob = "*.md"\n'
-            "recursive = true\n"
-            "embedding_eligible = false\n",
+            "recursive = true\n",
             encoding="utf-8",
         )
     return root
@@ -107,58 +106,46 @@ def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
 
 
 # --------------------------------------------------------------------------
-# Edge case 2a: absorb a no-docs repo (toml-less, empty) rejects + no register.
+# Edge case 2a: absorb a no-docs repo (toml-less, empty) registers, no index.
 # --------------------------------------------------------------------------
-def test_absorb_no_docs_no_toml_rejects_without_register(tmp_path, capsys):
+def test_absorb_no_docs_no_toml_registers_without_indexing(tmp_path, capsys):
     from daecore.cli.absorb_commands import cmd_absorb
 
     repo = (tmp_path / "empty-repo")
     repo.mkdir()
-    # No docs, no daecore.toml -> autodetect finds zero candidates.
 
     rc = cmd_absorb(_absorb_args(repo))
 
-    assert rc != 0, "absorb on a no-docs target MUST reject"
-    err = capsys.readouterr().err.lower()
-    assert "nothing to index" in err or "no indexable" in err, (
-        f"reject must hint why; got: {err!r}"
-    )
-    assert load_registry().workspaces == (), (
-        "absorb must NOT register an empty workspace"
-    )
-    assert not registry_path().exists(), "no registry file should be written"
+    captured = capsys.readouterr()
+    rendered = (captured.out + captured.err).lower()
+    assert rc == 0, "empty absorb must register without indexing"
+    assert "nothing to index yet" in rendered
+    assert len(load_registry().workspaces) == 1
+    assert registry_path().exists()
 
 
 # --------------------------------------------------------------------------
-# Edge case 2b (the asymmetry probe): toml DECLARES a source but its dir is
-# empty. n_sources==1 -> does absorb still reject, or register an empty ws?
+# Edge case 2b: leftover repository-local daecore.toml is refused.
 # --------------------------------------------------------------------------
-def test_absorb_toml_source_but_empty_dir(tmp_path):
-    """A daecore.toml declaring a [[source]] over an existing-but-empty dir must
-    REJECT (n_sources>0 but the sources resolve to zero files). Regression for
-    the gate that keyed on declared-source count instead of resolved files,
-    which would register a dead workspace and build a 0-chunk index.
-    """
+def test_absorb_leftover_toml_refuses_without_register(tmp_path, capsys):
+    """Leftover daecore.toml is not imported; first intake is convention-only."""
     from daecore.cli.absorb_commands import cmd_absorb
     from daecore.paths import home
 
     repo = _make_repo(
-        tmp_path / "toml-empty", with_toml=True, empty_source_dir=True,
+        tmp_path / "toml-empty", leftover_toml=True, empty_source_dir=True,
     )
-    # The toml declares [[sources]] name="docs" path="docs" but docs/ is empty.
 
     rc = cmd_absorb(_absorb_args(repo))
 
     registered = load_registry()
     gidx = home() / "index.db"
     n = _chunk_count(gidx)
+    err = capsys.readouterr().err
 
-    # The operator invariant: a no-docs target must REJECT and must NOT leave a
-    # workspace registered.
-    assert rc != 0, "absorb on an empty toml source dir must reject (rc != 0)"
-    assert registered.workspaces == (), (
-        "absorb must NOT register a workspace whose sources yield 0 docs"
-    )
+    assert rc != 0, "leftover repository-local config must refuse"
+    assert "repository-local source configuration is no longer read" in err
+    assert registered.workspaces == ()
     assert n == 0
 
 

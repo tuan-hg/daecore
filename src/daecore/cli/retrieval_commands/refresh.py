@@ -670,6 +670,14 @@ def _refresh_workspace_root(args) -> Path:
     explicit_root = getattr(args, 'workspace_root', None)
     if explicit_root is not None:
         return Path(explicit_root).expanduser().resolve()
+    workspace_id = getattr(args, '_workspace_id', None)
+    if workspace_id:
+        from daecore.workspace.registry import load_registry
+
+        registry = load_registry()
+        entry = registry.get(workspace_id) if registry is not None else None
+        if entry is not None and entry.root_path:
+            return Path(entry.root_path)
     return Path.cwd().resolve()
 
 
@@ -1012,7 +1020,7 @@ def _cmd_refresh(
             stream=sys.stdout,
         )
     # Default `refresh` re-indexes ONLY the current workspace, which the
-    # registration gate above already resolved; `--all` / `--global` rebuilds
+    # registration gate above already resolved; `--all` rebuilds
     # every registered workspace and leaves the scoped target unset.
     sub = (
         'reembed' if reembed_only
@@ -1163,7 +1171,7 @@ def _cmd_refresh(
                 ),
             )
         if refresh_all:
-            # `--all` / `--global`: rebuild the full shared index across EVERY
+            # `--all`: rebuild the full shared index across EVERY
             # registered workspace through the sole build core. The deliberate
             # heavyweight rebuild; the lightweight per-chunk delta is owned by
             # the live file-watcher (server._apply_delta_event), not a refresh

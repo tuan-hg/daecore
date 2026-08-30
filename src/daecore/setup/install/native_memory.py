@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import term
+from daecore.memory.native_import.providers import (
+    NATIVE_MEMORY_PROVIDERS,
+    provider_for_kind,
+)
 
 if TYPE_CHECKING:
     from daecore.setup.install import (
@@ -166,7 +170,11 @@ def _finalize_orphaned_bundle(
         return _install.PlanApplyOutcome(False, detail)
 
 
-def _resolve_native_memory_plan(opts: InstallOptions) -> NativeMemoryPlan:
+def _resolve_native_memory_plan(
+    opts: InstallOptions,
+    *,
+    registry: object | None = None,
+) -> NativeMemoryPlan:
     """Discover and select native-memory sources without writing consent/data."""
     import daecore.setup.install as _install
     try:
@@ -181,14 +189,20 @@ def _resolve_native_memory_plan(opts: InstallOptions) -> NativeMemoryPlan:
         )
 
     try:
-        sources = discover_native_memory_sources(project_root=opts.project_root)
+        sources = discover_native_memory_sources(
+            project_root=opts.project_root,
+            registry=registry,
+        )
     except Exception as exc:  # noqa: BLE001
         return _install.NativeMemoryPlan(error=f'discovery failed ({exc})')
     if not sources:
+        supported = ', '.join(
+            provider.display_name for provider in NATIVE_MEMORY_PROVIDERS
+        )
         term.step(
             'skip',
             'external memory',
-            detail='no importable Claude/Codex native memory detected',
+            detail=f'no importable native memory detected for {supported}',
             stream=sys.stdout,
         )
         return _install.NativeMemoryPlan()
@@ -196,7 +210,7 @@ def _resolve_native_memory_plan(opts: InstallOptions) -> NativeMemoryPlan:
     _print_native_memory_sources(sources)
     state = consent_state()
     selected = [source for source in sources if has_consent(source, state)]
-    new_sources = [source for source in sources if not has_consent(source, state)]
+    new_sources = [source for source in sources if source.consent_key not in state]
     newly_selected: list[Any] = []
     if new_sources:
         newly_selected = _confirm_native_memory_sources(opts, new_sources)
@@ -231,32 +245,72 @@ def _apply_native_memory_plan(
             stream=sys.stderr,
         )
         return _install.PlanApplyOutcome(False, plan.error)
-    if not plan.selected:
-        return _install.PlanApplyOutcome(True, 'no native-memory sources selected')
 
     from daecore.memory.native_import import (
+        consent_state,
         import_native_memory_sources,
-        record_consent,
     )
+    from daecore.sync.consent import grant_install_sources
+    from daecore.sync.discovery import persist_native_discovery
+    from daecore.workspace.registry import load_registry
 
     consent_errors: list[str] = []
-    for source in plan.newly_selected:
-        try:
-            record_consent(source, enabled=True)
-        except Exception as exc:  # noqa: BLE001
-            consent_errors.append(f'{source.path}: {exc}')
-            term.step(
-                'warn',
-                'external-memory consent was not persisted',
-                detail=f'{source.path}: {exc}',
-                stream=sys.stderr,
+    selected = list(plan.selected)
+    newly_selected_keys = {
+        source.consent_key for source in plan.newly_selected
+    }
+    try:
+        registry = load_registry()
+        persist_native_discovery(
+            plan.discovered,
+            complete_scan=False,
+            workspace_display={
+                entry.workspace_id: entry.display_name
+                for entry in (registry.workspaces if registry is not None else ())
+            },
+            existing_consent=consent_state(),
+        )
+        if not selected:
+            return _install.PlanApplyOutcome(
+                True,
+                'native sources discovered; none selected',
             )
+        grant_install_sources(
+            list(plan.newly_selected),
+            names={
+                entry.workspace_id: entry.display_name
+                for entry in (registry.workspaces if registry is not None else ())
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        consent_errors.append(str(exc))
+        selected = [
+            source
+            for source in selected
+            if source.consent_key not in newly_selected_keys
+        ]
+        term.step(
+            'warn',
+            'external-memory consent was not persisted',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+
+    if not selected:
+        return _install.PlanApplyOutcome(
+            False,
+            '; '.join(consent_errors) or 'native-memory consent was not persisted',
+        )
 
     try:
         report = import_native_memory_sources(
             project_root,
-            list(plan.selected),
+            selected,
             touch_unchanged=False,
+            # Install discovers the calling project, not every physical route
+            # in an already-connected workspace source. Preserve unscanned
+            # sibling routes and reconcile only what this plan reviewed.
+            complete_source_set=False,
         )
     except Exception as exc:  # noqa: BLE001
         term.step(
@@ -285,23 +339,23 @@ def _apply_native_memory_plan(
             stream=sys.stderr,
         )
     problems = consent_errors + [str(error) for error in report.errors]
+    skipped_oversize = int(getattr(report, 'skipped_oversize', 0) or 0)
+    if skipped_oversize:
+        problems.append(
+            f'{skipped_oversize} native-memory chunk(s) exceeded the size limit'
+        )
+    if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
+        problems.append('one or more native-memory directories could not be fully read')
     return _install.PlanApplyOutcome(
         not problems,
         '; '.join(problems) if problems else 'selected native-memory sources imported',
     )
 
 
-def _run_native_memory_import(opts: InstallOptions) -> None:
-    """Compatibility wrapper for the resolve-then-apply native intake path."""
-    import daecore.setup.install as _install
-    plan = _install._resolve_native_memory_plan(opts)
-    _install._apply_native_memory_plan(plan, project_root=opts.project_root)
-
-
 def _print_native_memory_sources(sources) -> None:
     rows: list[tuple[str, str, str]] = []
     for source in sources:
-        label = 'Claude Code' if source.kind == 'claude-code' else 'Codex'
+        label = provider_for_kind(source.kind).display_name
         counts = ', '.join(
             f'{name}={count}' for name, count in sorted(source.prefix_counts.items())
         )
@@ -355,7 +409,7 @@ def _prompt_native_memory_sources(sources) -> list:
         )
 
         labels = [
-            ('Claude Code' if source.kind == 'claude-code' else 'Codex',
+            (provider_for_kind(source.kind).display_name,
              f'{len(source.files)} file' + ('s' if len(source.files) != 1 else ''),
              str(source.path),
              source)

@@ -317,9 +317,8 @@ def _apply_workspace_intake_plan(
 ) -> int:
     """Apply the exact workspace registration frozen into the install plan."""
     if plan.status == 'register' and plan.entry is not None:
-        # Registration and stanza authorship are one recoverable intake:
-        # the workspace's declared sources (legacy repo toml, if any) import
-        # into the configuration authority alongside the registry entry.
+        # Registration and stanza authorship are one recoverable intake. The
+        # convention-derived policy lands beside the registry entry.
         from daecore.cli.absorb_commands import perform_workspace_intake
 
         try:
@@ -350,7 +349,14 @@ def _apply_workspace_intake_plan(
         term.step(
             'ok',
             'registered workspace',
-            detail=f'{plan.entry.workspace_id} ({plan.entry.display_name})',
+            detail=(
+                f'{plan.entry.workspace_id} ({plan.entry.display_name})'
+                + (
+                    '; nothing to index yet'
+                    if plan.indexable is False
+                    else ''
+                )
+            ),
             stream=sys.stdout,
         )
         return 0
@@ -359,14 +365,6 @@ def _apply_workspace_intake_plan(
             'skip',
             'workspace already registered',
             detail=f'{plan.detail}; skipping intake',
-            stream=sys.stdout,
-        )
-        return 0
-    if plan.status == 'not-indexable':
-        term.step(
-            'skip',
-            plan.detail,
-            detail='skipping workspace intake',
             stream=sys.stdout,
         )
         return 0
@@ -461,8 +459,8 @@ def _apply_refresh_install_plan_inner(
     if plan.workspace_id is None:
         term.step(
             'skip',
-            'approved workspace is not registered',
-            detail='absorb declined or found no indexable content; skipping refresh',
+            'workspace refresh not needed',
+            detail='workspace intake was skipped or registered no indexable content',
             stream=sys.stdout,
         )
         return 0
@@ -490,7 +488,7 @@ def _apply_refresh_install_plan_inner(
         term.step(
             'skip',
             'approved workspace is not registered',
-            detail='absorb declined or found no indexable content; skipping refresh',
+            detail='the approved registration did not complete; skipping refresh',
             stream=sys.stdout,
         )
         return 0

@@ -12,7 +12,7 @@ the final-erasure engine:
   - ``commit_lifecycle_state(record, event=None)`` — an event-free repair or
     audited tier change whose fields do not enter the retrieval projection
   - the specialized atomic transactions (remember, correction, delivery
-    settlement, mirror reconciliation, import detach, permanent erasure,
+    settlement, mirror reconciliation, native-mirror removal, permanent erasure,
     portable import), each of which touches additional tables or carries its
     own idempotency and recovery contract
   - ``list_events()`` / ``list_edges()`` / ``last_observed_at()``
@@ -47,6 +47,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from daecore.evidence_identity import EvidenceKind
 from daecore.memory.backend_errors import (
     MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
@@ -488,6 +489,64 @@ class SqlcipherBackend:
                 f'{held_count} held; run `daecore doctor --verbose`'
             )
         return records
+
+    @staticmethod
+    def _native_mirror_record_ids_core(
+        conn: Any,
+        consent_key: str | None = None,
+    ) -> dict[str, tuple[str, ...]]:
+        """Return imported record ids by consent key without rehydrating rows.
+
+        Disconnect inventory must include held records that ordinary reads omit.
+        A typed imported row whose raw payload cannot identify its consent unit
+        makes exact cleanup impossible, so this boundary refuses instead of
+        reporting a falsely complete removal.
+        """
+
+        records: dict[str, list[str]] = {}
+        for row in conn.execute(
+            'SELECT id, payload FROM records ORDER BY id'
+        ).fetchall():
+            record_id = str(row['id'])
+            try:
+                payload = json.loads(row['payload'])
+            except (TypeError, ValueError):
+                if record_id.startswith(EvidenceKind.IMPORTED.prefix):
+                    raise MemoryStoreIntegrityError(
+                        'native mirror inventory cannot classify held imported '
+                        f'record {record_id}; run `daecore doctor --verbose`'
+                    ) from None
+                continue
+            if not isinstance(payload, dict) or payload.get('origin') != 'imported':
+                continue
+            metadata = payload.get('metadata')
+            family = (
+                metadata.get('_daecore_source_consent_key')
+                if isinstance(metadata, dict)
+                else None
+            )
+            if not isinstance(family, str) or not family:
+                raise MemoryStoreIntegrityError(
+                    'native mirror inventory cannot classify imported record '
+                    f'{record_id}; run `daecore doctor --verbose`'
+                )
+            if consent_key is None or family == consent_key:
+                records.setdefault(family, []).append(record_id)
+        return {
+            family: tuple(record_ids)
+            for family, record_ids in records.items()
+        }
+
+    def read_native_mirror_record_ids(
+        self,
+        consent_key: str | None = None,
+    ) -> dict[str, tuple[str, ...]]:
+        """Return exact native-mirror identities, including held rows."""
+
+        return self._native_mirror_record_ids_core(
+            self._connection(),
+            consent_key,
+        )
 
     def preview_record_population(self) -> RecordPopulationPreview:
         """Decode readable rows without creating holds or mutating the store."""
@@ -1050,27 +1109,31 @@ class SqlcipherBackend:
             raise
 
     @_requires_store_effect(Effect.MUTATE)
-    def commit_import_detach(self, record_ids: set[str]) -> int:
-        """Atomically remove one detached native-import family."""
+    def commit_native_mirror_removal(
+        self,
+        consent_key: str,
+        record_ids: set[str],
+    ) -> int:
+        """Atomically validate and remove one revoked native-source mirror."""
 
-        if not record_ids:
-            return 0
         conn = self._connection()
         ordered = sorted(record_ids)
-        placeholders = ','.join('?' for _ in ordered)
         try:
             conn.execute('BEGIN IMMEDIATE')
-            existing = {
-                str(row['id'])
-                for row in conn.execute(
-                    f'SELECT id FROM records WHERE id IN ({placeholders})',
-                    ordered,
-                ).fetchall()
-            }
-            if existing != record_ids:
-                raise ValueError(
-                    'native import family changed after detach planning; re-run the plan'
+            current_ids = set(
+                self._native_mirror_record_ids_core(conn, consent_key).get(
+                    consent_key,
+                    (),
                 )
+            )
+            if current_ids != record_ids:
+                raise ValueError(
+                    'native mirror changed after removal planning; re-run the plan'
+                )
+            if not ordered:
+                conn.commit()
+                return 0
+            placeholders = ','.join('?' for _ in ordered)
             conn.execute(
                 "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
                 'AND owner_id IN (SELECT event_id FROM events '

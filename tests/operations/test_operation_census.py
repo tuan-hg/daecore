@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 from daecore.operations.contract import Authority, Effect, Idempotency
 from daecore.operations.registry import (
@@ -13,6 +14,7 @@ from daecore.operations.registry import (
     MCP_ENTRYPOINT_OPERATION_TYPES,
     OPERATION_REGISTRY,
     REPAIR_OPERATION_TYPES,
+    operation_type_for_cli,
 )
 from tests.architecture import _census
 
@@ -212,9 +214,32 @@ def test_absorb_has_one_permissioned_mutation_boundary() -> None:
 def test_sync_modes_that_restart_declare_runtime_replacement() -> None:
     for operation_type in CLI_ENTRYPOINT_OPERATION_TYPES['sync']:
         descriptor = OPERATION_REGISTRY[operation_type]
-        if operation_type.endswith('.status'):
-            continue
-        assert descriptor.permits(Authority.RUNTIME, Effect.REPLACE), operation_type
+        if operation_type.endswith(('.auto', '.off')):
+            assert descriptor.permits(Authority.RUNTIME, Effect.REPLACE), operation_type
+        else:
+            assert not descriptor.permits(Authority.RUNTIME, Effect.REPLACE), operation_type
+
+
+def test_sync_consent_preview_is_read_only_and_apply_owns_the_writes() -> None:
+    for action in ('connect', 'disconnect'):
+        preview_type = operation_type_for_cli(SimpleNamespace(
+            cmd='sync', sync_action=action, dry_run=True,
+        ))
+        apply_type = operation_type_for_cli(SimpleNamespace(
+            cmd='sync', sync_action=action, dry_run=False,
+        ))
+        preview = OPERATION_REGISTRY[preview_type]
+        apply = OPERATION_REGISTRY[apply_type]
+
+        assert preview_type.endswith(f'.{action}.preview')
+        assert preview.idempotency is Idempotency.READ_ONLY
+        assert preview.permits(Authority.CONFIGURATION, Effect.OBSERVE)
+        assert preview.permits(Authority.CANONICAL_STORE, Effect.OBSERVE)
+        assert not preview.permits(Authority.CONFIGURATION, Effect.MUTATE)
+        assert not preview.permits(Authority.CANONICAL_STORE, Effect.MUTATE)
+        assert apply_type.endswith(f'.{action}.apply')
+        assert apply.permits(Authority.CONFIGURATION, Effect.MUTATE)
+        assert apply.permits(Authority.CANONICAL_STORE, Effect.MUTATE)
 
 
 def test_drift_state_writer_descriptors_declare_control_plane_mutation() -> None:

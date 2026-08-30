@@ -236,6 +236,54 @@ def qualified_name(display_name: str, workspace_id: str) -> str:
     return f"{display_name}@{short_suffix(workspace_id)}"
 
 
+def mint_workspace_source_ref(display_name: str, workspace_id: str) -> str:
+    """Mint the stable human selector stored with one workspace."""
+    if not display_name or not workspace_id:
+        raise ValueError(
+            'workspace source_ref requires a display name and workspace identity'
+        )
+    return qualified_name(display_name, workspace_id)
+
+
+def validate_workspace_source_ref(source_ref: str, workspace_id: str) -> None:
+    """Require the fixed workspace suffix while allowing a preserved name."""
+    name, separator, suffix = source_ref.rpartition('@')
+    if not separator or not name or suffix != short_suffix(workspace_id):
+        raise ValueError(
+            f'workspace source_ref {source_ref!r} does not match {workspace_id!r}'
+        )
+
+
+def reject_workspace_source_ref_collisions(
+    records: list[tuple[str, str]],
+) -> None:
+    """Refuse one human selector naming two different workspaces."""
+    seen: dict[str, str] = {}
+    for source_ref, workspace_id in records:
+        prior = seen.get(source_ref)
+        if prior is not None and prior != workspace_id:
+            raise ValueError(
+                f'source_ref {source_ref!r} collides between {prior!r} and '
+                f'{workspace_id!r}; this is an integrity failure'
+            )
+        seen[source_ref] = workspace_id
+
+
+def reject_workspace_suffix_collisions(
+    records: list[tuple[str, str]],
+) -> None:
+    """Refuse one displayed suffix naming two workspace identities."""
+    seen: dict[str, str] = {}
+    for suffix, workspace_id in records:
+        prior = seen.get(suffix)
+        if prior is not None and prior != workspace_id:
+            raise ValueError(
+                f'workspace suffix {suffix!r} collides between {prior!r} and '
+                f'{workspace_id!r}; this is an integrity failure'
+            )
+        seen[suffix] = workspace_id
+
+
 def split_qualified_name(token: str) -> tuple[str, str] | None:
     """Split ``NAME@SUFFIX`` into its parts, or None when unqualified."""
     name, sep, suffix = token.rpartition("@")
@@ -251,9 +299,13 @@ __all__ = [
     "describe_root",
     "is_workspace_id",
     "mint_workspace_id",
+    "mint_workspace_source_ref",
     "normalize_root",
     "qualified_name",
+    "reject_workspace_source_ref_collisions",
+    "reject_workspace_suffix_collisions",
     "root_key",
     "short_suffix",
     "split_qualified_name",
+    "validate_workspace_source_ref",
 ]

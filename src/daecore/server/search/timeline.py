@@ -128,9 +128,21 @@ def _memory_timeline_items(
     at = utc_now()
     store = _s._get_memory_store()
 
+    records = store.list_records(include_inactive=True)
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.native_import import consent_state
+    from daecore.sync.consent import imported_record_is_eligible
+
+    consent = (
+        consent_state()
+        if any(record.origin is Origin.IMPORTED for record in records)
+        else {}
+    )
     q_terms = _tokens(query_text)
     items: list[dict] = []
-    for record in store.list_records(include_inactive=True):
+    for record in records:
+        if not imported_record_is_eligible(record, consent):
+            continue
         if (
             not include_dormant
             and record.attention_state(at) is Attention.DORMANT

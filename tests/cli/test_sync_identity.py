@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.sync.identity import (
+    SOURCE_ID_PREFIX,
+    consent_identity_fields,
+    mint_native_source_ref,
+    native_source_id,
+)
+from daecore.workspace.identity import (
+    mint_workspace_source_ref,
+    reject_workspace_source_ref_collisions,
+    reject_workspace_suffix_collisions,
+    short_suffix,
+)
+
+
+def test_workspace_source_ref_is_name_at_suffix():
+    workspace_id = 'ws-zveyj3fxan6cedtwkp4ppksmay'
+    assert mint_workspace_source_ref('daecore', workspace_id) == (
+        f'daecore@{short_suffix(workspace_id)}'
+    )
+
+
+def test_native_source_id_is_stable_and_prefixed():
+    first = native_source_id('imported:codex')
+    second = native_source_id('imported:codex')
+    other = native_source_id('imported:claude-code:other')
+    assert first == second
+    assert first.startswith(SOURCE_ID_PREFIX)
+    assert first != other
+
+
+def test_native_source_refs_are_copyable():
+    assert mint_native_source_ref(kind='codex', consent_key='imported:codex') == 'codex'
+    assert mint_native_source_ref(
+        kind='claude-code',
+        consent_key='imported:claude-code:ws-zveyj3fxan6cedtwkp4ppksmay',
+        workspace_display='daecore',
+        workspace_id='ws-zveyj3fxan6cedtwkp4ppksmay',
+    ) == f'claude:daecore@{short_suffix("ws-zveyj3fxan6cedtwkp4ppksmay")}'
+    unregistered = mint_native_source_ref(
+        kind='claude-code',
+        consent_key='imported:claude-code:C--work-unregistered',
+    )
+    assert unregistered.startswith('claude:unregistered@')
+    assert 'C--work' not in unregistered
+
+
+def test_posix_workspace_name_with_backslash_remains_a_callable_source_ref():
+    from daecore.sync.consent import _reject_non_ref
+
+    workspace_id = 'ws-zveyj3fxan6cedtwkp4ppksmay'
+    source_ref = mint_native_source_ref(
+        kind='claude-code',
+        consent_key=f'imported:claude-code:{workspace_id}',
+        workspace_display=r'service\v2',
+        workspace_id=workspace_id,
+    )
+
+    _reject_non_ref(source_ref)
+    assert source_ref == r'claude:service\v2@zveyj3fx'
+
+
+def test_workspace_bound_claude_directories_share_one_ref():
+    values = {
+        mint_native_source_ref(
+            kind='claude-code',
+            consent_key=f'imported:claude-code:{unit}',
+            workspace_display='daecore',
+            workspace_id='ws-zveyj3fxan6cedtwkp4ppksmay',
+        )
+        for unit in ('root', 'nested-project')
+    }
+
+    assert values == {'claude:daecore@zveyj3fx'}
+
+
+def test_snapshot_keeps_healthy_rows_when_two_persisted_refs_collide(
+    monkeypatch,
+):
+    from daecore.daemon.sync_policy import SyncPolicy
+    from daecore.sync import snapshot
+    from daecore.sync.discovery import DiscoveredNativeSource
+
+    rows = tuple(
+        DiscoveredNativeSource(
+            source_id=f'src_{index:032x}',
+            source_ref='claude:collision',
+            kind='claude-code',
+            consent_key=f'imported:claude-code:project-{index}',
+            paths=(f'C:/claude/project-{index}/memory',),
+            segments=((f'C:/claude/project-{index}/memory', ''),),
+            workspace_id=None,
+            file_count=1,
+            readable=True,
+            scan_complete=True,
+            discovered_at='2026-08-29T00:00:00+00:00',
+        )
+        for index in (1, 2)
+    )
+    monkeypatch.setattr(
+        snapshot,
+        'read_sync_policy',
+        lambda: SyncPolicy(automatic=False, source='operator'),
+    )
+    monkeypatch.setattr(
+        snapshot,
+        '_bounded_watcher_evidence',
+        lambda: (False, {}),
+    )
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: SimpleNamespace(workspaces=()),
+    )
+    monkeypatch.setattr(
+        'daecore.memory.native_import.consent_state',
+        lambda: {},
+    )
+    monkeypatch.setattr(snapshot, 'read_native_discovery', lambda: rows)
+
+    loaded = snapshot.load_source_snapshot()
+
+    assert loaded.error is None
+    assert len(loaded.sources) == 2
+    assert {row.lifecycle for row in loaded.sources} == {'invalid'}
+    assert all('identity_error' in row.watcher for row in loaded.sources)
+
+
+def test_consent_identity_preserves_already_minted_fields():
+    minted = consent_identity_fields(
+        kind='codex',
+        consent_key='imported:codex',
+        existing={'source_id': 'src_keep', 'source_ref': 'kept-ref'},
+    )
+    assert minted == {'source_id': 'src_keep', 'source_ref': 'kept-ref'}
+
+
+def test_source_ref_collision_is_an_integrity_error():
+    with pytest.raises(ValueError, match='collides'):
+        reject_workspace_source_ref_collisions([
+            ('same@aaaaaaa1', 'ws-1'),
+            ('same@aaaaaaa1', 'ws-2'),
+        ])
+
+
+def test_workspace_suffix_collision_is_an_integrity_error():
+    with pytest.raises(ValueError, match='suffix'):
+        reject_workspace_suffix_collisions([
+            ('aaaaaaaa', 'ws-1'),
+            ('aaaaaaaa', 'ws-2'),
+        ])
+
+
+def test_full_discovery_watermark_survives_restart_and_partial_scans(
+    tmp_path, monkeypatch,
+):
+    from daecore.sync.discovery import (
+        FULL_DISCOVERY_INTERVAL_SECONDS,
+        persist_native_discovery,
+        read_native_discovery_state,
+        seconds_until_native_discovery,
+    )
+    from daecore.time_utils import parse_time
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    source = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=tmp_path / 'codex' / 'memories',
+        files=(),
+        readable=True,
+        scan_complete=True,
+    )
+    assert seconds_until_native_discovery() == 0.0
+
+    persist_native_discovery([source], complete_scan=True)
+    first = read_native_discovery_state()
+    completed = parse_time(first.last_complete_scan_at)
+    assert completed is not None
+    assert 0 < seconds_until_native_discovery(now=completed) <= (
+        FULL_DISCOVERY_INTERVAL_SECONDS
+    )
+
+    persist_native_discovery([source], complete_scan=False)
+    second = read_native_discovery_state()
+    assert second.last_complete_scan_at == first.last_complete_scan_at
+    assert second.sources[0].segments == ((str(source.path), ''),)
+    assert seconds_until_native_discovery(
+        now=completed + timedelta(seconds=FULL_DISCOVERY_INTERVAL_SECONDS + 1)
+    ) == 0.0
+
+
+def test_partial_discovery_replaces_a_case_only_path_alias(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.sync.discovery import (
+        persist_native_discovery,
+        read_native_discovery,
+    )
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    monkeypatch.setattr('daecore.workspace.identity._FOLD_ROOT_CASE', True)
+    path = str(tmp_path / 'Codex' / 'Memories')
+    source = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=Path(path),
+        files=(),
+        readable=True,
+        scan_complete=True,
+        segment_key='',
+    )
+    persist_native_discovery([source], complete_scan=True)
+    alias = SimpleNamespace(**{**vars(source), 'path': Path(path.swapcase())})
+
+    persist_native_discovery([alias], complete_scan=False)
+
+    rows = read_native_discovery()
+    assert rows[0].paths == (path.swapcase(),)
+    assert rows[0].segments == ((path.swapcase(), ''),)
+
+
+@pytest.mark.parametrize(
+    ('field', 'value', 'message'),
+    [
+        ('source_id', 'src_wrong', 'source_id'),
+        ('source_ref', 'not-codex', 'source_ref'),
+    ],
+)
+def test_discovery_refuses_identity_fields_it_could_not_have_minted(
+    tmp_path,
+    monkeypatch,
+    field,
+    value,
+    message,
+):
+    from daecore.sync.discovery import (
+        NativeDiscoveryError,
+        discovery_path,
+        persist_native_discovery,
+        read_native_discovery,
+    )
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    source = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=tmp_path / 'codex' / 'memories',
+        files=(),
+        readable=True,
+        scan_complete=True,
+    )
+    persist_native_discovery([source], complete_scan=True)
+    payload = json.loads(discovery_path().read_text(encoding='utf-8'))
+    payload['sources'][0][field] = value
+    discovery_path().write_text(json.dumps(payload), encoding='utf-8')
+
+    with pytest.raises(NativeDiscoveryError, match=message):
+        read_native_discovery()

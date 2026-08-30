@@ -127,6 +127,7 @@ def _resolve_evidence(
     evidence_ref_resolver: EvidenceRefResolver | None,
     *,
     store: Any | None = None,
+    consent: dict[str, dict[str, Any]] | None = None,
 ) -> str | None:
     parsed = parse_lookup(ref)
     if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
@@ -137,14 +138,32 @@ def _resolve_evidence(
                     parsed.kind,
                     operation='durable correction evidence',
                 ).text
-                return canonical if records.get(canonical) is not None else None
+                record = records.get(canonical)
+                if record is None:
+                    return None
+                from daecore.sync.consent import imported_record_is_eligible
+
+                return (
+                    canonical
+                    if imported_record_is_eligible(record, consent)
+                    else None
+                )
             canonical = resolve_record_reference(
                 store,
                 ref,
                 expected=parsed.kind,
                 operation='durable correction evidence',
             )
-            return canonical if store.get(canonical) is not None else None
+            record = store.get(canonical)
+            if record is None:
+                return None
+            from daecore.sync.consent import imported_record_is_eligible
+
+            return (
+                canonical
+                if imported_record_is_eligible(record, consent)
+                else None
+            )
         except UnknownEvidenceReference:
             return None
     if parsed.kind is not EvidenceKind.CORPUS or evidence_ref_resolver is None:
@@ -173,10 +192,19 @@ def _check_evidence(
         return None, MemoryActionRefusal(action, refusal.code, refusal.message)
     assert refs is not None
     canonical: list[str] = []
+    consent: dict[str, dict[str, Any]] | None = None
     for ref in refs:
         try:
+            if parse_lookup(ref).kind is EvidenceKind.IMPORTED and consent is None:
+                from daecore.memory.native_import import consent_state
+
+                consent = consent_state()
             resolved = _resolve_evidence(
-                None, ref, evidence_ref_resolver, store=store
+                None,
+                ref,
+                evidence_ref_resolver,
+                store=store,
+                consent=consent,
             )
         except AmbiguousEvidenceReference as exc:
             return None, _refuse(
@@ -216,9 +244,19 @@ def ensure_evidence_refs_available(
 ) -> None:
     """Recheck prepared refs against the fresh commit snapshot."""
 
+    consent: dict[str, dict[str, Any]] | None = None
     for ref in evidence_refs or ():
         try:
-            resolved = _resolve_evidence(records, ref, evidence_ref_resolver)
+            if parse_lookup(ref).kind is EvidenceKind.IMPORTED and consent is None:
+                from daecore.memory.native_import import consent_state
+
+                consent = consent_state()
+            resolved = _resolve_evidence(
+                records,
+                ref,
+                evidence_ref_resolver,
+                consent=consent,
+            )
         except Exception as exc:  # noqa: BLE001 - commit boundary must stay domain-typed
             raise MemoryActionValidationError(
                 f"prepared evidence could not be rechecked: {ref!r}: {exc}"
@@ -293,6 +331,21 @@ def _target_records(
                 f"memory record {target_id!r} was not found.",
             )
         records.append(target)
+    from daecore.memory.coordinates import Origin
+    from daecore.sync.consent import imported_record_is_eligible
+
+    consent = None
+    if any(target.origin is Origin.IMPORTED for target in records):
+        from daecore.memory.native_import import consent_state
+
+        consent = consent_state()
+    for target in records:
+        if not imported_record_is_eligible(target, consent):
+            return None, None, _refuse(
+                action,
+                'action_preflight.source_disconnected',
+                f'memory record {target.id!r} belongs to a disconnected source.',
+            )
     return distinct, records, None
 
 

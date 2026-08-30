@@ -127,11 +127,6 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str |
             {'memory_cmd': 'tier', 'id': mem_ref('1'), 'mode': 'long'},
         ),
         (
-            ['daecore', 'memory', 'sync-native', '--confirm-detected', '--format', 'json'],
-            'cmd_memory_sync_native',
-            {'memory_cmd': 'sync-native', 'confirm_detected': True, 'format': 'json'},
-        ),
-        (
             ['daecore', 'memory', 'revert-correction', corr_ref('123'), '--reason', 'oops'],
             'cmd_correction_revert',
             {'cmd': 'memory', 'memory_cmd': 'revert-correction', 'correction_id': corr_ref('123'), 'reason': 'oops'},
@@ -281,12 +276,12 @@ def test_cli_commands_dispatch_to_expected_handler(
         seen.append(args)
         return 0
 
-    from daecore.cli.parser.dispatch import _forget_ordered_argv
+    from daecore.cli.parser.dispatch import _ordered_leaf_argv
 
     # Handler selection mirrors dispatch, including the forget token
     # normalization dispatch applies before parsing.
     tokens = argv[1:]
-    parsed = build_parser().parse_args(_forget_ordered_argv(tokens) or tokens)
+    parsed = build_parser().parse_args(_ordered_leaf_argv(tokens) or tokens)
     selected = _selected_handler(parsed)
     assert selected.name == handler_name
     owner = importlib.import_module(f'daecore.cli.{selected.module}')

@@ -38,8 +38,8 @@ REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 
 
 _CLI_PATHS = (
-    "store prune", "store export", "store import archive", "store import list",
-    "store import detach", "store backup", "store restore",
+    "store prune", "store export", "store import archive",
+    "store backup", "store restore",
     "store relocate",
     "reports stats", "reports audit", "reports monitoring",
     "reports ingestion", "reports telemetry",
@@ -53,7 +53,7 @@ _CLI_PATHS = (
     "maintenance status", "maintenance recover",
     "search", "remember", "memory search",
     "memory tier",
-    "memory map", "memory sync-native",
+    "memory map",
     "memory reclassify", "memory revert-correction",
 )
 
@@ -65,7 +65,11 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "uninstall": ("preview", "host", "system"),
     # Telemetry views read the query log; `--reset` truncates it.
     "reports telemetry": ("view", "reset"),
-    "sync": ("manual", "auto", "off", "status"),
+    "sync": (
+        "manual", "auto", "off", "status",
+        "connect.preview", "connect.apply",
+        "disconnect.preview", "disconnect.apply",
+    ),
     # One leaf, three authorities: scheduling seals a pending erasure,
     # status is a pure journal read, and undo cancels a pending request.
     # Due execution never runs under these types; it is the registered
@@ -365,12 +369,11 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "sync": {
         "manual": {
             "claims": _claims(
-                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CONFIGURATION, Effect.MUTATE),
                 (Authority.CANONICAL_STORE, Effect.MUTATE),
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
                 (Authority.CONTROL_PLANE, Effect.MUTATE),
-                (Authority.RUNTIME, Effect.REPLACE),
             ),
             "resource": "model-heavy",
         },
@@ -401,6 +404,32 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             "safe": True,
             "idempotency": Idempotency.READ_ONLY,
         },
+        "connect.preview": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            ),
+            "idempotency": Idempotency.READ_ONLY,
+        },
+        "connect.apply": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+            ),
+        },
+        "disconnect.preview": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            ),
+            "idempotency": Idempotency.READ_ONLY,
+        },
+        "disconnect.apply": {
+            "claims": _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+            ),
+        },
     },
     "maintenance recover": {
         "preview": _SAFE_CONTROL_MUTATE,
@@ -410,7 +439,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "enable": _CONTROL_WRITE,
     # Read-only surfaces.
     "store export": _READ,
-    "store import list": _READ,
     "reports stats": _READ,
     "reports audit": _READ,
     "reports monitoring": _READ,
@@ -452,14 +480,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # The hidden tier recovery action appends a typed event when mode changes
     # and rematerializes one record; it writes the canonical store only.
     "memory tier": _STORE_WRITE,
-    "memory sync-native": _STORE_WRITE,
-    "store import detach": {
-        "claims": _claims(
-            (Authority.CONFIGURATION, Effect.MUTATE),
-            (Authority.CANONICAL_STORE, Effect.MUTATE),
-            (Authority.INDEX_GENERATION, Effect.OBSERVE),
-        ),
-    },
     "memory revert-correction": _STORE_WRITE,
     # Store maintenance verbs that touch recovery artifacts. Pruning deletes
     # superseded generations and crash orphans: recovery-artifact destruction
@@ -694,7 +714,13 @@ def _cli_descriptor(path: str, operation_type: str) -> OperationDescriptor:
         )
     spec = _CLI_AUTHORITY[path]
     if "claims" not in spec:
-        spec = spec[operation_type.rsplit(".", 1)[-1]]
+        base = _op("cli", path)
+        prefix = f"{base}."
+        if not operation_type.startswith(prefix):
+            raise RuntimeError(
+                f"operation {operation_type!r} is not a variant of {base!r}"
+            )
+        spec = spec[operation_type.removeprefix(prefix)]
     return _descriptor(operation_type, initiator=Initiator.CLI, **spec)
 
 
@@ -810,6 +836,10 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             )
             if name == "projection-outbox"
             else _INDEX_WRITE_CLAIMS if name in background_index
+            else _claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
+            ) if name == "native-memory-sync"
             else _STORE_WRITE_CLAIMS if name in background_store
             else _READ_CLAIMS
         )
@@ -1253,6 +1283,12 @@ def operation_type_for_cli(args: Any) -> str:
     if path == "store relocate":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if path == "sync":
+        action = getattr(args, "sync_action", None)
+        if action == "status":
+            return f"{base}.{action}"
+        if action in {"connect", "disconnect"}:
+            suffix = "preview" if bool(getattr(args, "dry_run", False)) else "apply"
+            return f"{base}.{action}.{suffix}"
         mode = str(getattr(args, "sync_mode", "manual") or "manual")
         return f"{base}.{mode}"
     if path == "forget":

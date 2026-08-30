@@ -260,12 +260,26 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
         ))
 
 
-def test_mirrored_record_exposes_no_daecore_lineage(tmp_path):
+def test_mirrored_record_exposes_no_daecore_lineage(tmp_path, monkeypatch):
+    from daecore.sync.consent import grant_install_sources
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     store = MemoryStore(_config(tmp_path))
+    source_path = tmp_path / 'codex' / 'memories'
+    source_path.mkdir(parents=True)
+    grant_install_sources([SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=source_path,
+        files=(),
+        segment_key='',
+    )])
     record = make_record(
         'imported mirror body',
         origin=Origin.IMPORTED,
-        origin_subtype='claude',
+        origin_subtype='codex',
+        metadata={'_daecore_source_consent_key': 'imported:codex'},
     )
     set_exact_record_state(store, [record])
 

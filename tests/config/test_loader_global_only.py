@@ -72,7 +72,7 @@ class TestRegistryErrorsStillRaise:
     def test_missing_required_field_raises(self, tmp_path):
         from daecore.workspace.registry import load_registry, registry_path
         registry_path().write_text(
-            'registry_version = 1\n\n[[workspaces]]\ndisplay_name = "x"\n',
+            'registry_version = 2\n\n[[workspaces]]\ndisplay_name = "x"\n',
             encoding='utf-8',
         )
         with pytest.raises(ValueError):

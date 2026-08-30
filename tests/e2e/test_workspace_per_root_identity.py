@@ -5,9 +5,9 @@ claim is about what a person gets when they register two checkouts of one
 repository: two workspaces, two corpora, and a refusal rather than a guess when
 their names collide.
 
-Sources are `embedding_eligible = false` so the build never invokes the
+The fixture clears `DAECORE_CLASSIFIER_DIR` so the build never loads the
 comprehension classifier; the workspace model is what is under test, not
-inference.
+inference. First intake uses convention discovery only.
 """
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ def _isolated_home(tmp_path, monkeypatch):
     home = tmp_path / "daecore-home"
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
     return home
 
 
@@ -50,16 +51,6 @@ def _make_repo(root: Path, *, remote: str, body: str) -> Path:
     docs = root / "docs"
     docs.mkdir(parents=True, exist_ok=True)
     (docs / "note.md").write_text(body, encoding="utf-8")
-    (root / "daecore.toml").write_text(
-        "schema_version = 1\n\n"
-        "[[sources]]\n"
-        'name = "docs"\n'
-        'path = "docs"\n'
-        'glob = "*.md"\n'
-        "recursive = true\n"
-        "embedding_eligible = false\n",
-        encoding="utf-8",
-    )
     _git(root, "init", "-q")
     _git(root, "config", "user.email", "probe@example.invalid")
     _git(root, "config", "user.name", "probe")

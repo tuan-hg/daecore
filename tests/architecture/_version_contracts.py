@@ -48,6 +48,14 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='semantic-identity', compatibility='golden-vector',
+        disposition='current',
+        test_owner='tests/workspace/test_registry_round_trip.py', rows={
+            'src/daecore/workspace/registry.py:REGISTRY_SIGNATURE_VERSION':
+                'workspace.membership-signature',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/workspace/test_reattach.py', rows={
             'src/daecore/workspace/reattach.py:SCHEMA_VERSION': 'workspace.reattach-journal',
@@ -289,6 +297,20 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_native_import.py', rows={
+            'src/daecore/memory/native_import/__init__.py:CONSENT_SCHEMA_VERSION':
+                'memory.native-import-consent',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_sync_identity.py', rows={
+            'src/daecore/sync/discovery.py:DISCOVERY_SCHEMA_VERSION':
+                'sync.native-discovery',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_erasure_ledger.py', rows={
             'src/daecore/memory/erasure_ledger.py:ERASURE_LEDGER_SCHEMA_VERSION':
                 'memory.erasure-ledger',
@@ -299,6 +321,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner='tests/cli/test_cli_forget.py', rows={
             'src/daecore/cli/forget_commands.py:FORGET_RESULT_SCHEMA_VERSION':
                 'cli.forget-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_sync_command.py', rows={
+            'src/daecore/sync/result.py:SYNC_RESULT_SCHEMA_VERSION':
+                'cli.sync-result',
         },
     ),
     **_group(
@@ -314,8 +343,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'config.geometry-identity',
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
                 'daemon.sync-policy',
-            'src/daecore/memory/native_import/__init__.py:CONSENT_SCHEMA_VERSION':
-                'memory.native-import-consent',
             'src/daecore/retrieval/indexer.py:_DISCOVERY_INVENTORY_SCHEMA':
                 'retrieval.discovery-inventory',
             'src/daecore/retrieval/workspace_resolution.py:_WORKSPACE_MANIFEST_SCHEMA':
@@ -478,23 +505,24 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.append-only-event-subject-invalid.v2': 'assurance-maintenance',
     'daecore.append-only-event-subject.v2': 'assurance-maintenance',
     'daecore.assurance-controller-subject.v1': 'assurance-maintenance',
-    'daecore.deep-subject.v1': 'assurance-maintenance',
+    'daecore.deep-subject.v2': 'assurance-maintenance',
     'daecore.deep-unsealed-subject.v1': 'assurance-maintenance',
     'daecore.embed-model.v1': 'current',
     'daecore.encryption-assurance-subject.v1': 'assurance-maintenance',
     'daecore.host-assurance.v1': 'assurance-maintenance',
-    'daecore.memory-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.memory-assurance-subject.v2': 'assurance-maintenance',
     'daecore.model-artifact-manifest.v1': 'current',
     'daecore.model-assurance.v1': 'assurance-maintenance',
     'daecore.model-bundle-verified.v2': 'current',
+    'daecore.native-source.v1': 'current',
     'daecore.recovery-assurance-subject.v1': 'backup-custody',
     'daecore.rerank-passage-geometry.v1': 'retrieval-evaluation',
     'daecore.rerank-ranking-contract.v1': 'retrieval-evaluation',
     'daecore.rerank-serving-realization.v2': 'retrieval-evaluation',
-    'daecore.retrieval-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.retrieval-assurance-subject.v2': 'assurance-maintenance',
     'daecore.runtime-assurance-subject.v1': 'assurance-maintenance',
     'daecore.service-assurance-subject.v1': 'assurance-maintenance',
-    'daecore.storage-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.storage-assurance-subject.v2': 'assurance-maintenance',
     'daecore.transport-assurance-subject.v1': 'assurance-maintenance',
     'qrel-target.corpus-passage.v1': 'retrieval-evaluation',
     'qrel-target.corpus.v1': 'retrieval-evaluation',
@@ -510,6 +538,7 @@ ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
     'daecore.embed-model.v1': 'tests/inference/test_model_registry.py',
     'daecore.model-artifact-manifest.v1': 'tests/inference/test_model_assets.py',
     'daecore.model-bundle-verified.v2': 'tests/inference/test_model_assets.py',
+    'daecore.native-source.v1': 'tests/cli/test_sync_identity.py',
     'query_result_withdrawal.v1.': 'tests/memory/test_projection_outbox.py',
 }
 
@@ -565,18 +594,19 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/inference/assurance.py:constructor:declaration_version=1': 2,
         "src/daecore/inference/assurance_provider.py:default:provider_version='1'": 2,
         'src/daecore/memory/assurance.py:constructor:declaration_version=1': 1,
-        "src/daecore/memory/assurance_provider.py:default:provider_version='2'": 1,
+        "src/daecore/memory/assurance_provider.py:default:provider_version='3'": 1,
         'src/daecore/observability/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/observability/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/operations/contract.py:default:schema_version=1': 1,
         'src/daecore/operations/recovery.py:writer:schema_version=1': 2,
         'src/daecore/operations/resource_posture.py:writer:schema_version=1': 1,
         'src/daecore/retrieval/assurance.py:constructor:declaration_version=1': 1,
-        "src/daecore/retrieval/assurance_provider.py:default:provider_version='1'": 1,
+        "src/daecore/retrieval/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/setup/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/setup/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/storage/assurance.py:constructor:declaration_version=1': 1,
-        "src/daecore/storage/assurance_provider.py:default:provider_version='1'": 2,
+        "src/daecore/storage/assurance_provider.py:default:provider_version='1'": 1,
+        "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 1,
     }),
     **_literal_group(disposition='backup-custody', rows={
         'src/daecore/backup/checkpoint/engine.py:reader:version=1': 1,
@@ -614,9 +644,11 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='source-sync', rows={
         'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,
         'src/daecore/config/application.py:writer:schema_version=1': 2,
+        'src/daecore/memory/native_import/consent.py:reader:stored_schema=1': 1,
         'src/daecore/setup/install/planning.py:reader:schema_version=2': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
+        'src/daecore/workspace/registry.py:reader:raw_version=1': 1,
     }),
     **_literal_group(disposition='transfer', rows={
         'src/daecore/cli/portable_commands.py:writer:schema_version=1': 3,

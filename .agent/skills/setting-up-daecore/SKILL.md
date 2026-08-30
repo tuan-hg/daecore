@@ -48,6 +48,12 @@ does not consent to newly detected Claude Code or Codex native-memory sources.
 Use `--confirm-detected` only when the user explicitly approves every detected
 source.
 
+Native discovery is a closed catalog (currently Claude Code and Codex). After
+installation, bare `daecore sync` checks the full catalog immediately and the
+default-on daily pass repeats that check. Startup only refreshes consented
+roots. Newly detected sources remain unconsented until the user approves the
+exact `daecore sync connect SOURCE` action printed by `sync status`.
+
 The install orchestrator prepares models, wires selected hosts, registers the
 workspace, refreshes the shared index, and runs readiness checks. Its final
 verdict is meaningful:
@@ -166,7 +172,7 @@ mutates or deletes the host's native-memory files.
 ## 5. Verify the result
 
 ```bash
-daecore sync --status
+daecore sync status
 daecore doctor
 daecore reports stats
 ```

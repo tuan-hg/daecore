@@ -35,7 +35,7 @@ from daecore.observability.semconv import validate_event_record
 from daecore.server import _state
 from daecore.server.lifecycle import _get_config
 
-NATIVE_MEMORY_PERIODIC_SYNC_INTERVAL_SECONDS = 24 * 60 * 60
+NATIVE_DISCOVERY_RETRY_SECONDS = 5 * 60
 CORPUS_CHANGE_QUEUE_LIMIT = 2048
 NATIVE_CHANGE_QUEUE_LIMIT = 256
 
@@ -917,7 +917,7 @@ def _rebuild_all_for_config_change() -> bool:
     return True
 
 
-def _apply_native_memory_event(abs_path: Path, source) -> bool:
+def _apply_native_memory_event(abs_path: Path, sources) -> bool:
     """Synchronize the consented native-memory source containing ``abs_path``."""
     config = _get_config()
     t0 = time.perf_counter()
@@ -930,9 +930,12 @@ def _apply_native_memory_event(abs_path: Path, source) -> bool:
             import_native_memory_sources,
         )
         from daecore.server import _get_memory_store
+        source_group = tuple(sources)
         positive_paths = (
             (abs_path,)
-            if source.readable and not abs_path.exists()
+            if source_group
+            and all(source.readable for source in source_group)
+            and not abs_path.exists()
             else ()
         )
         reconciliation = NativeReconciliation(
@@ -946,9 +949,10 @@ def _apply_native_memory_event(abs_path: Path, source) -> bool:
         with _state._rebuild_lock:
             report = import_native_memory_sources(
                 config,
-                [source],
+                list(source_group),
                 store=_get_memory_store(),
                 reconciliation=reconciliation,
+                complete_source_set=False,
             )
     except Exception as e:  # noqa: BLE001 - watcher must never crash
         print(
@@ -1438,20 +1442,20 @@ def _recover_corpus_scope(scope: str, payload: Config | _CorpusRecoveryRequest):
     return QueueOutcome.APPLIED
 
 
-def _recover_native_scope(scope: str, source):
+def _recover_native_scope(scope: str, sources):
     from daecore.daemon.maintenance.quiescence import background_mutation_unit
     from daecore.server.change_queue import QueueOutcome
 
     with background_mutation_unit('native-memory-sync') as admitted:
         if not admitted:
             return _refused_queue_outcome()
-        # ``scope`` is the consented source ROOT, not a changed file: overflow
-        # collapsed the per-file observations, so no positive-removal evidence
-        # exists to pass. The full-source sync inside is authoritative either
-        # way; records whose files were deleted during the burst withdraw via
-        # multi-epoch absence confirmation, deliberately — one recovery pass
-        # must not fabricate per-file deletion evidence it never observed.
-        if not _apply_native_memory_event(Path(scope), source):
+        # ``scope`` is one consented physical root, not a changed file:
+        # overflow collapsed the per-file observations, so no positive-removal
+        # evidence exists to pass. The route scan is authoritative only for
+        # that root; sibling roots in the same consent unit remain untouched.
+        # Missing records withdraw through multi-epoch absence confirmation —
+        # one recovery pass must not fabricate deletion evidence it never saw.
+        if not _apply_native_memory_event(Path(scope), sources):
             return QueueOutcome.RETRY
     _append_reindex_event({
         'kind': 'native_watcher_recovered',
@@ -1514,11 +1518,11 @@ def _enqueue_event(abs_path: str) -> None:
                 refresh_native_memory_source,
             )
             if is_importable_native_memory_file(route.kind, path):
-                source = refresh_native_memory_source(route)
+                source_group = (refresh_native_memory_source(route),)
                 native_queue = _native_change_queue(config)
                 if native_queue is not None:
                     native_queue.enqueue(
-                        str(path), scope=str(route.path), payload=source,
+                        str(path), scope=str(route.path), payload=source_group,
                     )
                 return
         except Exception:  # noqa: BLE001 - native routing is best-effort
@@ -1622,6 +1626,12 @@ def watcher_health_snapshot() -> dict[str, object]:
         native_state = 'policy_error'
     elif enabled is False:
         native_state = 'disabled'
+    elif (
+        _state._native_watcher_started
+        and _state._native_watcher_watch_count
+        < _state._native_watcher_requested_watch_count
+    ):
+        native_state = 'partial'
     elif _state._native_watcher_started:
         native_state = 'active'
     elif _state._lifecycle_stopping.is_set():
@@ -1661,19 +1671,6 @@ def _close_change_queues(*, drain: bool = False) -> None:
             queue.close(drain=drain)
 
 
-def _consented_native_memory_sources(config: Config) -> list:
-    try:
-        from daecore.memory.native_import import (
-            consented_native_memory_sources,
-        )
-        # Installation-global: the daemon reconciles every consented native
-        # source, not just those under the repo it was started from.
-        del config
-        return consented_native_memory_sources()
-    except Exception:  # noqa: BLE001 - native sync is best-effort
-        return []
-
-
 def _consented_native_memory_routes(config: Config) -> list:
     """Read cheap event-routing descriptors from consent, without tree scans.
 
@@ -1684,10 +1681,8 @@ def _consented_native_memory_routes(config: Config) -> list:
     """
     global _native_routes_memo
     try:
-        from daecore.memory.native_import import (
-            _consent_path,
-            consented_native_memory_routes,
-        )
+        from daecore.memory.native_import import consented_native_memory_routes
+        from daecore.memory.native_import.consent import _consent_path
 
         del config
         identity = _stat_identity(_consent_path())
@@ -1875,6 +1870,8 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
 
 def _resolve_native_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     """Resolve consented native-memory roots for their separate observer."""
+    from daecore.workspace.identity import root_key
+
     roots: dict[str, Path] = {}
     for source in _consented_native_memory_routes(config):
         try:
@@ -1882,7 +1879,7 @@ def _resolve_native_watch_specs(config: Config) -> list[tuple[Path, bool]]:
         except OSError:
             continue
         if root.exists() and root.is_dir():
-            roots.setdefault(os.path.normcase(str(root)), root)
+            roots.setdefault(root_key(root), root)
     return [(root, True) for root in roots.values()]
 
 
@@ -1935,6 +1932,59 @@ def _ensure_corpus_watch_coverage() -> None:
             _state._watcher_watch_count += 1
 
 
+def _ensure_native_watch_coverage() -> None:
+    """Reconcile native watches after consent changes without a restart."""
+    if _state._lifecycle_stopping.is_set() or not _automatic_sync_enabled():
+        return
+    if not _state._native_watcher_started:
+        try:
+            config = _get_config()
+        except Exception:  # noqa: BLE001 - the next lifecycle tick retries
+            return
+        _start_native_memory_watcher(config)
+        return
+    observer = _state._native_watcher_observer
+    handler = _state._native_watcher_handler
+    config = _state._native_watcher_root_config
+    if observer is None or handler is None or config is None:
+        return
+    try:
+        specs = _resolve_native_watch_specs(config)
+    except Exception as exc:  # noqa: BLE001 - keep existing coverage alive
+        _append_native_watcher_failed(str(exc))
+        return
+    from daecore.workspace.identity import root_key
+
+    watches = _state._native_watcher_watches
+    if watches is None:
+        watches = {}
+        _state._native_watcher_watches = watches
+    _state._native_watcher_requested_watch_count = len(specs)
+    desired = {root_key(path) for path, _recursive in specs}
+    for key in tuple(watches):
+        if key in desired:
+            continue
+        try:
+            observer.unschedule(watches[key])
+        except Exception as exc:  # noqa: BLE001 - keep the still-live watch visible
+            _append_native_watcher_failed(
+                f'cannot stop obsolete native-memory watch {key}: {exc}'
+            )
+        else:
+            del watches[key]
+    for path, recursive in specs:
+        key = root_key(path)
+        if key in watches:
+            continue
+        try:
+            watch = observer.schedule(handler, str(path), recursive=recursive)
+        except Exception as exc:  # noqa: BLE001 - one source cannot stop others
+            _append_native_watcher_failed(f'cannot watch {path}: {exc}')
+        else:
+            watches[key] = watch
+    _state._native_watcher_watch_count = len(desired & set(watches))
+
+
 def _startup_changed_paths(config: Config) -> list[Path]:
     """Paths changed while offline across every watched corpus config.
 
@@ -1985,10 +2035,9 @@ def _native_import_mutation_scope(_source, _item):
     raise RuntimeError('native memory synchronization stopped with the daemon')
 
 
-def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
-    sources = _consented_native_memory_sources(config)
+def _sync_native_memory_owned(config: Config, sources, *, startup: bool = True) -> bool:
     if not sources:
-        return
+        return True
     t0 = time.perf_counter()
     try:
         from daecore.memory.native_import import import_native_memory_sources
@@ -2011,7 +2060,7 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
             'chunk_count': 0,
             'error': str(e),
         })
-        return
+        return False
     duration_ms = int((time.perf_counter() - t0) * 1000)
     event = _native_sync_event(report, 'native-memory', duration_ms)
     if startup:
@@ -2024,38 +2073,124 @@ def _sync_native_memory_owned(config: Config, *, startup: bool = True) -> None:
             f"{report.records_withdrawn} withdrawn)",
             file=sys.stderr,
         )
+    return not (
+        report.errors
+        or report.skipped_oversize
+        or report.transient_unavailable_sources
+    )
 
 
-def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> None:
+def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> bool:
     """Synchronize native memory through file-sized admission checkpoints."""
     if not _automatic_sync_enabled():
-        return
-    _sync_native_memory_owned(config, startup=startup)
+        return False
+    full_discovery_completed = False
+    try:
+        from daecore.memory.native_import import (
+            consent_state,
+            discover_native_memory_sources,
+            refresh_consented_native_memory_sources,
+            select_consented_native_memory_sources,
+        )
+        from daecore.sync.discovery import persist_native_discovery
+        from daecore.workspace.registry import load_registry
+
+        if startup:
+            sources = refresh_consented_native_memory_sources()
+        else:
+            from daecore.daemon.maintenance.quiescence import (
+                background_mutation_unit,
+            )
+
+            discovered = discover_native_memory_sources(include_empty=True)
+            registry = load_registry()
+            consent = consent_state()
+            with background_mutation_unit('native-memory-sync') as admitted:
+                if not admitted:
+                    return False
+                persist_native_discovery(
+                    discovered,
+                    complete_scan=True,
+                    workspace_display={
+                        entry.workspace_id: entry.display_name
+                        for entry in (
+                            registry.workspaces if registry is not None else ()
+                        )
+                    },
+                    existing_consent=consent,
+                )
+            full_discovery_completed = True
+            sources = select_consented_native_memory_sources(
+                discovered,
+                state=consent,
+                include_all_consent=True,
+            )
+    except Exception as exc:  # noqa: BLE001 - catch-up still runs from persisted consent
+        print(f'daecore: native memory discovery skipped ({exc})', file=sys.stderr)
+        try:
+            from daecore.memory.native_import import refresh_consented_native_memory_sources
+
+            sources = refresh_consented_native_memory_sources()
+        except Exception as fallback_exc:  # noqa: BLE001 - watcher remains best-effort
+            print(
+                f'daecore: consented native memory scan skipped ({fallback_exc})',
+                file=sys.stderr,
+            )
+            sources = []
+    synchronized = _sync_native_memory_owned(config, sources, startup=startup)
+    return synchronized and (startup or full_discovery_completed)
 
 
 def _start_periodic_native_memory_sync(config: Config) -> None:
-    """Start the daily native-memory reconciliation loop."""
+    """Start restart-stable daily full discovery in a background thread."""
     with _state._native_memory_sync_thread_started_lock:
         if _state._native_memory_sync_thread_started:
             return
         _state._native_memory_sync_thread_started = True
 
-    def _loop() -> None:
+    threading.Thread(
+        target=_run_periodic_native_memory_sync,
+        args=(config,),
+        name='daecore-native-memory-sync',
+        daemon=True,
+    ).start()
+
+
+def _run_periodic_native_memory_sync(config: Config) -> None:
+    """Run daily discovery, retrying a failed pass before reading its watermark."""
+    while True:
+        if not _automatic_sync_enabled():
+            return
+        try:
+            from daecore.sync.discovery import seconds_until_native_discovery
+
+            delay = seconds_until_native_discovery()
+        except Exception as e:  # noqa: BLE001 - background loop is best-effort
+            print(
+                f"daecore: native discovery schedule unreadable ({e})",
+                file=sys.stderr,
+            )
+            delay = 0.0
+        if delay > 0:
+            time.sleep(delay)
+        if not _automatic_sync_enabled():
+            return
         while True:
-            time.sleep(NATIVE_MEMORY_PERIODIC_SYNC_INTERVAL_SECONDS)
             try:
-                _sync_native_memory_on_startup(config, startup=False)
+                completed = _sync_native_memory_on_startup(
+                    config, startup=False,
+                )
             except Exception as e:  # noqa: BLE001 - background loop is best-effort
                 print(
                     f"daecore: periodic native memory sync skipped ({e})",
                     file=sys.stderr,
                 )
-
-    threading.Thread(
-        target=_loop,
-        name='daecore-native-memory-sync',
-        daemon=True,
-    ).start()
+                completed = False
+            if not _automatic_sync_enabled():
+                return
+            if completed:
+                break
+            time.sleep(NATIVE_DISCOVERY_RETRY_SECONDS)
 
 
 def _start_native_memory_sync() -> None:
@@ -2063,7 +2198,7 @@ def _start_native_memory_sync() -> None:
 
     Deliberately independent of the corpus file watcher. This previously ran at
     the tail of ``_start_file_watcher``, which put it behind that function's
-    early returns — no ``watchdog`` package, no resolved corpus watch specs, a
+    early returns — no ``watchdog`` package, no resolved corpus watch specs,
     automatic sync being off, or a failed ``Observer.start()`` each silently
     took native memory down with it. Mirrored native sources have nothing to do
     with corpus watching, so a corpus-side problem must not strand them.
@@ -2124,13 +2259,15 @@ def _start_native_memory_watcher(config: Config) -> None:
                 f'native watcher could not be constructed: {exc}'
             )
             return
-        scheduled: list[tuple[Path, bool]] = []
+        from daecore.workspace.identity import root_key
+
+        scheduled: dict[str, object] = {}
         for path, recursive in specs:
             try:
-                observer.schedule(handler, str(path), recursive=recursive)
+                watch = observer.schedule(handler, str(path), recursive=recursive)
             except Exception:  # noqa: BLE001 - partial native coverage is observable
                 continue
-            scheduled.append((path, recursive))
+            scheduled[root_key(path)] = watch
         if not scheduled:
             _append_native_watcher_failed('every native-memory watch failed to schedule')
             return
@@ -2144,6 +2281,9 @@ def _start_native_memory_watcher(config: Config) -> None:
             observer.join(timeout=2.0)
             return
         _state._native_watcher_observer = observer
+        _state._native_watcher_handler = handler
+        _state._native_watcher_watches = scheduled
+        _state._native_watcher_root_config = config
         _state._native_watcher_started = True
         _state._native_watcher_watch_count = len(scheduled)
         _append_reindex_event({
@@ -2356,6 +2496,9 @@ def _native_watcher_supervisor(observer) -> None:
     with _state._native_watcher_started_lock:
         _state._native_watcher_started = False
         _state._native_watcher_observer = None
+        _state._native_watcher_handler = None
+        _state._native_watcher_watches = None
+        _state._native_watcher_root_config = None
         _state._native_watcher_watch_count = 0
 
 
@@ -2370,6 +2513,9 @@ def _stop_file_watchers() -> None:
     with _state._native_watcher_started_lock:
         native = _state._native_watcher_observer
         _state._native_watcher_observer = None
+        _state._native_watcher_handler = None
+        _state._native_watcher_watches = None
+        _state._native_watcher_root_config = None
         _state._native_watcher_started = False
         _state._native_watcher_watch_count = 0
     for observer in (corpus, native):

@@ -74,9 +74,21 @@ def assurance_declarations() -> FeatureDeclarations:
                 family_id="continuity.recall",
                 capability_id=_CAPABILITY_ID,
                 title="Continuity recall",
-                purpose="Retrieve relevant corpus and durable memory, recent continuity, or chronology.",
-                use_when="prior decisions, constraints, rationale, chronology, or indexed evidence could materially improve the work.",
-                avoid_when="the task is self-contained and no prior evidence could materially help.",
+                purpose=(
+                    "Retrieve corpus and memory. Installation owns initial native "
+                    "consent; ordinary sync catches up approved sources; sync connect "
+                    "is later consent; sync disconnect is terminal user revocation."
+                ),
+                use_when=(
+                    "Prior evidence could help, approved sources need catch-up, a later "
+                    "source needs sync connect SOURCE, or automatic sync must be "
+                    "repaired with sync --auto rather than treated as routine setup."
+                ),
+                avoid_when=(
+                    "Skip recall when the task is self-contained. Do not invent native "
+                    "consent or treat refresh as routine sync. Absorb registers one "
+                    "workspace; sync owns native-source policy and catch-up."
+                ),
             ),
         ),
     )

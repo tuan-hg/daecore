@@ -7,6 +7,7 @@ from daecore.workspace.registry import (  # noqa: F401
     Registry,
     WorkspaceEntry,
     load_registry,
+    load_registry_cached,
     registry_path,
     save_registry,
 )
@@ -62,6 +63,25 @@ def test_a_saved_registry_loads_back_as_the_same_value(tmp_path, monkeypatch):
     assert load_registry() == projected
 
 
+def test_cached_registry_identity_includes_the_home_path(tmp_path, monkeypatch):
+    first_home = tmp_path / 'first'
+    second_home = tmp_path / 'other'
+    timestamp_ns = 1_700_000_000_000_000_000
+
+    monkeypatch.setenv('DAECORE_HOME', str(first_home))
+    save_registry(Registry(workspaces=(_entry(pid='ws-aaa'),)))
+    os.utime(registry_path(), ns=(timestamp_ns, timestamp_ns))
+    assert load_registry_cached().get('ws-aaa') is not None
+
+    monkeypatch.setenv('DAECORE_HOME', str(second_home))
+    save_registry(Registry(workspaces=(_entry(pid='ws-bbb'),)))
+    os.utime(registry_path(), ns=(timestamp_ns, timestamp_ns))
+
+    loaded = load_registry_cached()
+    assert loaded.get('ws-bbb') is not None
+    assert loaded.get('ws-aaa') is None
+
+
 @pytest.mark.skipif(
     os.sep != '/', reason='backslash is a filename character only on POSIX',
 )
@@ -115,6 +135,18 @@ def test_a_root_path_is_never_invented_for_an_entry_that_has_none():
 
 
 class TestSignature:
+    def test_membership_signature_has_a_fixed_golden_vector(self):
+        registry = Registry(workspaces=(_entry(pid='ws-aaa'),))
+
+        assert registry.signature() == '9ff27995f5a9ccca'
+
+    def test_file_schema_version_does_not_rekey_membership(self):
+        entry = _entry(pid='ws-aaa')
+
+        assert Registry(workspaces=(entry,), registry_version=1).signature() == (
+            Registry(workspaces=(entry,), registry_version=999).signature()
+        )
+
     def test_membership_change_flips_signature(self):
         save_registry(Registry(workspaces=(_entry(pid="ws-aaa"),)))
         sig1 = load_registry().signature()

@@ -208,7 +208,7 @@ coalesces into the final pending state.
 
 An automatic configuration rebuild makes at most three attempts. If none
 publishes, Daecore records a durable installation-wide pause and continues
-serving the last good generation. `daecore sync --status` and `daecore doctor`
+serving the last good generation. `daecore sync status` and `daecore doctor`
 show the failure. Run `daecore sync` to retry the cache-aware build after fixing
 the cause; use `daecore refresh` when an explicit repair is needed.
 
@@ -220,7 +220,7 @@ returns, rebuilds it through the same generation path, and then starts corpus
 watching for subsequent file edits.
 
 If automatic sync is off, a valid save is still validated and backed up, but
-corpus work remains pending for `daecore sync`. `daecore sync --status` and
+corpus work remains pending for `daecore sync`. `daecore sync status` and
 `daecore doctor` show pending refresh, sync, restart, and setup actions.
 
 An invalid authority never overwrites the file and never replaces the served

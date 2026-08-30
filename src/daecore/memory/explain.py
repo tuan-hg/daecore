@@ -25,6 +25,12 @@ def explain_memory_record(
     record = store.get(memory_id)
     if record is None:
         raise MemoryExplainError(f"memory record not found: {memory_id}")
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if not imported_record_is_eligible(record):
+        raise MemoryExplainError(
+            f'memory record belongs to a disconnected native source: {memory_id}'
+        )
 
     metadata = dict(record.metadata or {})
     used_entities = _used_entities(record)

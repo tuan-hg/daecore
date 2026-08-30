@@ -32,8 +32,6 @@ def assurance_declarations() -> FeatureDeclarations:
         entrypoint_refs=(
             "cli:store export",
             "cli:store import archive",
-            "cli:store import detach",
-            "cli:store import list",
             "cli:store prune",
             "cli:store relocate",
             "cli:store restore",

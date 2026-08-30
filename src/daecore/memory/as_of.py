@@ -215,6 +215,7 @@ def apply_as_of(
     at: datetime,
     store: Any,
     *,
+    consent: dict | None = None,
     now: datetime | None = None,
 ) -> tuple[list[dict], int, int, int]:
     """Rewrite a recall result list to the versions current at ``at``.
@@ -237,13 +238,26 @@ def apply_as_of(
     out: list[dict] = []
     seen_heads: set[str] = set()
     substituted = dropped = expanded = 0
+    loaded_consent = consent
+
+    def eligible(record: MemoryRecord) -> bool:
+        nonlocal loaded_consent
+        from daecore.memory.coordinates import Origin
+        from daecore.sync.consent import imported_record_is_eligible
+
+        if record.origin is Origin.IMPORTED and loaded_consent is None:
+            from daecore.memory.native_import import consent_state
+
+            loaded_consent = consent_state()
+        return imported_record_is_eligible(record, loaded_consent)
+
     for item in items:
         mid = item.get('memory_id')
         if not mid:
             out.append(item)
             continue
         record = store.get(mid)
-        if record is None:
+        if record is None or not eligible(record):
             # Fail-closed: a memory row that can't be loaded can't be
             # time-bounded, so it must not surface as the belief at T. This is
             # what stops a current/pending overlay row (no durable record) from
@@ -251,6 +265,9 @@ def apply_as_of(
             dropped += 1
             continue
         head = _to_head(store, record)
+        if not eligible(head):
+            dropped += 1
+            continue
         if head.id in seen_heads:
             dropped += 1  # this thread already resolved (e.g. a timeline dup)
             continue
@@ -260,7 +277,11 @@ def apply_as_of(
         # that was current at ``at`` but has since gone dormant is still the
         # honest answer to "what was believed then", and reactive recall is
         # lossless across attention states in the first place.
-        versions = versions_at(walk_chain(store, head), at)
+        versions = [
+            version
+            for version in versions_at(walk_chain(store, head), at)
+            if eligible(version)
+        ]
         if not versions:
             dropped += 1
             continue

@@ -45,6 +45,11 @@ def make_record(
             IMPORTED_SOURCE_UID_KEY,
             f'daecore.test-fixture/imp/{content}',
         )
+        metadata.setdefault(
+            '_daecore_source_consent_key',
+            'imported:codex',
+        )
+        metadata.setdefault('_daecore_source_kind', 'codex')
         overrides['metadata'] = metadata
     default_id = (
         imp_ref(content)

@@ -990,6 +990,12 @@ def annotate_record(
         target = records.get(target_id)
         if target is None:
             raise CorrectionError(f'annotate target {target_id!r} not found')
+        from daecore.sync.consent import imported_record_is_eligible
+
+        if not imported_record_is_eligible(target):
+            raise CorrectionError(
+                f'{target_id!r} belongs to a disconnected native source'
+            )
         if is_annotate_denied(target):
             raise CorrectionError(
                 f'{target_id!r} is source-anchored ({target.origin.value}); its '

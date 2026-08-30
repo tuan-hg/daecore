@@ -568,6 +568,7 @@ def inspect_memory(
     if store is not None:
         record = store.get(reference)
         if record is not None:
+            _require_source_consent(record)
             _require_cursor_reference(page, record.id)
             return _inspect_store_record(
                 store,
@@ -584,6 +585,7 @@ def inspect_memory(
             if row_memory_id and store is not None:
                 record = store.get(str(row_memory_id))
                 if record is not None:
+                    _require_source_consent(record)
                     _require_cursor_reference(page, record.id)
                     return _inspect_store_record(
                         store,
@@ -608,6 +610,16 @@ def inspect_memory(
         'edited, re-chunked, or the record was removed — run recall again for '
         'a current reference; inspection never substitutes similar content.'
     )
+
+
+def _require_source_consent(record) -> None:
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if not imported_record_is_eligible(record):
+        raise StaleEvidenceReference(
+            f'reference {record.id!r} belongs to a disconnected native source; '
+            'run `daecore sync status` to inspect its source state'
+        )
 
 
 __all__ = [

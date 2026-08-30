@@ -77,7 +77,7 @@ def test_busy_deep_doctor_explains_the_wait_and_retry(
     stderr = capsys.readouterr().err
     assert "Deep Doctor could not get a stable view" in stderr
     assert "did not finish within five minutes" in stderr
-    assert "daecore sync --status" in stderr
+    assert "daecore sync status" in stderr
     assert "daecore doctor --deep" in stderr
     assert "operation.admission_busy" not in stderr
     assert "restricted-read" not in stderr

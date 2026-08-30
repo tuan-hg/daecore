@@ -227,6 +227,19 @@ def test_merge_refusal_leaves_every_valid_target_current(store) -> None:
 
 
 def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from daecore.sync.consent import grant_install_sources
+
+    grant_install_sources([SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=Path('/agent/memories'),
+        segment_key='',
+        files=(),
+    )])
     imported = make_record(
         "Imported host note.",
         origin=Origin.IMPORTED,

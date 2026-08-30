@@ -511,6 +511,7 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
         discover_native_memory_sources,
         import_native_memory_sources,
     )
+    from daecore.sync.consent import grant_install_sources
 
     fake_home = tmp_path / "home"
     (fake_home / ".claude" / "projects" / "-tmp-p" / "memory").mkdir(parents=True)
@@ -528,6 +529,7 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
         memory_root=fake_home / ".daecore" / "memory",
     )
     source = discover_native_memory_sources(fake_home)[0]
+    grant_install_sources([source])
     report = import_native_memory_sources(config, [source])
     assert report.records_imported == 1
 

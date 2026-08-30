@@ -55,6 +55,7 @@ def _record_text(record: MemoryRecord) -> str:
 def score_memory(
     record: MemoryRecord, query: str, *,
     include_retired: bool = False,
+    consent: dict | None = None,
 ) -> MemorySearchHit | None:
     """Score one record on query/content term overlap alone.
 
@@ -66,6 +67,10 @@ def score_memory(
     # Closed revisions are excluded from normal recall. Historical lookup opts in
     # so a query can find an older revision and resolve its successor chain.
     if not include_retired and not record.is_current:
+        return None
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if not imported_record_is_eligible(record, consent):
         return None
     q_terms = _tokens(query)
     r_terms = _tokens(_record_text(record))
@@ -84,6 +89,7 @@ def search_memory(
     limit: int | None = 10,
     include_retired: bool = False,
     include_dormant: bool = True,
+    consent: dict | None = None,
     now=None,
 ) -> list[MemorySearchHit]:
     """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
@@ -99,7 +105,17 @@ def search_memory(
     """
     at = now or utc_now()
     hits: list[MemorySearchHit] = []
-    for record in store.list_records(include_inactive=include_retired):
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.native_import import consent_state
+
+    records = store.list_records(include_inactive=include_retired)
+    if consent is None:
+        consent = (
+            consent_state()
+            if any(record.origin is Origin.IMPORTED for record in records)
+            else {}
+        )
+    for record in records:
         if not include_retired and not record.is_current:
             continue
         if (
@@ -107,7 +123,12 @@ def search_memory(
             and record.attention_state(at) is Attention.DORMANT
         ):
             continue
-        hit = score_memory(record, query, include_retired=include_retired)
+        hit = score_memory(
+            record,
+            query,
+            include_retired=include_retired,
+            consent=consent,
+        )
         if hit:
             hits.append(hit)
     hits.sort(key=lambda h: (-h.score, h.record.id))

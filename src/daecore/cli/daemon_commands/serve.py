@@ -1104,6 +1104,7 @@ def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
             # stat plus one directory-presence stat per enabled workspace.
             try:
                 from daecore.server.watcher import (
+                    _ensure_native_watch_coverage,
                     reconcile_workspace_availability,
                 )
 
@@ -1114,6 +1115,7 @@ def _start_lifecycle_watcher(pidfile, *, baseline_doc=None):
                         else None
                     ),
                 )
+                _ensure_native_watch_coverage()
             except Exception:  # noqa: BLE001 - reconciliation must not kill the poller
                 pass
             # The configuration authority rides the same one-second tick:

@@ -188,6 +188,7 @@ def test_imported_identity_stays_imported() -> None:
     class _Source:
         consent_key = "consent"
         path = Path("/agent/memories")
+        segment_key = ""
 
     class _Item:
         path = Path("/agent/memories/notes.md")

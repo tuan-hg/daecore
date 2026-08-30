@@ -253,8 +253,20 @@ class TestMalformed:
 
     def test_entry_missing_required_field_raises(self):
         registry_path().write_text(
-            "registry_version = 1\n\n[[workspaces]]\ndisplay_name = \"x\"\n",
+            "registry_version = 2\n\n[[workspaces]]\ndisplay_name = \"x\"\n",
             encoding="utf-8",
         )
         with pytest.raises(ValueError):
             load_registry()
+
+    def test_predecessor_registry_names_the_required_conversion(self):
+        original = 'registry_version = 1\nworkspaces = []\n'
+        registry_path().write_text(original, encoding='utf-8')
+
+        with pytest.raises(
+            ValueError,
+            match='convert the installation native-source state',
+        ):
+            load_registry()
+
+        assert registry_path().read_text(encoding='utf-8') == original

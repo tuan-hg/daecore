@@ -45,11 +45,6 @@ def _home(tmp_path, monkeypatch):
 
 def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
-        encoding="utf-8",
-    )
     docs = root / "docs"
     docs.mkdir(exist_ok=True)
     (docs / doc_name).write_text(body, encoding="utf-8")
@@ -127,8 +122,8 @@ def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
     )
     assert _absorb(root) == exit_codes.OK
 
-    # These files became inert at first intake. Invalid bytes make any second
-    # legacy import unmistakable while the authority stanza remains valid.
+    # Leftover files after first intake must stay unread. Invalid bytes make
+    # any second import unmistakable while the authority stanza remains valid.
     (root / 'daecore.toml').write_text('{ not toml', encoding='utf-8')
     (root / '.daecoreignore').write_bytes(b'\xff')
 
@@ -137,7 +132,8 @@ def test_repeat_absorb_uses_authority_and_never_reimports_repository_files(
 
     (entry,) = load_registry().workspaces
     stanza = load_authority_document().stanzas[entry.workspace_id]
-    assert [source.name for source in stanza.sources] == ['docs']
+    assert stanza.sources == ()
+    assert stanza.cascade is True
 
 
 def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
@@ -215,11 +211,11 @@ def test_absorb_refuses_a_disabled_registered_workspace_before_planning(
     assert f"daecore enable {default_display_name(root)}" in rendered
 
 
-def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
+def test_absorb_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
     # An index-build failure must NOT roll back the registry entry: the
     # registry is the durable record of the operator's deliberate intake intent
     # and indexing is retryable via `daecore refresh`. The command surfaces the
-    # failure honestly (rc 1 + an `indexing failed` step) instead of letting the
+    # partial result honestly (rc 4 + an `indexing failed` step) instead of letting the
     # traceback escape after the "registered workspace" success line.
     root = tmp_path / "repo-a"
     _make_workspace(
@@ -233,7 +229,7 @@ def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
     ):
         rc = cmd_absorb(args)
 
-    assert rc == 1
+    assert rc == exit_codes.PARTIAL
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     err = capsys.readouterr().err
@@ -241,6 +237,31 @@ def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
     assert "indexing failed" in err
     assert "workspace registered; corpus projection remains unavailable" in err
     assert "indexing failed" in err        # build failure surfaced, not a traceback
+
+
+def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
+    tmp_path, capsys,
+):
+    root = tmp_path / 'repo-retry'
+    _make_workspace(
+        root,
+        doc_name='guide.md',
+        body='# Guide\n\nEnough durable content to index this workspace.\n',
+    )
+    with mock.patch.object(
+        indexer,
+        'build_workspace_index',
+        side_effect=RuntimeError('first build interrupted'),
+    ):
+        assert _absorb(root) == exit_codes.PARTIAL
+    capsys.readouterr()
+
+    assert _absorb(root) == exit_codes.OK
+
+    rendered = capsys.readouterr()
+    assert 'registered but has no published corpus' in rendered.out
+    assert 'resuming its first index build' in rendered.out
+    assert index_exists(tmp_path / 'home' / 'index.db')
 
 
 def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
@@ -264,7 +285,7 @@ def test_absorb_withholds_ready_when_global_fallback_publication_is_incomplete(
 
     rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
 
-    assert rc == exit_codes.DRIFT
+    assert rc == exit_codes.PARTIAL
     rendered = capsys.readouterr().err
     assert "publication did not complete" in rendered
     assert "Ready" not in rendered
@@ -292,91 +313,21 @@ def test_absorb_emits_loading_states(tmp_path, capsys):
     assert "\x1b[" not in err
 
 
-def test_absorb_invalid_toml_fails_loud(tmp_path, capsys):
-    root = tmp_path / "repo-bad"
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "daecore.toml").write_text("this = is = not valid toml\n", encoding="utf-8")
-
-    rc = _absorb(root)
-    assert rc == 1
-    err = capsys.readouterr().err
-    # The resolving-sources task renders its failure result line, and the
-    # diagnostic still reaches stderr. The build must not have run.
-    assert "Resolving sources" in err
-    assert "workspace configuration is invalid" in err
-    assert "fix: daecore absorb" in err
-    assert "ERROR:" not in err
-    assert load_registry().workspaces == ()
-
-
-def test_absorb_rejects_workspace_installation_tables(tmp_path, capsys):
-    root = tmp_path / 'repo-global-table'
+@pytest.mark.parametrize('leftover', ['daecore.toml', '.daecoreignore'])
+def test_absorb_refuses_leftover_repository_local_files(tmp_path, capsys, leftover):
+    root = tmp_path / 'repo-leftover'
     _make_workspace(
         root,
         doc_name='a.md',
         body='# A\n\nEnough workspace knowledge to index this document.\n',
     )
-    with (root / 'daecore.toml').open('a', encoding='utf-8') as stream:
-        stream.write('\n[embedder]\nmodel = "different/model"\n')
+    (root / leftover).write_text('schema_version = 1\n', encoding='utf-8')
 
     rc = _absorb(root)
-
-    assert rc == exit_codes.FAILED
-    assert 'installation-wide' in capsys.readouterr().err
-    assert load_registry().workspaces == ()
-
-
-def test_absorb_rejects_unreadable_legacy_ignore(tmp_path, capsys):
-    root = tmp_path / 'repo-bad-ignore'
-    _make_workspace(
-        root,
-        doc_name='a.md',
-        body='# A\n\nEnough workspace knowledge to index this document.\n',
-    )
-    (root / '.daecoreignore').write_bytes(b'\xff')
-
-    rc = _absorb(root)
-
-    assert rc == exit_codes.FAILED
-    assert 'ignore input' in capsys.readouterr().err
-    assert load_registry().workspaces == ()
-
-
-def test_absorb_rejects_legacy_ignore_entry_that_is_not_a_rule(tmp_path, capsys):
-    root = tmp_path / 'repo-bad-ignore-rule'
-    _make_workspace(
-        root,
-        doc_name='a.md',
-        body='# A\n\nEnough workspace knowledge to index this document.\n',
-    )
-    (root / '.daecoreignore').write_text('!\n', encoding='utf-8')
-
-    rc = _absorb(root)
-
-    assert rc == exit_codes.FAILED
-    assert 'non-rule' in capsys.readouterr().err
-    assert load_registry().workspaces == ()
-
-
-def test_absorb_yes_cannot_approve_ignore_declared_source_widening(
-    tmp_path, capsys,
-):
-    root = tmp_path / 'repo-overlap'
-    _make_workspace(
-        root,
-        doc_name='secret.md',
-        body='# Secret\n\nEnough workspace knowledge to index this document.\n',
-    )
-    (root / '.daecoreignore').write_text(
-        'docs/secret.md\n', encoding='utf-8',
-    )
-
-    rc = _absorb(root)
-
     assert rc == exit_codes.FAILED
     rendered = capsys.readouterr().err
-    assert 'overlap declared sources' in rendered
-    assert 'Generic --yes cannot approve' in rendered
+    assert 'repository-local source configuration is no longer read' in rendered
+    assert leftover in rendered
     assert load_registry().workspaces == ()
 
 
@@ -390,42 +341,23 @@ def test_absorb_not_a_directory(tmp_path, capsys):
     assert "daecore absorb" in err
 
 
-def test_absorb_empty_toml_sources_rejects_without_registering(tmp_path, capsys):
-    # A daecore.toml with zero [[sources]] has nothing to index: reject, do NOT
-    # register an empty workspace. `load_config` enforces "at least one
-    # [[sources]]", so this rejects via the invalid-toml branch — either way the
-    # contract holds: rc 1 and nothing registered.
-    root = tmp_path / "repo-empty-toml"
-    root.mkdir()
-    (root / "daecore.toml").write_text("schema_version = 1\n", encoding="utf-8")
-
-    rc = _absorb(root)
-    assert rc == 1
-    err = capsys.readouterr().err
-    assert "workspace configuration is invalid" in err
-    assert "ERROR:" not in err
-    assert "sources" in err
-    assert load_registry().workspaces == ()
-
-
-def test_absorb_no_indexable_docs_rejects_without_registering(tmp_path, capsys):
-    # No daecore.toml and an empty tree → the admission cascade admits zero docs
-    # → reject + hint, never register an empty workspace.
+def test_absorb_empty_workspace_registers_without_indexing(tmp_path, capsys):
     root = tmp_path / "repo-empty"
     root.mkdir()
 
     rc = _absorb(root)
-    assert rc == 1
-    err = capsys.readouterr().err
-    assert "nothing to index" in err
-    assert load_registry().workspaces == ()
+    assert rc == exit_codes.OK
+    captured = capsys.readouterr()
+    assert "nothing to index yet" in captured.out + captured.err
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
+    assert not index_exists(tmp_path / "home" / "index.db")
 
 
 def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     # Convention discovery: absorbing a workspace with NO daecore.toml registers
     # it and indexes its knowledge docs via the admission cascade, and must NOT
-    # write a daecore.toml (repository config is a one-time import input, not a
-    # machine-emitted or live artifact).
+    # write a daecore.toml (repository-local configuration is not a live input).
     root = tmp_path / "repo-conv"
     docs = root / "docs"
     docs.mkdir(parents=True)
@@ -449,7 +381,7 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     )
 
 
-def test_absorb_toml_less_workspace_imports_ignore_into_its_stanza(
+def test_absorb_toml_less_workspace_does_not_import_leftover_ignore(
     tmp_path, capsys,
 ):
     root = tmp_path / 'repo-convention-ignore'
@@ -464,15 +396,10 @@ def test_absorb_toml_less_workspace_imports_ignore_into_its_stanza(
         'docs/drop.md\n', encoding='utf-8',
     )
 
-    assert _absorb(root) == exit_codes.OK
-    capsys.readouterr()
-
-    from daecore.config.authority import load_authority_document
-
-    (entry,) = load_registry().workspaces
-    assert load_authority_document().stanzas[entry.workspace_id].ignore_patterns == (
-        'docs/drop.md',
-    )
+    assert _absorb(root) == exit_codes.FAILED
+    rendered = capsys.readouterr().err
+    assert 'repository-local source configuration is no longer read' in rendered
+    assert load_registry().workspaces == ()
 
 
 def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
@@ -572,7 +499,7 @@ def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
     import dataclasses
 
     def _without_identity(entry):
-        return dataclasses.replace(entry, workspace_id='')
+        return dataclasses.replace(entry, workspace_id='', source_ref='')
 
     assert _without_identity(captured[0]) == _without_identity(captured[1])
     assert captured[0].workspace_id != captured[1].workspace_id
@@ -596,8 +523,9 @@ def test_absorb_refuses_when_approved_source_plan_becomes_stale(
 
     def approve(**_kwargs):
         if mutation == 'config':
-            with (root / 'daecore.toml').open('a', encoding='utf-8') as fh:
-                fh.write('\n# concurrent operator edit\n')
+            (root / 'daecore.toml').write_text(
+                'schema_version = 1\n', encoding='utf-8',
+            )
         elif mutation == 'source-membership':
             (root / 'docs' / 'late.md').write_text(
                 '# Late\n\nNot part of the approved intake.\n', encoding='utf-8',
@@ -633,12 +561,12 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
     # must stay done -- so the command keeps the registered workspace, refuses
     # the build with a NEUTRAL message distinct from a generic 'indexing
     # failed', and points at `daecore refresh` to complete it under
-    # maintenance. Exit is FAILED (1), never a raw traceback.
+    # maintenance. Exit is PARTIAL (4), never a raw traceback.
     #
     # Fault model: removing the specific `except ResidencyEscalationRequired`
     # falls through to the generic build-failure handler -- the message oracle
     # below (tailored 'exclusive maintenance' PRESENT, generic 'indexing
-    # failed' ABSENT) flips. Returning OK is caught by rc == 1; rolling back
+    # failed' ABSENT) flips. Returning OK is caught by rc == 4; rolling back
     # the registry is caught by the persisted config-side-effect assertion.
     from daecore.inference import residency
     from daecore.inference.accelerator import MemorySnapshot
@@ -671,7 +599,7 @@ def test_absorb_residency_escalation_keeps_registration_and_refuses_neutrally(
     with mock.patch.object(indexer, "build_workspace_index", _escalate):
         rc = cmd_absorb(args)
 
-    assert rc == 1
+    assert rc == exit_codes.PARTIAL
     # Config-side effect persisted: the workspace stays registered.
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1

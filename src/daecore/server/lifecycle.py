@@ -566,10 +566,8 @@ def _get_searcher() -> SemanticSearcher:
                         "DAECORE_WARMUP_SKIP_REBUILD=1. Call `refresh_archive` "
                         "(MCP) or `daecore refresh` (CLI) when ready — but if "
                         "the drift is a dense sequence-budget/clamp change "
-                        "(embedder model id unchanged), use `daecore refresh "
-                        "--reembed-only` instead: a plain refresh warm-reuses "
-                        "the old-geometry vectors for every unchanged chunk "
-                        "(see `daecore doctor`'s embed-geometry check).",
+                        "(embedder model id unchanged), run `daecore refresh` "
+                        "and Daecore will widen or reuse automatically.",
                         file=sys.stderr,
                     )
                 else:
@@ -579,10 +577,8 @@ def _get_searcher() -> SemanticSearcher:
                         "the daemon is running; otherwise run `refresh_archive` "
                         "(MCP) or `daecore refresh` (CLI) — but if the drift is "
                         "a dense sequence-budget/clamp change (embedder model id "
-                        "unchanged), use `daecore refresh --reembed-only` "
-                        "instead: a plain refresh warm-reuses the old-geometry "
-                        "vectors for every unchanged chunk (see `daecore "
-                        "doctor`'s embed-geometry check).",
+                        "unchanged), run `daecore refresh` and Daecore will "
+                        "widen or reuse automatically.",
                         file=sys.stderr,
                     )
             with _state._singleton_lock:

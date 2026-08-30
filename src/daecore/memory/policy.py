@@ -21,6 +21,7 @@ def memory_context_filter_reason(
     record: MemoryRecord,
     *,
     include_dormant: bool = True,
+    consent: dict | None = None,
     now=None,
 ) -> str | None:
     """Revalidate one hydrated memory before reactive agent context.
@@ -35,6 +36,10 @@ def memory_context_filter_reason(
     """
     if not record.is_current:
         return 'retired_revision'
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if not imported_record_is_eligible(record, consent):
+        return 'source_consent_revoked'
     if (
         not include_dormant
         and record.attention_state(now) is Attention.DORMANT

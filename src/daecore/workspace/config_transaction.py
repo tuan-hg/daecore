@@ -25,7 +25,28 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+_RECORD_KEYS = frozenset({
+    'schema_version',
+    'transaction_id',
+    'phase',
+    'workspace_id',
+    'entry',
+    'authority_existed',
+    'authority_preimage_sha256',
+    'authority_preimage_b64',
+    'authority_postimage_sha256',
+    'registry_preimage_signature',
+})
+_ENTRY_KEYS = frozenset({
+    'workspace_id',
+    'display_name',
+    'root_path',
+    'git_remote',
+    'added_at',
+    'disabled',
+    'source_ref',
+})
 _LOCK_TIMEOUT_SECONDS = 10.0
 _LOCK_POLL_SECONDS = 0.05
 
@@ -83,11 +104,15 @@ def _write_journal_record(
     *,
     schema_version: int,
     label: str,
+    record_keys: frozenset[str],
 ) -> None:
     """Durably write one integrity-stamped workspace transaction record."""
     from daecore._atomic_file import atomic_write_bytes
 
     record = dict(record)
+    record.pop('record_sha256', None)
+    if set(record) != record_keys:
+        raise ValueError(f'{label} journal fields do not match the current schema')
     if record.get('schema_version') != schema_version:
         raise ValueError(f'{label} journal has the wrong schema version')
     record['record_sha256'] = _record_sha256(record)
@@ -104,6 +129,7 @@ def _read_journal_record(
     *,
     schema_version: int,
     label: str,
+    record_keys: frozenset[str],
 ) -> dict | None:
     """Read and authenticate one workspace transaction record."""
     try:
@@ -113,6 +139,10 @@ def _read_journal_record(
     record = json.loads(payload.decode('utf-8'))
     if not isinstance(record, dict):
         raise ValueError(f'{path}: {label} journal is not a record')
+    if set(record) != record_keys | {'record_sha256'}:
+        raise ValueError(
+            f'{path}: {label} journal fields do not match the current schema'
+        )
     if record.get('schema_version') != schema_version:
         raise ValueError(f'{path}: unsupported {label} journal schema')
     if record.get('record_sha256') != _record_sha256(record):
@@ -126,6 +156,7 @@ def _write_record(record: dict) -> None:
         record,
         schema_version=SCHEMA_VERSION,
         label='intake',
+        record_keys=_RECORD_KEYS,
     )
 
 
@@ -134,6 +165,7 @@ def _read_record() -> dict | None:
         config_transaction_path(),
         schema_version=SCHEMA_VERSION,
         label='intake',
+        record_keys=_RECORD_KEYS,
     )
 
 
@@ -145,19 +177,34 @@ def _entry_payload(entry) -> dict:
         'git_remote': entry.git_remote,
         'added_at': entry.added_at,
         'disabled': bool(entry.disabled),
+        'source_ref': entry.source_ref,
     }
 
 
 def _entry_from_payload(payload: dict):
     from daecore.workspace.registry import WorkspaceEntry
 
+    if not isinstance(payload, dict) or set(payload) != _ENTRY_KEYS:
+        raise ValueError('workspace journal entry fields do not match the current schema')
+    for field in ('workspace_id', 'display_name', 'root_path', 'source_ref'):
+        if not isinstance(payload.get(field), str) or not payload[field]:
+            raise ValueError(f'workspace journal entry requires a non-empty {field}')
+    if not isinstance(payload.get('added_at'), str):
+        raise ValueError('workspace journal entry requires a string added_at')
+    if payload.get('git_remote') is not None and not isinstance(
+        payload['git_remote'], str,
+    ):
+        raise ValueError('workspace journal entry git_remote must be a string or null')
+    if type(payload.get('disabled')) is not bool:
+        raise ValueError('workspace journal entry disabled must be true or false')
     return WorkspaceEntry(
-        workspace_id=str(payload['workspace_id']),
-        display_name=str(payload['display_name']),
-        root_path=str(payload['root_path']),
+        workspace_id=payload['workspace_id'],
+        display_name=payload['display_name'],
+        root_path=payload['root_path'],
         git_remote=payload.get('git_remote'),
-        added_at=str(payload.get('added_at') or ''),
-        disabled=bool(payload.get('disabled', False)),
+        added_at=payload['added_at'],
+        disabled=payload['disabled'],
+        source_ref=payload['source_ref'],
     )
 
 

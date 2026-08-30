@@ -15,12 +15,20 @@ def _wire_workspace_verbs(sub):
     """Indexing & workspace intake: sync, refresh, absorb."""
     sync_p = sub.add_parser(
         'sync',
-        help='Synchronize registered sources and control automatic updates',
-        description=(
-            'Without a flag, reconcile every enabled registered workspace and '
-            'every consented native-memory mirror. Automatic mode watches both '
-            'families; turning it off leaves the daemon and MCP service running.'
-        ),
+        help='Catch up sources or control automatic syncing',
+        description='Catch up sources or control automatic syncing.',
+    )
+    sync_p.add_argument(
+        'sync_action',
+        nargs='?',
+        metavar='status|connect|disconnect',
+        help='read-only status, or later source connect/disconnect',
+    )
+    sync_p.add_argument(
+        'source_ref',
+        nargs='?',
+        metavar='SOURCE',
+        help='exact displayed source_ref for connect or disconnect',
     )
     sync_mode = sync_p.add_mutually_exclusive_group()
     sync_mode.add_argument(
@@ -37,14 +45,22 @@ def _wire_workspace_verbs(sub):
         const='off',
         help='Turn off automatic source synchronization; keep the daemon running',
     )
-    sync_mode.add_argument(
-        '--status',
-        dest='sync_mode',
-        action='store_const',
-        const='status',
-        help='Show persisted policy and live corpus/native watcher state',
-    )
     sync_p.set_defaults(sync_mode='manual')
+    sync_p.add_argument(
+        '--json',
+        action='store_true',
+        help='emit one stable versioned JSON result',
+    )
+    sync_p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='show the connect or disconnect plan without writing',
+    )
+    sync_p.add_argument(
+        '--yes',
+        action='store_true',
+        help='approve the displayed connect or disconnect plan without prompting',
+    )
     refresh_p = sub.add_parser(
         'refresh',
         help='Re-index source files',
@@ -60,15 +76,7 @@ def _wire_workspace_verbs(sub):
     refresh_mode.add_argument(
         '--reembed-only',
         action='store_true',
-        help=(
-            're-embed the existing chunks with the configured embedder and '
-            'swap only the dense vectors (skips re-parse + re-classify). Fast '
-            'path for a PURE embedder swap; falls back to a full rebuild when '
-            'no index exists yet. If source CONTENT changed since the last '
-            'full build, run a plain `refresh` instead — this flag does not '
-            're-read sources. A connected MCP host must reconnect afterward to '
-            'load the new embedder'
-        ),
+        help=argparse.SUPPRESS,
     )
     refresh_mode.add_argument(
         '--cold',
@@ -80,7 +88,7 @@ def _wire_workspace_verbs(sub):
         ),
     )
     refresh_p.add_argument(
-        '--all', '--global',
+        '--all',
         dest='rebuild_global',
         action='store_true',
         help=(

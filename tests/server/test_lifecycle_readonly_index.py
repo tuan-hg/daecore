@@ -21,6 +21,7 @@ def reset_lifecycle_state():
         lifecycle._state._outbox_drainer = None
         lifecycle._state._stale_check_done = False
         lifecycle._state._background_rebuild_in_progress = False
+        lifecycle._state._searcher_generation_token = None
     yield
     with lifecycle._state._singleton_lock:
         lifecycle._state._config = None
@@ -30,6 +31,7 @@ def reset_lifecycle_state():
         lifecycle._state._outbox_drainer = None
         lifecycle._state._stale_check_done = False
         lifecycle._state._background_rebuild_in_progress = False
+        lifecycle._state._searcher_generation_token = None
 
 
 def _config(index_path: Path) -> MagicMock:
@@ -232,6 +234,53 @@ def test_get_searcher_reopens_when_pointer_flips_during_construction(
     assert opened[0].closed is True
     assert current.path == generation_two
     assert lifecycle._get_searcher() is current
+
+
+def test_get_searcher_adopts_published_generation_on_the_next_request(
+    monkeypatch,
+    tmp_path,
+):
+    """A successful catch-up/refresh pointer flip is visible without restart."""
+    from daecore.storage import index_generations as gens
+
+    index_base = tmp_path / "index.db"
+    generation_one = gens.begin_generation(index_base)
+    _sqlite_index(generation_one, rows=1)
+    gens.commit_generation(index_base, generation_one)
+
+    cfg = _config(index_base)
+    opened = []
+
+    class _Searcher:
+        def __init__(self, path):
+            self.path = Path(path)
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    def construct(path, **_kwargs):
+        searcher = _Searcher(path)
+        opened.append(searcher)
+        return searcher
+
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle, "SemanticSearcher", construct)
+    lifecycle._state._stale_check_done = True
+
+    first = lifecycle._get_searcher()
+    assert first.path == generation_one
+    assert lifecycle._get_searcher() is first
+
+    generation_two = gens.begin_generation(index_base)
+    _sqlite_index(generation_two, rows=2)
+    gens.commit_generation(index_base, generation_two)
+
+    adopted = lifecycle._get_searcher()
+    assert first.closed is True
+    assert adopted is not first
+    assert adopted.path == generation_two
+    assert lifecycle._get_searcher() is adopted
 
 
 def test_get_searcher_preserves_embedder_mismatch_even_if_rebuild_helper_exists(

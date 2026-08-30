@@ -422,11 +422,21 @@ class AnnotateToolTests(_CorrectionToolCase):
         # Correction-asymmetry ruling: imported origin is annotatable even
         # though it remains refused for supersede/merge (unlike declared, which
         # refuses annotate too — see test_source_anchored_refused above).
+        from daecore.sync.consent import grant_install_sources
+
+        grant_install_sources([types.SimpleNamespace(
+            kind='codex',
+            consent_key='imported:codex',
+            workspace_id=None,
+            path=Path(self._td.name) / 'native-memory',
+            segment_key='',
+            files=(),
+        )])
         store = self._fresh_store()
         rec = make_record(
             'Imported fact.',
             origin=Origin.IMPORTED,
-            origin_subtype='claude',
+            origin_subtype='codex',
         )
         set_exact_record_state(store, [rec])
         result = self.server.annotate_memory(

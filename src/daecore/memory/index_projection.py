@@ -110,12 +110,23 @@ def record_to_chunk(
     }
 
 
-def project_record(conn, record: MemoryRecord, embedding: list[float]) -> int:
+def project_record(
+    conn,
+    record: MemoryRecord,
+    embedding: list[float],
+    *,
+    consent: dict | None = None,
+) -> int:
     """Upsert one record's index row. Caller owns the transaction/commit.
 
     Returns 0 when the record is skipped.
     """
     if not record.is_current:
+        remove_record(conn, record.id)
+        return 0
+    from daecore.sync.consent import imported_record_is_eligible
+
+    if not imported_record_is_eligible(record, consent):
         remove_record(conn, record.id)
         return 0
     return storage.upsert_memory_chunk(
@@ -155,7 +166,20 @@ def project_all_records(
     passes an empty map then), mirroring the corpus embedding cache.
     """
     served_from = format_time(utc_now())
-    live = [r for r in records if r.is_current]
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.native_import import consent_state
+    from daecore.sync.consent import imported_record_is_eligible
+
+    consent = (
+        consent_state()
+        if any(record.origin is Origin.IMPORTED for record in records)
+        else {}
+    )
+    live = [
+        record
+        for record in records
+        if record.is_current and imported_record_is_eligible(record, consent)
+    ]
     if not live:
         return 0
     cache = embedding_cache or {}

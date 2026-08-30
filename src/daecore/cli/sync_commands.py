@@ -1,77 +1,696 @@
-"""Operator surface for corpus and native-memory synchronization."""
+"""Operator surface for source catch-up, policy, and later consent."""
 from __future__ import annotations
 
-import argparse
 import sys
-from dataclasses import dataclass
+from typing import Any
 
 from daecore import term
-from daecore.cli import exit_codes
+from daecore.cli import exit_codes, machine
+from daecore.sync.result import (
+    SYNC_RESULT_SCHEMA_VERSION,
+    LaneResult,
+    SyncResult,
+)
 
 
-@dataclass(frozen=True)
-class _SyncFailure:
-    source: str
-    action: str
-    # What is true of the rest of the installation, when the stage that
-    # failed knows it better than the source name alone can say.
-    state: str | None = None
+def cmd_sync(args) -> int:
+    """Catch up sources or control automatic syncing."""
+    json_mode = bool(getattr(args, 'json', False))
+    action = getattr(args, 'sync_action', None)
+    mode = getattr(args, 'sync_mode', 'manual')
 
-
-def _child_args(args, **updates) -> argparse.Namespace:
-    values = dict(vars(args))
-    values.update(updates)
-    return argparse.Namespace(**values)
-
-
-def _catch_up(args) -> _SyncFailure | None:
-    """Reconcile the corpus first, then every consented native mirror."""
-    from daecore.cli.memory_commands.verbs import cmd_memory_sync_native
-    from daecore.cli.retrieval_commands.refresh import cmd_refresh
+    def finish(result: SyncResult) -> int:
+        if json_mode and result.mode != 'status':
+            _attach_runtime_state(result)
+        return _emit_result(result, json_mode=json_mode)
 
     try:
-        from daecore.workspace.registry import load_registry
+        if action == 'status':
+            return finish(_status_result())
+        if action == 'connect':
+            return finish(_connect_result(args))
+        if action == 'disconnect':
+            return finish(_disconnect_result(args))
+        if mode == 'off':
+            return finish(_off_result(args))
+        if mode == 'auto':
+            return finish(_auto_result(args))
+        return finish(_manual_result(args))
+    except Exception as exc:  # noqa: BLE001 - contracted JSON still emits one object
+        if json_mode:
+            return _emit_result(
+                SyncResult(
+                    mode=action or mode,
+                    ok=False,
+                    exit_code=exit_codes.FAILED,
+                    summary='synchronization failed',
+                    error=str(exc),
+                ),
+                json_mode=True,
+            )
+        raise
 
-        registry = load_registry()
-        has_corpus = bool(registry and registry.enabled_workspaces())
-    except Exception:  # noqa: BLE001 - refresh owns the detailed registry error
-        has_corpus = True
-    if has_corpus:
-        from daecore.config import load_config
-        from daecore.config.application import hard_refresh_required
 
-        config = load_config()
-        if hard_refresh_required(config):
-            # Sync owns cache-aware catch-up only.  A hard authority swap is a
-            # deliberate refresh boundary and must never become an implicit
-            # clean-room build under another verb.
-            return _SyncFailure('configuration', 'daecore refresh')
-        refresh_args = _child_args(
-            args,
-            rebuild_global=True,
-            cold=False,
-            reembed_only=False,
-            _skip_daemon_restart=True,
+def _emit_result(result: SyncResult, *, json_mode: bool) -> int:
+    """Render one domain result without putting UI dependencies in sync."""
+    if json_mode:
+        if result.ok:
+            machine.emit_success(
+                result.payload(),
+                schema_version=SYNC_RESULT_SCHEMA_VERSION,
+            )
+        else:
+            machine.emit_error(
+                result.error or result.summary,
+                schema_version=SYNC_RESULT_SCHEMA_VERSION,
+                **result.payload(),
+            )
+        return result.exit_code
+    if result.exit_code == exit_codes.OK:
+        term.summary(result.summary, stream=sys.stdout)
+    elif result.exit_code in (exit_codes.PARTIAL, exit_codes.DRIFT):
+        term.step('warn', result.summary, stream=sys.stdout)
+    else:
+        term.step(
+            'fail', result.summary, detail=result.error, stream=sys.stderr,
         )
-        if cmd_refresh(refresh_args) != exit_codes.OK:
-            return _SyncFailure('corpus', 'daecore refresh --all')
-    native_args = _child_args(
-        args,
-        confirm_detected=False,
-        format='markdown',
+    for lane in result.lanes:
+        if lane.ok:
+            if lane.next_action:
+                term.step(
+                    'info',
+                    f'{lane.family} {lane.source_ref or lane.lane_id}',
+                    detail=lane.detail,
+                    stream=sys.stdout,
+                )
+                term.fix_hint(lane.next_action, stream=sys.stderr)
+            continue
+        stream = sys.stdout if result.exit_code != exit_codes.FAILED else sys.stderr
+        term.step(
+            'fail' if result.exit_code == exit_codes.FAILED else 'warn',
+            f'{lane.family} {lane.source_ref or lane.lane_id}',
+            detail=lane.detail,
+            stream=stream,
+        )
+        if lane.repair:
+            term.fix_hint(lane.repair, stream=sys.stderr)
+    rendered_repairs = (
+        _emit_status_sources(result.sources)
+        if result.mode == 'status'
+        else set()
     )
-    if cmd_memory_sync_native(native_args) != exit_codes.OK:
-        return _SyncFailure(
-            'native memory',
-            'daecore memory sync-native',
-            state=(
-                'the corpus is reconciled; native memory is not'
-                if has_corpus
-                else 'no workspace is registered, so there was no corpus '
-                     'to reconcile; native memory is not'
+    if result.mode == 'status' and result.exit_code != exit_codes.FAILED:
+        _emit_status_pending(result.watcher, pending_unknown=result.pending_unknown)
+    if (
+        result.repair
+        and result.exit_code != exit_codes.OK
+        and result.repair not in rendered_repairs
+    ):
+        term.fix_hint(result.repair, stream=sys.stderr)
+    return result.exit_code
+
+
+def _attach_runtime_state(result: SyncResult) -> None:
+    """Add one bounded post-operation snapshot to machine results."""
+
+    try:
+        from daecore.sync.snapshot import load_source_snapshot
+
+        snapshot = load_source_snapshot()
+    except Exception as exc:  # noqa: BLE001 - preserve the operation outcome
+        result.source_state_error = f'{type(exc).__name__}: {exc}'
+        return
+    result.daemon_alive = snapshot.daemon_alive
+    result.watcher = dict(snapshot.watcher)
+    if result.policy_automatic is None:
+        result.policy_automatic = (
+            snapshot.policy.automatic if snapshot.policy_readable else None
+        )
+    if result.policy_source is None:
+        result.policy_source = snapshot.policy.source
+    result.source_state_error = snapshot.error
+
+
+def _emit_status_sources(sources: list[dict[str, Any]]) -> set[str]:
+    """Render copyable source identities and their current next actions."""
+    repairs: set[str] = set()
+    for source in sources:
+        lifecycle = str(source.get('lifecycle') or 'unknown')
+        consent = str(source.get('consent') or 'not applicable')
+        availability = str(source.get('availability') or 'unknown')
+        source_ref = str(
+            source.get('source_ref') or source.get('source_id') or 'source'
+        )
+        detail_parts = [
+            str(source.get('family') or 'source'),
+            consent,
+            availability,
+            lifecycle,
+        ]
+        attribution = source.get('display_attribution')
+        if isinstance(attribution, str) and attribution and attribution != source_ref:
+            detail_parts.append(f'workspace: {attribution}')
+        paths = source.get('paths')
+        if isinstance(paths, list | tuple):
+            if len(paths) == 1:
+                detail_parts.append(str(paths[0]))
+            elif paths:
+                detail_parts.append(f'{len(paths)} locations')
+        if (
+            lifecycle == 'current'
+            and availability == 'available'
+            and source.get('enabled') != 'disabled'
+        ):
+            marker = 'ok'
+        elif lifecycle in {'available', 'current', 'disconnected'}:
+            marker = 'info'
+        else:
+            marker = 'warn'
+        term.step(
+            marker,
+            source_ref,
+            detail=' · '.join(detail_parts),
+            stream=sys.stdout,
+        )
+        repair = source.get('repair')
+        if isinstance(repair, str) and repair and lifecycle != 'current':
+            repairs.add(repair)
+            term.fix_hint(repair, stream=sys.stderr)
+    return repairs
+
+
+def _emit_status_pending(
+    watcher: dict[str, Any] | None,
+    *,
+    pending_unknown: bool,
+) -> None:
+    """Render bounded queue evidence without pretending it is per-source."""
+
+    for family, label in (
+        ('corpus', 'corpus updates'),
+        ('native_memory', 'native-memory updates'),
+    ):
+        evidence = watcher.get(family) if isinstance(watcher, dict) else None
+        if not isinstance(evidence, dict) or evidence.get('state') != 'active':
+            continue
+        counters = {
+            field: value
+            for field in (
+                'queue_depth', 'inflight', 'dirty_scopes', 'blocked_scopes',
+            )
+            if type(value := evidence.get(field)) is int and value > 0
+        }
+        if not counters:
+            continue
+        counter_labels = {
+            'queue_depth': 'queued',
+            'inflight': 'in flight',
+            'dirty_scopes': 'full rescans owed',
+            'blocked_scopes': 'blocked',
+        }
+        detail = ' · '.join(
+            f'{value} {counter_labels[field]}'
+            for field, value in counters.items()
+        )
+        marker = 'warn' if counters.get('blocked_scopes', 0) else 'info'
+        term.step(marker, label, detail=detail, stream=sys.stdout)
+    if pending_unknown:
+        term.step(
+            'info',
+            'pending work',
+            detail='unknown until an admitted watcher is running',
+            stream=sys.stdout,
+        )
+
+
+def _status_result() -> SyncResult:
+    from daecore.sync.snapshot import load_source_snapshot
+
+    snapshot = load_source_snapshot()
+    sources = [record.as_dict() for record in snapshot.sources]
+    if snapshot.error or not snapshot.policy_readable:
+        return SyncResult(
+            mode='status',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='source-state authority is unreadable',
+            error=snapshot.error,
+            policy_automatic=None,
+            policy_source=snapshot.policy.source,
+            daemon_alive=snapshot.daemon_alive,
+            watcher=dict(snapshot.watcher),
+            sources=sources,
+            pending_unknown=True,
+            repair=(
+                'daecore sync --off'
+                if not snapshot.policy_readable
+                else None
             ),
         )
-    return None
+    exit_code = {
+        'ok': exit_codes.OK,
+        'drift': exit_codes.DRIFT,
+        'failed': exit_codes.FAILED,
+    }[snapshot.status_posture()]
+    if not snapshot.policy.automatic:
+        summary = 'automatic synchronization is intentionally off'
+    elif snapshot.needs_action:
+        summary = 'source state needs action'
+    elif snapshot.pending_unknown:
+        summary = 'source state is readable; some pending work is unknown'
+    elif any(
+        row.get('consent') == 'unconsented'
+        and row.get('availability') == 'available'
+        for row in sources
+    ):
+        summary = 'connected sources are current; additional sources are available'
+    else:
+        summary = 'sources are current'
+    if snapshot.policy.source == 'default':
+        summary += '; automatic policy is default-on'
+    return SyncResult(
+        mode='status',
+        ok=exit_code == exit_codes.OK,
+        exit_code=exit_code,
+        summary=summary,
+        policy_automatic=snapshot.policy.automatic,
+        policy_source=snapshot.policy.source,
+        daemon_alive=snapshot.daemon_alive,
+        watcher=dict(snapshot.watcher),
+        sources=sources,
+        pending_unknown=snapshot.pending_unknown,
+        repair=next((row['repair'] for row in sources if row.get('repair')), None),
+    )
+
+
+def _manual_result(args) -> SyncResult:
+    from daecore.cli.sync_catchup import catch_up_all
+
+    lanes = catch_up_all(args)
+    return _lanes_to_result('manual', lanes, success='sources are current')
+
+
+def _auto_result(args) -> SyncResult:
+    from daecore.cli.sync_catchup import catch_up_all
+    from daecore.daemon.sync_policy import (
+        SyncPolicyError,
+        replace_sync_policy,
+        restore_sync_policy_preimage,
+    )
+
+    lanes = catch_up_all(args)
+    if any(not lane.ok for lane in lanes):
+        result = _lanes_to_result('auto', lanes, success='')
+        result.summary = (
+            f'{result.summary}; the saved automatic-sync policy was not changed'
+        )
+        return result
+    try:
+        transition = replace_sync_policy(automatic=True)
+    except SyncPolicyError as exc:
+        return SyncResult(
+            mode='auto',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='could not enable automatic sync',
+            error=str(exc),
+            lanes=lanes,
+            repair='daecore sync --auto',
+        )
+    policy = transition.policy
+    preimage = transition.preimage
+    previous = transition.previous
+    prior_unreadable = not transition.previous_readable
+    if _daemon_running() and _restart(args) != exit_codes.OK:
+        rollback_error = None
+        try:
+            restore_sync_policy_preimage(preimage, expected_current=policy)
+        except SyncPolicyError as exc:
+            rollback_error = str(exc)
+        restored = (
+            'the previous unreadable policy file was restored exactly'
+            if rollback_error is None and prior_unreadable
+            else 'the prior policy was restored'
+            if rollback_error is None
+            else f'the prior policy could not be restored: {rollback_error}'
+        )
+        return SyncResult(
+            mode='auto',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='automatic sync did not become active',
+            error=f'daemon restart failed; {restored}',
+            policy_automatic=(
+                previous.automatic if rollback_error is None and previous is not None else None
+            ),
+                policy_source=(
+                    getattr(previous, 'source', 'persisted')
+                    if rollback_error is None and previous is not None
+                else 'unreadable'
+                if rollback_error is None and prior_unreadable
+                else policy.source
+            ),
+            lanes=lanes,
+            repair='daecore restart',
+        )
+    return SyncResult(
+        mode='auto',
+        ok=True,
+        exit_code=exit_codes.OK,
+        summary='sources are current and automatic synchronization is on',
+        policy_automatic=True,
+        policy_source='operator',
+        lanes=lanes,
+    )
+
+
+def _off_result(args) -> SyncResult:
+    from daecore.daemon.sync_policy import SyncPolicyError, replace_sync_policy
+    from daecore.sync.snapshot import load_source_snapshot
+
+    try:
+        policy = replace_sync_policy(automatic=False).policy
+    except SyncPolicyError as exc:
+        return SyncResult(
+            mode='off',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='could not disable automatic sync',
+            error=str(exc),
+            repair='daecore sync --off',
+        )
+    snapshot = load_source_snapshot()
+    if _daemon_running() and _restart(args) != exit_codes.OK:
+        return SyncResult(
+            mode='off',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='automatic sync is off, but daemon restart failed',
+            error='the running daemon rechecks the policy before new work',
+            policy_automatic=False,
+            policy_source=policy.source,
+            sources=[record.as_dict() for record in snapshot.sources],
+            pending_unknown=snapshot.pending_unknown,
+            repair='daecore restart',
+        )
+    return SyncResult(
+        mode='off',
+        ok=True,
+        exit_code=exit_codes.OK,
+        summary='automatic source synchronization is off',
+        policy_automatic=False,
+        policy_source=policy.source,
+        sources=[record.as_dict() for record in snapshot.sources],
+        pending_unknown=snapshot.pending_unknown,
+    )
+
+
+def _connect_result(args) -> SyncResult:
+    from daecore.sync.consent import (
+        SourceConsentError,
+        apply_connect,
+        plan_connect,
+    )
+
+    source_ref = str(args.source_ref or '')
+    try:
+        plan = plan_connect(source_ref)
+    except SourceConsentError as exc:
+        return SyncResult(
+            mode='connect',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='cannot connect that source',
+            error=str(exc),
+            repair='daecore sync status',
+        )
+    if bool(getattr(args, 'dry_run', False)):
+        return SyncResult(
+            mode='connect',
+            ok=True,
+            exit_code=exit_codes.OK,
+            summary=f'would connect {plan.source_ref}',
+            dry_run=True,
+            sources=[_connect_payload(plan)],
+        )
+    if plan.already_current:
+        try:
+            outcome = apply_connect(plan)
+        except SourceConsentError as exc:
+            return SyncResult(
+                mode='connect',
+                ok=False,
+                exit_code=exit_codes.FAILED,
+                summary='connect state changed before it could be confirmed',
+                error=str(exc),
+                repair=_source_command('connect', source_ref),
+            )
+        return SyncResult(
+            mode='connect', ok=True, exit_code=exit_codes.OK,
+            summary=outcome.detail,
+            sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
+        )
+    if not _approve_plan(
+        args,
+        title=f'Connect {plan.source_ref}',
+        detail=(
+            f'{plan.display_attribution} · {plan.mirror_path} · '
+            f'{plan.file_count if plan.file_count is not None else "unknown"} file(s)'
+            + ('; scan incomplete' if plan.scan_complete is False else '')
+        ),
+        prompt='Allow Daecore to read and maintain a local mirror of this source?',
+    ):
+        json_refusal = bool(getattr(args, 'json', False))
+        return SyncResult(
+            mode='connect',
+            ok=False,
+            exit_code=(exit_codes.USAGE if json_refusal else exit_codes.FAILED),
+            summary='connect was not approved',
+            error=(
+                'JSON never grants consent; rerun with --yes after reviewing the plan'
+                if json_refusal
+                else 'the source was left unchanged'
+            ),
+            repair=(
+                _source_command('connect', plan.source_ref, '--yes')
+                if json_refusal
+                else None
+            ),
+        )
+    try:
+        outcome = apply_connect(plan)
+    except SourceConsentError as exc:
+        return SyncResult(
+            mode='connect',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='connect did not complete',
+            error=str(exc),
+            repair=_source_command('connect', source_ref),
+        )
+    if outcome.reconciled:
+        return SyncResult(
+            mode='connect',
+            ok=True,
+            exit_code=exit_codes.OK,
+            summary=outcome.detail,
+            sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
+        )
+    return SyncResult(
+        mode='connect',
+        ok=False,
+        exit_code=exit_codes.PARTIAL,
+        summary=outcome.detail,
+        error='; '.join(outcome.errors) or outcome.detail,
+        sources=[_connect_payload(outcome.plan, outcome.lifecycle)],
+        repair=_source_command('connect', outcome.plan.source_ref),
+    )
+
+
+def _disconnect_result(args) -> SyncResult:
+    from daecore.sync.consent import (
+        SourceConsentError,
+        apply_disconnect,
+        plan_disconnect,
+    )
+
+    source_ref = str(args.source_ref or '')
+    try:
+        plan = plan_disconnect(source_ref)
+    except SourceConsentError as exc:
+        return SyncResult(
+            mode='disconnect',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='cannot disconnect that source',
+            error=str(exc),
+            repair='daecore sync status',
+        )
+    if bool(getattr(args, 'dry_run', False)):
+        return SyncResult(
+            mode='disconnect',
+            ok=True,
+            exit_code=exit_codes.OK,
+            summary=f'would disconnect {plan.source_ref}',
+            dry_run=True,
+            sources=[_disconnect_payload(plan)],
+        )
+    if plan.already_disconnected:
+        try:
+            outcome = apply_disconnect(plan)
+        except SourceConsentError as exc:
+            return SyncResult(
+                mode='disconnect',
+                ok=False,
+                exit_code=exit_codes.FAILED,
+                summary='disconnect state changed before it could be confirmed',
+                error=str(exc),
+                repair=_source_command('disconnect', source_ref),
+            )
+        return SyncResult(
+            mode='disconnect', ok=True, exit_code=exit_codes.OK,
+            summary=outcome.detail,
+            sources=[_disconnect_payload(outcome.plan, outcome.lifecycle)],
+        )
+    if not _approve_plan(
+        args,
+        title=f'Disconnect {plan.source_ref}',
+        detail=(
+            f'removes {plan.record_count} mirrored record(s) from '
+            f'{plan.mirror_path}; original source files stay'
+        ),
+        prompt=(
+            'Disconnect this source and delete Daecore\'s local mirror? '
+            'Original source files stay unchanged.'
+        ),
+    ):
+        json_refusal = bool(getattr(args, 'json', False))
+        return SyncResult(
+            mode='disconnect',
+            ok=False,
+            exit_code=(exit_codes.USAGE if json_refusal else exit_codes.FAILED),
+            summary='disconnect was not approved',
+            error=(
+                'JSON never grants approval; rerun with --yes after reviewing the plan'
+                if json_refusal
+                else 'the source and its mirror were left unchanged'
+            ),
+            repair=(
+                _source_command('disconnect', plan.source_ref, '--yes')
+                if json_refusal
+                else None
+            ),
+        )
+    try:
+        outcome = apply_disconnect(plan)
+    except SourceConsentError as exc:
+        return SyncResult(
+            mode='disconnect',
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='disconnect did not complete',
+            error=str(exc),
+            repair=_source_command('disconnect', source_ref),
+        )
+    if outcome.reconciled:
+        return SyncResult(
+            mode='disconnect',
+            ok=True,
+            exit_code=exit_codes.OK,
+            summary=outcome.detail,
+            sources=[_disconnect_payload(outcome.plan, outcome.lifecycle)],
+        )
+    return SyncResult(
+        mode='disconnect',
+        ok=False,
+        exit_code=exit_codes.PARTIAL,
+        summary=outcome.detail,
+        error='; '.join(outcome.errors) or outcome.detail,
+        sources=[_disconnect_payload(outcome.plan, outcome.lifecycle)],
+        repair=_source_command('disconnect', outcome.plan.source_ref),
+    )
+
+
+def _approve_plan(args, *, title: str, detail: str, prompt: str) -> bool:
+    from daecore.cli.approval import approve_binary
+
+    if bool(getattr(args, 'json', False)) and not bool(getattr(args, 'yes', False)):
+        return False
+    term.step('warn', title, detail=detail, stream=sys.stderr)
+    decision = approve_binary(
+        prompt=prompt,
+        assume_yes=bool(getattr(args, 'yes', False)),
+        dry_run=False,
+    )
+    return decision.approved
+
+
+def _source_command(action: str, source_ref: str, *flags: str) -> str:
+    """Render one copyable sync command without changing source identity."""
+
+    from daecore.workspace.scope import command_argument
+
+    suffix = ''.join(f' {flag}' for flag in flags)
+    return f'daecore sync {action} {command_argument(source_ref)}{suffix}'
+
+
+def _lanes_to_result(mode: str, lanes: list[LaneResult], *, success: str) -> SyncResult:
+    applicable = [lane for lane in lanes if lane.applicable]
+    failed = [lane for lane in applicable if not lane.ok]
+    if not failed:
+        summary = success or 'sources are current'
+        if any(lane.next_action for lane in lanes):
+            summary += '; additional sources are available'
+        return SyncResult(
+            mode=mode,
+            ok=True,
+            exit_code=exit_codes.OK,
+            summary=summary,
+            lanes=lanes,
+        )
+    if len(failed) == len(applicable):
+        return SyncResult(
+            mode=mode,
+            ok=False,
+            exit_code=exit_codes.FAILED,
+            summary='no applicable source synchronized',
+            lanes=lanes,
+            repair=failed[0].repair,
+        )
+    return SyncResult(
+        mode=mode,
+        ok=False,
+        exit_code=exit_codes.PARTIAL,
+        summary='only some applicable sources synchronized',
+        lanes=lanes,
+        repair=failed[0].repair,
+    )
+
+
+def _connect_payload(plan, lifecycle: str | None = None) -> dict:
+    payload = _source_payload(plan, lifecycle)
+    payload.update({
+        'file_count': plan.file_count,
+        'scan_complete': plan.scan_complete,
+    })
+    return payload
+
+
+def _source_payload(plan, lifecycle: str | None) -> dict:
+    return {
+        'source_ref': plan.source_ref,
+        'source_id': plan.source_id,
+        'kind': plan.kind,
+        'paths': list(plan.paths),
+        'mirror': plan.mirror_path,
+        'lifecycle': lifecycle,
+    }
+
+
+def _disconnect_payload(plan, lifecycle: str | None = None) -> dict:
+    payload = _source_payload(plan, lifecycle)
+    payload['record_count'] = plan.record_count
+    return payload
 
 
 def _daemon_running() -> bool:
@@ -84,302 +703,14 @@ def _daemon_running() -> bool:
 
 
 def _restart(args) -> int:
+    import contextlib
+
     from daecore.cli.restart_commands import cmd_restart
 
+    if bool(getattr(args, 'json', False)):
+        with contextlib.redirect_stdout(sys.stderr):
+            return cmd_restart(args)
     return cmd_restart(args)
-
-
-# What is true about the rest of the installation once one stage has failed.
-# `_catch_up` runs configuration, then corpus, then native memory, so where
-# it stopped decides what did and did not land. Native memory is absent
-# here on purpose: whether a corpus stage even ran depends on the registry,
-# so that failure carries its own state.
-_FAILURE_STATE = {
-    'configuration': 'nothing was reconciled and no state changed',
-    'corpus': 'the corpus was not reconciled, and native memory was not attempted',
-}
-
-
-def _render_failure(failure: _SyncFailure, *, mode: str) -> int:
-    # A failed `--auto` also owes the operator the policy fact, because the
-    # request was to change it. A plain catch-up never asked, and answering a
-    # failed reconciliation with news about a policy the operator did not
-    # mention reads as an unrelated problem. (`--off` writes its policy and
-    # returns before the catch-up, so it never arrives here.)
-    detail = failure.state or _FAILURE_STATE.get(
-        failure.source, 'the installation was left partly reconciled',
-    )
-    if mode == 'auto':
-        detail = f'{detail}; the saved automatic-sync policy was not changed'
-    term.step(
-        'fail',
-        f'{failure.source} did not synchronize',
-        detail=detail,
-        stream=sys.stderr,
-    )
-    term.fix_hint(failure.action, stream=sys.stderr)
-    return exit_codes.FAILED
-
-
-def _unconsented_native_sources() -> list[tuple[str, str, int, str | None]]:
-    """Newly detected native-memory sources awaiting a consent decision.
-
-    Each row is ``(kind, path, file_count, consent_root)``. ``consent_root``
-    is the registered workspace root the consent command must run from
-    (Claude consent is cwd-scoped); None when no registered root resolves.
-    """
-    from daecore.memory.native_import import (
-        consent_state,
-        discover_native_memory_sources,
-    )
-
-    state = consent_state()
-    rows: list[tuple[str, str, int, str | None]] = []
-    for source in discover_native_memory_sources():
-        entry = state.get(source.consent_key)
-        # A recorded disabled state is an explicit detach decision. The
-        # --confirm-detected command intentionally considers only unknown
-        # keys, so advertising it for a detached source would be a dead end.
-        if entry is not None:
-            continue
-        consent_root: str | None = None
-        if source.workspace_id:
-            try:
-                from daecore.workspace.registry import load_registry
-
-                entry = load_registry().get(source.workspace_id)
-                if entry is not None and entry.root_path:
-                    consent_root = str(entry.root_path)
-            except Exception:  # noqa: BLE001 - root attribution is best-effort
-                consent_root = None
-        rows.append((source.kind, str(source.path), len(source.files), consent_root))
-    return rows
-
-
-def _render_status() -> int:
-    from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
-
-    try:
-        policy = read_sync_policy()
-    except SyncPolicyError as exc:
-        term.step(
-            'fail', 'automatic sync policy is unreadable',
-            detail=str(exc), stream=sys.stderr,
-        )
-        term.fix_hint('daecore sync --off', stream=sys.stderr)
-        return exit_codes.FAILED
-    live_updates = None
-    alive = False
-    try:
-        from daecore.daemon.status import build_snapshot
-
-        snapshot = build_snapshot()
-        alive = bool(snapshot.get('alive'))
-        live_updates = snapshot.get('live_updates')
-    except Exception:  # noqa: BLE001 - persisted policy remains reportable
-        pass
-    try:
-        from dataclasses import asdict
-
-        from daecore.server.watcher_state import read_corpus_pauses
-
-        durable_pauses = [asdict(pause) for pause in read_corpus_pauses()]
-    except Exception:  # noqa: BLE001 - policy and daemon state remain reportable
-        durable_pauses = []
-    if not isinstance(live_updates, dict):
-        live_updates = {
-            'corpus': {
-                'state': 'not_running',
-                'pauses': durable_pauses,
-                'paused_scopes': len(durable_pauses),
-            },
-            'native_memory': {'state': 'not_running'},
-        }
-    else:
-        corpus = live_updates.get('corpus')
-        if isinstance(corpus, dict) and durable_pauses:
-            corpus = dict(corpus)
-            corpus['pauses'] = durable_pauses
-            corpus['paused_scopes'] = len(durable_pauses)
-            live_updates = dict(live_updates)
-            live_updates['corpus'] = corpus
-
-    rows = [
-        ('automatic', 'on' if policy.automatic else 'off'),
-        ('policy source', policy.source),
-        ('daemon', 'running' if alive else 'not running'),
-    ]
-    if updated_at := getattr(policy, 'updated_at', None):
-        rows.insert(2, ('policy changed', str(updated_at)))
-    guidance: list[str] = []
-    try:
-        from daecore.config.application import inspect_config_application
-
-        application = inspect_config_application(daemon_running=alive)
-    except Exception as exc:  # noqa: BLE001 - base sync state remains reportable
-        application = None
-        rows.append(('configuration', f'check failed ({type(exc).__name__})'))
-    if application is not None:
-        rows.append((
-            'configuration authority',
-            'valid' if application.valid else 'invalid',
-        ))
-        if application.valid:
-            rows.extend((
-                (
-                    'corpus configuration',
-                    'pending' if application.corpus_pending else 'current',
-                ),
-                (
-                    'refresh required',
-                    'yes' if application.hard_refresh_required else 'no',
-                ),
-                (
-                    'restart required',
-                    'yes' if application.restart_required else 'no',
-                ),
-                (
-                    'setup required',
-                    'yes' if application.setup_required else 'no',
-                ),
-            ))
-        elif application.error:
-            rows.append(('configuration error', application.error))
-        guidance.extend(application.actions)
-    if isinstance(live_updates, dict):
-        corpus = live_updates.get('corpus') or {}
-        native = live_updates.get('native_memory') or {}
-        paused_scopes = int(corpus.get('paused_scopes') or 0)
-        rows.extend((
-            ('corpus watcher', str(corpus.get('state') or 'unknown')),
-            ('native-memory watcher', str(native.get('state') or 'unknown')),
-            ('paused workspaces', str(paused_scopes)),
-        ))
-        if paused_scopes:
-            pauses = corpus.get('pauses')
-            pause_rows = pauses if isinstance(pauses, list) else []
-            actions = list(dict.fromkeys(
-                str(pause.get('required_action'))
-                for pause in pause_rows
-                if isinstance(pause, dict)
-                and pause.get('required_action')
-            ))
-            guidance.extend(actions)
-            if not guidance:
-                guidance.append('daecore sync')
-    try:
-        unconsented = _unconsented_native_sources()
-    except Exception:  # noqa: BLE001 - base sync state remains reportable
-        unconsented = []
-    for kind, path, file_count, consent_root in unconsented:
-        rows.append((
-            'unconsented native source',
-            f'{kind} ({file_count} files): {path}',
-        ))
-        command = 'daecore memory sync-native --confirm-detected'
-        guidance.append(
-            f'{command} (run from {consent_root})'
-            if consent_root
-            else f"{command} (run from that source's project root)"
-        )
-    guidance = list(dict.fromkeys(guidance))
-    term.panel('Synchronization', rows, stream=sys.stdout)
-    for index, action in enumerate(guidance, start=1):
-        term.step(
-            'info', f'next action {index}', detail=action, stream=sys.stdout,
-        )
-    return exit_codes.OK
-
-
-def cmd_sync(args) -> int:
-    """Run one catch-up or control installation-wide automatic sync."""
-    from daecore.daemon.sync_policy import (
-        SyncPolicyError,
-        read_sync_policy,
-        write_sync_policy,
-    )
-
-    mode = getattr(args, 'sync_mode', 'manual')
-    if mode == 'status':
-        return _render_status()
-    if mode == 'off':
-        try:
-            write_sync_policy(automatic=False)
-        except SyncPolicyError as exc:
-            term.step('fail', 'could not disable automatic sync', detail=str(exc),
-                      stream=sys.stderr)
-            return exit_codes.FAILED
-        if _daemon_running() and _restart(args) != exit_codes.OK:
-            term.step(
-                'fail', 'automatic sync is off, but daemon restart failed',
-                detail='the running daemon rechecks the policy before new work',
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
-        term.summary('automatic source synchronization is off', stream=sys.stdout)
-        return exit_codes.OK
-
-    failure = _catch_up(args)
-    if failure is not None:
-        return _render_failure(failure, mode=mode)
-
-    if mode == 'auto':
-        try:
-            previous = read_sync_policy()
-        except SyncPolicyError:
-            # Corrupt policy already fails closed. A successful --auto is a
-            # legitimate repair; if daemon activation fails, restore the same
-            # effective off state as an explicit, readable policy.
-            previous = None
-        try:
-            write_sync_policy(automatic=True)
-        except SyncPolicyError as exc:
-            term.step('fail', 'could not enable automatic sync', detail=str(exc),
-                      stream=sys.stderr)
-            return exit_codes.FAILED
-        # Policy is applied by the next demand start; starting a daemon to
-        # apply a setting would contradict demand lifetime.
-        if _daemon_running() and _restart(args) != exit_codes.OK:
-            rollback_error = None
-            try:
-                write_sync_policy(
-                    automatic=(previous.automatic if previous is not None else False)
-                )
-            except SyncPolicyError as exc:
-                rollback_error = str(exc)
-            restored = (
-                'the prior policy was restored'
-                if previous is not None
-                else 'the effective off state was restored as a readable policy'
-            )
-            if rollback_error is not None:
-                restored = (
-                    'the prior policy could not be restored: '
-                    f'{rollback_error}'
-                )
-            term.step(
-                'fail', 'automatic sync did not become active',
-                detail=f'daemon restart failed; {restored}',
-                stream=sys.stderr,
-            )
-            term.fix_hint('daecore restart', stream=sys.stderr)
-            return exit_codes.FAILED
-        term.summary(
-            'sources are current and automatic synchronization is on',
-            stream=sys.stdout,
-        )
-        return exit_codes.OK
-
-    if _daemon_running() and _restart(args) != exit_codes.OK:
-        term.step(
-            'fail', 'sources synchronized, but daemon restart failed',
-            detail='the new index is durable; restart before relying on live recall',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore restart', stream=sys.stderr)
-        return exit_codes.FAILED
-    term.summary('corpus and native-memory mirrors are synchronized', stream=sys.stdout)
-    return exit_codes.OK
 
 
 __all__ = ['cmd_sync']

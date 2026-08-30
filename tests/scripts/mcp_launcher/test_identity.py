@@ -241,7 +241,7 @@ def test_pidfile_claim_adopts_across_workspaces_in_global_mode(monkeypatch, tmp_
     home = tmp_path / "home"  # _daecore_home() == tmp_path/home
     registry = home / "config.toml"
     registry.parent.mkdir(parents=True, exist_ok=True)
-    registry.write_text("registry_version = 1\n", encoding="utf-8")
+    registry.write_text("registry_version = 2\n", encoding="utf-8")
     authority = home / "daecore.toml"
     python_executable = Path(sys.executable)
     if os.name == "nt" and python_executable.name.lower() == "python.exe":

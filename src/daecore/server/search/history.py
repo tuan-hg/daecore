@@ -87,8 +87,19 @@ def _recent_memory_items(
 
     at = utc_now()
     rows = []
+    from daecore.memory.coordinates import Origin
+    from daecore.memory.native_import import consent_state
+    from daecore.sync.consent import imported_record_is_eligible
+
+    consent = (
+        consent_state()
+        if any(record.origin is Origin.IMPORTED for record in records)
+        else {}
+    )
     for rec in records:
         if not rec.is_current:
+            continue
+        if not imported_record_is_eligible(rec, consent):
             continue
         if (
             not include_dormant

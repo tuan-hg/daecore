@@ -6,10 +6,12 @@ from datetime import timedelta
 
 import pytest
 
+from daecore.memory.coordinates import Origin
 from daecore.memory.record_holds import payload_sha256
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import format_time
 from tests._helpers.operation_authority import offline_store_operation
+from tests._helpers.records import make_created_event, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -32,7 +34,11 @@ def _settle(store: MemoryStore, occurrence_id: str, records) -> None:
             {
                 'memory_id': record.id,
                 'revision_identity': record.correction_revision_identity,
-                'kind': 'owned_memory',
+                'kind': (
+                    'source_projection'
+                    if record.id.startswith('imp_')
+                    else 'owned_memory'
+                ),
                 'final_rank': rank,
                 'score_kind': 'hybrid_fused',
             }
@@ -201,15 +207,28 @@ def test_reading_an_existing_orphan_never_performs_cleanup(tmp_path) -> None:
     ).fetchone() is not None
 
 
-@pytest.mark.parametrize('mutation', ['detach', 'erasure'])
+@pytest.mark.parametrize('mutation', ['mirror_removal', 'erasure'])
 def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation) -> None:
     store = MemoryStore(tmp_path)
-    removed = _remember(store, f'{mutation} removed record')
     survivor = _remember(store, f'{mutation} survivor record')
+    if mutation == 'mirror_removal':
+        removed = make_record(
+            'native mirror removed record',
+            origin=Origin.IMPORTED,
+        )
+        store.backend.commit_record_events(
+            [removed],
+            [make_created_event(removed.id)],
+        )
+    else:
+        removed = _remember(store, f'{mutation} removed record')
     _settle(store, f'occ-{mutation}', [removed, survivor])
 
-    if mutation == 'detach':
-        store.backend.commit_import_detach({removed.id})
+    if mutation == 'mirror_removal':
+        store.backend.commit_native_mirror_removal(
+            'imported:codex',
+            {removed.id},
+        )
     else:
         store.backend.commit_erasure({removed.id: removed.incarnation_id})
 

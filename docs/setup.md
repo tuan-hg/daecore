@@ -136,7 +136,8 @@ the normal init/models/setup/absorb/refresh/doctor step loop. This is separate f
 `daecore setup`: setup only wires host integration, while install can import
 prior native memories.
 
-The importer only reads dedicated host memory directories:
+The closed native-memory provider catalog currently contains Claude Code and
+Codex. The importer only reads their dedicated, known directories:
 
 - Claude Code: `~/.claude/projects/<encoded-project>/memory/`
 - Codex: `~/.codex/memories/` or `$CODEX_HOME/memories/`
@@ -152,10 +153,14 @@ file hash, and chunk hash metadata. Records also carry
 `_daecore_provenance` values such as `imported:claude-code` or
 `imported:codex` and the native-import type mapping. Stored chunk content is
 constrained to the target generated-memory tier budget before persistence;
-the raw file hash remains metadata for idempotency checks. Claude Code imports discovered from `daecore install` resolve the
-`workspace_id` from the current project root, while Codex imports are
-unattributed (no workspace_id, visible everywhere). Claude Code consent is stored per project; Codex consent is
-user-wide in `~/.daecore/external_imports.json`.
+the raw file hash remains metadata for idempotency checks. Claude Code imports
+resolve to the deepest registered Daecore workspace. Multiple Claude project
+directories created from different working directories inside that workspace
+are one logical source and one consent decision; a separately registered
+nested workspace remains separate. Unregistered Claude directories are
+standalone sources. Codex imports are user-wide and unattributed (no
+`workspace_id`, visible everywhere). Consent is stored in
+`~/.daecore/external_imports.json`.
 
 Native imports are generated-memory records, not corpus sources. They reuse
 the universal parser for normalization, but they are not written to the
@@ -164,21 +169,24 @@ documents during import. The normal install-time `refresh` still parses and
 embeds configured corpus sources separately; imported Claude/Codex memories
 are consumed through generated-memory recall and agent-context tools.
 
-After consent is recorded, `daecore memory sync-native` resynchronizes the
-same native sources without prompting. It updates changed chunks and withdraws
+After consent is recorded, `daecore sync` resynchronizes consented native
+sources without granting new consent. It updates changed chunks and withdraws
 a missing record only after a positive file-removal event or two distinct,
 readable reconciliation passes. An unavailable source directory is retained
 and flagged; it is never treated as deletion. Reappearing unchanged content
-restores the same record and its operator annotations. Pass `--confirm-detected`
-only when you explicitly want the command to consent and import newly detected
-native sources for the calling project (plus the user-wide Codex source).
-Already-consented sources are still reconciled installation-wide. Automatic
-source sync is installation-wide and on by default. The daemon watches both
-registered corpus workspaces and already-consented native-memory directories;
-startup and periodic native reconciliation remain independent of corpus event
-delivery. Use `daecore sync --off` to stop both automatic lanes without
+restores the same record and its operator annotations. Later consent uses
+`daecore sync connect SOURCE`; `daecore sync disconnect SOURCE` revokes
+permission and removes only Daecore's mirror. Automatic source sync is
+installation-wide and on by default. Daemon startup scans only already-
+consented native roots, keeping startup bounded. File events then keep those
+roots current. Bare `daecore sync` immediately runs the full supported-
+provider discovery, and the automatic daily pass repeats it so a newly
+installed supported agent becomes visible without reinstalling Daecore.
+Detection never grants consent: a new source stays unconsented until the
+operator runs the exact `daecore sync connect SOURCE` action shown by
+`sync status`. Use `daecore sync --off` to stop both automatic lanes without
 disabling MCP, `daecore sync --auto` to catch up before enabling them, and
-`daecore sync --status` to inspect the policy and live watcher state.
+`daecore sync status` to inspect the policy and live watcher state.
 
 Interactive installs show a multi-select before importing newly detected
 sources. Generic `--yes` never answers that materially different selection,
@@ -187,8 +195,8 @@ whether the command is local, scripted, or running in CI. Add
 otherwise new sources are shown and skipped while install continues.
 Previously consented sources remain selected. Imported memory follows source
 authority: to remove it, remove or exclude it at the source, or use
-`daecore store import list` to inspect import families and
-`daecore store import detach FAMILY` to revoke one family's consent and remove
+`daecore sync status` to inspect import families and
+`daecore sync disconnect SOURCE` to revoke one source's consent and remove
 its mirrored records. A still-consented, still-present source re-imports its
 content on the next sync.
 

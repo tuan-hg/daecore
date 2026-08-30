@@ -321,9 +321,9 @@ def _resolve_acceleration_plan(options) -> AcceleratorInstallPlan:
 def _install_corpus_applicability(plan: InstallPlan) -> bool | None:
     """Classify whether this approved install owed a populated corpus index.
     """
-    status = plan.workspace_intake.status
-    if status == 'not-indexable':
+    if plan.workspace_intake.indexable is False:
         return False
+    status = plan.workspace_intake.status
     if status in {'skipped', 'error'}:
         return None
     return True
@@ -342,9 +342,9 @@ def _resolve_runtime_config_plan(
 ) -> RuntimeConfigPlan:
     """Freeze the config, model ids, and source globs used downstream.
 
-    The runtime config is the global configuration authority; a repository
-    ``daecore.toml`` is only a possible one-time workspace intake input and
-    never redirects this resolution.
+    The runtime config is the global configuration authority. A leftover
+    repository ``daecore.toml`` is refused at first intake and never
+    redirects this resolution.
     """
     import daecore.setup.install as _install
     try:
@@ -438,8 +438,8 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     """Resolve workspace identity and indexability without registering it."""
     import daecore.setup.install as _install
     root = opts.project_root
-    # The repository toml is read here ONLY as the one-time legacy import
-    # source for the workspace stanza; it never selects the runtime config.
+    # Leftover repository-local files are refused, not imported. The path is
+    # kept so apply can prove they remained absent after approval.
     config_path = root / 'daecore.toml'
     from daecore.workspace.identity import (
         WorkspaceIdentity,
@@ -482,95 +482,49 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
             added_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         )
 
+    leftover = [
+        name
+        for name in ('daecore.toml', '.daecoreignore')
+        if (root / name).exists()
+    ]
+    if leftover:
+        return _install.WorkspaceIntakePlan(
+            'error',
+            root,
+            'repository-local source configuration is no longer read: '
+            + ', '.join(leftover)
+            + '; remove or archive those files, then rerun `daecore install`',
+        )
+    # Leftover files were refused. They must stay absent through apply.
     config_exists, config_hash, _config_payload = _read_path_preimage(config_path)
     ignore_path = root / '.daecoreignore'
-    try:
-        from daecore.config.legacy_intake import (
-            load_legacy_ignore,
-            refuse_declared_ignore_widening,
-        )
-
-        legacy_ignore = load_legacy_ignore(ignore_path)
-    except Exception as exc:  # noqa: BLE001 - intake policy is fail-closed
-        return _install.WorkspaceIntakePlan(
-            'error', root, f'legacy .daecoreignore import is invalid: {exc}',
-        )
-    ignore_payload = legacy_ignore.payload
-    ignore_exists = ignore_payload is not None
-    ignore_hash = (
-        hashlib.sha256(ignore_payload).hexdigest()
-        if ignore_payload is not None
-        else None
-    )
+    ignore_exists, ignore_hash, _ignore_payload = _read_path_preimage(ignore_path)
     declared_config = None
-    if config_exists:
-        from daecore.retrieval.indexer import _collect_source_files
+    from daecore.admission.cascade import classify_workspace
+    from daecore.cli.absorb_commands import _prospective_workspace_policy
+    from daecore.config.loader import _load_authority_for_install
 
-        try:
-            with term.suspend_live_output(stream=sys.stderr):
-                from daecore.config.loader import load_legacy_workspace_policy
-
-                declared_config = load_legacy_workspace_policy(
-                    config_path, repo_root=root,
-                )
-            refuse_declared_ignore_widening(
-                root,
-                tuple(
-                    source
-                    for source in declared_config.sources
-                    if getattr(source, 'origin', 'declared') == 'declared'
-                ),
-                legacy_ignore.patterns,
-            )
-            resolved_count = (
-                len(_collect_source_files(declared_config))
-                if declared_config.sources
-                else 0
-            )
-        except Exception as exc:  # noqa: BLE001
-            return _install.WorkspaceIntakePlan(
-                'error',
-                root,
-                f'legacy daecore.toml import is invalid: {exc}',
-            )
-        if resolved_count == 0:
-            return _install.WorkspaceIntakePlan(
-                'not-indexable',
-                root,
-                'daecore.toml resolves to no indexable files',
-            )
-    else:
-        from daecore.admission.cascade import classify_workspace
-        from daecore.cli.absorb_commands import _prospective_workspace_policy
-        from daecore.config.loader import _load_authority_for_install
-
-        try:
-            policy = _prospective_workspace_policy(
-                _load_authority_for_install(),
-                identity.workspace_id,
-                (),
-                None,
-                ignore_patterns=legacy_ignore.patterns,
-            )
-            report = classify_workspace(
-                root,
-                embed_fn=None,
-                ignore_rules=policy.ignore_rules,
-                policy_hash=policy.policy_hash,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return _install.WorkspaceIntakePlan(
-                'error',
-                root,
-                f'convention discovery failed: {exc}',
-            )
-        if not report.admitted:
-            return _install.WorkspaceIntakePlan(
-                'not-indexable',
-                root,
-                'no indexable docs found via convention discovery',
-            )
-
+    try:
+        policy = _prospective_workspace_policy(
+            _load_authority_for_install(),
+            identity.workspace_id,
+            (),
+            None,
+            ignore_patterns=(),
+        )
+        report = classify_workspace(
+            root,
+            embed_fn=None,
+            ignore_rules=policy.ignore_rules,
+            policy_hash=policy.policy_hash,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _install.WorkspaceIntakePlan(
+            'error',
+            root,
+            f'convention discovery failed: {exc}',
+        )
+    indexable = bool(report.admitted)
     new_entry = entry()
     from daecore.cli.absorb_commands import preview_workspace_intake
     from daecore.workspace.registry import project_registry_with_entry
@@ -581,7 +535,7 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
             new_entry,
             declared_config=declared_config,
             registry=projected_registry,
-            ignore_patterns=legacy_ignore.patterns,
+            ignore_patterns=(),
         )
     except Exception as exc:  # noqa: BLE001 - postimage must be approval-safe
         return _install.WorkspaceIntakePlan(
@@ -590,11 +544,18 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
     return _install.WorkspaceIntakePlan(
         'register',
         root,
-        f'{identity.workspace_id} ({identity.display_name})',
+        (
+            f'{identity.workspace_id} ({identity.display_name})'
+            if indexable
+            else (
+                f'{identity.workspace_id} ({identity.display_name}); '
+                'no indexable docs yet'
+            )
+        ),
         new_entry,
         registry=existing,
         declared_config=declared_config,
-        ignore_patterns=legacy_ignore.patterns,
+        ignore_patterns=(),
         config_path=config_path,
         config_exists=config_exists,
         config_hash=config_hash,
@@ -604,11 +565,12 @@ def _resolve_workspace_intake_plan(opts: InstallOptions) -> WorkspaceIntakePlan:
         authority_existed=preview.authority_existed,
         authority_hash=preview.authority_sha256,
         projected_authority_payload=preview.payload,
+        indexable=indexable,
     )
 
 
 def _validate_workspace_intake_plan(plan: WorkspaceIntakePlan) -> str | None:
-    """Verify every one-time intake preimage before install's first write."""
+    """Verify every approved intake input and required absence before writing."""
     if plan.status != 'register':
         return None
     for label, path, expected_exists, expected_hash in (

@@ -4,9 +4,9 @@ One file owns installation configuration and workspace corpus policy:
 installation-wide tables at top level, plus exactly one
 ``[workspace."ws-<id>"]`` stanza per registered workspace carrying that
 workspace's declared ``[[sources]]``, ``ignore`` patterns, and ``discovery``
-choice. The registry (``config.toml``) stays machine-owned membership only;
-repository-local ``daecore.toml`` / ``.daecoreignore`` files are one-time
-workspace source inputs and otherwise inert.
+choice. The registry (``config.toml``) stays machine-owned membership only.
+Repository-local ``daecore.toml`` / ``.daecoreignore`` files are unsupported
+leftovers and first workspace intake refuses them rather than importing them.
 
 This module owns the document model: byte-exact identity, strict parsing,
 the stanza allow-list, and registry cross-validation. Effective per-workspace
@@ -132,7 +132,7 @@ def validate_ignore_pattern(
     where: str,
     source: Path | None,
 ) -> str:
-    """Validate one canonical rule shared by authority and legacy intake."""
+    """Validate one canonical installation-authority ignore rule."""
     clean = pattern.strip()
     if not clean:
         raise _fail(source, f'{where}.patterns must not contain empty patterns')

@@ -7,7 +7,7 @@ sit beside that contract are gone, and this census refuses their return —
 including through a test fixture, which is how the last ones survived.
 
 Specialized transactions (creation, delivery settlement, correction, mirror
-reconciliation, import detach, forget, portable import, snapshot
+reconciliation, native-mirror removal, forget, portable import, snapshot
 replacement/restore) are deliberately NOT covered here: they touch additional
 tables and carry their own idempotency and recovery contracts.
 """

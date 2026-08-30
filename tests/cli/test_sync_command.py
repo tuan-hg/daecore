@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -9,246 +10,358 @@ import pytest
 
 from daecore.cli import exit_codes
 from daecore.cli.parser import _build_command_handlers, build_parser
+from daecore.cli.parser.dispatch import _validate_sync_args
 from daecore.cli.sync_commands import cmd_sync
-from daecore.daemon.sync_policy import SyncPolicyError
+from daecore.daemon.sync_policy import (
+    SyncPolicy,
+    SyncPolicyError,
+    SyncPolicyWrite,
+    read_sync_policy,
+)
 
 
-def _args(mode: str = 'manual') -> argparse.Namespace:
-    return argparse.Namespace(sync_mode=mode, config=None)
+def _args(
+    mode: str = 'manual',
+    *,
+    action: str | None = None,
+    source_ref: str | None = None,
+    json_mode: bool = False,
+    dry_run: bool = False,
+    yes: bool = False,
+) -> argparse.Namespace:
+    return argparse.Namespace(
+        sync_mode=mode,
+        sync_action=action,
+        source_ref=source_ref,
+        json=json_mode,
+        dry_run=dry_run,
+        yes=yes,
+    )
+
+
+def _entry(workspace_id='ws-one', source_ref='demo@aaaaaaaa', display_name='demo'):
+    return SimpleNamespace(
+        workspace_id=workspace_id,
+        source_ref=source_ref,
+        display_name=display_name,
+        disabled=False,
+        root_path='C:/tmp/demo',
+    )
 
 
 @contextmanager
-def _registered_workspace():
-    """Keep catch-up tests independent of the developer machine's registry."""
+def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    workspace = _entry() if entries is None else None
+    enabled = tuple(entries) if entries is not None else ((workspace,) if workspace else ())
+    registry = SimpleNamespace(
+        workspaces=enabled,
+        enabled_workspaces=lambda: enabled,
+    )
     with (
-        patch(
-            'daecore.workspace.registry.load_registry',
-            return_value=SimpleNamespace(enabled_workspaces=lambda: (object(),)),
-        ),
+        patch('daecore.workspace.registry.load_registry', return_value=registry),
         patch(
             'daecore.config.load_config',
-            return_value=SimpleNamespace(index_path='index.db'),
+            return_value=SimpleNamespace(index_path=str(tmp_path / 'index.db')),
+        ),
+        patch('daecore.config.application.hard_refresh_required', return_value=False),
+        patch(
+            'daecore.memory.native_import.discover_native_memory_sources',
+            return_value=list(native),
         ),
         patch(
-            'daecore.config.application.hard_refresh_required',
-            return_value=False,
+            'daecore.memory.native_import.select_consented_native_memory_sources',
+            return_value=list(native),
         ),
+        patch('daecore.memory.native_import.consent_state', return_value={}),
+        patch('daecore.cli.sync_catchup.persist_native_discovery'),
     ):
-        yield
+        yield registry
 
 
-def test_sync_parser_defaults_to_manual_and_modes_are_exclusive():
+def test_sync_parser_defaults_and_removed_flags_are_unparseable():
     parser = build_parser()
 
-    assert parser.parse_args(['sync']).sync_mode == 'manual'
+    bare = parser.parse_args(['sync'])
+    assert (bare.sync_mode, bare.sync_action, bare.source_ref) == ('manual', None, None)
     assert parser.parse_args(['sync', '--auto']).sync_mode == 'auto'
     assert parser.parse_args(['sync', '--off']).sync_mode == 'off'
-    assert parser.parse_args(['sync', '--status']).sync_mode == 'status'
+    assert parser.parse_args(['sync', 'status']).sync_action == 'status'
+    assert parser.parse_args(['sync', 'connect', 'codex']).source_ref == 'codex'
+    assert parser.parse_args(['sync', 'disconnect', 'codex']).sync_action == 'disconnect'
     assert 'sync' in _build_command_handlers()
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(['sync', '--auto', '--off'])
     assert exc.value.code == exit_codes.USAGE
+    for removed in ('--status', '--connect', '--disconnect'):
+        with pytest.raises(SystemExit) as removed_exc:
+            parser.parse_args(['sync', removed])
+        assert removed_exc.value.code == exit_codes.USAGE
 
 
-def test_bare_sync_reconciles_corpus_then_native_memory():
-    order = []
+def test_sync_validation_rejects_illegal_combinations():
+    parser = build_parser()
+    args = parser.parse_args(['sync', 'status', '--auto'])
+    with pytest.raises(SystemExit) as exc:
+        _validate_sync_args(parser, args)
+    assert exc.value.code == exit_codes.USAGE
+    args = parser.parse_args(['sync', 'connect'])
+    with pytest.raises(SystemExit):
+        _validate_sync_args(parser, args)
+    args = parser.parse_args(['sync', '--dry-run'])
+    with pytest.raises(SystemExit):
+        _validate_sync_args(parser, args)
+
+
+def test_bare_sync_does_not_restart_and_does_not_write_policy(
+    tmp_path, monkeypatch,
+):
     refresh_calls = []
     with (
-        _registered_workspace(),
+        _catchup_home(tmp_path, monkeypatch),
         patch(
             'daecore.cli.retrieval_commands.refresh.cmd_refresh',
-            side_effect=lambda child: (
-                refresh_calls.append(child),
-                order.append('corpus'),
-                exit_codes.OK,
-            )[-1],
-        ),
-        patch(
-            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-            side_effect=lambda _args: order.append('native') or exit_codes.OK,
+            side_effect=lambda child: refresh_calls.append(child) or exit_codes.OK,
         ),
         patch('daecore.cli.restart_commands.cmd_restart') as restart,
-        patch('daecore.daemon.sync_policy.write_sync_policy') as write_policy,
+        patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
+        patch(
+            'daecore.memory.native_import.discover_native_memory_sources',
+            return_value=[],
+        ) as discover,
+        patch('daecore.cli.sync_catchup.persist_native_discovery') as persist,
     ):
         rc = cmd_sync(_args())
 
     assert rc == exit_codes.OK
-    assert order == ['corpus', 'native']
     assert refresh_calls[0].cold is False
+    assert refresh_calls[0]._workspace_id == 'ws-one'
+    assert refresh_calls[0]._skip_daemon_restart is True
     restart.assert_not_called()
     write_policy.assert_not_called()
+    discover.assert_called_once_with(include_empty=True)
+    persist.assert_called_once()
+    assert persist.call_args.kwargs['complete_scan'] is True
 
 
-def test_fresh_install_treats_an_empty_workspace_registry_as_caught_up():
+def test_bare_sync_reports_new_sources_without_granting_consent(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    source = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=tmp_path / 'codex' / 'memories',
+        files=(),
+    )
+    discovered = SimpleNamespace(
+        consent_key='imported:codex',
+        source_ref='codex',
+    )
     with (
+        _catchup_home(tmp_path, monkeypatch, entries=()),
         patch(
-            'daecore.workspace.registry.load_registry',
-            return_value=SimpleNamespace(enabled_workspaces=lambda: ()),
+            'daecore.memory.native_import.discover_native_memory_sources',
+            return_value=[source],
         ),
+        patch(
+            'daecore.memory.native_import.select_consented_native_memory_sources',
+            return_value=[],
+        ),
+        patch(
+            'daecore.cli.sync_catchup.persist_native_discovery',
+            return_value=(discovered,),
+        ),
+    ):
+        rc = cmd_sync(_args())
+
+    rendered = capsys.readouterr()
+    assert rc == exit_codes.OK
+    assert 'additional sources are available' in rendered.out
+    assert 'native codex' in rendered.out
+    assert 'daecore sync connect codex' in rendered.err
+
+
+def test_empty_registry_catch_up_is_success(tmp_path, monkeypatch):
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=()),
         patch(
             'daecore.cli.retrieval_commands.refresh.cmd_refresh',
             side_effect=AssertionError('no corpus exists to refresh'),
         ),
-        patch(
-            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-            return_value=exit_codes.OK,
-        ) as native,
-        patch('daecore.cli.restart_commands.cmd_restart', return_value=exit_codes.OK),
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            return_value=SimpleNamespace(automatic=True),
-        ),
-        patch('daecore.daemon.sync_policy.write_sync_policy') as write_policy,
+        patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
+        patch('daecore.cli.restart_commands.cmd_restart') as restart,
     ):
         rc = cmd_sync(_args('auto'))
 
     assert rc == exit_codes.OK
-    native.assert_called_once()
     write_policy.assert_called_once_with(automatic=True)
+    restart.assert_not_called()
 
 
-def test_sync_auto_enables_only_after_every_source_catches_up(capsys):
+def test_sync_auto_enables_only_after_every_lane_succeeds(
+    tmp_path, monkeypatch, capsys,
+):
+    native = SimpleNamespace(
+        kind='codex',
+        consent_key='imported:codex',
+        workspace_id=None,
+        path=tmp_path / 'codex',
+        readable=True,
+    )
     with (
-        _registered_workspace(),
+        _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch(
             'daecore.cli.retrieval_commands.refresh.cmd_refresh',
             return_value=exit_codes.FAILED,
         ),
         patch(
-            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-        ) as native,
-        patch('daecore.daemon.sync_policy.write_sync_policy') as write_policy,
+            'daecore.memory.native_import.import_native_memory_sources',
+            return_value=SimpleNamespace(errors=(), records_imported=1, records_updated=0),
+        ),
+        patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
         patch('daecore.cli.restart_commands.cmd_restart') as restart,
+        patch('daecore.sync.identity.mint_native_source_ref', return_value='codex'),
     ):
         rc = cmd_sync(_args('auto'))
 
-    assert rc == exit_codes.FAILED
-    native.assert_not_called()
+    assert rc == exit_codes.PARTIAL
     write_policy.assert_not_called()
     restart.assert_not_called()
     rendered = capsys.readouterr()
-    assert 'corpus' in (rendered.out + rendered.err).lower()
-    assert 'daecore refresh --all' in rendered.err
+    assert 'only some applicable sources synchronized' in (rendered.out + rendered.err)
 
 
-def test_sync_refuses_to_hide_a_hard_swap_behind_catch_up(capsys):
+def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):
     with (
-        _registered_workspace(),
-        patch(
-            'daecore.config.application.hard_refresh_required',
-            return_value=True,
-        ),
-        patch(
-            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
-        ) as refresh,
-        patch(
-            'daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-        ) as native,
+        _catchup_home(tmp_path, monkeypatch),
+        patch('daecore.config.application.hard_refresh_required', return_value=True),
+        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh') as refresh,
     ):
         rc = cmd_sync(_args())
 
     assert rc == exit_codes.FAILED
     refresh.assert_not_called()
-    native.assert_not_called()
     rendered = capsys.readouterr().err
-    assert 'configuration did not synchronize' in rendered
-    assert 'daecore refresh' in rendered
+    assert 'hard configuration change' in rendered or 'configuration' in rendered
+    assert 'daecore refresh --all' in rendered
 
 
-@pytest.mark.parametrize(('mode', 'said', 'unsaid'), [
-    ('manual', 'native memory was not attempted', 'automatic-sync policy'),
-    ('auto', 'saved automatic-sync policy was not changed', 'was not enabled'),
-])
-def test_a_failed_sync_reports_only_what_the_operator_asked_about(capsys, mode, said, unsaid):
-    """A catch-up never mentioned the policy; a mode change is all about it."""
-    with (
-        _registered_workspace(),
-        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', return_value=exit_codes.FAILED),
-        patch('daecore.daemon.sync_policy.write_sync_policy') as write_policy,
-    ):
-        assert cmd_sync(_args(mode)) == exit_codes.FAILED
-    write_policy.assert_not_called()
-    rendered = capsys.readouterr().err
-    assert said in rendered
-    assert unsaid not in rendered
 @contextmanager
-def _auto_sync_seams(*, restart_rc=exit_codes.OK, saved_policy=None, daemon_alive=True):
-    """One `sync --auto` run whose catch-up succeeds; the rest varies.
-
-    `saved_policy` is the automatic flag read back before the write, or None
-    to make that read fail the way a corrupt policy file does. The yielded
-    list records every policy write and restart in the order they happened.
-    """
+def _auto_sync_seams(
+    tmp_path, monkeypatch, *, restart_rc=exit_codes.OK, saved_policy=False, daemon_alive=True,
+):
     recorded: list[tuple[str, object]] = []
-    read_policy = (
-        patch('daecore.daemon.sync_policy.read_sync_policy',
-              side_effect=SyncPolicyError('broken JSON'))
-        if saved_policy is None else
-        patch('daecore.daemon.sync_policy.read_sync_policy',
-              return_value=SimpleNamespace(automatic=saved_policy))
-    )
     with (
-        _registered_workspace(),
-        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh',
-              return_value=exit_codes.OK),
-        patch('daecore.cli.memory_commands.verbs.cmd_memory_sync_native',
-              return_value=exit_codes.OK),
-        patch('daecore.cli.sync_commands._daemon_running',
-              return_value=daemon_alive),
-        read_policy,
-        patch('daecore.daemon.sync_policy.write_sync_policy',
-              side_effect=lambda **kw: recorded.append(('write', kw['automatic']))),
-        patch('daecore.cli.restart_commands.cmd_restart',
-              side_effect=lambda _a: recorded.append(('restart', None)) or restart_rc),
+        _catchup_home(tmp_path, monkeypatch),
+        patch(
+            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            return_value=exit_codes.OK,
+        ),
+        patch('daecore.cli.sync_commands._daemon_running', return_value=daemon_alive),
+        patch(
+            'daecore.daemon.sync_policy.restore_sync_policy_preimage',
+            side_effect=lambda payload, **_kwargs: recorded.append(('restore', payload)),
+        ),
+        patch(
+            'daecore.daemon.sync_policy.replace_sync_policy',
+            side_effect=lambda **kw: (
+                recorded.append(('write', kw['automatic'])),
+                SyncPolicyWrite(
+                    policy=SyncPolicy(
+                        automatic=kw['automatic'], source='operator',
+                    ),
+                    preimage=b'prior-policy',
+                    previous=SyncPolicy(
+                        automatic=saved_policy, source='persisted',
+                    ),
+                    previous_readable=True,
+                ),
+            )[-1],
+        ),
+        patch(
+            'daecore.cli.restart_commands.cmd_restart',
+            side_effect=lambda _a: recorded.append(('restart', None)) or restart_rc,
+        ),
     ):
         yield recorded
 
 
-def test_sync_auto_persists_then_restarts_after_success():
-    with _auto_sync_seams(saved_policy=False) as recorded:
+def test_sync_auto_persists_then_restarts_after_success(tmp_path, monkeypatch):
+    with _auto_sync_seams(tmp_path, monkeypatch, saved_policy=False) as recorded:
         rc = cmd_sync(_args('auto'))
 
     assert rc == exit_codes.OK
     assert recorded == [('write', True), ('restart', None)]
 
 
-def test_sync_auto_repairs_an_unreadable_policy_after_catch_up():
-    with _auto_sync_seams() as recorded:
-        rc = cmd_sync(_args('auto'))
-
-    assert rc == exit_codes.OK
-    assert recorded == [('write', True), ('restart', None)]
-
-
-def test_sync_auto_restart_failure_restores_effective_off_state(capsys):
-    with _auto_sync_seams(restart_rc=exit_codes.FAILED) as recorded:
+def test_sync_auto_restart_failure_restores_prior_policy(tmp_path, monkeypatch, capsys):
+    with _auto_sync_seams(tmp_path, monkeypatch, restart_rc=exit_codes.FAILED) as recorded:
         rc = cmd_sync(_args('auto'))
 
     assert rc == exit_codes.FAILED
-    assert recorded == [('write', True), ('restart', None), ('write', False)]
-    assert 'off state was restored' in capsys.readouterr().err
+    assert recorded == [
+        ('write', True),
+        ('restart', None),
+        ('restore', b'prior-policy'),
+    ]
+    rendered = capsys.readouterr().err
+    assert 'did not become active' in rendered or 'prior policy' in rendered
 
 
-def test_sync_auto_does_not_demand_start_a_daemon_to_apply_the_policy():
-    # The policy is applied by the next demand start. Starting a daemon so it
-    # can read a setting inverts demand lifetime and leaves one running on a
-    # machine whose operator only changed a preference.
-    with _auto_sync_seams(saved_policy=False, daemon_alive=False) as recorded:
+def test_sync_auto_restart_failure_restores_a_corrupt_policy_byte_for_byte(
+    tmp_path, monkeypatch,
+):
+    from daecore.daemon.sync_policy import sync_policy_path
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    original = b'{operator-owned-but-unreadable\r\n'
+    sync_policy_path().write_bytes(original)
+    with (
+        patch('daecore.cli.sync_catchup.catch_up_all', return_value=[]),
+        patch('daecore.cli.sync_commands._daemon_running', return_value=True),
+        patch(
+            'daecore.cli.restart_commands.cmd_restart',
+            return_value=exit_codes.FAILED,
+        ),
+    ):
+        rc = cmd_sync(_args('auto'))
+
+    assert rc == exit_codes.FAILED
+    assert sync_policy_path().read_bytes() == original
+
+
+def test_sync_auto_does_not_start_a_stopped_daemon(tmp_path, monkeypatch):
+    with _auto_sync_seams(tmp_path, monkeypatch, saved_policy=False, daemon_alive=False) as recorded:
         rc = cmd_sync(_args('auto'))
 
     assert rc == exit_codes.OK
     assert recorded == [('write', True)]
 
 
-def test_sync_off_disables_background_work_without_running_a_sync():
+def test_sync_off_writes_policy_without_catch_up(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with (
-        patch('daecore.cli.sync_commands._catch_up') as catch_up,
+        patch('daecore.cli.sync_catchup.catch_up_all') as catch_up,
         patch('daecore.cli.sync_commands._daemon_running', return_value=True),
-        patch('daecore.daemon.sync_policy.write_sync_policy') as write_policy,
         patch(
-            'daecore.cli.restart_commands.cmd_restart',
-            return_value=exit_codes.OK,
-        ) as restart,
+            'daecore.daemon.sync_policy.replace_sync_policy',
+            return_value=SyncPolicyWrite(
+                policy=SyncPolicy(automatic=False, source='operator'),
+                preimage=None,
+                previous=SyncPolicy(automatic=True, source='default'),
+                previous_readable=True,
+            ),
+        ) as write_policy,
+        patch('daecore.cli.restart_commands.cmd_restart', return_value=exit_codes.OK) as restart,
+        patch(
+            'daecore.sync.snapshot.load_source_snapshot',
+            return_value=SimpleNamespace(sources=(), pending_unknown=False),
+        ),
     ):
         rc = cmd_sync(_args('off'))
 
@@ -258,155 +371,386 @@ def test_sync_off_disables_background_work_without_running_a_sync():
     restart.assert_called_once()
 
 
-def test_sync_off_restart_failure_renders_as_failure(capsys):
+def test_default_on_policy_does_not_write_a_file(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    policy = read_sync_policy()
+    assert policy.automatic is True
+    assert policy.source == 'default'
+    assert not (home / 'sync-policy.json').exists()
+
+
+def test_unreadable_policy_fails_closed(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    (home / 'sync-policy.json').write_text('{not json', encoding='utf-8')
+    with pytest.raises(SyncPolicyError):
+        read_sync_policy()
+
+
+def test_status_is_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     with (
-        patch('daecore.cli.sync_commands._catch_up') as catch_up,
-        patch('daecore.cli.sync_commands._daemon_running', return_value=True),
-        patch('daecore.daemon.sync_policy.write_sync_policy'),
-        patch(
-            'daecore.cli.restart_commands.cmd_restart',
-            return_value=exit_codes.FAILED,
-        ),
+        patch('daecore.workspace.registry.load_registry', return_value=SimpleNamespace(workspaces=())),
+        patch('daecore.memory.native_import.consent_state', return_value={}),
+        patch('daecore.sync.discovery.read_native_discovery', return_value=()),
+        patch('daecore.daemon.status.build_snapshot', return_value={'alive': False}),
+        patch('daecore.sync.discovery.persist_native_discovery') as persist,
+        patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
+        patch('daecore.memory.native_import.discover_native_memory_sources') as discover,
+        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh') as refresh,
     ):
-        rc = cmd_sync(_args('off'))
+        rc = cmd_sync(_args(action='status'))
+
+    assert rc == exit_codes.OK
+    persist.assert_not_called()
+    write_policy.assert_not_called()
+    discover.assert_not_called()
+    refresh.assert_not_called()
+    assert not (tmp_path / 'home' / 'sync-policy.json').exists()
+
+
+def test_status_intentionally_off_stays_ok_when_pending_is_unknown(
+    tmp_path, monkeypatch,
+):
+    from daecore.sync.snapshot import SourceSnapshot
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    snapshot = SourceSnapshot(
+        policy=SyncPolicy(automatic=False, source='operator'),
+        policy_readable=True,
+        daemon_alive=False,
+        watcher={'corpus': {'state': 'not_running'}},
+        sources=(),
+        pending_unknown=True,
+        generated_at='2026-08-29T00:00:00+00:00',
+    )
+    with patch('daecore.sync.snapshot.load_source_snapshot', return_value=snapshot):
+        rc = cmd_sync(_args(action='status'))
+    assert rc == exit_codes.OK
+
+
+def test_unknown_source_connect_fails_without_writing(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    with (
+        patch('daecore.workspace.registry.load_registry', return_value=SimpleNamespace(workspaces=())),
+        patch('daecore.memory.native_import.consent_state', return_value={}),
+        patch('daecore.sync.discovery.read_native_discovery', return_value=()),
+        patch('daecore.sync.consent._write_consent') as write_consent,
+    ):
+        rc = cmd_sync(_args(action='connect', source_ref='missing-source', yes=True))
 
     assert rc == exit_codes.FAILED
-    catch_up.assert_not_called()
-    rendered = capsys.readouterr().err
-    assert '✗' in rendered
-    assert '▲' not in rendered
+    write_consent.assert_not_called()
 
 
-def test_sync_status_reads_durable_pauses_while_daemon_is_down(
-    tmp_path, monkeypatch, capsys,
-):
-    from daecore.server.watcher_state import latch_corpus_pause
+def test_connect_rejects_paths_and_internal_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    for source_ref in (r'C:\users\me\.codex', 'imported:codex', 'src_deadbeef'):
+        rc = cmd_sync(_args(action='connect', source_ref=source_ref, yes=True))
+        assert rc == exit_codes.FAILED
 
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    latch_corpus_pause(
-        scope='*',
-        reason='global_config_invalid',
-        detail='invalid authority',
-        required_action='fix ~/.daecore/daecore.toml and save it',
+
+def test_json_connect_without_yes_does_not_write(tmp_path, monkeypatch, capsys):
+    from daecore.sync.consent import ConnectPlan
+
+    plan = ConnectPlan(
+        source_ref='codex',
+        source_id='src_test',
+        consent_key='imported:codex',
+        kind='codex',
+        paths=(str(tmp_path / 'codex'),),
+        segments=((str(tmp_path / 'codex'), ''),),
+        workspace_id=None,
+        display_attribution='codex',
+        already_current=False,
+        mirror_path='native-import/codex',
+        consent_revision='missing',
+        fingerprint='fp',
     )
     with (
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            return_value=SimpleNamespace(automatic=True, source='default'),
-        ),
-        patch(
-            'daecore.daemon.status.build_snapshot',
-            return_value={'alive': False},
-        ),
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.sync.consent.apply_connect') as apply_connect,
     ):
-        rc = cmd_sync(_args('status'))
+        rc = cmd_sync(_args(action='connect', source_ref='codex', json_mode=True))
 
-    rendered = capsys.readouterr().out
-    assert rc == exit_codes.OK
-    assert 'paused workspaces' in rendered
-    assert '1' in rendered
-    assert 'fix ~/.daecore/daecore.toml and save it' in rendered
+    assert rc == exit_codes.USAGE
+    apply_connect.assert_not_called()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['ok'] is False
 
 
-def test_sync_status_lists_each_recovery_action_without_truncating(
-    monkeypatch, capsys,
+def test_interactive_connect_decline_does_not_print_a_json_remedy(
+    tmp_path,
+    capsys,
 ):
-    monkeypatch.setenv('COLUMNS', '60')
-    actions = [
-        'fix ~/.daecore/daecore.toml and save it',
-        'repair the automatic-sync policy with daecore sync --off',
-        'run daecore sync after restoring C:/workspace-three',
-    ]
-    snapshot = {
-        'alive': True,
-        'live_updates': {
-            'corpus': {
-                'state': 'active',
-                'paused_scopes': len(actions),
-                'pauses': [
-                    {
-                        'scope': f'ws-{index}',
-                        'reason': 'global_config_custody_failed',
-                        'required_action': action,
-                    }
-                    for index, action in enumerate(actions)
-                ],
-            },
-            'native_memory': {'state': 'active'},
-        },
-    }
+    from daecore.sync.consent import ConnectPlan
+
+    plan = ConnectPlan(
+        source_ref='codex',
+        source_id='src_test',
+        consent_key='imported:codex',
+        kind='codex',
+        paths=(str(tmp_path / 'codex'),),
+        segments=((str(tmp_path / 'codex'), ''),),
+        workspace_id=None,
+        display_attribution='Codex',
+        already_current=False,
+        mirror_path='Codex mirror',
+        consent_revision='missing',
+        fingerprint='fp',
+    )
     with (
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            return_value=SimpleNamespace(automatic=True, source='operator'),
-        ),
-        patch('daecore.daemon.status.build_snapshot', return_value=snapshot),
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.cli.sync_commands._approve_plan', return_value=False),
+        patch('daecore.sync.consent.apply_connect') as apply_connect,
     ):
-        rc = cmd_sync(_args('status'))
+        rc = cmd_sync(_args(action='connect', source_ref='codex'))
 
-    rendered = capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert rc == exit_codes.FAILED
+    assert 'JSON' not in captured.err
+    assert 'left unchanged' in captured.err
+    apply_connect.assert_not_called()
+
+
+def test_connect_with_auto_off_leaves_policy_unchanged(tmp_path, monkeypatch):
+    from daecore.sync.consent import ConnectPlan, ConsentOutcome
+
+    plan = ConnectPlan(
+        source_ref='codex',
+        source_id='src_test',
+        consent_key='imported:codex',
+        kind='codex',
+        paths=(str(tmp_path / 'codex'),),
+        segments=((str(tmp_path / 'codex'), ''),),
+        workspace_id=None,
+        display_attribution='codex',
+        already_current=False,
+        mirror_path='native-import/codex',
+        consent_revision='missing',
+        fingerprint='fp',
+    )
+    outcome = ConsentOutcome(
+        plan=plan,
+        reconciled=True,
+        lifecycle='current',
+        detail='consented and mirrored',
+    )
+    with (
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.sync.consent.apply_connect', return_value=outcome),
+        patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
+    ):
+        rc = cmd_sync(_args(action='connect', source_ref='codex', yes=True))
+
     assert rc == exit_codes.OK
-    for action in actions:
-        assert action in rendered
+    write_policy.assert_not_called()
 
 
-def test_sync_status_lists_detected_but_unconsented_native_sources(
-    tmp_path, monkeypatch, capsys,
+def test_json_connect_with_yes_keeps_stdout_machine_only(
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
-    """A detected native source without consent is listed with its file
-    count and the exact consent command, so discovery is actionable."""
-    memories = tmp_path / 'user-home' / '.codex' / 'memories'
-    memories.mkdir(parents=True)
-    (memories / 'raw_memories.md').write_text('remembered', encoding='utf-8')
-    (memories / 'memory_summary.md').write_text('summary', encoding='utf-8')
-    monkeypatch.setenv('HOME', str(tmp_path / 'user-home'))
-    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'user-home'))
-    monkeypatch.delenv('CODEX_HOME', raising=False)
+    from daecore.sync.consent import ConnectPlan, ConsentOutcome
+
+    plan = ConnectPlan(
+        source_ref='codex',
+        source_id='src_test',
+        consent_key='imported:codex',
+        kind='codex',
+        paths=(str(tmp_path / 'codex'),),
+        segments=((str(tmp_path / 'codex'), ''),),
+        workspace_id=None,
+        display_attribution='codex',
+        already_current=False,
+        mirror_path='codex mirror',
+        consent_revision='missing',
+        fingerprint='fp',
+        file_count=3,
+    )
+    outcome = ConsentOutcome(
+        plan=plan,
+        reconciled=True,
+        lifecycle='current',
+        detail='consented and mirrored',
+    )
     with (
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            return_value=SimpleNamespace(automatic=True, source='default'),
-        ),
-        patch(
-            'daecore.daemon.status.build_snapshot',
-            return_value={'alive': False},
-        ),
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.sync.consent.apply_connect', return_value=outcome),
     ):
-        rc = cmd_sync(_args('status'))
+        rc = cmd_sync(_args(
+            action='connect',
+            source_ref='codex',
+            json_mode=True,
+            yes=True,
+        ))
 
-    rendered = capsys.readouterr().out
+    captured = capsys.readouterr()
     assert rc == exit_codes.OK
-    assert 'unconsented native source' in rendered
-    assert 'codex' in rendered
-    assert '(2 files)' in rendered
-    assert 'daecore memory sync-native --confirm-detected' in rendered
+    assert json.loads(captured.out)['ok'] is True
+    assert json.loads(captured.out)['sources'][0]['file_count'] == 3
+    assert 'Connect codex' not in captured.out
+    assert 'Connect codex' in captured.err
 
 
-def test_sync_status_omits_consented_sources_from_the_unconsented_list(
-    tmp_path, monkeypatch, capsys,
+def test_disconnect_dry_run_never_revokes_or_cleans_the_source(
+    tmp_path, capsys,
 ):
-    memories = tmp_path / 'user-home' / '.codex' / 'memories'
-    memories.mkdir(parents=True)
-    (memories / 'raw_memories.md').write_text('remembered', encoding='utf-8')
-    monkeypatch.setenv('HOME', str(tmp_path / 'user-home'))
-    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'user-home'))
-    monkeypatch.delenv('CODEX_HOME', raising=False)
-    with (
-        patch(
-            'daecore.daemon.sync_policy.read_sync_policy',
-            return_value=SimpleNamespace(automatic=True, source='default'),
-        ),
-        patch(
-            'daecore.daemon.status.build_snapshot',
-            return_value={'alive': False},
-        ),
-        patch(
-            'daecore.memory.native_import.consent_state',
-            return_value={'imported:codex': {'enabled': True}},
-        ),
-    ):
-        rc = cmd_sync(_args('status'))
+    from daecore.sync.consent import DisconnectPlan
 
-    rendered = capsys.readouterr().out
+    plan = DisconnectPlan(
+        source_ref='codex',
+        source_id='src_test',
+        consent_key='imported:codex',
+        kind='codex',
+        paths=(str(tmp_path / 'codex'),),
+        segments=((str(tmp_path / 'codex'), ''),),
+        workspace_id=None,
+        display_attribution='Codex',
+        already_disconnected=False,
+        mirror_path='Codex mirror',
+        consent_revision='existing',
+        fingerprint='fp',
+        record_ids=tuple(f'imp_{index}' for index in range(7)),
+    )
+    with (
+        patch('daecore.sync.consent.plan_disconnect', return_value=plan),
+        patch('daecore.sync.consent.apply_disconnect') as apply_disconnect,
+    ):
+        rc = cmd_sync(_args(
+            action='disconnect',
+            source_ref='codex',
+            dry_run=True,
+            json_mode=True,
+        ))
+
     assert rc == exit_codes.OK
-    assert 'unconsented native source' not in rendered
+    apply_disconnect.assert_not_called()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['dry_run'] is True
+    assert payload['sources'][0]['source_ref'] == 'codex'
+    assert payload['sources'][0]['record_count'] == 7
+
+
+def test_connect_consent_then_mirror_failure_is_partial(tmp_path, monkeypatch):
+    from daecore.sync.consent import ConnectPlan, ConsentOutcome
+
+    plan = ConnectPlan(
+        source_ref='codex',
+        source_id='src_test',
+        consent_key='imported:codex',
+        kind='codex',
+        paths=(str(tmp_path / 'codex'),),
+        segments=((str(tmp_path / 'codex'), ''),),
+        workspace_id=None,
+        display_attribution='codex',
+        already_current=False,
+        mirror_path='native-import/codex',
+        consent_revision='existing',
+        fingerprint='fp',
+    )
+    outcome = ConsentOutcome(
+        plan=plan,
+        reconciled=False,
+        lifecycle='pending',
+        detail='consent committed; initial reconciliation failed',
+        errors=['boom'],
+    )
+    with (
+        patch('daecore.sync.consent.plan_connect', return_value=plan),
+        patch('daecore.sync.consent.apply_connect', return_value=outcome),
+    ):
+        rc = cmd_sync(_args(action='connect', source_ref='codex', yes=True))
+
+    assert rc == exit_codes.PARTIAL
+
+
+def test_independent_lanes_return_partial_when_one_fails(tmp_path, monkeypatch):
+    first = _entry('ws-a', 'alpha@aaaaaaaa', 'alpha')
+    second = _entry('ws-b', 'beta@bbbbbbbb', 'beta')
+    codes = {first.workspace_id: exit_codes.OK, second.workspace_id: exit_codes.FAILED}
+
+    def refresh(child):
+        return codes[child._workspace_id]
+
+    with (
+        _catchup_home(tmp_path, monkeypatch, entries=(first, second)),
+        patch('daecore.cli.retrieval_commands.refresh.cmd_refresh', side_effect=refresh),
+    ):
+        rc = cmd_sync(_args())
+
+    assert rc == exit_codes.PARTIAL
+
+
+def test_unconsented_discovery_does_not_turn_total_failure_into_partial():
+    from daecore.cli.sync_commands import _lanes_to_result
+    from daecore.sync.result import LaneResult
+
+    result = _lanes_to_result(
+        'manual',
+        [
+            LaneResult(
+                lane_id='ws-a', family='corpus', source_ref='alpha',
+                ok=False, detail='failed', repair='daecore refresh',
+            ),
+            LaneResult(
+                lane_id='new-agent', family='native', source_ref='codex',
+                ok=True, detail='available; not connected',
+                next_action='daecore sync connect codex', applicable=False,
+            ),
+        ],
+        success='sources are current',
+    )
+
+    assert result.exit_code == exit_codes.FAILED
+
+
+def test_json_manual_sync_routes_workspace_refresh_progress_to_stderr(
+    capsys,
+):
+    entry = SimpleNamespace(workspace_id='ws-test', source_ref='workspace@abcd1234')
+    registry = SimpleNamespace(enabled_workspaces=lambda: (entry,))
+
+    def noisy_refresh(_args):
+        print('workspace refresh progress')
+        return exit_codes.OK
+
+    with (
+        patch('daecore.workspace.registry.load_registry', return_value=registry),
+        patch('daecore.config.load_config', return_value=object()),
+        patch('daecore.config.application.hard_refresh_required', return_value=False),
+        patch(
+            'daecore.cli.retrieval_commands.refresh.cmd_refresh',
+            side_effect=noisy_refresh,
+        ),
+        patch('daecore.cli.sync_catchup._catch_up_native', return_value=[]),
+    ):
+        rc = cmd_sync(_args(json_mode=True))
+
+    rendered = capsys.readouterr()
+    assert rc == exit_codes.OK
+    assert json.loads(rendered.out)['ok'] is True
+    assert 'workspace refresh progress' not in rendered.out
+    assert 'workspace refresh progress' in rendered.err
+
+
+def test_json_policy_restart_keeps_human_progress_off_stdout(capsys):
+    from daecore.cli.sync_commands import _restart
+
+    def rendered_restart(_args):
+        print('human restart progress')
+        return exit_codes.OK
+
+    with patch(
+        'daecore.cli.restart_commands.cmd_restart',
+        side_effect=rendered_restart,
+    ):
+        rc = _restart(_args('auto', json_mode=True))
+
+    captured = capsys.readouterr()
+    assert rc == exit_codes.OK
+    assert captured.out == ''
+    assert 'human restart progress' in captured.err

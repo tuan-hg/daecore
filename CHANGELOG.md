@@ -6,6 +6,45 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: Deep Doctor no longer invalidates itself when a read-only database
+  open creates an empty SQLite WAL file (2026-08-30).** Deep's global subject,
+  storage-integrity provider, memory-lifecycle provider, and retrieval provider
+  now share one rule: an absent WAL and a zero-byte WAL both mean no committed
+  frames. Non-empty, unreadable, linked, or otherwise unusual sidecars still
+  retain their exact identity, so a real concurrent state change continues to
+  invalidate the campaign. The affected subject recipes and provider versions
+  moved with that semantic change.
+
+- **Changed: source discovery, consent, and catch-up now share one sync
+  system (2026-08-30).** `daecore sync` catches up every enabled workspace and
+  every consented native-memory source without restarting a healthy daemon.
+  Automatic sync is on when no policy file exists; `sync --off` is the explicit
+  opt-out, `sync --auto` catches up before re-enabling it, and `sync status` is
+  read-only. Installation remains the first-consent flow. A newly detected
+  source is listed without being read until the user approves the exact
+  `daecore sync connect SOURCE` plan; `sync disconnect SOURCE` revokes recall
+  eligibility before removing Daecore's mirror and resumes safely after a
+  partial cleanup.
+
+  Native discovery uses one closed provider catalog, currently Claude Code and
+  Codex. Bare `sync` scans that catalog immediately, the default-on background
+  lane repeats the scan daily, and daemon startup checks only already-consented
+  roots. Multiple Claude working-directory buckets inside one registered
+  Daecore workspace are one logical source and one consent decision; a
+  separately registered nested workspace remains separate. Adding another
+  agent requires one provider implementation and one catalog entry rather than
+  another consent or status path.
+
+  The workspace registry and native-consent ledger make one exact schema cut
+  to their current identity-rich shapes. The product carries no predecessor
+  reader or write-time upgrade. A preview-first, milestone-scoped converter is
+  kept outside the package until the supported installation is converted, then
+  removed. The old `memory sync-native`, `store import list`, `store import
+  detach`, `sync --status`, `sync --connect`, `sync --disconnect`, and
+  `refresh --global` spellings are removed without aliases. `refresh` remains
+  callable as hidden repair machinery, while `absorb` owns registration and
+  first indexing for one workspace.
+
 - **Changed: forgetting owned memory is now final, delayed, and
   non-resurrecting (2026-08-29).** The top-level `daecore forget` command
   replaces `daecore store forget` and `daecore store recover`. One exact

@@ -60,7 +60,6 @@ BASELINE_COMPONENTS = (
         'daecore.cli.memory_commands.inventory',
         'daecore.cli.memory_commands.reclassify',
         'daecore.cli.memory_commands.verbs',
-        'daecore.cli.native_import_commands',
         # The parser package (R5.1 split): the facade plus the submodules with
         # module-level edges back into daecore.cli (suggest/dispatch import
         # exit_codes; groups imports dispatch; builder imports groups).

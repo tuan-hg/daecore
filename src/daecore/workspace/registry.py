@@ -1,7 +1,8 @@
 """Global multi-workspace registry at `~/.daecore/config.toml`.
 
-Every workspace absorbed via `daecore absorb` is recorded here:
-`{workspace_id, display_name, root_path, git_remote, added_at}`.
+Every workspace absorbed via `daecore absorb` is recorded here with its minted
+identity and source reference, display attribution, root, provenance, and
+registration time.
 Daecore is always in global-index mode — one `~/.daecore/index.db` tagged by
 `workspace_id`. An absent registry file means a fresh (un-absorbed) global
 install with zero workspaces, not a per-repo single-repo mode. Once a workspace
@@ -30,11 +31,12 @@ from pathlib import Path
 from daecore.paths import home
 from daecore.workspace.identity import root_key
 
-REGISTRY_VERSION = 1
+REGISTRY_VERSION = 2
+REGISTRY_SIGNATURE_VERSION = 1
 _REGISTRY_KEYS = frozenset({'registry_version', 'workspaces'})
 _WORKSPACE_KEYS = frozenset({
     'workspace_id', 'display_name', 'root_path', 'git_remote', 'added_at',
-    'disabled',
+    'disabled', 'source_ref',
 })
 _REGISTRY_LOCK_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LOCK_POLL_SECONDS = 0.01
@@ -68,13 +70,27 @@ class WorkspaceEntry:
     # from signature(): toggling availability is not a membership change and
     # must not invalidate index or config identity.
     disabled: bool = False
+    # Minted once with the workspace identity. Rename and reattachment update
+    # display attribution only; they never change or alias this reference.
+    source_ref: str = ''
 
     def __post_init__(self) -> None:
-        if not self.root_path:
-            return
-        stored = str(Path(self.root_path)).replace(os.sep, '/')
-        if stored != self.root_path:
-            object.__setattr__(self, 'root_path', stored)
+        if self.root_path:
+            stored = str(Path(self.root_path)).replace(os.sep, '/')
+            if stored != self.root_path:
+                object.__setattr__(self, 'root_path', stored)
+        if not self.source_ref and self.workspace_id and self.display_name:
+            from daecore.workspace.identity import mint_workspace_source_ref
+
+            object.__setattr__(
+                self,
+                'source_ref',
+                mint_workspace_source_ref(self.display_name, self.workspace_id),
+            )
+        if self.source_ref:
+            from daecore.workspace.identity import validate_workspace_source_ref
+
+            validate_workspace_source_ref(self.source_ref, self.workspace_id)
 
 
 @dataclass(frozen=True)
@@ -159,7 +175,7 @@ class Registry:
             for p in self.workspaces
         )
         return hashlib.sha256(
-            f"v{self.registry_version}|{material}".encode()
+            f"v{REGISTRY_SIGNATURE_VERSION}|{material}".encode()
         ).hexdigest()[:16]
 
 
@@ -185,6 +201,7 @@ def workspace_entries_equivalent(
         and (left.git_remote or None) == (right.git_remote or None)
         and left.added_at == right.added_at
         and left.disabled == right.disabled
+        and left.source_ref == right.source_ref
     )
 
 
@@ -261,6 +278,12 @@ def load_registry() -> Registry:
             f'daecore registry at {path} requires registry_version to be an integer'
         )
     if raw_version != REGISTRY_VERSION:
+        if raw_version == 1:
+            raise ValueError(
+                f'daecore registry at {path} uses registry_version=1; convert '
+                'the installation native-source state before opening it with '
+                'this runtime. The file was left unchanged'
+            )
         raise ValueError(
             f'daecore registry at {path} has registry_version={raw_version}; '
             f'this Daecore expects {REGISTRY_VERSION}'
@@ -295,13 +318,19 @@ def load_registry() -> Registry:
                 f'daecore registry at {path} requires '
                 f'workspaces[{index}].root_path to be a non-empty string'
             )
-        for field in ('display_name', 'git_remote', 'added_at'):
+        for field in ('display_name', 'git_remote', 'added_at', 'source_ref'):
             value = raw.get(field)
             if value is not None and not isinstance(value, str):
                 raise ValueError(
                     f'daecore registry at {path} requires '
                     f'workspaces[{index}].{field} to be a string'
                 )
+        source_ref = raw.get('source_ref')
+        if not isinstance(source_ref, str) or not source_ref:
+            raise ValueError(
+                f'daecore registry at {path} requires '
+                f'workspaces[{index}].source_ref to be a non-empty string'
+            )
         disabled = raw.get('disabled', False)
         if type(disabled) is not bool:
             raise ValueError(
@@ -316,12 +345,15 @@ def load_registry() -> Registry:
                 git_remote=raw.get('git_remote') or None,
                 added_at=raw.get('added_at') or '',
                 disabled=disabled,
+                source_ref=source_ref,
             )
         )
-    return Registry(
+    loaded = Registry(
         workspaces=tuple(workspaces),
         registry_version=raw_version,
     )
+    _validate_registry_integrity(loaded)
+    return loaded
 
 
 def load_registry_cached() -> Registry:
@@ -330,7 +362,7 @@ def load_registry_cached() -> Registry:
     Recall's workspace selection consults the registry on every request; a
     fresh file read plus TOML parse per recall is avoidable I/O on the
     server's hottest path. The memo re-reads only when the file's
-    (mtime_ns, size) identity changes — writers publish atomically through
+    path and file identity changes — writers publish atomically through
     `_save_registry_unlocked`, so a flipped identity is exactly a new
     registry. A missing or unstattable file bypasses the memo entirely so
     absence and corruption keep `load_registry`'s exact semantics.
@@ -338,7 +370,13 @@ def load_registry_cached() -> Registry:
     path = registry_path()
     try:
         st = path.stat()
-        identity: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        identity: tuple[str, int, int, int, int] | None = (
+            str(path.resolve(strict=False)),
+            int(st.st_dev),
+            int(st.st_ino),
+            int(st.st_mtime_ns),
+            int(st.st_size),
+        )
     except OSError:
         identity = None
     if identity is not None:
@@ -363,6 +401,7 @@ def _save_registry_unlocked(registry: Registry) -> Path:
     from daecore.operations.contract import Authority, Effect
 
     require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
+    _validate_registry_integrity(registry)
 
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -370,6 +409,54 @@ def _save_registry_unlocked(registry: Registry) -> Path:
     if not atomic_write_bytes(path, payload):
         raise OSError(f'could not durably publish workspace registry {path}')
     return path
+
+
+def _validate_registry_integrity(registry: Registry) -> None:
+    from daecore.workspace.identity import (
+        normalize_root,
+        reject_workspace_source_ref_collisions,
+        reject_workspace_suffix_collisions,
+        short_suffix,
+    )
+
+    if registry.registry_version != REGISTRY_VERSION:
+        raise ValueError(
+            f'workspace registry writes require version {REGISTRY_VERSION}, '
+            f'not {registry.registry_version}'
+        )
+    workspace_ids = [entry.workspace_id for entry in registry.workspaces]
+    if len(workspace_ids) != len(set(workspace_ids)):
+        raise ValueError('workspace registry contains a duplicate workspace identity')
+    roots: dict[str, str] = {}
+    for entry in registry.workspaces:
+        for field in ('workspace_id', 'display_name', 'root_path', 'source_ref'):
+            value = getattr(entry, field)
+            if not isinstance(value, str) or not value:
+                raise ValueError(
+                    f'workspace registry entry requires a non-empty {field}'
+                )
+        if entry.git_remote is not None and not isinstance(entry.git_remote, str):
+            raise ValueError('workspace registry git_remote must be a string or null')
+        if not isinstance(entry.added_at, str):
+            raise ValueError('workspace registry added_at must be a string')
+        if type(entry.disabled) is not bool:
+            raise ValueError('workspace registry disabled must be true or false')
+        key = root_key(normalize_root(entry.root_path))
+        prior = roots.get(key)
+        if prior is not None and prior != entry.workspace_id:
+            raise ValueError(
+                f'workspace root {entry.root_path!r} belongs to both '
+                f'{prior!r} and {entry.workspace_id!r}'
+            )
+        roots[key] = entry.workspace_id
+    reject_workspace_source_ref_collisions([
+        (entry.source_ref, entry.workspace_id)
+        for entry in registry.workspaces
+    ])
+    reject_workspace_suffix_collisions([
+        (short_suffix(entry.workspace_id), entry.workspace_id)
+        for entry in registry.workspaces
+    ])
 
 
 def save_registry(registry: Registry) -> Path:
@@ -500,6 +587,7 @@ def _emit_registry(registry: Registry) -> str:
             lines.append(f"added_at = {_toml_str(p.added_at)}")
         if p.disabled:
             lines.append("disabled = true")
+        lines.append(f"source_ref = {_toml_str(p.source_ref)}")
         lines.append("")
     return "\n".join(lines)
 
@@ -508,6 +596,7 @@ __all__ = [
     "WorkspaceEntry",
     "Registry",
     "REGISTRY_VERSION",
+    "REGISTRY_SIGNATURE_VERSION",
     "set_workspace_disabled",
     "load_registry",
     "load_registry_cached",

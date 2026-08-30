@@ -139,11 +139,10 @@ complete parity, dry-run, and typed-purge contracts.
 you want to drive them individually:
 
 ```bash
-daecore setup           # 1. Connect the user-scoped agent hosts.
-daecore absorb          # 2. Register this workspace in the shared index.
-daecore refresh         # 3. Index your markdown corpus.
-daecore doctor          # 4. Findings-first health check; exits 1 on an issue.
-daecore sync --status   # 5. Confirm automatic corpus/native sync is active.
+daecore setup         # 1. Connect the user-scoped agent hosts.
+daecore absorb        # 2. Register and index this workspace.
+daecore doctor        # 3. Findings-first health check; exits 1 on an issue.
+daecore sync status   # 4. Confirm automatic corpus/native sync is active.
 
 daecore search "how to handle webhook signatures"
 ```
@@ -157,16 +156,21 @@ execution profile, each role's realization, and exact readiness evidence.
 
 Normal edits are synchronized automatically. Run bare `daecore sync` for a
 complete catch-up of every enabled registered workspace and consented native
-memory mirror. Use `sync --off` to pause both automatic lanes without
+memory mirror. That explicit command also checks every built-in native-memory
+provider (currently Claude Code and Codex) for newly available sources. The
+default-on daily pass repeats the same discovery; daemon startup scans only
+already-consented roots. A new source is listed by `sync status` but is never
+consented automatically — review it, then run the exact `sync connect SOURCE`
+action shown there. Use `sync --off` to pause both automatic lanes without
 disabling MCP, and `sync --auto` to catch up before enabling them again.
-While Daecore is disabled, `sync --status` and `sync --off` remain available
+While Daecore is disabled, `sync status` and `sync --off` remain available
 for inspection and shutdown; catch-up and `sync --auto` stay fenced until
 Daecore is enabled again.
 
 Use `daecore refresh --all` when a package/schema repair or explicit global
 generation rebuild is required. This ordinary global rebuild reuses compatible
 classifier facets and vectors.
-When `sync --status` reports a staged model, LoRA, index-path, or other hard
+When `sync status` reports a staged model, LoRA, index-path, or other hard
 geometry change, run plain `daecore refresh`; it automatically widens to the
 required all-workspace cold build.
 Use `daecore refresh --all --cold` when a clean-room rebuild is needed:
@@ -349,15 +353,15 @@ Env overrides on the launcher side:
 
 ## What `daecore install` actually does
 
-For a new workspace, `daecore install` snapshots any repository-local
-`daecore.toml` and `.daecoreignore` as one-time intake inputs. A valid local
-TOML is imported into the new stable-ID workspace stanza. Without one,
-convention discovery selects Markdown under `docs/` and at the repository
-root. A malformed intake file stops installation without changing it; Daecore
-does not silently substitute a different policy.
+For a new workspace, `daecore install` uses convention discovery, registers the
+workspace even when it has nothing to index yet, and selects supported files as
+they appear. Repository-local `daecore.toml` and `.daecoreignore` files are no
+longer configuration inputs: first intake refuses them so an old file cannot
+silently change the new installation. Remove or archive those files, then run
+the install again.
 
-After intake, repository-local config and ignore files are inert. To customise
-indexing, edit that workspace's stanza in `~/.daecore/daecore.toml` — see
+To customise indexing, edit that workspace's stanza in
+`~/.daecore/daecore.toml` — see
 [`configuring.md`](configuring.md) for every field and save response.
 
 ## What to do next

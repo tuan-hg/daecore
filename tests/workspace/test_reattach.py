@@ -321,10 +321,10 @@ class TestRecovery:
     def test_a_crash_before_the_registry_write_reverts(self, tmp_path):
         _entry, plan = self._planned(tmp_path)
         # A journal written but no registry change: the predecessor is intact.
-        from daecore.workspace.reattach import _write_record
+        from daecore.workspace.reattach import SCHEMA_VERSION, _write_record
 
         _write_record({
-            "schema_version": 1,
+            "schema_version": SCHEMA_VERSION,
             "transaction_id": "t1",
             "phase": "prepared",
             "workspace_id": plan.workspace_id,
@@ -409,13 +409,30 @@ class TestRecovery:
         assert outcome.status == "corrupt"
         assert "integrity" in outcome.detail
 
+    def test_current_journal_schema_rejects_missing_outer_fields(self, tmp_path):
+        _entry, plan = self._planned(tmp_path)
+        with pytest.raises(RuntimeError):
+            run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
+        from daecore.workspace.config_transaction import _record_sha256
+
+        path = reattach_journal_path()
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record.pop("old_root")
+        record["record_sha256"] = _record_sha256(record)
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+        outcome = recover_reattach(build_corpus=_RecordingBuilder())
+
+        assert outcome.status == "corrupt"
+        assert "fields do not match" in outcome.detail
+
     def test_a_journal_for_a_forgotten_workspace_refuses(self, tmp_path):
         entry, plan = self._planned(tmp_path)
         with pytest.raises(RuntimeError):
             run_reattach(plan, build_corpus=_RecordingBuilder(fail=True))
         from daecore.workspace.registry import Registry, save_registry
 
-        save_registry(Registry(workspaces=(), registry_version=1))
+        save_registry(Registry(workspaces=()))
         outcome = recover_reattach(build_corpus=_RecordingBuilder())
         assert outcome.status == "corrupt"
         assert "no longer registered" in outcome.detail

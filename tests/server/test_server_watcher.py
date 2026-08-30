@@ -194,10 +194,10 @@ class ResolveWatchSpecsTests(unittest.TestCase):
         }):
             from daecore.memory.native_import import (
                 discover_native_memory_sources,
-                record_consent,
             )
+            from daecore.sync.consent import grant_install_sources
             source = discover_native_memory_sources(fake_home)[0]
-            record_consent(source)
+            grant_install_sources([source])
             cfg = _make_config(self.tmpdir, [])
             corpus_specs = self.server._resolve_watch_specs(cfg)
             native_specs = self.server._resolve_native_watch_specs(cfg)
@@ -212,7 +212,7 @@ class ResolveWatchSpecsTests(unittest.TestCase):
         started = []
 
         class FakeThread:
-            def __init__(self, *, target, name, daemon):
+            def __init__(self, *, target, args=(), name, daemon):
                 started.append({
                     'target': target,
                     'name': name,

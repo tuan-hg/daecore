@@ -23,6 +23,7 @@ from daecore.config.loader import (
     load_config,
 )
 from daecore.config.schema import Config, ConfigError, FusionConfig
+from daecore.workspace.identity import mint_workspace_source_ref
 from daecore.workspace.registry import REGISTRY_VERSION, load_registry
 from tests._authority_fixtures import write_authority
 from tests._config_factory import load_test_config
@@ -37,6 +38,7 @@ def _registry_file(home: Path, *ids_and_roots: tuple[str, str]) -> None:
             f'display_name = "{ws_id}"',
             f'root_path = "{root}"',
             'added_at = "2026-01-01T00:00:00Z"',
+            f'source_ref = "{mint_workspace_source_ref(ws_id, ws_id)}"',
             '',
         ]
     (home / 'config.toml').write_text('\n'.join(lines), encoding='utf-8')

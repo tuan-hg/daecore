@@ -30,6 +30,7 @@ def cmd_memory_map(args):
     from daecore.memory import memory_graph_report
     from daecore.memory.inventory import filter_memory_records, memory_inventory_report
     from daecore.observability.query_log import summarize_retrieval_activity
+    from daecore.sync.consent import filter_consent_eligible_records
 
     config = _load_config(args)
     store = _memory_store(args)
@@ -40,8 +41,15 @@ def cmd_memory_map(args):
 
     if not filters_requested:
         def _build_dashboard_report():
-            records = store.list_records(include_inactive=True)
-            edges = store.list_edges()
+            records = filter_consent_eligible_records(
+                store.list_records(include_inactive=True)
+            )
+            visible_ids = {record.id for record in records}
+            edges = [
+                edge
+                for edge in store.list_edges()
+                if edge.source_id in visible_ids and edge.target_id in visible_ids
+            ]
             report = memory_inventory_report(
                 records,
                 index_path=config.index_path,
@@ -65,7 +73,9 @@ def cmd_memory_map(args):
         return exit_codes.OK
 
     def _build_listing():
-        records = store.list_records(include_inactive=True)
+        records = filter_consent_eligible_records(
+            store.list_records(include_inactive=True)
+        )
         limit = None if args.all else args.limit
         rows = filter_memory_records(
             records,

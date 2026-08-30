@@ -114,8 +114,12 @@ _watcher_root_config = None
 
 # Native-memory filesystem observation is independent of corpus live reindex.
 # Startup/periodic native reconciliation remains useful even when this observer
-# cannot start, so it has its own lifecycle and health state.
+# cannot start, so it has its own lifecycle and health state. Watch handles are
+# kept by normalized root so disconnect can unschedule obsolete roots in place.
 _native_watcher_observer = None
+_native_watcher_handler = None
+_native_watcher_watches: dict[str, object] | None = None
+_native_watcher_root_config = None
 _native_watcher_started: bool = False
 _native_watcher_started_lock: threading.Lock = threading.Lock()
 _native_watcher_watch_count: int = 0

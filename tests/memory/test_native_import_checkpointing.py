@@ -12,6 +12,7 @@ from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
+from tests._helpers.native_import import _grant_consent
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -45,6 +46,7 @@ def test_unchanged_import_never_invokes_the_classifier(tmp_path, monkeypatch):
     )
     cfg = _config(tmp_path)
     source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
 
     import_native_memory_sources(cfg, [source], classifier=None)
     classifier = SimpleNamespace(classify=Mock())
@@ -66,6 +68,7 @@ def test_import_exposes_file_sized_mutation_checkpoints(tmp_path, monkeypatch):
     (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
     (codex_memory / 'raw_memories.md').write_text('Raw memory.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
     checkpoints = []
 
     @contextmanager

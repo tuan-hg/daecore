@@ -147,15 +147,15 @@ class TestHelpScreens:
 
         memory = _run_cli('memory', '--help')
         lines = memory.stdout.splitlines()
-        sync_native = next(
-            i for i, line in enumerate(lines) if line.startswith('  sync-native')
+        revert = next(
+            i for i, line in enumerate(lines) if line.startswith('  revert-correction')
         )
         # A wrapped description continues at the description column (derived
         # from the group's longest command name), never at the name column.
-        description_column = len(lines[sync_native]) - len(
-            lines[sync_native].lstrip()[len('sync-native'):].lstrip()
+        description_column = len(lines[revert]) - len(
+            lines[revert].lstrip()[len('revert-correction'):].lstrip()
         )
-        continuation = lines[sync_native + 1]
+        continuation = lines[revert + 1]
         assert continuation.startswith(' ' * description_column)
         assert not continuation[description_column:].startswith(' ')
 
