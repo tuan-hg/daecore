@@ -164,7 +164,7 @@ def _render_workspace_stanza(
     lines = [
         '',
         f'# {label}',
-        f'# Evidence: daecore reports ingestion --workspace {selector_label}',
+        f'# Evidence: daecore reports sources --workspace {selector_label}',
         f'[workspace."{workspace_id}"]',
     ]
     if ignore_patterns:
@@ -1272,7 +1272,7 @@ def _cmd_absorb(args, *, flow) -> int:
         'info',
         'ingestion evidence',
         detail=(
-            'daecore reports ingestion --workspace '
+            'daecore reports sources --workspace '
             f'{display_label(entry, load_registry())}'
         ),
         stream=sys.stderr,

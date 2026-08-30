@@ -14,12 +14,23 @@ patch.object(server, ...) in tests patches the live binding.
 from __future__ import annotations
 
 import json
-import sys
 import time
 
 from mcp.server.mcpserver import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.search.degradation import (
+    CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
+)
+from daecore.server.search.degradation import (
+    DENSE_POOL_TRUNCATED as _DENSE_POOL_TRUNCATED,
+)
+from daecore.server.search.degradation import (
+    RERANK_DEGRADED as _RERANK_DEGRADED,
+)
+from daecore.server.search.degradation import (
+    embed_query_or_degrade as _embed_query_or_degrade,
+)
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.workspace.registry import load_registry  # module-level so tests can patch it
 
@@ -70,28 +81,6 @@ def empty_result_metadata(
     return result
 
 
-_CORPUS_EMBEDDER_DEGRADATION = 'corpus_embedder_unavailable'
-_MEMORY_EMBEDDER_DEGRADATION = 'memory_embedder_unavailable'
-_DENSE_POOL_TRUNCATED = 'dense_pool_truncated'
-_RERANK_DEGRADED = 'rerank_degraded'
-
-
-def _rerank_degradation_record():
-    """The searcher's live rerank degradation, or None.
-
-    None also covers the DESIGNED fusion-only posture (a profile with no
-    rerank realization) — only a realization that should serve but failed
-    marks the response. Never raises, for the same reason as the dense
-    caveat.
-    """
-    import daecore.server as _s
-
-    try:
-        return getattr(_s._get_searcher(), 'rerank_degradation', None)
-    except Exception:  # noqa: BLE001 — a caveat must never break a recall
-        return None
-
-
 def _dense_pool_degradation():
     """The searcher's dense-pool truncation record for THIS process, or None.
 
@@ -128,30 +117,6 @@ def _dense_pool_note(record) -> str:
         'shown are ranked normally; this bounds completeness, not their '
         'validity.'
     )
-
-
-def _embed_query_or_degrade(query: str):
-    """Embed ``query``; on embedder failure fall back to the lexical lane.
-
-    Returns ``(embedding_or_None, degradation_reason_or_None)``. A missing or
-    unloadable model is a fact about the DENSE lane, not about the corpus: BM25
-    still answers, so raising here would take a whole recall down over one
-    unavailable component. The reason is surfaced to the caller rather
-    than swallowed; a silently lexical answer misrepresents its own quality.
-
-    ``ModelStagingInProgress`` re-raises: it is not an outage — the bundle is
-    downloading and will answer shortly — and the tool runtime maps exactly
-    this exception to the structured retryable refusal (retry_after_sec).
-    """
-    import daecore.server as _s
-    from daecore.inference.model.registry import ModelStagingInProgress
-
-    try:
-        return _s._embed(query), None
-    except ModelStagingInProgress:
-        raise
-    except Exception:  # noqa: BLE001 — dense is one lane, not the whole recall
-        return None, _CORPUS_EMBEDDER_DEGRADATION
 
 
 def _memory_query_log_row(
@@ -269,7 +234,7 @@ def _merged_channel_status(
 def recall(
     query: str,
     focus: str = 'general',
-    max_results: int = 20,
+    max_results: int = 10,
     as_of: str | None = None,
     ctx: Context | None = None,
 ) -> str:
@@ -299,7 +264,7 @@ def recall(
             task vocabulary; dense retrieval works best on question shapes.
         focus: presentation profile — one of `general` (default), `rationale`,
             `requirements`, `behavior`, `steps`, `failures`.
-        max_results: cap on returned items (default 20). This is the item cap
+        max_results: cap on returned items (default 10, maximum 50). This is the item cap
             only; the packet's evidence budget is a separate internal bound.
         as_of: ISO-8601 timestamp for a bi-temporal read of owned-memory
             correction history. It does not reconstruct old source bytes; a
@@ -314,7 +279,6 @@ def recall(
         FOCUS_VALUES,
         compose_context_bundle,
         render_context_bundle,
-        retrieve_memory_context,
         sealed_exclusion_note,
     )
 
@@ -337,7 +301,12 @@ def recall(
     # resolve to the default yet would read as declared intent, while a caller
     # who deliberately typed `"general"` would read as having declared none.
     focus_explicit = focus is not None and resolved_focus != DEFAULT_FOCUS
-    max_results = _s._clamp_max_results(max_results, default=20)
+    from daecore.retrieval.contracts import MAX_RETRIEVAL_LIMIT
+
+    max_results = min(
+        MAX_RETRIEVAL_LIMIT,
+        _s._clamp_max_results(max_results, default=10),
+    )
     config = _s._get_config()
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     request_cwd = _s._extract_request_cwd(ctx)
@@ -350,108 +319,28 @@ def recall(
         except ValueError as e:
             return f"ERROR: {e}"
 
-    q, embedder_degradation = _embed_query_or_degrade(query)
-    corpus_selection, _local_ws, _foreign_floor = _s._resolve_scoping(
-        config, None, cwd=request_cwd,
-    )
-    corpus_results, memory_hits, memory_rank_metadata = _s._search_recall_channels(
-        query,
-        q,
-        budget=max_results,
-        dense_threshold=_s._MCP_DEFAULT_THRESHOLD,
-        cwd=request_cwd,
-    )
-    # Capture before an as-of transform replaces the list subclass. Both are
-    # candidate-pool disclosures, independent of which current rows survive a
-    # historical projection: the expansion decision was made by the fused pass
-    # that produced this pool, so reading it off the post-transform plain list
-    # would report every as-of recall as having done no expansion.
-    sealed_excluded_count = int(
-        getattr(corpus_results, 'sealed_excluded_count', 0),
-    )
-    expansion_metadata = getattr(corpus_results, 'expansion_metadata', None)
-    dense_truncation = _dense_pool_degradation()
-    rerank_degraded = _rerank_degradation_record()
-    from daecore.server.search import MEMORY_STORE_UNAVAILABLE
-    if memory_hits is MEMORY_STORE_UNAVAILABLE:
-        # The fused pass ranked memory rows but hydration could not open the
-        # store — a store fault, not an empty projection. Re-trying the open
-        # could succeed and relabel the outage `no_memory_index_rows`, an
-        # actionable-looking claim that is false, so the channel is reported
-        # unavailable for THIS call instead.
-        memory_context = {
-            'items': [],
-            'ranking_pipeline': None,
-            'score_kind': None,
-            'degraded': True,
-            'degradation_reason': 'memory_store_unavailable',
-            'dropped': [],
-            'filtered_total': 1,
-            'filtered_reasons': {
-                'memory_store_unavailable': (
-                    'the store could not be opened to hydrate ranked memory rows'
-                ),
-            },
-        }
-    else:
-        # Two distinct faults, two distinct reasons: the store would not open,
-        # or memory retrieval itself raised. Collapsing them sends the operator
-        # to the wrong check. In both cases the exception text stays OUT of the
-        # packet — a raw message carries paths, lock names, and driver detail,
-        # and the body is agent-visible context, not a log.
-        def _memory_unavailable(reason: str, detail: str, exc: Exception) -> dict:
-            print(
-                f'daecore: recall memory channel {reason} '
-                f'({exc.__class__.__name__}: {exc}); the source channel served',
-                file=sys.stderr,
-            )
-            return {
-                'items': [],
-                'ranking_pipeline': None,
-                'score_kind': None,
-                'degraded': True,
-                'degradation_reason': reason,
-                'dropped': [],
-                'filtered_total': 1,
-                'filtered_reasons': {reason: detail},
-            }
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.search.service import execute_search
 
-        memory_context = None
-        try:
-            memory_store = _s._get_memory_store()
-        except Exception as exc:  # noqa: BLE001 — corpus survives a broken store
-            memory_context = _memory_unavailable(
-                'memory_store_unavailable',
-                'the store could not be opened; see the server log',
-                exc,
-            )
-        if memory_context is None:
-            try:
-                memory_context = retrieve_memory_context(
-                    memory_store,
-                    query,
-                    limit=max_results,
-                    prefetched_hits=memory_hits,
-                    prefetched=True,
-                    now=operation_now,
-                )
-                for item in memory_context.get('items') or []:
-                    item.update(
-                        memory_rank_metadata.get(item.get('memory_id'), {}),
-                    )
-            except Exception as exc:  # noqa: BLE001 — the corpus still answers
-                memory_context = _memory_unavailable(
-                    'memory_context_unavailable',
-                    'memory retrieval raised; see the server log',
-                    exc,
-                )
-    if q is None and not memory_context.get('degraded'):
-        # The embedder outage hit BOTH channels: the prefetched memory hits
-        # were ranked by BM25 alone, and retrieve_memory_context (prefetched)
-        # cannot see that the dense lane was absent. A packet claiming healthy
-        # hybrid memory recall would stop the caller retrying after recovery.
-        memory_context['degraded'] = True
-        memory_context['degradation_reason'] = _MEMORY_EMBEDDER_DEGRADATION
+    execution = execute_search(
+        RetrievalRequest.search(
+            query,
+            limit=max_results,
+            cwd=request_cwd,
+        ),
+        focus=resolved_focus,
+    )
+    query = execution.query or query
+    operation_now = execution.operation_now or operation_now
+    corpus_selection = execution.corpus_selection
+    corpus_results = execution.corpus_results or []
+    memory_context = execution.memory_context or {}
+    sealed_excluded_count = execution.sealed_excluded_count
+    expansion_metadata = execution.expansion_metadata
+    dense_truncation = execution.dense_truncation
+    rerank_degraded = execution.rerank_degradation
+    embedder_degradation = execution.embedder_degradation
+    response_channels = execution.response.channels or {}
 
     as_of_status = None
     if as_of_dt is not None:
@@ -491,7 +380,7 @@ def recall(
                 'reason': 'memory_store_unavailable',
             }
 
-    bundle = compose_context_bundle(
+    bundle = execution.bundle or compose_context_bundle(
         query,
         corpus_results,
         memory_context,
@@ -499,6 +388,19 @@ def recall(
         focus=resolved_focus,
         now=operation_now,
     )
+    if as_of_dt is not None:
+        # Historical substitution changes the candidate material, so compose
+        # the packet once more from that transformed material. Current-state
+        # recall reuses the daemon executor's exact bundle without a second
+        # ranking or composition path.
+        bundle = compose_context_bundle(
+            query,
+            corpus_results,
+            memory_context,
+            max_results=max_results,
+            focus=resolved_focus,
+            now=operation_now,
+        )
     bundle['sealed_chunks_excluded'] = sealed_excluded_count
     if corpus_selection.state == 'unresolved':
         bundle['corpus_workspace_unresolved'] = True
@@ -634,11 +536,8 @@ def recall(
             shown='computed_only',
             drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
         ))
-    corpus_status_reason = (
-        'corpus_workspace_unresolved'
-        if corpus_selection.state == 'unresolved'
-        else embedder_degradation
-    )
+    corpus_channel_state = response_channels.get('corpus') or {}
+    memory_channel_state = response_channels.get('memory') or {}
     memory_delivered = sum(
         1 for item in delivered if item.get('channel') == 'generated_memory'
     )
@@ -669,10 +568,10 @@ def recall(
                     if row.get('shown') == 'computed_only'
                     and not row.get('memory_id')
                 ),
-                'degraded': bool(corpus_status_reason),
+                'degraded': bool(corpus_channel_state.get('degraded')),
                 **(
-                    {'degradation_reason': str(corpus_status_reason)}
-                    if corpus_status_reason
+                    {'degradation_reason': str(corpus_channel_state['reason'])}
+                    if corpus_channel_state.get('reason')
                     else {}
                 ),
                 **(
@@ -688,14 +587,14 @@ def recall(
                     1 for row in log_results
                     if row.get('shown') == 'computed_only' and row.get('memory_id')
                 ),
-                'degraded': bool(memory_context.get('degraded')),
+                'degraded': bool(memory_channel_state.get('degraded')),
                 **(
                     {
                         'degradation_reason': str(
-                            memory_context.get('degradation_reason')
+                            memory_channel_state.get('reason')
                         )
                     }
-                    if memory_context.get('degradation_reason')
+                    if memory_channel_state.get('reason')
                     else {}
                 ),
             },
@@ -1069,7 +968,7 @@ def _make_timeline_recall_tool():
         "    query: a natural-language question.\n"
         "    since: optional inclusive lower bound, ISO date (YYYY-MM-DD).\n"
         "    until: optional inclusive upper bound, ISO date (YYYY-MM-DD).\n"
-        "    max_results: cap on returned items (default 20).\n"
+        "    max_results: cap on returned items (default 20, maximum 100).\n"
         "    order: 'desc' (newest first, default) or 'asc' (oldest first).\n"
         "    as_of: ISO-8601 timestamp — reconstruct the stream as believed at "
         "that time (each owned-memory thread shown at the version current "

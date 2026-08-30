@@ -357,19 +357,24 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility=None, disposition='query-surfaces',
         test_owner=None, rows={
-            'src/daecore/agentic/evidence.py:EVIDENCE_SCHEMA_VERSION':
+            'src/daecore/retrieval/evidence.py:EVIDENCE_SCHEMA_VERSION':
                 'retrieval.evidence-packet',
-            'src/daecore/cli/memory_commands/inventory.py:MEMORY_MAP_SCHEMA_VERSION':
-                'cli.memory-map',
-            'src/daecore/cli/retrieval_commands/reports.py:_INGESTION_JSON_SCHEMA':
-                'cli.ingestion-report',
-            'src/daecore/cli/retrieval_commands/reports.py:_STATS_JSON_SCHEMA':
-                'cli.retrieval-stats',
+            'src/daecore/retrieval/contracts.py:RETRIEVAL_REQUEST_SCHEMA_VERSION':
+                'retrieval.request',
+            'src/daecore/retrieval/contracts.py:RETRIEVAL_RESPONSE_SCHEMA_VERSION':
+                'retrieval.response',
+            'src/daecore/reports/snapshots.py:STATS_REPORT_SCHEMA_VERSION':
+                'reports.stats',
+            'src/daecore/reports/snapshots.py:SOURCES_REPORT_SCHEMA_VERSION':
+                'reports.sources',
+            'src/daecore/reports/snapshots.py:MEMORY_REPORT_SCHEMA_VERSION':
+                'reports.memory',
+            'src/daecore/reports/snapshots.py:TELEMETRY_REPORT_SCHEMA_VERSION':
+                'reports.telemetry',
             'src/daecore/memory/evidence_inspection.py:INSPECTION_SCHEMA_VERSION':
                 'memory.evidence-inspection',
             'src/daecore/memory/evidence_inspection.py:_CURSOR_VERSION':
                 'memory.inspection-cursor',
-            'src/daecore/memory/explain.py:EXPLAIN_SCHEMA_VERSION': 'memory.explain',
             'src/daecore/observability/query_log.py:QUERY_RESULT_SCHEMA_VERSION':
                 'observability.query-result',
             'src/daecore/retrieval/context_composer.py:CONTEXT_SCHEMA_VERSION':
@@ -626,8 +631,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/cli/parser/dispatch.py:constructor:schema_version=1': 1,
     }),
     **_literal_group(disposition='query-surfaces', rows={
-        'src/daecore/cli/inspect_commands.py:writer:schema_version=1': 1,
-        'src/daecore/cli/memory_commands/inventory.py:constructor:schema_version=1': 2,
         'src/daecore/cli/memory_commands/verbs.py:constructor:schema_version=1': 9,
         'src/daecore/observability/semconv.py:reader:version=2': 1,
         'src/daecore/server/__init__.py:writer:schema_version=1': 3,

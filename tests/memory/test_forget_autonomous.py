@@ -17,6 +17,11 @@ from daecore.memory.store import MemoryStore
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _freeze_forget_clock(monkeypatch):
+    monkeypatch.setattr('daecore.memory.forget._utc_now', lambda: _NOW)
+
+
 def _config(root):
     return SimpleNamespace(
         repo_root=root / 'project',

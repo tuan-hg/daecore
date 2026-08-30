@@ -332,8 +332,7 @@ class _ScopeStubSearcher(SemanticSearcher):
     def __init__(self, rows_by_rowid):
         self._rows = rows_by_rowid
         self.conn = None
-        self._early_exit_threshold = 0.5
-        self._paraphrase_dense_min = 0.6
+        self._foreign_dense_floor = 0.5
 
     def _fetch_rows(self, rowids):
         return [self._rows[int(r)] for r in rowids if int(r) in self._rows]

@@ -84,7 +84,7 @@ patterns = [
 # Workspace stanzas are appended by `daecore absorb`. Example shape:
 #
 # # my-project — C:/repos/my-project
-# # Evidence: daecore reports ingestion --workspace ws-example
+# # Evidence: daecore reports sources --workspace example
 # [workspace."ws-example"]
 #
 # [workspace."ws-example".discovery]

@@ -97,8 +97,8 @@ def test_server_instructions_join_constitution_policy_and_capability_map() -> No
     assert "current execution vessel" in instructions
 
 
-def test_agentic_prompts_keep_the_bounded_recall_contract() -> None:
-    from daecore.server.prompts import register_agentic_prompts
+def test_workflow_prompts_keep_the_bounded_recall_contract() -> None:
+    from daecore.server.prompts import register_workflow_prompts
 
     class Recorder:
         def __init__(self) -> None:
@@ -114,7 +114,7 @@ def test_agentic_prompts_keep_the_bounded_recall_contract() -> None:
             return register
 
     recorder = Recorder()
-    register_agentic_prompts(recorder)
+    register_workflow_prompts(recorder)
     assert "daecore_maintain_memory" not in recorder.prompts
     rendered = "\n".join(prompt() for prompt in recorder.prompts.values())
     assert "changing focus does not retrieve different evidence" in rendered

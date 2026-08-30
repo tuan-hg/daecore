@@ -194,11 +194,10 @@ def test_source_filter_uses_delivered_rows_only(tmp_path, monkeypatch) -> None:
     assert query_log.read_entries(source='generated_memory') == ([], 0)
 
 
-def test_archive_holds_graduated_history_and_truncate_clears_it(
+def test_archive_holds_graduated_history_without_a_reset_path(
     tmp_path, monkeypatch,
 ) -> None:
-    """Rotation graduates history into the archive; only the deliberate
-    reset removes telemetry, and it removes ring and archive together."""
+    """Rotation graduates history and the read surface preserves both tiers."""
     from daecore.observability import query_log
     from daecore.observability.telemetry_seal import (
         archive_sealed_segment,
@@ -234,9 +233,8 @@ def test_archive_holds_graduated_history_and_truncate_clears_it(
     assert total == 2
     assert [entry['id'] for entry in entries] == ['q-recent', 'q-old']
 
-    assert query_log.truncate() is True
-    assert query_log.read_entries(include_archive=True) == ([], 0)
-    assert archive_segment_paths(path) == ()
+    assert query_log.read_entries(include_archive=True) == (entries, 2)
+    assert len(archive_segment_paths(path)) == 1
 
 
 def test_read_entries_treats_legacy_naive_timestamps_as_utc(

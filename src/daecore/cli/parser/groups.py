@@ -7,8 +7,20 @@ order is independent of where its members were wired historically.
 """
 from __future__ import annotations
 
+from argparse import ArgumentTypeError
+
 from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import _unstable_json_help
+
+
+def _positive_days(value: str) -> int:
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise ArgumentTypeError('days must be a positive integer') from exc
+    if days < 1:
+        raise ArgumentTypeError('days must be at least 1; use --all for all history')
+    return days
 
 
 def _wire_group_parents(sub):
@@ -25,19 +37,11 @@ def _wire_group_parents(sub):
     store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
     reports_p = sub.add_parser(
         'reports',
-        # Names only what the default help lists: `telemetry` is DEV_ONLY, so
-        # advertising it here would point at a row the operator cannot see.
-        help='Read-only reports: health, audit history, ingestion, and retrieval evidence',
+        help='Read-only corpus, source, memory, and audit reports',
     )
-    reports_sub = reports_p.add_subparsers(dest='reports_cmd')
-    reports_p.add_argument(
-        '--json',
-        action='store_true',
-        help='Emit the default stats report as machine-readable JSON',
-    )
-    reports_p.set_defaults(
-        reports_cmd='stats',
-        reports_func=lazy('retrieval_commands.reports', 'cmd_stats'),
+    reports_sub = reports_p.add_subparsers(
+        dest='reports_cmd',
+        required=True,
     )
     models_p = sub.add_parser(
         'models',
@@ -207,25 +211,28 @@ def _wire_store(store_sub):
 
 
 def _wire_reports(reports_sub):
-    """Reports group, internal order: stats, audit, monitoring, then domain views."""
+    """Reports group: typed public observations, then hidden diagnostics."""
     stats_p = reports_sub.add_parser(
         'stats',
-        help='Index health, active retrieval behavior, and strategy advice',
+        help='Show corpus-generation truth for one workspace or all workspaces',
     )
-    stats_p.add_argument(
-        '--verbose', action='store_true',
-        help='List every source; the default shows the 20 largest',
+    stats_scope = stats_p.add_mutually_exclusive_group()
+    stats_scope.add_argument(
+        '-w', '--workspace',
+        help='Workspace name or NAME@SUFFIX (default: workspace containing cwd)',
+    )
+    stats_scope.add_argument(
+        '--all', action='store_true',
+        help='Report every registered and indexed workspace',
     )
     stats_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a machine-readable capability and index report. `ok` reports '
-             'whether the report was produced; the EXIT CODE reports whether the '
-             'state is healthy, so a missing or unreadable index exits non-zero '
-             'with a complete payload',
+        help='Emit a versioned machine-readable corpus snapshot',
     )
     stats_p.set_defaults(
-        reports_func=lazy('retrieval_commands.reports', 'cmd_stats'),
+        reports_func=lazy('report_commands.observations', 'cmd_stats'),
+        _skip_autonomous_housekeeping=True,
     )
     audit_p = reports_sub.add_parser(
         'audit',
@@ -251,6 +258,7 @@ def _wire_reports(reports_sub):
     )
     audit_p.set_defaults(
         reports_func=lazy('report_commands.assurance', 'cmd_audit'),
+        _skip_autonomous_housekeeping=True,
     )
     monitoring_p = reports_sub.add_parser(
         'monitoring',
@@ -263,121 +271,69 @@ def _wire_reports(reports_sub):
     )
     monitoring_p.set_defaults(
         reports_func=lazy('report_commands.assurance', 'cmd_monitoring'),
+        _skip_autonomous_housekeeping=True,
     )
-    ingestion_p = reports_sub.add_parser(
-        'ingestion',
-        help='Verify and inspect stored discovery, admission, and parser evidence',
+    sources_p = reports_sub.add_parser(
+        'sources',
+        help='Show one workspace\'s stored discovery and admission decisions',
     )
-    ingestion_p.add_argument(
-        '--workspace',
-        help='Restrict the report to one workspace (name or NAME@SUFFIX)',
+    sources_p.add_argument(
+        '-w', '--workspace',
+        help='Workspace name or NAME@SUFFIX (default: workspace containing cwd)',
     )
-    ingestion_detail = ingestion_p.add_mutually_exclusive_group()
-    ingestion_detail.add_argument(
+    sources_detail = sources_p.add_mutually_exclusive_group()
+    sources_detail.add_argument(
         '--path',
         help='Show evidence for one exact repository-relative path',
     )
-    ingestion_detail.add_argument(
+    sources_detail.add_argument(
         '--all',
         action='store_true',
         help='Show all stored file evidence; the default is a bounded attention list',
     )
-    ingestion_p.add_argument(
+    sources_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a machine-readable ingestion report',
+        help='Emit a versioned machine-readable source snapshot',
     )
-    ingestion_p.set_defaults(
-        reports_func=lazy('retrieval_commands.reports', 'cmd_ingestion_report'),
+    sources_p.set_defaults(
+        reports_func=lazy('report_commands.observations', 'cmd_sources'),
+        _skip_autonomous_housekeeping=True,
     )
-    # --- Telemetry (DEV_ONLY tuning instrumentation) --------------------------
+    memory_p = reports_sub.add_parser(
+        'memory',
+        help='Show content-free memory, history, relationship, and activity totals',
+    )
+    memory_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a versioned machine-readable memory snapshot',
+    )
+    memory_p.set_defaults(
+        reports_func=lazy('report_commands.observations', 'cmd_memory'),
+        _skip_autonomous_housekeeping=True,
+    )
     telemetry_p = reports_sub.add_parser(
         'telemetry',
-        help='Query-log tuning views: recall routing, reset',
+        help='Read bounded retrieval activity and routing telemetry',
     )
-    telemetry_mode = telemetry_p.add_mutually_exclusive_group(required=True)
-    telemetry_mode.add_argument(
-        '--routing', action='store_true',
-        help='How agents route recalls — focus and browse share (from the query log)',
+    telemetry_window = telemetry_p.add_mutually_exclusive_group()
+    telemetry_window.add_argument(
+        '--days', type=_positive_days, default=30,
+        help='Report the last N days (default: 30)',
     )
-    telemetry_mode.add_argument(
-        '--reset', action='store_true',
-        help='Clear the query log (telemetry reset)',
-    )
-    telemetry_p.add_argument(
-        '--days', type=int, default=None,
-        help='Window in days; 0 means all logged (default: all logged)',
+    telemetry_window.add_argument(
+        '--all', action='store_true',
+        help='Read all retained telemetry, including sealed archive segments',
     )
     telemetry_p.add_argument(
-        '--include-archive', action='store_true',
-        help='Also decrypt graduated telemetry archive segments '
-             '(default: the live window — active log plus rotation rolls)',
+        '--json', action='store_true',
+        help='Emit a versioned machine-readable telemetry snapshot',
     )
     telemetry_p.set_defaults(
-        reports_func=lazy('retrieval_commands.reports', 'cmd_telemetry_report'),
+        reports_func=lazy('report_commands.observations', 'cmd_telemetry'),
+        _skip_autonomous_housekeeping=True,
     )
-    # The lazy binding keeps report-only code out of unrelated CLI startup.
-    # --- Evidence inspection & lifecycle -------------------------------------
-    inspect_p = reports_sub.add_parser(
-        'inspect',
-        help='Inspect retained evidence behind one recall reference',
-    )
-    inspect_p.add_argument(
-        'inspect_target',
-        help=(
-            'An exact evidence reference (memory_id or chunk_id from a '
-            'recall), or "record" (record <memory_id>)'
-        ),
-    )
-    inspect_p.add_argument(
-        'memory_id',
-        nargs='?',
-        help='Memory id when using `daecore reports inspect record <memory_id>`',
-    )
-    inspect_p.add_argument(
-        '--include-bodies',
-        action='store_true',
-        help='expand exact predecessor/successor bodies on an owned chain',
-    )
-    inspect_p.add_argument(
-        '--cursor',
-        default=None,
-        help=(
-            'opaque continuation token from a previous response, to read the '
-            'next page of retained events'
-        ),
-    )
-    inspect_p.add_argument(
-        '--format',
-        choices=['markdown', 'json'],
-        default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    inspect_p.add_argument(
-        '--home',
-        default=None,
-        help='Daecore home directory (default: from config / ~/.daecore)',
-    )
-    inspect_p.set_defaults(reports_func=lazy('inspect_commands', 'cmd_inspect'))
-    # --- Memory & retrieval verbs ---------------------------------------------
-    explain_p = reports_sub.add_parser(
-        'explain',
-        help='Show retrieval provenance and evidence contract for a query',
-    )
-    explain_p.add_argument('query')
-    explain_p.add_argument('--source', help='Restrict to one source by name')
-    explain_p.add_argument('--pipeline', choices=['dense', 'hybrid'], default='hybrid')
-    explain_p.add_argument('--top-k', type=int, default=5)
-    explain_p.add_argument('--threshold', type=float, default=0.30)
-    explain_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    explain_p.set_defaults(
-        reports_func=lazy('retrieval_commands.reports', 'cmd_explain'),
-    )
-
-
 def _wire_models(models_sub):
     """Models group, single member: the exact `prepare` recovery route."""
     models_prepare_p = models_sub.add_parser(
@@ -481,23 +437,6 @@ def _wire_verify(verify_sub):
 
 def _wire_memory(memory_sub):
     """Wire the owned-memory commands."""
-    memory_search_p = memory_sub.add_parser('search', help='Search generated memory')
-    memory_search_p.add_argument('query')
-    memory_search_p.add_argument('--tier', choices=['short', 'long'])
-    memory_search_p.add_argument('--limit', type=int, default=10)
-    memory_search_p.add_argument(
-        '--exclude-dormant',
-        action='store_true',
-        help='exclude dormant current memories (searchable by default)',
-    )
-    memory_search_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help(),
-    )
-    memory_search_p.set_defaults(
-        memory_func=lazy('memory_commands.verbs', 'cmd_memory_search'),
-    )
-
     memory_tier_p = memory_sub.add_parser(
         'tier',
         help="Set a memory's tier mode (auto or an explicit long pin)",
@@ -517,51 +456,6 @@ def _wire_memory(memory_sub):
     )
     memory_tier_p.set_defaults(
         memory_func=lazy('memory_commands.verbs', 'cmd_memory_tier'),
-    )
-
-    memory_map_p = memory_sub.add_parser(
-        'map',
-        help=(
-            'Show current memory health, composition, lifecycle, and graph — '
-            'or list filtered records'
-        ),
-    )
-    memory_map_p.add_argument(
-        '--type',
-        help='Filter by routing-facet membership',
-    )
-    memory_map_p.add_argument(
-        '--tier', choices=['short', 'long'], help='Filter by tier',
-    )
-    memory_map_p.add_argument(
-        '--attention',
-        choices=['active', 'dormant'],
-        help='Filter by derived attention state',
-    )
-    memory_map_p.add_argument(
-        '--tier-mode',
-        choices=['auto', 'pinned_long'],
-        help='Filter by tier mode',
-    )
-    memory_map_p.add_argument(
-        '--workspace',
-        help="Filter by origin workspace (name or NAME@SUFFIX; "
-             "'(unattributed)' selects records with no origin workspace)",
-    )
-    memory_map_p.add_argument(
-        '--limit', type=int, default=50,
-        help='Max records in a filtered listing, newest first (default: 50)',
-    )
-    memory_map_p.add_argument(
-        '--all', action='store_true',
-        help='List every matching record, ignoring --limit',
-    )
-    memory_map_p.add_argument(
-        '--json', action='store_true',
-        help=_unstable_json_help(),
-    )
-    memory_map_p.set_defaults(
-        memory_func=lazy('memory_commands.inventory', 'cmd_memory_map'),
     )
 
     memory_reclassify_p = memory_sub.add_parser(

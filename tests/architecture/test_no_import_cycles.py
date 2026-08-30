@@ -49,15 +49,10 @@ BASELINE_COMPONENTS = (
         'daecore.cli.daemon_commands.status',
         'daecore.cli.event_commands',
         'daecore.cli.forget_commands',
-        'daecore.cli.inspect_commands',
         'daecore.cli.maintenance_commands',
         'daecore.cli.memory_commands',
-        # The memory_commands package (R5.3 split): the facade plus every
-        # domain module — all five keep module-level edges back into
-        # daecore.cli (data/exit_codes/machine/common; golden also imports
-        # retrieval_commands for _query_variant_pairs).
+        # The memory_commands package and its remaining domain adapters.
         'daecore.cli.memory_commands.common',
-        'daecore.cli.memory_commands.inventory',
         'daecore.cli.memory_commands.reclassify',
         'daecore.cli.memory_commands.verbs',
         # The parser package (R5.1 split): the facade plus the submodules with
@@ -83,11 +78,8 @@ BASELINE_COMPONENTS = (
         'daecore.cli.restart_commands',
         'daecore.cli.retrieval_commands',
         # The retrieval_commands package (structure split): the facade plus
-        # all four domain modules — each keeps module-level edges back into
-        # daecore.cli (exit_codes at minimum; search additionally imports
-        # refresh for the shared residency guard).
+        # remaining domain modules, each with module-level CLI edges.
         'daecore.cli.retrieval_commands.refresh',
-        'daecore.cli.retrieval_commands.reports',
         'daecore.cli.retrieval_commands.search',
         'daecore.cli.setup_commands',
         'daecore.cli.update_commands',

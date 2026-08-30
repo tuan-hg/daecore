@@ -291,16 +291,51 @@ def exercise_quick(drive: runner.Runner) -> bool:
         remembered,
         proof="synthetic memory was accepted by the installed runtime",
     )
-    memory = drive.run("memory", "map", "--all")
-    drive.assert_names(
-        "durable_memory_readback",
-        memory,
-        "quoralis",
-        why="the synthetic memory was not readable after its write",
+    memory = drive.run("search", "quoralis", "--json", timeout=120)
+    try:
+        memory_payload = json.loads(memory.stdout)
+    except (TypeError, ValueError):
+        memory_payload = None
+    memory_items = (
+        memory_payload.get("items")
+        if isinstance(memory_payload, dict)
+        else None
     )
     memory_ok = bool(
         remembered.ok
-        and "quoralis" in (memory.stdout + memory.stderr).casefold()
+        and memory.accepted
+        and isinstance(memory_payload, dict)
+        and memory_payload.get("ok") is True
+        and isinstance(memory_items, list)
+        and any(
+            item.get("channel") == "memory"
+            and "quoralis" in str(item.get("excerpt") or "").casefold()
+            for item in memory_items
+            if isinstance(item, dict)
+        )
+    )
+    if not memory_ok:
+        drive.retain_for_diagnosis(memory)
+    drive.record(
+        "durable_memory_readback",
+        status=STATUS_PASSED if memory_ok else STATUS_FAILED,
+        detail=(
+            "the daemon-backed memory search returned the exact synthetic body"
+            if memory_ok
+            else "the synthetic memory was not returned by daemon-backed search"
+        ),
+        data={
+            **memory.receipt_evidence(operation="search"),
+            "response_ok": (
+                memory_payload.get("ok")
+                if isinstance(memory_payload, dict)
+                else None
+            ),
+            "returned_items": (
+                len(memory_items) if isinstance(memory_items, list) else None
+            ),
+        },
+        duration_ms=memory.duration_ms,
     )
 
     deep = drive.run(

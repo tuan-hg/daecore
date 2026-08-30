@@ -30,12 +30,11 @@ def assurance_declarations() -> FeatureDeclarations:
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
             "cli:forget",
-            "cli:memory map",
             "cli:memory reclassify",
             "cli:memory revert-correction",
-            "cli:memory search",
             "cli:memory tier",
             "cli:remember",
+            "cli:reports memory",
             "job:delivery-receipt-ack",
             "job:delivery-receipt-drain",
             "job:due-forget-sweep",

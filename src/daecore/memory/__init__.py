@@ -13,7 +13,6 @@ tooling.
 from __future__ import annotations
 
 from daecore.memory.coordinates import Attention, Origin, TierMode
-from daecore.memory.graph import memory_graph_report
 from daecore.memory.lifecycle import LifecycleState, derive_lifecycle
 from daecore.memory.schema import (
     MemoryEdge,
@@ -38,6 +37,5 @@ __all__ = [
     'Origin',
     'TierMode',
     'derive_lifecycle',
-    'memory_graph_report',
     'search_memory',
 ]

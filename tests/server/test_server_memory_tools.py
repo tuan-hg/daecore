@@ -5,6 +5,7 @@ import types
 import unittest
 from pathlib import Path
 
+from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._server_test_helpers import (  # noqa: E402
     _BASIC_TOML,
     _load_server_with_config,
@@ -171,7 +172,7 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         items = [
             {
-                'memory_id': 'm-abc',
+                'memory_id': mem_ref('m-abc'),
                 'kind': 'owned_memory',
                 'origin': 'authored',
                 'standing': 'provisional',
@@ -197,7 +198,7 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertIn('1 context item retrieved', banner)
         self.assertNotIn('hits', banner)
         self.assertIn('Returned evidence (1, in retrieval order)', body)
-        self.assertIn('id=m-abc', body)
+        self.assertIn('id=' + mem_ref('m-abc'), body)
         self.assertIn('kind=owned_memory', body)
         self.assertIn('origin=authored', body)
         self.assertIn('standing=provisional', body)
@@ -258,10 +259,10 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         fake_context = {
             'items': [
-                {'memory_id': 'm-top', 'kind': 'owned_memory',
+                {'memory_id': mem_ref('m-top'), 'kind': 'owned_memory',
                  'text': 'delivered item', 'score': 0.9,
                  'score_kind': 'hybrid_fused', 'rank': 1},
-                {'memory_id': 'm-next', 'kind': 'owned_memory',
+                {'memory_id': mem_ref('m-next'), 'kind': 'owned_memory',
                  'text': 'second delivered item', 'score': 0.4,
                  'score_kind': 'hybrid_fused', 'rank': 2},
             ],
@@ -270,7 +271,7 @@ class RecallSurfaceTests(unittest.TestCase):
             'degraded': False,
             'degradation_reason': None,
             'dropped': [{
-                'memory_id': 'm-gone',
+                'memory_id': mem_ref('m-gone'),
                 'drop_reason': 'dormant',
             }],
             'filtered_total': 1,
@@ -291,15 +292,15 @@ class RecallSurfaceTests(unittest.TestCase):
             lines = _read_query_log(log_path)
         self.assertEqual(len(lines), 1)
         rows = {c['memory_id']: c for c in lines[0]['chunks']}
-        top = rows['m-top']
+        top = rows[mem_ref('m-top')]
         self.assertEqual(top['rank'], 1)
         self.assertEqual(top['ranking_pipeline'], 'memory_hybrid')
         self.assertEqual(top['score_kind'], 'hybrid_fused')
         self.assertEqual(top['shown'], 'delivered')
-        self.assertEqual(rows['m-next']['rank'], 2)
+        self.assertEqual(rows[mem_ref('m-next')]['rank'], 2)
         # The lifecycle-dropped candidate appears as a computed-only row with
         # its disposition — reconstructable without re-running retrieval.
-        gone = rows['m-gone']
+        gone = rows[mem_ref('m-gone')]
         self.assertEqual(gone['drop_reason'], 'dormant')
         self.assertEqual(gone['shown'], 'computed_only')
 
@@ -315,7 +316,7 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         fake_context = {
             'items': [
-                {'memory_id': 'm-top', 'kind': 'owned_memory',
+                {'memory_id': mem_ref('m-top'), 'kind': 'owned_memory',
                  'text': 'delivered item', 'score': 0.9,
                  'score_kind': 'bm25', 'rank': 1},
             ],
@@ -347,7 +348,7 @@ class RecallSurfaceTests(unittest.TestCase):
             lines = _read_query_log(log_path)
         rows = {c['memory_id']: c for c in lines[0]['chunks']}
         self.assertEqual(
-            rows['m-top']['degradation_reason'], 'memory_embedder_unavailable',
+            rows[mem_ref('m-top')]['degradation_reason'], 'memory_embedder_unavailable',
         )
 
     def test_recall_as_of_skips_pending_outbox_overlay(self):
@@ -472,17 +473,19 @@ class RecallSurfaceTests(unittest.TestCase):
              patch('daecore.memory.store.MemoryStore', autospec=True):
             # Non-int (e.g. None) clamps to the per-tool default.
             server.recall('q', max_results=None)
-            self.assertEqual(fake_retrieve.call_args.kwargs['limit'], 20)
+            self.assertEqual(fake_retrieve.call_args.kwargs['limit'], 10)
             fake_retrieve.reset_mock()
             # Negative ints clamp to the floor (1), not the default.
             server.recall('q', max_results=-5)
             self.assertEqual(fake_retrieve.call_args.kwargs['limit'], 1)
             fake_retrieve.reset_mock()
-            # Above-cap ints clamp to _MCP_MAX_RESULTS.
+            # Relevance retrieval has one 50-item result ceiling even though
+            # chronology tools retain their wider browse clamp.
             server.recall('q', max_results=10_000)
+            from daecore.retrieval.contracts import MAX_RETRIEVAL_LIMIT
             self.assertEqual(
                 fake_retrieve.call_args.kwargs['limit'],
-                server._MCP_MAX_RESULTS,
+                MAX_RETRIEVAL_LIMIT,
             )
 
     def test_recall_rejects_blank_query(self):
@@ -502,16 +505,16 @@ class RecallSurfaceTests(unittest.TestCase):
 class RecallBudgetTests(unittest.TestCase):
     """Pin the single shared returned-item cap.
 
-    `max_results` is ONE cap across both channels (default 20), applied by
+    `max_results` is ONE cap across both channels (default 10), applied by
     the Composer on the shared relevance order — no per-channel quota
     parameters exist for a caller to reserve slots with.
     """
 
-    def test_default_max_results_is_one_shared_20_item_cut(self):
+    def test_default_max_results_is_one_shared_10_item_cut(self):
         import inspect
         server, _ = _load_server_with_config(_BASIC_TOML)
         sig = inspect.signature(server.recall)
-        self.assertEqual(sig.parameters['max_results'].default, 20)
+        self.assertEqual(sig.parameters['max_results'].default, 10)
         self.assertTrue({'max_corpus', 'max_memory'}.isdisjoint(sig.parameters))
 
     def test_recall_accepts_as_of_and_focus_params(self):
@@ -598,7 +601,7 @@ class RecallBudgetTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         memory = {
             'items': [{
-                'memory_id': 'm-historic', 'kind': 'owned_memory',
+                'memory_id': mem_ref('m-historic'), 'kind': 'owned_memory',
                 'text': 'historic memory body', 'score': 0.9,
             }],
             'ranking_pipeline': 'memory_hybrid',
@@ -630,7 +633,7 @@ class RecallBudgetTests(unittest.TestCase):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         corpus = [{
-            'chunk_id': 'corpus-1',
+            'chunk_id': corp_ref('corpus-1'),
             'source': 'lessons',
             'source_path': 'lessons.md',
             'text': 'corpus context',
@@ -638,7 +641,7 @@ class RecallBudgetTests(unittest.TestCase):
         }]
         memory = {
             'items': [{
-                'memory_id': 'mem-1',
+                'memory_id': mem_ref('mem-1'),
                 'kind': 'owned_memory',
                 'text': 'memory context',
                 'score': 0.8,
@@ -710,13 +713,13 @@ class RecallBudgetTests(unittest.TestCase):
         fixed_now = datetime(2026, 8, 19, tzinfo=UTC)
         memory = {
             'items': [{
-                'memory_id': 'm-1', 'kind': 'owned_memory',
+                'memory_id': mem_ref('m-1'), 'kind': 'owned_memory',
                 'text': 'the same evidence body', 'score': 0.8,
             }],
             'filtered_total': 0, 'filtered_reasons': {},
         }
         corpus = [{
-            'chunk_id': 'c-1', 'source': 'docs', 'source_path': 'a.md',
+            'chunk_id': corp_ref('c-1'), 'source': 'docs', 'source_path': 'a.md',
             'text': 'the same corpus body', 'score': 0.9,
         }]
         searches, retrievals = [], []
@@ -734,7 +737,7 @@ class RecallBudgetTests(unittest.TestCase):
 
         self.assertEqual(searches[0], searches[1])
         self.assertEqual(retrievals[0], retrievals[1])
-        for identity in ('id=m-1', 'id=c-1'):
+        for identity in ('id=' + mem_ref('m-1'), 'id=' + corp_ref('c-1')):
             self.assertIn(identity, general)
             self.assertIn(identity, failures)
         # Only the presentation differs.
@@ -749,14 +752,14 @@ class RecallBudgetTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         corpus = [
             {
-                'chunk_id': 'c-shown',
+                'chunk_id': corp_ref('c-shown'),
                 'source': 'docs',
                 'source_path': 'shown.md',
                 'text': 'shown corpus',
                 'score': 0.9,
             },
             {
-                'chunk_id': 'c-cut',
+                'chunk_id': corp_ref('c-cut'),
                 'source': 'docs',
                 'source_path': 'cut.md',
                 'text': 'cut corpus',
@@ -766,14 +769,14 @@ class RecallBudgetTests(unittest.TestCase):
         memory_context = {
             'items': [
                 {
-                    'memory_id': 'm-shown',
+                    'memory_id': mem_ref('m-shown'),
                     'kind': 'owned_memory',
                     'text': 'shown memory',
                     'score': 0.85,
                     'rank': 1,
                 },
                 {
-                    'memory_id': 'm-cut',
+                    'memory_id': mem_ref('m-cut'),
                     'kind': 'owned_memory',
                     'text': 'cut memory',
                     'score': 0.6,
@@ -785,7 +788,7 @@ class RecallBudgetTests(unittest.TestCase):
             'degraded': False,
             'degradation_reason': None,
             'dropped': [
-                {'memory_id': 'm-filtered', 'drop_reason': 'dormant'},
+                {'memory_id': mem_ref('m-filtered'), 'drop_reason': 'dormant'},
             ],
             'filtered_total': 1,
             'filtered_reasons': {'dormant': 1},
@@ -805,11 +808,11 @@ class RecallBudgetTests(unittest.TestCase):
             row.get('memory_id') or row.get('chunk_id'): row
             for row in logged['results']
         }
-        self.assertEqual(rows['c-shown']['shown'], 'delivered')
-        self.assertEqual(rows['c-cut']['shown'], 'computed_only')
-        self.assertEqual(rows['m-shown']['shown'], 'delivered')
-        self.assertEqual(rows['m-cut']['shown'], 'computed_only')
-        self.assertEqual(rows['m-filtered']['drop_reason'], 'dormant')
+        self.assertEqual(rows[corp_ref('c-shown')]['shown'], 'delivered')
+        self.assertEqual(rows[corp_ref('c-cut')]['shown'], 'computed_only')
+        self.assertEqual(rows[mem_ref('m-shown')]['shown'], 'delivered')
+        self.assertEqual(rows[mem_ref('m-cut')]['shown'], 'computed_only')
+        self.assertEqual(rows[mem_ref('m-filtered')]['drop_reason'], 'dormant')
         self.assertEqual(logged['max_results'], 2)
         self.assertEqual(logged['channel_status']['corpus']['delivered_rows'], 1)
         self.assertEqual(logged['channel_status']['memory'], {
@@ -823,7 +826,7 @@ class RecallBudgetTests(unittest.TestCase):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         corpus = [{
-            'chunk_id': 'c-1', 'source': 'docs', 'source_path': 'a.md',
+            'chunk_id': corp_ref('c-1'), 'source': 'docs', 'source_path': 'a.md',
             'text': 'the corpus channel still answered', 'score': 0.9,
         }]
 

@@ -35,7 +35,7 @@ FINAL_DETACH_GRACE_SEC = 30.0
 LEASE_TTL_SEC = 90.0
 """Lifetime granted per acquire/renew. A client that stops renewing expires."""
 
-ATTACHMENT_KINDS = frozenset({'conversation'})
+ATTACHMENT_KINDS = frozenset({'conversation', 'operation'})
 
 
 class AttachmentRegistry:

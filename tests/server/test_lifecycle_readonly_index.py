@@ -207,6 +207,7 @@ def test_get_searcher_reopens_when_pointer_flips_during_construction(
 
     cfg = _config(index_base)
     opened = []
+    opened_generations = []
 
     class _Searcher:
         def __init__(self, path):
@@ -216,9 +217,10 @@ def test_get_searcher_reopens_when_pointer_flips_during_construction(
         def close(self):
             self.closed = True
 
-    def construct(path, **_kwargs):
+    def construct(path, **kwargs):
         searcher = _Searcher(path)
         opened.append(searcher)
+        opened_generations.append(kwargs.get('generation'))
         if len(opened) == 1:
             gens.commit_generation(index_base, generation_two)
         return searcher
@@ -233,6 +235,7 @@ def test_get_searcher_reopens_when_pointer_flips_during_construction(
     assert opened[0].path == generation_one
     assert opened[0].closed is True
     assert current.path == generation_two
+    assert opened_generations == [1, 2]
     assert lifecycle._get_searcher() is current
 
 
@@ -250,6 +253,7 @@ def test_get_searcher_adopts_published_generation_on_the_next_request(
 
     cfg = _config(index_base)
     opened = []
+    opened_generations = []
 
     class _Searcher:
         def __init__(self, path):
@@ -259,9 +263,10 @@ def test_get_searcher_adopts_published_generation_on_the_next_request(
         def close(self):
             self.closed = True
 
-    def construct(path, **_kwargs):
+    def construct(path, **kwargs):
         searcher = _Searcher(path)
         opened.append(searcher)
+        opened_generations.append(kwargs.get('generation'))
         return searcher
 
     monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
@@ -280,6 +285,7 @@ def test_get_searcher_adopts_published_generation_on_the_next_request(
     assert first.closed is True
     assert adopted is not first
     assert adopted.path == generation_two
+    assert opened_generations == [1, 2]
     assert lifecycle._get_searcher() is adopted
 
 

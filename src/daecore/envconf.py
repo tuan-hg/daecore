@@ -212,25 +212,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'Rerank mode: replace (default; cross-encoder reorder) | off (disable)',
         OwnerCategory.SEARCH,
     ),
-    'DAECORE_RERANK_CAP': EnvVar(
-        'DAECORE_RERANK_CAP', int, 0,
-        'Cross-encoder score-depth override (eval / escape hatch), clamped '
-        'to the hard 50-pair production ceiling. Positive values lower the '
-        'depth; 0 (default) selects the ceiling. No value can exceed 50',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RERANK_KEYWORD_CAP': EnvVar(
-        'DAECORE_RERANK_KEYWORD_CAP', int, 10,
-        'Max keyword-shape rerank docs, clamped to the hard 50-pair ceiling '
-        '(0 selects the ceiling); evaluated operating point',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RERANK_KEYWORD_MODE': EnvVar(
-        'DAECORE_RERANK_KEYWORD_MODE', str, 'cap',
-        'Keyword-shape rerank gate: skip | cap | off; cap preserves the '
-        'rerank lane keyword MRR lift while bounding fused-order disruption',
-        OwnerCategory.SEARCH,
-    ),
     'DAECORE_DENSE_EXACT_MAX_ROWS': EnvVar(
         'DAECORE_DENSE_EXACT_MAX_ROWS', int, 50_000,
         'Largest corpus the dense lane will scan exactly when a caller asks '
@@ -242,21 +223,6 @@ _REGISTRY: dict[str, EnvVar] = {
         'cap and reports a dense_pool_truncated degradation instead of '
         'stalling every recall',
         OwnerCategory.SEARCH,
-    ),
-    'DAECORE_RERANK_FUNCWORD_THRESHOLD': EnvVar(
-        'DAECORE_RERANK_FUNCWORD_THRESHOLD', float, 0.20,
-        'Function-word ratio at/above which a query classifies as question-'
-        'shape; 0.20 sits between keyword extracts (~6%) and full questions '
-        '(~30%) measured on internal keyword vs question query samples',
-        OwnerCategory.SEARCH,
-    ),
-    'DAECORE_DISABLE_RERANKER': EnvVar(
-        'DAECORE_DISABLE_RERANKER', bool, False,
-        'Hard-disable reranker entirely', OwnerCategory.SEARCH,
-    ),
-    'DAECORE_PARAPHRASE_ROUTE': EnvVar(
-        'DAECORE_PARAPHRASE_ROUTE', bool, True,
-        'Enable paraphrase router (default ON)', OwnerCategory.SEARCH,
     ),
     'DAECORE_RECALL_LOCAL_BOOST': EnvVar(
         'DAECORE_RECALL_LOCAL_BOOST', float, 0.5,
@@ -271,7 +237,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_RECALL_FOREIGN_FLOOR', float, -1.0,
         'Dense-cosine floor a FOREIGN-workspace row must clear to be admitted '
         'under the "global" posture; local rows are floor-exempt. -1.0 (default) '
-        'means "use the embedder-calibrated early-exit floor" (_dense_thresholds_for). '
+        'means "use the embedder-calibrated foreign-row floor". '
         'Any value in [0,1] overrides with an explicit floor. Eval-tuned.',
         OwnerCategory.SEARCH,
     ),

@@ -24,7 +24,12 @@ import pytest
 import daecore.server as server
 from daecore.retrieval.searcher import DENSE_POOL_TRUNCATED, DenseDegradation
 from daecore.server.scoping import CorpusWorkspaceSelection
+from daecore.server.search.degradation import optional_observation
+from daecore.server.search.recall import (
+    RecallCorpusResults,
+)
 from daecore.server.tools import recall as recall_tools
+from tests._helpers.evidence_ids import corp_ref
 
 
 def _degradation() -> DenseDegradation:
@@ -40,8 +45,8 @@ def _degradation() -> DenseDegradation:
 
 def _corpus_item() -> dict:
     return {
-        'id': 'chunk-1',
-        'chunk_id': 'chunk-1',
+        'id': corp_ref('dense-pool'),
+        'chunk_id': corp_ref('dense-pool'),
         'title': 'Rollback runbook',
         'source_path': 'docs/runbook.md',
         'text': 'Roll the deployment back before the index rebuild.',
@@ -83,7 +88,17 @@ def recall_boundary(monkeypatch):
     )
     monkeypatch.setattr(
         server, '_search_recall_channels',
-        lambda _query, _embedding, **_kw: ([_corpus_item()], None, {}),
+        lambda _query, _embedding, **_kw: (
+            RecallCorpusResults(
+                [_corpus_item()],
+                dense_degradation=optional_observation(
+                    server._get_searcher(),
+                    'dense_degradation',
+                ),
+            ),
+            None,
+            {},
+        ),
     )
     monkeypatch.setattr(
         'daecore.retrieval.context_composer.retrieve_memory_context',
@@ -167,13 +182,19 @@ def test_an_embedder_outage_still_owns_the_degradation_reason(
     assert corpus[DENSE_POOL_TRUNCATED]['served'] == 4096
 
 
-def test_an_unreadable_searcher_never_breaks_a_recall(recall_boundary, monkeypatch):
+def test_an_unreadable_degradation_observation_never_breaks_a_recall(
+    recall_boundary,
+    monkeypatch,
+):
     """A caveat that can take a recall down is worse than a missing caveat."""
     tool, seen = recall_boundary
 
-    def _boom():
-        raise RuntimeError('searcher unavailable')
-    monkeypatch.setattr(server, '_get_searcher', _boom)
+    class _BrokenObservation:
+        @property
+        def dense_degradation(self):
+            raise RuntimeError('observation unavailable')
+
+    monkeypatch.setattr(server, '_get_searcher', _BrokenObservation)
 
     body = tool('deployment rollback', ctx=None)
 

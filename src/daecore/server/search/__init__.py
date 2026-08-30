@@ -30,7 +30,7 @@ from __future__ import annotations
 # ``daecore.server.search.attach_evidence`` / ``_resolve_scoping`` /
 # ``_workspace_rowids_for`` here, and the domain modules call them back
 # through the package so those patches keep intercepting.
-from daecore.agentic import attach_evidence  # noqa: F401
+from daecore.retrieval.evidence import attach_evidence  # noqa: F401
 from daecore.server.attribution import (
     _PROCESS_SESSION_ID,  # noqa: F401 — re-exported via daecore.server
     _UNKNOWN_RUNTIME,  # noqa: F401 — re-exported via daecore.server

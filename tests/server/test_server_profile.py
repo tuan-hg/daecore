@@ -233,15 +233,11 @@ class RerankerEagerLoadGateTests(unittest.TestCase):
         self.assertEqual(mode, 'replace')
         self.assertTrue(eager)
 
-    def test_merge_mode_removed_no_eager_load(self):
-        # The weighted-RRF 'merge' mode was removed (paired eval showed it
-        # strictly dominated by replace); it is now an unknown mode → no
-        # rerank at recall time and therefore no eager load.
+    def test_unknown_mode_refuses_instead_of_silently_disabling_rerank(self):
         os.environ['DAECORE_RERANK_MODE'] = 'merge'
         server, _ = _load_server_with_config(_BASIC_TOML)
-        mode, eager = server._resolve_rerank_eager()
-        self.assertEqual(mode, 'merge')
-        self.assertFalse(eager)
+        with self.assertRaisesRegex(ValueError, 'must be `replace` or `off`'):
+            server._resolve_rerank_eager()
 
     def test_uppercase_mode_normalized_to_lower(self):
         # _apply_rerank_path lowercases DAECORE_RERANK_MODE before the

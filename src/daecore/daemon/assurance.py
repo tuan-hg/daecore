@@ -45,6 +45,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "http:/attach/release",
             "http:/attach/renew",
             "http:/health",
+            "http:/retrieval",
             "job:artifact-prune",
             "job:daemon-scheduler",
             "job:mcp-tool-execution",

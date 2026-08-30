@@ -1,0 +1,258 @@
+"""Bounded authenticated client for the daemon's one-shot retrieval route."""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from daecore.retrieval.contracts import (
+    RetrievalContractError,
+    RetrievalRequest,
+    RetrievalResponse,
+)
+
+_DEFAULT_DEADLINE_SEC = 30.0
+_MAX_DEADLINE_SEC = 300.0
+_CONTROL_RESPONSE_BYTES = 65_536
+# Exact inspection may carry the current body plus a bounded 32-predecessor
+# chain and one successor. Memory bodies are capped at 200 KiB, so 8 MiB is the
+# smallest round ceiling that admits the complete contract with JSON overhead.
+_RETRIEVAL_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class DaemonRetrievalError(RuntimeError):
+    message: str
+    code: str = 'daemon_unavailable'
+    retryable: bool = True
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class _Deadline:
+    def __init__(self, seconds: float) -> None:
+        self._ends = time.monotonic() + max(0.0, seconds)
+
+    @property
+    def remaining(self) -> float:
+        return max(0.0, self._ends - time.monotonic())
+
+    def require(self) -> float:
+        remaining = self.remaining
+        if remaining <= 0:
+            raise DaemonRetrievalError(
+                'the search deadline expired before the daemon answered',
+                code='deadline_exceeded',
+            )
+        return remaining
+
+
+def _deadline_seconds() -> float:
+    from daecore import envconf
+
+    try:
+        configured = float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC'))
+    except (TypeError, ValueError):
+        configured = _DEFAULT_DEADLINE_SEC
+    if configured <= 0:
+        configured = _DEFAULT_DEADLINE_SEC
+    return min(_MAX_DEADLINE_SEC, max(1.0, configured))
+
+
+def _post_json(
+    url: str,
+    token: str,
+    payload: dict,
+    *,
+    timeout: float,
+    byte_limit: int,
+) -> tuple[int, dict]:
+    request = Request(
+        url,
+        data=json.dumps(payload, separators=(',', ':')).encode('utf-8'),
+        headers={
+            'Content-Type': 'application/json',
+            'X-Daecore-Attach': token,
+        },
+        method='POST',
+    )
+    try:
+        with urlopen(request, timeout=max(0.1, timeout)) as response:  # noqa: S310
+            status = int(response.status)
+            raw = response.read(byte_limit + 1)
+    except HTTPError as exc:
+        status = int(exc.code)
+        raw = exc.read(byte_limit + 1)
+    except (OSError, TimeoutError, URLError) as exc:
+        raise DaemonRetrievalError(
+            f'the Daecore daemon did not answer: {type(exc).__name__}',
+        ) from exc
+    if len(raw) > byte_limit:
+        raise DaemonRetrievalError(
+            'the daemon retrieval response exceeded its size limit',
+            code='response_too_large',
+            retryable=False,
+        )
+    try:
+        decoded = json.loads(raw.decode('utf-8'))
+    except (UnicodeError, ValueError) as exc:
+        raise DaemonRetrievalError(
+            'the daemon returned an invalid retrieval response',
+            code='invalid_response',
+            retryable=False,
+        ) from exc
+    if not isinstance(decoded, dict):
+        raise DaemonRetrievalError(
+            'the daemon returned a non-object retrieval response',
+            code='invalid_response',
+            retryable=False,
+        )
+    return status, decoded
+
+
+def _credentials(
+    host: str,
+    port: int,
+    *,
+    timeout: float,
+) -> tuple[str, int, str]:
+    from daecore.daemon.pidfile import STATE_RUNNING, read_pidfile
+    from daecore.scripts import mcp_launcher
+
+    record = read_pidfile(mcp_launcher.daemon_pidfile_path())
+    if (
+        record is None
+        or record.kind != 'current'
+        or record.state != STATE_RUNNING
+        or not record.complete_current_identity
+    ):
+        raise DaemonRetrievalError('the daemon identity record is unavailable')
+    fields = record.fields
+    published_host = str(fields['host'])
+    published_port = int(fields['port'])
+    token = fields.get('attach_token')
+    if (
+        published_host != host
+        or published_port != port
+        or not isinstance(token, str)
+        or not token
+    ):
+        raise DaemonRetrievalError('the daemon identity record names another endpoint')
+    health = mcp_launcher.read_daemon_health(
+        host,
+        port,
+        timeout=max(0.01, min(2.0, timeout)),
+    )
+    if (
+        not mcp_launcher.health_identifies_daecore(health)
+        or health.get('pid') != record.pid
+    ):
+        raise DaemonRetrievalError('the daemon identity could not be verified')
+    return published_host, published_port, token
+
+
+def _url(host: str, port: int, path: str) -> str:
+    from daecore._http_endpoint import http_url
+
+    return http_url(host, port, path)
+
+
+def execute_daemon_retrieval(
+    request: RetrievalRequest,
+    *,
+    deadline_sec: float | None = None,
+) -> RetrievalResponse:
+    """Demand-start, attach, execute, and release under one deadline."""
+    from daecore.scripts import mcp_launcher
+
+    deadline = _Deadline(
+        _deadline_seconds() if deadline_sec is None else float(deadline_sec)
+    )
+    try:
+        _mcp_url, host, port, explicit_url = mcp_launcher.ensure_daemon_for_demand(
+            budget_sec=deadline.require(),
+        )
+    except DaemonRetrievalError:
+        raise
+    except Exception as exc:
+        raise DaemonRetrievalError(
+            f'the Daecore daemon could not start: {type(exc).__name__}: {exc}',
+        ) from exc
+    if explicit_url:
+        raise DaemonRetrievalError(
+            'daemon-backed CLI search requires the local authenticated daemon; '
+            'remove DAECORE_DAEMON_URL and retry',
+            code='explicit_daemon_url_unsupported',
+            retryable=False,
+        )
+    host, port, token = _credentials(
+        host,
+        port,
+        timeout=deadline.require(),
+    )
+    status, attached = _post_json(
+        _url(host, port, '/attach'),
+        token,
+        {'kind': 'operation'},
+        timeout=deadline.require(),
+        byte_limit=_CONTROL_RESPONSE_BYTES,
+    )
+    attachment_id = attached.get('attachment_id')
+    if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
+        raise DaemonRetrievalError(
+            str(attached.get('error') or 'the daemon refused the search attachment'),
+            code='attachment_refused',
+        )
+    try:
+        _status, payload = _post_json(
+            _url(host, port, '/retrieval'),
+            token,
+            request.to_payload(),
+            timeout=deadline.require(),
+            byte_limit=_RETRIEVAL_RESPONSE_BYTES,
+        )
+        try:
+            response = RetrievalResponse.from_payload(payload)
+        except RetrievalContractError as exc:
+            raise DaemonRetrievalError(
+                f'the daemon returned an incompatible retrieval response: {exc}',
+                code='invalid_response',
+                retryable=False,
+            ) from exc
+        if response.request and response.request != request.to_payload():
+            raise DaemonRetrievalError(
+                'the daemon retrieval response belongs to another request',
+                code='invalid_response',
+                retryable=False,
+            )
+        if (_status == 200) != response.ok:
+            raise DaemonRetrievalError(
+                'the daemon response status contradicted its retrieval result',
+                code='invalid_response',
+                retryable=False,
+            )
+        return response
+    finally:
+        remaining = deadline.remaining
+        if remaining > 0:
+            try:
+                _post_json(
+                    _url(host, port, '/attach/release'),
+                    token,
+                    {'attachment_id': attachment_id},
+                    timeout=min(2.0, remaining),
+                    byte_limit=_CONTROL_RESPONSE_BYTES,
+                )
+            except DaemonRetrievalError:
+                # The in-memory lease expires by itself. Never replace the
+                # completed search result with a cleanup-only transport fault.
+                pass
+
+
+__all__ = [
+    'DaemonRetrievalError',
+    'execute_daemon_retrieval',
+]

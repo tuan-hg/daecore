@@ -2,17 +2,10 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
-from daecore import envconf, term
+from daecore import term
 from daecore.cli import data, exit_codes
-from daecore.cli.retrieval_commands.refresh import _refuse_live_residency_escalation
-
-
-def _query_variant_pairs(model, query_text: str, query_embedding) -> list[tuple[str, object]]:
-    from daecore.retrieval import query_variant_pairs
-
-    return query_variant_pairs(model, query_text, query_embedding)
-
 
 # Snippet window + sentence-boundary truncation. 500 chars gives the
 # user enough context to judge relevance without dumping a wall of text
@@ -43,149 +36,184 @@ def _truncate_at_sentence_boundary(text: str, max_chars: int = _SNIPPET_WINDOW) 
     return head + '…'
 
 
-def _format_search_hit(r: dict) -> str:
-    """Render one CLI search result with a date + score + section header.
+def _usage(message: str, *, machine_mode: bool, mode: str) -> int:
+    if machine_mode:
+        from daecore.retrieval.contracts import RetrievalResponse
 
-    Shows both `title` and `section_path` when they're distinct so the
-    user can locate the chunk inside the file. Snippet uses sentence-
-    boundary truncation at 500 chars.
-    """
-    score = r.get('score')
-    score_str = f"{score:.3f}" if isinstance(score, int | float) else "bm25  "
-    date = r.get('date') or '          '  # 10-char placeholder so columns align
-    source = r.get('source', '?')
-    title = r.get('title') or ''
-    section = r.get('section_path') or ''
-    if title and section and title != section:
-        label = f"{title} -- {section}"
-    else:
-        label = title or section or '?'
-    snippet = _truncate_at_sentence_boundary(r.get('text') or '')
-    return (
-        f"\n[{score_str}] {date} ({source}) {label}\n"
-        f"  {r.get('source_path', '?')}\n"
-        f"  {snippet}"
+        data.emit_json(RetrievalResponse.failure(
+            None,
+            mode=mode,
+            error=message,
+            code='invalid_request',
+        ).to_payload())
+        return exit_codes.USAGE
+    term.step('fail', 'invalid search usage', detail=message, stream=sys.stderr)
+    term.fix_hint('daecore search --help', stream=sys.stderr)
+    return exit_codes.USAGE
+
+
+def _request_from_args(args):
+    from daecore.retrieval.contracts import RetrievalRequest
+
+    reference = getattr(args, 'inspect', None)
+    query = getattr(args, 'query', None)
+    if reference and query:
+        raise ValueError('provide a query or --inspect REF, not both')
+    if not reference and not query:
+        raise ValueError('provide a query or --inspect REF')
+    cwd = str(Path.cwd().resolve())
+    if reference:
+        forbidden = [
+            name
+            for name, value in (
+                ('--limit', getattr(args, 'limit', None)),
+                ('--workspace', getattr(args, 'workspace', None)),
+                ('--all', getattr(args, 'all_workspaces', False)),
+                ('--type', getattr(args, 'result_type', None)),
+                ('--verbose', getattr(args, 'verbose', False)),
+            )
+            if value not in {None, False}
+        ]
+        if forbidden:
+            raise ValueError(
+                '--inspect does not accept ' + ', '.join(forbidden)
+            )
+        return RetrievalRequest.inspect(
+            reference,
+            include_bodies=bool(getattr(args, 'include_bodies', False)),
+            cursor=getattr(args, 'cursor', None),
+            cwd=cwd,
+        )
+    if getattr(args, 'include_bodies', False) or getattr(args, 'cursor', None):
+        raise ValueError('--include-bodies and --cursor require --inspect')
+    return RetrievalRequest.search(
+        query,
+        limit=(
+            10 if getattr(args, 'limit', None) is None else int(args.limit)
+        ),
+        workspace=getattr(args, 'workspace', None),
+        all_workspaces=bool(getattr(args, 'all_workspaces', False)),
+        result_type=getattr(args, 'result_type', None),
+        cwd=cwd,
     )
+
+
+def _render_search(response, *, verbose: bool) -> None:
+    from daecore.evidence_identity import abbreviate_many
+
+    items = list(response.items)
+    if not items:
+        term.step('info', 'no relevant evidence found', stream=sys.stdout)
+    else:
+        labels = abbreviate_many([str(item['reference']) for item in items])
+        for item, label in zip(items, labels, strict=True):
+            kind = str(item.get('kind') or 'evidence').replace('_', ' ')
+            term.step(
+                'info',
+                f"{int(item['rank'])}. {label}",
+                detail=kind,
+                stream=sys.stdout,
+            )
+            location = item.get('source_path')
+            section = item.get('section_path')
+            if location:
+                term.block(
+                    '    ' + str(location)
+                    + (f' · {section}' if section else ''),
+                    stream=sys.stdout,
+                )
+            cue = item.get('continuity_cue')
+            if cue:
+                term.block(f'    {cue}', stream=sys.stdout)
+            term.block(
+                '    ' + _truncate_at_sentence_boundary(item.get('excerpt') or ''),
+                stream=sys.stdout,
+            )
+    for notice in response.notices:
+        term.step(
+            'warn',
+            str(notice.get('code') or 'search degraded').replace('_', ' '),
+            detail=str(notice.get('message') or notice.get('reason') or ''),
+            stream=sys.stderr,
+        )
+    if verbose:
+        request = response.request
+        ranking = response.ranking or {}
+        term.panel(
+            'served request',
+            [
+                ('limit', str(request.get('limit'))),
+                ('workspace', str(request.get('workspace') or (
+                    'all' if request.get('all_workspaces') else 'request workspace'
+                ))),
+                ('type', str(request.get('result_type') or 'memory + corpus')),
+                ('pipeline', str(ranking.get('pipeline') or 'unknown')),
+                ('reranker', str(ranking.get('reranker_state') or 'unknown')),
+                ('generation', str(ranking.get('generation') or 'none')),
+                ('ranking identity', str(ranking.get('identity') or 'unknown')),
+            ],
+            stream=sys.stdout,
+        )
+    term.summary(f'{len(items)} result(s)', stream=sys.stdout)
+
+
+def _render_inspection(response) -> None:
+    from daecore.cli.retrieval_commands.inspection import (
+        render_inspection_markdown,
+    )
+
+    data.emit(render_inspection_markdown(response.inspection or {}), end='')
 
 
 def cmd_search(args):
-    import daecore.cli.retrieval_commands as _pkg
-    from daecore import storage
-    from daecore.retrieval.indexer import (
-        _index_is_stale,
-        build_index,
-        make_embedder,
-        query_path_providers,
+    machine_mode = bool(getattr(args, 'json', False))
+    try:
+        request = _request_from_args(args)
+    except ValueError as exc:
+        return _usage(
+            str(exc),
+            machine_mode=machine_mode,
+            mode='inspect' if getattr(args, 'inspect', None) else 'search',
+        )
+    from daecore.daemon.retrieval_client import (
+        DaemonRetrievalError,
+        execute_daemon_retrieval,
     )
-    from daecore.retrieval.searcher import SemanticSearcher
-    from daecore.storage.index_generations import index_exists
 
-    config = _pkg._load_config(args)
-    db_path = config.index_path
-    if not index_exists(db_path):
-        term.step('fail', 'no index', stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        term.summary('search failed', ok=False, stream=sys.stderr)
+    try:
+        response = execute_daemon_retrieval(request)
+    except DaemonRetrievalError as exc:
+        if machine_mode:
+            from daecore.retrieval.contracts import RetrievalResponse
+
+            data.emit_json(RetrievalResponse.failure(
+                request,
+                mode=request.mode,
+                error=str(exc),
+                code=exc.code,
+                retryable=exc.retryable,
+            ).to_payload())
+        else:
+            term.step('fail', 'search unavailable', detail=str(exc), stream=sys.stderr)
+            term.fix_hint('daecore doctor', stream=sys.stderr)
         return exit_codes.FAILED
-
-    # Staleness check: source mtimes or config-hash drift since the last
-    # build. Without this the CLI happily searches an out-of-date or
-    # cross-config index. The MCP server has the same check; keeping
-    # CLI in parity prevents the two surfaces from diverging silently.
-    if _index_is_stale(config):
-        if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
-            term.step(
-                'info', 'index is stale',
-                detail='auto-refreshing (DAECORE_AUTO_REFRESH_ON_STALE=1)',
-                stream=sys.stderr,
-            )
-            from daecore.inference.residency import ResidencyEscalationRequired
-
-            try:
-                build_index(config)
-            except ResidencyEscalationRequired as exc:
-                return _refuse_live_residency_escalation(exc)
-        else:
-            term.step(
-                'warn', 'index is stale',
-                detail='search results may be out of date', stream=sys.stderr,
-            )
-            term.fix_hint('daecore refresh', stream=sys.stderr)
-
-    try:
-        searcher = SemanticSearcher(
-            str(db_path),
-            embedder_model=config.embedder_model,
-            reranker_model=config.reranker_model,
-            announce_drift=False,
+    if machine_mode:
+        data.emit_json(response.to_payload())
+    elif not response.ok:
+        term.step(
+            'fail',
+            str(response.code or 'search failed').replace('_', ' '),
+            detail=response.error,
+            stream=sys.stderr,
         )
-    except storage.SchemaMismatchError as e:
-        term.step('warn', 'index schema mismatch', detail=str(e), stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
-        term.summary('search deferred until the index is rebuilt', ok=False, stream=sys.stderr)
-        return exit_codes.DRIFT
-    try:
-        drift_report = getattr(searcher, 'drift_report', None)
-        degraded = bool(drift_report and drift_report.degraded)
-        if degraded:
-            term.step(
-                'warn', 'index degraded', detail=drift_report.message,
-                stream=sys.stderr,
-            )
-            term.fix_hint('daecore refresh --all', stream=sys.stderr)
-
-        model = make_embedder(
-            providers=query_path_providers(),
-            model_id=config.embedder_model,
+    elif response.mode == 'inspect':
+        _render_inspection(response)
+    else:
+        _render_search(response, verbose=bool(getattr(args, 'verbose', False)))
+    if not response.ok:
+        return (
+            exit_codes.USAGE
+            if response.code in {'invalid_request', 'invalid_reference', 'invalid_continuation'}
+            else exit_codes.FAILED
         )
-        q_emb = list(model.embed([storage.EMBED_QUERY_PREFIX + args.query]))[0]
-
-        if args.pipeline == 'dense':
-            results = searcher.search(
-                q_emb, source_filter=args.source, threshold=args.threshold,
-                max_results=args.top_k,
-            )
-        else:
-            results = searcher.hybrid_search(
-                args.query, q_emb, source_filter=args.source,
-                top_k=args.top_k, top_n=max(args.top_k * 4, 20),
-                dense_threshold=args.threshold,
-                fusion=config.fusion.mode, alpha=config.fusion.alpha,
-                query_variants=_query_variant_pairs(model, args.query, q_emb),
-            )
-
-        # A dense pool the lane could not serve at full depth silently omits
-        # whatever a source filter would have admitted past the cut, so it is
-        # reported alongside the results rather than left to the result count.
-        # Reported, NOT folded into `degraded`: exit 3 (DRIFT) is contract-
-        # documented as migration-clearable drift, and a corpus-size ceiling
-        # is not something `daecore refresh --all` can change — mapping it there
-        # gave every large-corpus search a permanently non-zero exit with no
-        # clearing action.
-        dense_degradation = getattr(searcher, 'dense_degradation', None)
-        if dense_degradation is not None:
-            term.step(
-                'warn', 'dense recall truncated',
-                detail=dense_degradation.message, stream=sys.stderr,
-            )
-
-        if not results:
-            # The default 0.30 threshold is the most common reason a
-            # query returns nothing; suggest the relaxation up front so
-            # the user doesn't have to read the help to diagnose.
-            term.step(
-                'info', 'no matches above threshold',
-                detail=(
-                    'try `--threshold 0.20` to relax the cut, or '
-                    '`--pipeline dense` to skip the BM25-fusion floor'
-                ),
-                stream=sys.stdout,
-            )
-            term.summary('no search matches found', stream=sys.stdout)
-            return exit_codes.DRIFT if degraded else exit_codes.OK
-
-        for r in results:
-            data.emit(_format_search_hit(r))
-        return exit_codes.DRIFT if degraded else exit_codes.OK
-    finally:
-        searcher.close()
+    return exit_codes.OK

@@ -32,13 +32,9 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:doctor",
             "cli:reports audit",
             "cli:reports monitoring",
-            "cli:reports explain",
-            "cli:reports inspect",
             "cli:reports telemetry",
             "job:assurance-monitor",
             "job:cli-activation-drift-capture",
-            # The MCP surface of the same read-only evidence-inspection core
-            # the `cli:reports inspect` verb mirrors — one capability owns both.
             "mcp:inspect_memory",
         ),
         persisted_authority_refs=(

@@ -1521,6 +1521,7 @@ def _spawn_and_wait_with_backoff(
     explicit_url: bool,
     *,
     install_transaction_id: str | None = None,
+    budget_sec: float | None = None,
 ) -> bool:
     """Spawn the daemon and wait for bind; retry with exponential backoff.
 
@@ -1538,7 +1539,11 @@ def _spawn_and_wait_with_backoff(
 
     _ATTEMPT_CEILING = 300.0
     base_timeout = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
-    budget = SpawnBudget(float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')))
+    budget = SpawnBudget(
+        float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
+        if budget_sec is None
+        else max(0.0, float(budget_sec))
+    )
     for attempt in range(1, 4):  # 3 attempts total
         if budget.exceeded:
             print(budget_exceeded_message(host, port), file=sys.stderr)
@@ -1659,8 +1664,85 @@ def spawn_and_wait_for_daemon(
     host: str,
     port: int,
     explicit_url: bool,
+    *,
+    budget_sec: float | None = None,
 ) -> bool:
-    return _spawn_and_wait_with_backoff(host, port, explicit_url)
+    return _spawn_and_wait_with_backoff(
+        host,
+        port,
+        explicit_url,
+        budget_sec=budget_sec,
+    )
+
+
+def ensure_daemon_for_demand(
+    *,
+    budget_sec: float | None = None,
+) -> tuple[str, str, int, bool]:
+    """Return one trusted endpoint, demand-starting or replacing if needed.
+
+    This is the package-backed counterpart of the native-free relay's route.
+    CLI retrieval uses it so process identity, stale-runtime replacement, and
+    startup budgeting keep one owner.
+    """
+    total_budget = (
+        float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
+        if budget_sec is None
+        else max(0.0, float(budget_sec))
+    )
+    deadline = time.monotonic() + total_budget
+
+    def remaining() -> float:
+        return max(0.0, deadline - time.monotonic())
+
+    url, host, port, explicit_url = _resolve_daemon_url()
+    if _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
+        return url, host, port, explicit_url
+    if explicit_url:
+        # An explicit endpoint belongs to its operator. Never turn an
+        # unreachable remote URL into authority to start a local process.
+        raise RuntimeError(
+            f'explicit daemon endpoint {host}:{port} is unavailable'
+        )
+
+    lock_timeout = min(5.0, remaining())
+    if lock_timeout <= 0:
+        raise RuntimeError('daemon demand-start deadline expired before spawn')
+    lock_fd = _acquire_spawn_lock(timeout_sec=lock_timeout)
+    if lock_fd is None:
+        wait_budget = min(_peer_spawn_wait_timeout(), remaining())
+        if wait_budget > 0 and _wait_for_daemon(
+            host,
+            port,
+            timeout_sec=wait_budget,
+            explicit_url=False,
+        ):
+            return url, host, port, explicit_url
+        raise RuntimeError(
+            'daemon spawn lock was unavailable and no peer daemon became ready'
+        )
+    try:
+        # The first probe preceded lock acquisition. Recheck under the lock so
+        # concurrent CLI and MCP demand-starts converge on one process.
+        if _daemon_alive_and_trusted(host, port, explicit_url=False):
+            return url, host, port, explicit_url
+        if _tcp_alive(host, port) and not _recover_untrusted_daemon(host, port):
+            raise RuntimeError(
+                f'daemon at {host}:{port} is live but could not be replaced safely'
+            )
+        spawn_budget = remaining()
+        if spawn_budget <= 0:
+            raise RuntimeError('daemon demand-start deadline expired before spawn')
+        if not _spawn_and_wait_with_backoff(
+            host,
+            port,
+            False,
+            budget_sec=spawn_budget,
+        ):
+            raise RuntimeError(f'daemon did not become ready at {host}:{port}')
+        return url, host, port, explicit_url
+    finally:
+        _release_spawn_lock(lock_fd)
 
 
 def _route_and_run() -> None:

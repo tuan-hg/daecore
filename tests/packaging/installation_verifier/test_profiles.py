@@ -674,7 +674,13 @@ class _QuickDrive:
                 "--skip", "refresh", "--skip", "doctor",
             ): "partial installation configured",
             ("remember", "The quoralis marker proves durable installed-runtime readback."): "remembered",
-            ("memory", "map", "--all"): "quoralis",
+            ("search", "quoralis", "--json"): json.dumps({
+                "ok": True,
+                "items": [{
+                    "channel": "memory",
+                    "excerpt": "The quoralis marker proves durable readback.",
+                }],
+            }),
             ("doctor", "--deep", "--json", "--no-repair"): json.dumps({
                 "completed": True,
                 "evidence_persisted": True,

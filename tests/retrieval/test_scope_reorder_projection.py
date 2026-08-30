@@ -1,6 +1,6 @@
 """The workspace reorder decides on two columns, so it must read two columns.
 
-`_scope_reorder` classifies EVERY candidate rowid the fused/paraphrase paths
+`_scope_reorder` classifies EVERY candidate rowid the fused ranking paths
 hand it -- up to the whole corpus, because those paths pass the full filtered
 dense order with no cut -- but the only thing it reads off a row is the pair
 `_row_is_local` inspects. Hydrating full rows for that carries `content` for
@@ -51,11 +51,11 @@ def _conn(rows):
     return conn
 
 
-def _searcher(conn, *, early_exit=0.30):
+def _searcher(conn, *, foreign_floor=0.30):
     instance = SemanticSearcher.__new__(SemanticSearcher)
     instance.conn = conn
     instance._drift = None
-    instance._early_exit_threshold = early_exit
+    instance._foreign_dense_floor = foreign_floor
     return instance
 
 
@@ -197,7 +197,7 @@ def _full_hydration_scope_rows(searcher):
 def test_built_results_are_identical_through_the_real_consumer(
     pool, monkeypatch,
 ):
-    """`_build_results` is what the fused and paraphrase routers actually call.
+    """`_build_results` is what the main and rerank paths actually call.
 
     Both hand it the FULL filtered dense order, so the reorder's hydration is
     the corpus-sized read. Comparing the built results -- rows and order --
@@ -345,7 +345,7 @@ def test_schema_shape_fault_degrades_to_the_same_admitted_order():
 
     instance = SemanticSearcher.__new__(SemanticSearcher)
     instance.conn = _Connection()
-    instance._early_exit_threshold = 0.30
+    instance._foreign_dense_floor = 0.30
     rowids = [5, 4, 3, 2, 1]
 
     stderr = io.StringIO()
@@ -366,7 +366,7 @@ def test_other_database_errors_still_propagate():
 
     instance = SemanticSearcher.__new__(SemanticSearcher)
     instance.conn = _Connection()
-    instance._early_exit_threshold = 0.30
+    instance._foreign_dense_floor = 0.30
 
     with pytest.raises(sqlite3.OperationalError, match="database is locked"):
         instance._scope_reorder(

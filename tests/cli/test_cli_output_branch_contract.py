@@ -17,7 +17,6 @@ from daecore.cli import (
     exit_codes,
     verify_commands,
 )
-from daecore.cli.memory_commands import inventory, verbs
 
 
 def _store_scope(operation_type: str | None = None):
@@ -182,87 +181,6 @@ def test_verify_events_success_uses_exact_data_channel(
     assert code == exit_codes.OK
     assert captured.err == ""
     _assert_data_channel(captured.out, fmt=fmt, title="Event verification")
-
-
-def _memory_store(tmp_path):
-    from daecore.memory.store import MemoryStore
-
-    return MemoryStore(
-        SimpleNamespace(repo_root=tmp_path, memory_root=tmp_path / "memory")
-    )
-
-
-@pytest.mark.parametrize(
-    ("leaf", "fmt", "heading"),
-    [
-        # A markdown zero state still owns stdout, but `search` has nothing to
-        # head: it reports the empty result as a status line, not a document.
-        ("search", "markdown", "  · no generated memory matched"),
-        ("search", "json", None),
-        ("map", "markdown", "\nMemory map"),
-        ("map", "json", None),
-    ],
-)
-def test_formatted_memory_leaf_zero_state_uses_exact_data_channel(
-    tmp_path, monkeypatch, capsys, leaf, fmt, heading,
-):
-    store = _memory_store(tmp_path)
-    monkeypatch.setattr(verbs, "_memory_store", lambda _args: store)
-    monkeypatch.setattr(
-        "daecore.cli.memory_commands.common._memory_store",
-        lambda _args: store,
-    )
-    monkeypatch.setattr(
-        "daecore.cli.common._load_config",
-        lambda _args: SimpleNamespace(repo_root=tmp_path, index_path=tmp_path / 'index.db'),
-    )
-    cases = {
-        "search": (
-            verbs.cmd_memory_search,
-            SimpleNamespace(query="missing", tier=None, limit=5, format=fmt),
-        ),
-        "map": (
-            inventory.cmd_memory_map,
-            SimpleNamespace(
-                json=(fmt == "json"), type=None, tier=None, tier_mode=None,
-                attention=None, workspace=None, all=False, limit=50,
-            ),
-        ),
-    }
-    handler, args = cases[leaf]
-
-    assert handler(args) == exit_codes.OK
-
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    assert "\x1b[" not in captured.out
-    if fmt == "json":
-        json.loads(captured.out)
-    else:
-        assert captured.out.startswith(heading)
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_memory_search_hit_uses_exact_data_channel(
-    tmp_path, monkeypatch, capsys, fmt,
-):
-    store = _memory_store(tmp_path)
-    store.remember("Prefer explicit source selection for native imports.")
-    monkeypatch.setattr(verbs, "_memory_store", lambda _args: store)
-
-    assert verbs.cmd_memory_search(
-        SimpleNamespace(
-            query="explicit source selection", tier=None, limit=5, format=fmt,
-        )
-    ) == exit_codes.OK
-
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    assert "\x1b[" not in captured.out
-    if fmt == "json":
-        assert json.loads(captured.out)[0]["record"]["content"].startswith("Prefer")
-    else:
-        assert "Prefer explicit source selection" in captured.out
 
 
 def test_status_human_snapshot_is_flat_and_closes_with_timed_verdict(

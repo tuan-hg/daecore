@@ -125,7 +125,6 @@ def _maybe_release_notice(args) -> None:
 # `while_disabled_permission`.
 _REFUSAL_DISPLAY = {
     'daecore.cli.doctor.fix': 'doctor --fix',
-    'daecore.cli.reports.telemetry.reset': 'reports telemetry --reset',
     'daecore.cli.models.prepare': 'models prepare',
 }
 
@@ -430,7 +429,9 @@ def _dispatch() -> int:
         # inspection commands must remain genuinely read-only while the kill
         # switch is set or unreadable, not merely skip the larger autonomous
         # sweep below.
-        if not getattr(args, '_daecore_lifecycle_fenced', False):
+        if not getattr(
+            args, '_skip_autonomous_housekeeping', False,
+        ) and not getattr(args, '_daecore_lifecycle_fenced', False):
             _maybe_release_notice(args)
         # Fenced dispatch suppresses drift capture even for exempt operations.
         # Permanent erasure converges at daemon boot or a content boundary,

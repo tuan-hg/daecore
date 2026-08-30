@@ -19,12 +19,13 @@ import pytest
 import daecore.server as server
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
+from tests._helpers.evidence_ids import corp_ref
 
 
 def _corpus_item() -> dict:
     return {
-        "id": "chunk-1",
-        "chunk_id": "chunk-1",
+        "id": corp_ref("embedder-degradation"),
+        "chunk_id": corp_ref("embedder-degradation"),
         "title": "Rollback runbook",
         "source_path": "docs/runbook.md",
         "text": "Roll the deployment back before the index rebuild.",

@@ -18,7 +18,6 @@ so this measures declared intent, never retrieval quality.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import UTC
 from typing import Any
 
 # The single relevance recall. Everything focus-related is scoped to it.
@@ -143,28 +142,3 @@ def render_routing_report(stats: dict[str, Any], *, window_label: str = '') -> s
             f'    {name:<20} {a["total"]:>5} calls   focus {pct(a["focus_share"]):>4}   '
             f'browse {pct(a["browse_share"]):>4}')
     return '\n'.join(lines)
-
-
-def main() -> int:
-    import argparse
-    from datetime import datetime, timedelta
-
-    from daecore.observability import query_log
-
-    ap = argparse.ArgumentParser(description='Routing/adoption report over the query log.')
-    ap.add_argument('--days', type=int, default=0, help='only entries from the last N days (0 = all)')
-    a = ap.parse_args()
-
-    since = None
-    label = 'all logged'
-    if a.days > 0:
-        since = datetime.now(UTC) - timedelta(days=a.days)
-        label = f'last {a.days}d'
-    entries, _ = query_log.read_entries(since=since)
-    stats = build_routing_report(entries)
-    print(render_routing_report(stats, window_label=label))
-    return 0
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

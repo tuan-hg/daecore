@@ -11,6 +11,13 @@ def _tcp_port(value: str) -> int:
     return port
 
 
+def _search_limit(value: str) -> int:
+    limit = int(value)
+    if not 1 <= limit <= 50:
+        raise argparse.ArgumentTypeError('limit must be between 1 and 50')
+    return limit
+
+
 def _wire_workspace_verbs(sub):
     """Indexing & workspace intake: sync, refresh, absorb."""
     sync_p = sub.add_parser(
@@ -405,12 +412,63 @@ def _wire_daemon_verbs(sub):
         ),
     )
 
-    search_p = sub.add_parser('search', help='Ad-hoc retrieval query')
-    search_p.add_argument('query')
-    search_p.add_argument('--source', help='Restrict to one source by name')
-    search_p.add_argument('--pipeline', choices=['dense', 'hybrid'], default='hybrid')
-    search_p.add_argument('--top-k', type=int, default=5)
-    search_p.add_argument('--threshold', type=float, default=0.30)
+    search_p = sub.add_parser(
+        'search',
+        help='Search corpus and memory through the daemon',
+        description=(
+            'Search the same fused corpus-and-memory relevance order agent '
+            'recall uses, or inspect one exact result reference.'
+        ),
+    )
+    search_p.add_argument('query', nargs='?', help='Natural-language search query')
+    search_p.add_argument(
+        '--inspect',
+        metavar='REF',
+        help='Inspect one exact mem_, imp_, or corp_ result reference',
+    )
+    search_p.add_argument(
+        '-n', '--limit',
+        type=_search_limit,
+        default=None,
+        help='Return 1–50 results (default: 10)',
+    )
+    search_scope = search_p.add_mutually_exclusive_group()
+    search_scope.add_argument(
+        '-w', '--workspace',
+        help='Search corpus from one workspace (name or NAME@SUFFIX)',
+    )
+    search_scope.add_argument(
+        '--all',
+        dest='all_workspaces',
+        action='store_true',
+        help='Search corpus from all enabled workspaces',
+    )
+    search_p.add_argument(
+        '--type',
+        dest='result_type',
+        choices=('memory', 'corpus'),
+        help='Restrict results to memory or corpus',
+    )
+    search_p.add_argument(
+        '-v', '--verbose',
+        action='store_true',
+        help='Show the served request and exact ranking identity',
+    )
+    search_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit the versioned machine-readable result',
+    )
+    search_p.add_argument(
+        '--include-bodies',
+        action='store_true',
+        help='With --inspect, include exact predecessor and successor bodies',
+    )
+    search_p.add_argument(
+        '--cursor',
+        help='With --inspect, continue a retained event page',
+    )
+    search_p.set_defaults(_skip_autonomous_housekeeping=True)
 
 
 def _wire_memory_root_verbs(sub):

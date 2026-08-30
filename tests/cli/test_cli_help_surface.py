@@ -121,7 +121,7 @@ def test_default_memory_help_hides_dev_only_subcommands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == {'search', 'map', 'revert-correction'}
+    assert commands == {'revert-correction'}
 
 
 def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
@@ -130,8 +130,6 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
     assert commands == {
-        'search',
-        'map',
         'revert-correction',
         'tier',
         'reclassify',
@@ -157,13 +155,14 @@ def test_absorb_and_report_stats_have_no_config_selector() -> None:
     assert '--config' not in report.stdout
 
 
-def test_bare_reports_accepts_the_stats_json_mode() -> None:
+def test_bare_reports_requires_an_explicit_observation() -> None:
+    import pytest
+
     from daecore.cli.parser import build_parser
 
-    args = build_parser().parse_args(['reports', '--json'])
-
-    assert args.reports_cmd == 'stats'
-    assert args.json is True
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(['reports', '--json'])
+    assert exc.value.code == 2
 
 
 def test_root_help_offers_no_lifecycle_fence_override() -> None:

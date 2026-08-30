@@ -212,26 +212,6 @@ def read_rotated_lines(
     return rows[-tail:]
 
 
-def truncate_rotated_log(
-    path: Path,
-    *,
-    max_rolls: int = DEFAULT_MAX_ROLLS,
-) -> None:
-    """Clear the active log and remove every numbered roll atomically to writers."""
-    path = Path(path)
-    with serialized_path(path):
-        for segment in rotated_log_paths(path, max_rolls=max_rolls):
-            if segment == path:
-                continue
-            try:
-                segment.unlink()
-            except FileNotFoundError:
-                pass
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('w', encoding='utf-8'):
-            pass
-
-
 @contextmanager
 def serialized_path(
     path: Path,
@@ -351,5 +331,4 @@ __all__ = [
     'read_rotated_lines',
     'rotated_log_paths',
     'serialized_path',
-    'truncate_rotated_log',
 ]

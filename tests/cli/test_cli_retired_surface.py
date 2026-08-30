@@ -27,7 +27,7 @@ def test_reports_help_hides_telemetry_instrumentation() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert {'stats', 'ingestion', 'explain', 'inspect'} <= commands
+    assert commands == {'stats', 'sources', 'memory', 'audit'}
     for hidden in ('telemetry', 'near-dup-shadow'):
         assert hidden not in commands
     # The retired shapes are gone from parsing entirely.
@@ -44,12 +44,12 @@ def test_singular_report_is_not_parseable() -> None:
     assert "unknown command 'report'" in result.stderr
 
 
-def test_bare_reports_parses_as_stats() -> None:
-    args = build_parser().parse_args(['reports'])
+def test_bare_reports_is_not_a_default_report() -> None:
+    import pytest
 
-    assert args.cmd == 'reports'
-    assert args.reports_cmd == 'stats'
-    assert callable(args.reports_func)
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(['reports'])
+    assert exc.value.code == 2
 
 
 def test_runtime_group_is_not_parseable() -> None:

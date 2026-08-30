@@ -21,6 +21,11 @@ _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 _DUE = _NOW + FORGET_DELAY + timedelta(seconds=1)
 
 
+@pytest.fixture(autouse=True)
+def _freeze_forget_clock(monkeypatch):
+    monkeypatch.setattr('daecore.memory.forget._utc_now', lambda: _NOW)
+
+
 def _config(root):
     return SimpleNamespace(
         repo_root=root / 'project',

@@ -1,7 +1,7 @@
 """Exact evidence-inspection MCP tool: the read-only detail surface.
 
 One core (`daecore.memory.evidence_inspection.inspect_memory`) serves this
-tool and the operator CLI mirror (`daecore reports inspect`).
+tool and the operator `search --inspect` mode.
 """
 from __future__ import annotations
 
@@ -65,34 +65,22 @@ def inspect_memory(
         InvalidContinuation,
         StaleEvidenceReference,
     )
-    from daecore.memory.evidence_inspection import (
-        inspect_memory as _inspect,
-    )
     from daecore.observability.event_log import append_mcp_event
-
+    from daecore.retrieval.contracts import (
+        RetrievalContractError,
+        RetrievalRequest,
+    )
+    from daecore.server.search.service import execute_inspection
     t0 = time.perf_counter()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
-
-    store = None
-    try:
-        store = _s._get_memory_store()
-    except Exception:  # noqa: BLE001 — the source lane still answers
-        store = None
-    index_conn = None
-    try:
-        index_conn = _s._get_searcher().conn
-    except Exception:  # noqa: BLE001 — the memory lane still answers
-        index_conn = None
-
     stale = False
+
     try:
-        payload = _inspect(
+        payload = execute_inspection(RetrievalRequest.inspect(
             memory_id,
-            store=store,
-            index_conn=index_conn,
             include_bodies=bool(include_bodies),
             cursor=cursor,
-        )
+        )).response.inspection or {}
         body = json.dumps(payload, indent=2, sort_keys=True)
         hits = 1
     except InvalidContinuation as exc:
@@ -122,6 +110,19 @@ def inspect_memory(
             sort_keys=True,
         )
         hits = 0
+    except RetrievalContractError as exc:
+        body = json.dumps(
+            {
+                'kind': 'evidence_inspection',
+                'reference': str(memory_id),
+                'invalid_reference': True,
+                'error': str(exc),
+                'action': 'use an exact reference returned by recall',
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
     try:
         append_mcp_event(
@@ -134,7 +135,7 @@ def inspect_memory(
             requester=agent_runtime or 'unknown',
             duration_ms=round(elapsed_ms, 1),
         )
-    except Exception:  # noqa: BLE001 — audit must never break inspection
+    except Exception:  # noqa: BLE001 - audit failure cannot hide evidence
         pass
     return _s._wrap_with_banner(
         'inspect_memory',

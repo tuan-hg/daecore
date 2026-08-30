@@ -1,8 +1,7 @@
-"""Retrieval, indexing, and explain CLI commands.
+"""Retrieval and indexing CLI commands.
 
-Package facade: the implementation lives in ``refresh``, ``search``, and
-``reports``, and every consumed module-level name from the pre-split module
-is re-exported here.
+The refresh implementation still resolves its long-standing test seams through
+this package. Search is the only public retrieval adapter.
 
 Patching through this namespace is honored for the routed collaborator
 seams -- the names the domain modules resolve back through the package at
@@ -36,17 +35,4 @@ from daecore.cli.retrieval_commands.refresh import (  # noqa: F401
     _run_offline_rebuild,
     cmd_refresh,
 )
-from daecore.cli.retrieval_commands.reports import (  # noqa: F401
-    _format_duration_ms,
-    cmd_explain,
-    cmd_ingestion_report,
-    cmd_stats,
-)
-from daecore.cli.retrieval_commands.search import (  # noqa: F401
-    _SNIPPET_BOUNDARY_LOOKBACK,
-    _SNIPPET_WINDOW,
-    _format_search_hit,
-    _query_variant_pairs,
-    _truncate_at_sentence_boundary,
-    cmd_search,
-)
+from daecore.cli.retrieval_commands.search import cmd_search  # noqa: F401

@@ -97,15 +97,17 @@ CONTRACTED: frozenset[str] = frozenset({
     'memory reclassify',
     'memory tier',
     'status',
-    'reports',             # bare form is the contracted stats view
-    'reports stats',       # capability + index report (absorbed `report info`)
-    'reports ingestion',
+    'reports stats',
+    'reports sources',
+    'reports memory',
+    'reports telemetry',
     'sync',
 })
 """Stable surfaces using the shared ``schema_version`` + ``ok`` envelope."""
 
 DIRECT_CONTRACTED: frozenset[str] = frozenset({
     'doctor',
+    'search',
     'reports audit',
     'reports monitoring',
 })
@@ -113,12 +115,9 @@ DIRECT_CONTRACTED: frozenset[str] = frozenset({
 
 UNSTABLE: frozenset[str] = frozenset({
     'store relocate',
-    'reports inspect', 'reports explain',
     'verify events', 'verify chain', 'verify inclusion',
     'verify checkpoint', 'verify anchor',
     'maintenance status', 'maintenance recover',
-    'memory search',
-    'memory map',
 })
 """Surfaces that emit JSON best-effort and declare themselves unstable in help.
 

@@ -8,9 +8,10 @@ Daecore has one operator-owned configuration file per installation:
 
 `DAECORE_HOME` relocates the whole installation, including this file. There is
 no `--config` flag and no `DAECORE_CONFIG` selector. Repository-local
-`daecore.toml` and `.daecoreignore` files are not live configuration. `absorb`
-or an initial install may intake them once while registering a workspace;
-later edits are inert.
+`daecore.toml` and `.daecoreignore` files are not live configuration. A first
+`absorb` or install refuses either leftover so it cannot silently change the
+installation. Remove or archive it, then configure the registered workspace
+only in the installation authority above.
 
 `~/.daecore/config.toml` is different: it is the machine-written workspace
 registry. Do not put operator settings in it.

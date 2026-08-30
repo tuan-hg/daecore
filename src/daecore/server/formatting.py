@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import html
 
-from daecore.agentic import format_evidence_line
+from daecore.retrieval.evidence import format_evidence_line
 
 _CORPUS_EXCERPT_CHARS = 500
 

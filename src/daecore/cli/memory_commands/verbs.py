@@ -1,4 +1,4 @@
-"""Generated-memory search, tier recovery, and correction commands."""
+"""Owned-memory tier recovery and correction commands."""
 from __future__ import annotations
 
 import sys
@@ -10,78 +10,8 @@ from daecore.cli.memory_commands.common import (
     _memory_store,
     _render_store_busy,
     _render_store_io_failure,
-    _render_store_read_io_failure,
     _render_write_refused,
 )
-from daecore.evidence_identity import abbreviate_many
-
-
-def cmd_memory_search(args):
-    """Search generated Daecore memory records."""
-    from daecore.memory import MemoryTier, search_memory
-    from daecore.memory.store import MemoryStoreLockTimeout
-
-    tier = MemoryTier(args.tier) if args.tier else None
-    # Tier is derived from the mode plus the clock, so it is not a search
-    # argument: relevance is decided first and the operator's tier narrowing is
-    # applied to the ranked list afterwards. The unfiltered pass is therefore
-    # uncapped — capping before the filter would let a page of off-tier hits
-    # starve the matches the operator actually asked for.
-    try:
-        from daecore.time_utils import utc_now
-
-        now = utc_now()
-        store = _memory_store(args)
-        hits = search_memory(
-            store,
-            args.query,
-            limit=None if tier else args.limit,
-            include_dormant=not getattr(args, 'exclude_dormant', False),
-            now=now,
-        )
-    except KeyboardInterrupt:
-        # Read-only: there is no partial write to report, only an unrendered
-        # result.
-        term.aborted(
-            'search interrupted before rendering; nothing was written',
-            stream=sys.stderr,
-        )
-        return exit_codes.INTERRUPTED
-    except MemoryStoreLockTimeout as exc:
-        return _render_store_busy(exc, 'daecore memory search <query>')
-    except OSError as exc:
-        return _render_store_read_io_failure(
-            exc, 'daecore memory search <query>',
-        )
-    if tier:
-        hits = [
-            hit for hit in hits if hit.record.effective_tier(now) is tier
-        ][:args.limit]
-    if args.format == 'json':
-        data.emit_json([
-            {
-                'id': hit.record.id,
-                'score': hit.score,
-                'reasons': hit.reasons,
-                'record': hit.record.to_dict(),
-            }
-            for hit in hits
-        ])
-    elif not hits:
-        term.step('info', 'no generated memory matched', stream=sys.stdout)
-        term.summary('no matching memories found', stream=sys.stdout)
-    else:
-        lines: list[str] = []
-        labels = abbreviate_many(hit.record.id for hit in hits)
-        for hit, label in zip(hits, labels, strict=True):
-            lines.extend([
-                f"[{hit.score:.3f}] {label} "
-                f"({_lifecycle_label(hit.record, now=now)})",
-                f"  {hit.record.content}",
-                f"  reasons: {', '.join(hit.reasons)}",
-            ])
-        data.emit('\n'.join(lines))
-    return exit_codes.OK
 
 
 def cmd_memory_tier(args):

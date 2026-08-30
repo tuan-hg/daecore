@@ -36,12 +36,11 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.uninstall.host',
     'daecore.cli.uninstall.system',
     'daecore.cli.reports.stats',
+    'daecore.cli.reports.sources',
+    'daecore.cli.reports.memory',
     'daecore.cli.reports.audit',
     'daecore.cli.reports.monitoring',
-    'daecore.cli.reports.ingestion',
-    'daecore.cli.reports.inspect',
-    'daecore.cli.reports.explain',
-    'daecore.cli.reports.telemetry.view',
+    'daecore.cli.reports.telemetry',
 })
 _DRY_RUN_ONLY_OPERATIONS = frozenset({'daecore.cli.doctor.fix'})
 _UPDATE_CHILD_OPERATIONS = frozenset({
@@ -71,12 +70,11 @@ _EXEMPT_ARGV = [
     ['daecore', 'uninstall', '--scope', 'user', '--yes'],
     ['daecore', 'uninstall', '--yes'],
     ['daecore', 'reports', 'stats'],
+    ['daecore', 'reports', 'sources'],
+    ['daecore', 'reports', 'memory'],
     ['daecore', 'reports', 'audit'],
     ['daecore', 'reports', 'monitoring'],
-    ['daecore', 'reports', 'ingestion'],
-    ['daecore', 'reports', 'inspect', 'note-id'],
-    ['daecore', 'reports', 'explain', 'a query'],
-    ['daecore', 'reports', 'telemetry', '--routing'],
+    ['daecore', 'reports', 'telemetry'],
 ]
 
 
@@ -187,9 +185,9 @@ def test_every_exempt_operation_still_dispatches(disabled_home, monkeypatch, arg
         ['daecore', 'refresh'],
         ['daecore', 'absorb'],
         ['daecore', 'restart'],
-        ['daecore', 'memory', 'search', 'anything'],
+        ['daecore', 'search', 'anything'],
     ],
-    ids=['refresh', 'absorb', 'restart', 'memory-search'],
+    ids=['refresh', 'absorb', 'restart', 'search'],
 )
 def test_blocked_command_refuses_without_running_its_handler(
     disabled_home, monkeypatch, capsys, argv,
@@ -211,20 +209,17 @@ def test_blocked_command_refuses_without_running_its_handler(
     ('argv', 'display'),
     [
         (['daecore', 'doctor', '--fix'], 'doctor --fix'),
-        (['daecore', 'reports', 'telemetry', '--reset'],
-         'reports telemetry --reset'),
         (['daecore', 'sync'], 'sync'),
         (['daecore', 'sync', '--auto'], 'sync'),
     ],
-    ids=['doctor-fix', 'telemetry-reset', 'sync', 'sync-auto'],
+    ids=['doctor-fix', 'sync', 'sync-auto'],
 )
 def test_a_mutating_mode_refuses_under_an_otherwise_exempt_verb(
     disabled_home, monkeypatch, capsys, argv, display,
 ):
     """Exemption is per leaf: a verb's read modes never carry its write modes.
 
-    `doctor --fix` executes remediations, `reports telemetry --reset` erases
-    query telemetry, and a sync catch-up rebuilds the index -- all on a
+    `doctor --fix` executes remediations and a sync catch-up rebuilds the index -- both on a
     workspace the operator fenced. Runtime update and its model preparation
     are separately admitted maintenance paths that keep the daemon stopped.
     """
@@ -257,7 +252,6 @@ def test_mutating_leaves_run_when_enabled(enabled_home, monkeypatch):
     # while the sentinel is set (or unreadable).
     for argv in (
         ['daecore', 'doctor', '--fix'],
-        ['daecore', 'reports', 'telemetry', '--reset'],
         ['daecore', 'models', 'prepare'],
     ):
         reached: list[str] = []
@@ -289,27 +283,27 @@ def test_the_retired_override_flag_no_longer_parses_anywhere(
         assert 'while-dis' in capsys.readouterr().err, argv
 
 
-def test_the_token_after_an_end_of_options_marker_is_ordinary_data(
+def test_the_token_after_an_end_of_options_marker_is_search_data(
     enabled_home, monkeypatch,
 ):
-    """`daecore memory search -- --while-disabled` searches for that string.
+    """`daecore search -- --while-disabled` searches for that string.
 
     Nothing strips argv any more, so the token reaches the handler verbatim
     and the invocation is an ordinary search.
     """
     reached: list[object] = []
     handlers = _parser._build_command_handlers()
-    handlers['memory'] = (
+    handlers['search'] = (
         lambda args: reached.append(getattr(args, 'query', None)) or exit_codes.OK
     )
 
     code = _run(
-        ['daecore', 'memory', 'search', '--', '--while-disabled'],
+        ['daecore', 'search', '--', '--while-disabled'],
         monkeypatch, handlers=handlers,
     )
 
     assert code == exit_codes.OK
-    assert sys.argv[1:] == ['memory', 'search', '--', '--while-disabled']
+    assert sys.argv[1:] == ['search', '--', '--while-disabled']
     assert reached == ['--while-disabled']
 
 

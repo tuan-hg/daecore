@@ -73,11 +73,14 @@ def test_manifest_has_no_stale_entries():
 
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
-        'status', 'reports', 'reports stats', 'reports ingestion',
+        'status', 'reports stats', 'reports sources', 'reports memory',
+        'reports telemetry',
         'remember', 'forget', 'memory tier', 'memory reclassify',
         'sync',
     }
-    assert machine.DIRECT_CONTRACTED == {'doctor', 'reports audit', 'reports monitoring'}
+    assert machine.DIRECT_CONTRACTED == {
+        'doctor', 'search', 'reports audit', 'reports monitoring',
+    }
 
 
 # --- envelope helpers --------------------------------------------------------
@@ -131,35 +134,15 @@ def test_guard_json_call_emits_one_error_envelope_and_returns_failure():
     }
 
 
-def test_inspect_format_help_separates_default_from_json_notice():
+def test_report_json_help_names_versioned_snapshots():
     root = build_parser()
-    report = _subparsers_action(root).choices['reports']
-    inspect_parser = _subparsers_action(report).choices['inspect']
-    format_action = next(
-        action for action in inspect_parser._actions if action.dest == 'format'
-    )
-    assert format_action.help == (
-        'Output format (default: markdown). JSON output is best-effort and not '
-        'part of the machine contract (shape may change).'
-    )
-    help_text = inspect_parser.format_help()
-    assert '(default: markdown) JSON output' not in help_text
-
-
-def test_memory_map_json_help_declares_unstable_not_versioned():
-    """`memory map` is classified UNSTABLE (above); its
-    `--json` help must carry the same best-effort caveat every sibling
-    unstable `memory *` surface uses, not the versioned-contract phrasing that
-    belongs to CONTRACTED surfaces only."""
-    root = build_parser()
-    memory = _subparsers_action(root).choices['memory']
-    memory_sub = _subparsers_action(memory)
-    for name in ('map',):
-        leaf = memory_sub.choices[name]
+    reports = _subparsers_action(root).choices['reports']
+    report_sub = _subparsers_action(reports)
+    for name in ('stats', 'sources', 'memory', 'telemetry'):
+        leaf = report_sub.choices[name]
         json_action = next(action for action in leaf._actions if action.dest == 'json')
-        assert 'best-effort' in json_action.help
-        assert 'shape may change' in json_action.help
-        assert 'versioned' not in json_action.help
+        assert 'versioned' in json_action.help
+        assert 'best-effort' not in json_action.help
 
 
 # --- --json mutual exclusivity with mutating/interactive mode flags ---------

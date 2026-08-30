@@ -261,7 +261,10 @@ class AttachAcquireTests:
 
         assert status == 400
         assert 'unknown attachment kind' in body['error']
-        assert registry.snapshot()['attachments'] == {'conversation': 0}
+        assert registry.snapshot()['attachments'] == {
+            'conversation': 0,
+            'operation': 0,
+        }
 
     def test_a_missing_kind_is_rejected(self, monkeypatch, registry):
         _pin_ready(monkeypatch)

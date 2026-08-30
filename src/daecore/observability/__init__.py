@@ -16,7 +16,6 @@ from daecore.observability.query_log import (
     log_path,
     read_entries,
     reindex_log_path,
-    truncate,
 )
 from daecore.observability.rotate import append_with_rotation
 from daecore.observability.semconv import (
@@ -36,7 +35,6 @@ __all__ = [
     'log_path',
     'read_entries',
     'reindex_log_path',
-    'truncate',
     'is_known_event',
     'known_event_names',
     'validate_event_record',

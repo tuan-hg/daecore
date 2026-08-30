@@ -2,8 +2,7 @@
 
 Each check names one way a command used to slip through half-registered:
 
-- a group whose subcommand is required must not answer a bare argv, and the
-  only group that does answer one must own a handler;
+- every group requires an explicit leaf and must not answer a bare argv;
 - every registered name carries an explicit visibility class, and no class row
   outlives the command it described;
 - a route hidden from normal help declares where its exact spelling is
@@ -48,12 +47,6 @@ def test_pure_groups_carry_no_bare_invocation(routes):
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(list(route.path))
         assert exc.value.code != 0, route.spelling
-
-
-def test_bare_group_routes_are_declared_and_dispatchable(routes):
-    bare = {r.spelling: r for r in routes if r.kind is RouteKind.GROUP_DEFAULT}
-    assert set(bare) == {'reports'}
-    assert bare['reports'].handler is not None
 
 
 def test_every_registered_name_has_an_explicit_visibility_class(routes):
@@ -147,11 +140,13 @@ def test_typo_suggestions_never_advertise_a_hidden_route(
 
 
 def test_option_value_errors_are_not_filtered_as_command_suggestions(capsys):
-    """`--tier working` reports a choices error too; it is not a command typo."""
+    """An invalid tier value is an argument error, not a command typo."""
     import pytest
 
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['memory', 'search', 'note', '--tier', 'working'])
+        build_parser().parse_args([
+            'memory', 'tier', 'mem_' + 'a' * 64, 'working',
+        ])
     rendered = capsys.readouterr().err
     assert 'invalid choice' in rendered
     assert 'unknown command' not in rendered

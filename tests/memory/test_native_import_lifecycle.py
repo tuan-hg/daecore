@@ -553,7 +553,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         StaleEvidenceReference,
         inspect_memory,
     )
-    from daecore.memory.explain import MemoryExplainError, explain_memory_record
     from daecore.memory.search import MemorySearchHit, search_memory
     from daecore.retrieval.context_composer import retrieve_memory_context
     from daecore.server.search.timeline import _memory_timeline_items
@@ -610,8 +609,6 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
             )
         with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
             inspect_memory(record.id, store=store)
-        with pytest.raises(MemoryExplainError, match='disconnected native source'):
-            explain_memory_record(store, record.id)
         monkeypatch.setattr('daecore.server._get_memory_store', lambda: store)
         assert _memory_timeline_items(
             'revoked',

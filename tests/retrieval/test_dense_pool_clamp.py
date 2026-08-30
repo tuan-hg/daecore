@@ -263,7 +263,7 @@ def test_shared_rank_basis_is_bounded_while_channel_access_stays_deep():
     ]
     instance._bm25_retrieve_scored = lambda _q, top_n: []
 
-    rankings, shared, dense_scores, _pd, _pb = instance._generate_candidates(
+    rankings, shared, dense_scores = instance._generate_candidates(
         "q", "emb",
         channel_rowids={"corpus": {deep}},  # only the DEEPEST row is admitted
         retrieval_top_n=deep,

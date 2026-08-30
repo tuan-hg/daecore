@@ -41,9 +41,8 @@ _CLI_PATHS = (
     "store prune", "store export", "store import archive",
     "store backup", "store restore",
     "store relocate",
-    "reports stats", "reports audit", "reports monitoring",
-    "reports ingestion", "reports telemetry",
-    "reports inspect", "reports explain",
+    "reports stats", "reports sources", "reports memory",
+    "reports audit", "reports monitoring", "reports telemetry",
     "models prepare",
     "verify events", "verify chain", "verify inclusion", "verify checkpoint",
     "verify anchor",
@@ -51,9 +50,8 @@ _CLI_PATHS = (
     "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
     "maintenance status", "maintenance recover",
-    "search", "remember", "memory search",
+    "search", "remember",
     "memory tier",
-    "memory map",
     "memory reclassify", "memory revert-correction",
 )
 
@@ -63,8 +61,6 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "doctor": ("standard", "deep", "fix"),
     "maintenance recover": ("preview", "apply"),
     "uninstall": ("preview", "host", "system"),
-    # Telemetry views read the query log; `--reset` truncates it.
-    "reports telemetry": ("view", "reset"),
     "sync": (
         "manual", "auto", "off", "status",
         "connect.preview", "connect.apply",
@@ -133,6 +129,7 @@ HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     "/attach/renew": _op("http", "attach renew"),
     "/attach/release": _op("http", "attach release"),
     "/attach/ready": _op("http", "attach ready"),
+    "/retrieval": _op("http", "retrieval"),
 }
 
 INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
@@ -440,15 +437,13 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Read-only surfaces.
     "store export": _READ,
     "reports stats": _READ,
+    "reports sources": _READ,
+    "reports memory": _READ,
     "reports audit": _READ,
     "reports monitoring": _READ,
-    "reports ingestion": _READ,
-    "reports inspect": _READ,
-    "reports explain": _READ,
     # Not read-only despite their reporting/runtime framing: backup seals a
-    # recovery artifact and appends its assurance receipt, telemetry reset
-    # truncates the durable local query log, and model preparation
-    # materializes bundle bytes.
+    # recovery artifact and appends its assurance receipt, while model
+    # preparation materializes bundle bytes.
     "store backup": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -457,10 +452,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.KEY_MATERIAL, Effect.OBSERVE),
         ),
     },
-    "reports telemetry": {
-        "view": _READ,
-        "reset": {"claims": _claims((Authority.CONTROL_PLANE, Effect.MUTATE))},
-    },
+    "reports telemetry": _READ,
     "models prepare": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -473,8 +465,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "verify checkpoint": _READ,
     "verify anchor": _READ,
     "search": _READ,
-    "memory search": _READ,
-    "memory map": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
     # The hidden tier recovery action appends a typed event when mode changes
@@ -871,6 +861,9 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         elif path in {"/admin/maintenance/quiesce", "/admin/maintenance/reopen"}:
             claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
             safe = True
+        elif path == "/retrieval":
+            claims = _READ_CLAIMS
+            safe = False
         else:
             raise RuntimeError(f"unclassified HTTP operation path: {path}")
         descriptors[operation_type] = _descriptor(
@@ -1186,14 +1179,11 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
             (Authority.HOST_INTEGRATION, Effect.DESTROY),
         )),
         "daecore.cli.reports.stats": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.sources": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.memory": WhileDisabledRule(_READ_PERMITTED),
         "daecore.cli.reports.audit": WhileDisabledRule(_READ_PERMITTED),
         "daecore.cli.reports.monitoring": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.reports.ingestion": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.reports.inspect": WhileDisabledRule(_READ_PERMITTED),
-        "daecore.cli.reports.explain": WhileDisabledRule(_READ_PERMITTED),
-        # The view reads the query log; `--reset` truncates it, and truncating
-        # it is exactly the evidence an operator may be preserving.
-        "daecore.cli.reports.telemetry.view": WhileDisabledRule(_READ_PERMITTED),
+        "daecore.cli.reports.telemetry": WhileDisabledRule(_READ_PERMITTED),
     })
 )
 
@@ -1298,8 +1288,6 @@ def operation_type_for_cli(args: Any) -> str:
         if target == "undo":
             return f"{base}.undo"
         return f"{base}.schedule"
-    if path == "reports telemetry":
-        return f"{base}.reset" if bool(getattr(args, "reset", False)) else f"{base}.view"
     if path == "memory reclassify":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if path == "doctor":

@@ -42,32 +42,30 @@ class GetTests(unittest.TestCase):
             self.assertEqual(envconf.get('DAECORE_DAEMON_PORT'), 9999)
 
     def test_bool_coercion_truthy(self):
-        # Pick a bool-typed registry entry. DAECORE_PARAPHRASE_ROUTE is one.
         for raw in ('1', 'true', 'yes', 'on', 'TRUE', 'On'):
-            with mock.patch.dict(os.environ, {'DAECORE_PARAPHRASE_ROUTE': raw}, clear=False):
-                self.assertTrue(envconf.get('DAECORE_PARAPHRASE_ROUTE'), f'expected truthy for {raw!r}')
+            with mock.patch.dict(os.environ, {'DAECORE_MODELS_READ_ONLY': raw}, clear=False):
+                self.assertTrue(envconf.get('DAECORE_MODELS_READ_ONLY'), f'expected truthy for {raw!r}')
 
     def test_bool_coercion_falsy(self):
         for raw in ('0', 'false', 'no', 'off'):
-            with mock.patch.dict(os.environ, {'DAECORE_PARAPHRASE_ROUTE': raw}, clear=False):
-                self.assertFalse(envconf.get('DAECORE_PARAPHRASE_ROUTE'), f'expected falsy for {raw!r}')
+            with mock.patch.dict(os.environ, {'DAECORE_MODELS_READ_ONLY': raw}, clear=False):
+                self.assertFalse(envconf.get('DAECORE_MODELS_READ_ONLY'), f'expected falsy for {raw!r}')
 
     def test_bool_coercion_empty_string_returns_default(self):
-        # Empty string is treated as unset → registry default applies (True here).
-        with mock.patch.dict(os.environ, {'DAECORE_PARAPHRASE_ROUTE': ''}, clear=False):
-            self.assertTrue(envconf.get('DAECORE_PARAPHRASE_ROUTE'))
+        with mock.patch.dict(os.environ, {'DAECORE_MODELS_READ_ONLY': ''}, clear=False):
+            self.assertFalse(envconf.get('DAECORE_MODELS_READ_ONLY'))
 
     def test_path_coercion(self):
         with mock.patch.dict(os.environ, {'DAECORE_HOME': '/tmp/dae'}, clear=False):
             self.assertEqual(envconf.get('DAECORE_HOME'), Path('/tmp/dae'))
 
     def test_float_coercion(self):
-        with mock.patch.dict(os.environ, {'DAECORE_RERANK_FUNCWORD_THRESHOLD': '0.7'}, clear=False):
-            self.assertAlmostEqual(envconf.get('DAECORE_RERANK_FUNCWORD_THRESHOLD'), 0.7)
+        with mock.patch.dict(os.environ, {'DAECORE_MCP_TOOL_TIMEOUT_SEC': '0.7'}, clear=False):
+            self.assertAlmostEqual(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC'), 0.7)
 
     def test_empty_string_falls_through_to_default(self):
-        with mock.patch.dict(os.environ, {'DAECORE_RERANK_KEYWORD_MODE': ''}, clear=False):
-            self.assertEqual(envconf.get('DAECORE_RERANK_KEYWORD_MODE'), 'cap')
+        with mock.patch.dict(os.environ, {'DAECORE_RERANK_MODE': ''}, clear=False):
+            self.assertEqual(envconf.get('DAECORE_RERANK_MODE'), 'replace')
 
     def test_unregistered_name_raises_key_error(self):
         with self.assertRaises(KeyError):

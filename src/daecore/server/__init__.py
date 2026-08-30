@@ -93,7 +93,7 @@ from daecore.server.lifecycle import (
     _warmup,
     index_build_in_progress,
 )
-from daecore.server.prompts import register_agentic_prompts
+from daecore.server.prompts import register_workflow_prompts
 from daecore.server.search import (
     _HISTORY_MAX_RESULTS,
     _MCP_DEFAULT_THRESHOLD,
@@ -320,7 +320,7 @@ def _suppress_undelivered_capabilities(server) -> str:
 
 
 _CAPABILITY_TRUTH_MECHANISM = _suppress_undelivered_capabilities(mcp)
-register_agentic_prompts(mcp)
+register_workflow_prompts(mcp)
 
 @mcp.resource("daecore://capabilities")
 def resource_capabilities() -> str:

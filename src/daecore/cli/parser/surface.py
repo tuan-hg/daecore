@@ -46,9 +46,6 @@ class RouteKind(str, Enum):
     GROUP = 'group'
     """A pure dispatcher. Its own invocation is a usage error."""
 
-    GROUP_DEFAULT = 'group_default'
-    """A group that is also invocable bare, e.g. ``daecore reports``."""
-
 
 @dataclass(frozen=True, slots=True)
 class CommandRoute:
@@ -72,7 +69,7 @@ class CommandRoute:
         A pure group is not invocable: its subcommand is required, so bare
         invocation is a usage error rather than a dispatch.
         """
-        return self.kind is not RouteKind.GROUP
+        return self.kind is RouteKind.LEAF
 
     @property
     def in_normal_help(self) -> bool:
@@ -120,8 +117,8 @@ def _own_handler(parser: argparse.ArgumentParser, path: tuple[str, ...]):
     """The handler this parser declares itself — never a parent's.
 
     argparse layers a child's ``set_defaults`` over its parent's, so reading
-    the merged namespace would let a leaf pass by inheriting the group default
-    that ``daecore reports`` (bare) relies on. Only an own declaration counts.
+    the merged namespace could let a leaf pass by inheriting a misplaced group
+    default. Only an own declaration counts.
 
     The key must also be the one its own group dispatches. Every route under a
     group — nested ones included, so ``store import archive`` uses
@@ -210,14 +207,16 @@ def command_routes(
         )
         if not children:
             kind = RouteKind.LEAF
-        elif all(action.required for action in children):
-            # A required subcommand means bare invocation is a usage error;
-            # the name in the dispatch table is a router, not a handler.
-            kind = RouteKind.GROUP
         else:
-            kind = RouteKind.GROUP_DEFAULT
+            if not all(action.required for action in children):
+                where = ' '.join(path) or '<root>'
+                raise CommandSurfaceError(
+                    f'{where} has an optional subcommand; groups must require '
+                    'an explicit leaf'
+                )
+            kind = RouteKind.GROUP
         handler = _own_handler(node, path)
-        if len(path) == 1 and kind is not RouteKind.GROUP and handler is None:
+        if len(path) == 1 and kind is RouteKind.LEAF and handler is None:
             handler = top_level_handlers.get(path[0])
         if path:
             routes.append(

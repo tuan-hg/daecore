@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._server_test_helpers import _load_server_with_config, _stub_deps
 
 _stub_deps()
@@ -215,14 +215,14 @@ def test_unprojected_memory_index_reports_absence_not_emptiness(channel_boundary
     channel_boundary(
         sources=[_source('docs')],
         memory_rowids=frozenset(),
-        ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []},
+        ranked={'corpus': [{'chunk_id': corp_ref('boundary-c1')}], 'memory': []},
     )
 
     corpus, memory_hits, rank_metadata = server_search._search_recall_channels(
         'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
-    assert corpus == [{'chunk_id': 'c1'}]
+    assert corpus == [{'chunk_id': corp_ref('boundary-c1')}]
     assert memory_hits is None
     assert rank_metadata == {}
 
@@ -232,7 +232,7 @@ def test_projected_rows_with_no_hits_report_an_empty_channel(
 ):
     channel_boundary(
         sources=[_source('docs')],
-        ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': []},
+        ranked={'corpus': [{'chunk_id': corp_ref('boundary-c1')}], 'memory': []},
     )
     monkeypatch.setattr(
         server, '_get_memory_store', lambda: SimpleNamespace(get=lambda _id: None),
@@ -254,7 +254,10 @@ def test_a_broken_memory_store_never_takes_the_corpus_channel_down(
     'run refresh' claim."""
     channel_boundary(
         sources=[_source('docs')],
-        ranked={'corpus': [{'chunk_id': 'c1'}], 'memory': [{'memory_id': 'm1'}]},
+        ranked={
+            'corpus': [{'chunk_id': corp_ref('boundary-c1')}],
+            'memory': [{'memory_id': mem_ref('boundary-m1')}],
+        },
     )
 
     def _broken():
@@ -266,7 +269,7 @@ def test_a_broken_memory_store_never_takes_the_corpus_channel_down(
         'anything', [0.1], budget=10, dense_threshold=0.20,
     )
 
-    assert corpus == [{'chunk_id': 'c1'}]
+    assert corpus == [{'chunk_id': corp_ref('boundary-c1')}]
     assert memory_hits is server_search.MEMORY_STORE_UNAVAILABLE
     assert memory_hits is not None, 'a store fault must not read as absence'
 
@@ -303,7 +306,7 @@ def _fused_searcher(*, corpus=6, memory=6, corpus_sources=('docs',)):
         source = corpus_sources[i % len(corpus_sources)]
         conn.execute(
             'INSERT INTO chunks VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, NULL, NULL)',
-            (f'c{i}', f'corpus passage {i} ' + 'x' * (40 - i), source,
+            (corp_ref(str(i)), f'corpus passage {i} ' + 'x' * (40 - i), source,
              f'{source}/{i}.md', f'C{i}', 'live'),
         )
     for i in range(memory):
@@ -328,7 +331,7 @@ def _fused_searcher(*, corpus=6, memory=6, corpus_sources=('docs',)):
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, [list(order)], {rid: 0.9 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.9 for rid in order}
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     return searcher
@@ -511,11 +514,7 @@ def test_a_stitched_recall_still_writes_a_valid_query_log_entry(
 
 
 def test_recall_scores_both_channels_on_a_keyword_query(fused_recall, monkeypatch):
-    """The keyword cap is a small absolute number.
-
-    Resolved once over a concatenated window it would score only that window's
-    front and hand whichever channel sits second zero scored candidates.
-    """
+    """Keyword-shaped input receives the same shared rerank as prose."""
     srv, reranker = fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
     monkeypatch.setattr(

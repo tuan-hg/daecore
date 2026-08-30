@@ -382,14 +382,14 @@ Two diagnostics first:
 
 ```bash
 daecore doctor
-daecore reports
+daecore reports stats
 ```
 
 Common fixes:
 
 - `daecore doctor` reports a schema issue → run `daecore refresh --all` to build one current-schema global generation.
-- `daecore reports` shows `chunks: 0` → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. The CLI prints the resolved paths and globs; review them.
-- `daecore search` returns "(no matches above threshold)" → try `--threshold 0.20` (the default 0.30 is conservative) or `--pipeline dense` to skip BM25 fusion.
+- `daecore reports stats` shows `chunks: 0` → the workspace stanza's `[[sources]]` paths in `~/.daecore/daecore.toml` do not match anything. Review the stanza, then run `daecore reports sources --all` to inspect stored admission decisions after the next sync.
+- `daecore search` returns no relevant evidence → add `-v` to see the served workspace, generation, and ranking posture; use `--all` only when cross-workspace corpus search is actually intended.
 
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has
 more.

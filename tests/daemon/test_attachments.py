@@ -68,7 +68,7 @@ class LeaseLifecycleTests:
 
     def test_every_kind_is_grantable_and_unknown_kind_raises(self):
         registry, _clock = _registry()
-        assert ATTACHMENT_KINDS == frozenset({'conversation'})
+        assert ATTACHMENT_KINDS == frozenset({'conversation', 'operation'})
         for kind in sorted(ATTACHMENT_KINDS):
             assert registry.acquire(kind) is not None
         with pytest.raises(ValueError):
@@ -246,7 +246,7 @@ class SnapshotTests:
         flat = repr(snap)
         assert lease['attachment_id'] not in flat
         assert 'who' not in flat
-        assert snap['attachments'] == {'conversation': 1}
+        assert snap['attachments'] == {'conversation': 1, 'operation': 0}
         assert snap['final_detach_grace_sec'] == 30.0
         assert snap['shutdown_pending'] is False
 

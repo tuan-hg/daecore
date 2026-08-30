@@ -23,9 +23,6 @@ def _stub_deps():
 
 
 _stub_deps()
-from daecore.cli.retrieval_commands import (  # noqa: E402
-    _format_duration_ms as _format_cli_duration_ms,
-)
 from daecore.cli.retrieval_commands import search as search_commands  # noqa: E402
 from tests._config_factory import load_test_config as load_config  # noqa: E402
 
@@ -54,52 +51,6 @@ class TruncateAtSentenceBoundaryTests(unittest.TestCase):
 
     def test_handles_none(self):
         self.assertEqual(search_commands._truncate_at_sentence_boundary(None, 100), '')
-
-
-class DurationMsFormatterTests(unittest.TestCase):
-    def test_seconds_tier_renders_one_decimal(self):
-        self.assertEqual(_format_cli_duration_ms('1234.500'), '1.2s')
-
-    def test_sub_second_stays_in_milliseconds(self):
-        self.assertEqual(_format_cli_duration_ms(42.0), '42 ms')
-
-    def test_minutes_and_hours_break_down(self):
-        # A long index build must never render as a raw second count.
-        self.assertEqual(_format_cli_duration_ms(2262000.0), '37m 42s')
-        self.assertEqual(_format_cli_duration_ms(3_930_000.0), '1h 05m')
-
-    def test_invalid_duration_returns_placeholder(self):
-        self.assertEqual(_format_cli_duration_ms('not a number'), '?')
-
-
-class QueryVariantPairsTests(unittest.TestCase):
-    def test_builds_decomposed_query_variant_pairs(self):
-        calls = {}
-
-        class _FakeModel:
-            def embed(self, texts):
-                calls['texts'] = list(texts)
-                for idx, _ in enumerate(calls['texts'], start=1):
-                    yield f'variant-emb-{idx}'
-
-        query = "What caused webhook retries and how should workers handle idempotency?"
-        pairs = search_commands._query_variant_pairs(_FakeModel(), query, 'full-emb')
-
-        # _QUERY_VARIANT_MAX caps decomposition at the original + ONE
-        # subquery (each variant runs a dense pass per lane — the cap is the
-        # dense-time budget, not a parsing limit), so only one follow-up is
-        # embedded.
-        self.assertEqual(
-            pairs,
-            [
-                (query, 'full-emb'),
-                ('What caused webhook retries', 'variant-emb-1'),
-            ],
-        )
-        self.assertEqual(
-            calls['texts'],
-            ['What caused webhook retries'],
-        )
 
 
 class UniversalParserDefaultTests(unittest.TestCase):

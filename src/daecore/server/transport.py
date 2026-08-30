@@ -17,6 +17,7 @@ from here.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import threading
@@ -1233,6 +1234,159 @@ def _register_admin_routes_once() -> None:
         async def _attach_ready(request):
             return await _handle_attach_request(request, JSONResponse, action='ready')
 
+        async def _retrieval(request):
+            """Authenticated one-shot CLI retrieval over the daemon authority."""
+            from daecore.retrieval.contracts import (
+                RetrievalContractError,
+                RetrievalRequest,
+                RetrievalResponse,
+            )
+
+            registry = _attachment_registry()
+            token = request.headers.get('x-daecore-attach')
+            if registry is None or not registry.attach_token_valid(token):
+                return JSONResponse(
+                    RetrievalResponse.failure(
+                        None,
+                        mode='search',
+                        error='retrieval authentication failed',
+                        code='authentication_failed',
+                    ).to_payload(),
+                    status_code=403,
+                )
+            raw_length = request.headers.get('content-length')
+            try:
+                content_length = int(raw_length) if raw_length is not None else 0
+            except ValueError:
+                content_length = -1
+            if content_length < 0 or content_length > 65_536:
+                return JSONResponse(
+                    RetrievalResponse.failure(
+                        None,
+                        mode='search',
+                        error='retrieval request body is too large',
+                        code='request_too_large',
+                    ).to_payload(),
+                    status_code=413,
+                )
+            try:
+                body = bytearray()
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > 65_536:
+                        return JSONResponse(
+                            RetrievalResponse.failure(
+                                None,
+                                mode='search',
+                                error='retrieval request body is too large',
+                                code='request_too_large',
+                            ).to_payload(),
+                            status_code=413,
+                        )
+                    body.extend(chunk)
+                payload = json.loads(bytes(body))
+            except (UnicodeError, ValueError):
+                payload = None
+
+            mode = (
+                'inspect'
+                if isinstance(payload, dict) and payload.get('mode') == 'inspect'
+                else 'search'
+            )
+            parsed = None
+            try:
+                parsed = RetrievalRequest.from_payload(payload)
+            except RetrievalContractError as exc:
+                return JSONResponse(
+                    RetrievalResponse.failure(
+                        None,
+                        mode=mode,
+                        error=str(exc),
+                        code='invalid_request',
+                    ).to_payload(),
+                    status_code=400,
+                )
+
+            import asyncio as _asyncio
+
+            from daecore.evidence_identity import EvidenceIdentityError
+            from daecore.inference.model.registry import ModelStagingInProgress
+            from daecore.memory.evidence_inspection import (
+                InvalidContinuation,
+                StaleEvidenceReference,
+            )
+            from daecore.server.search.service import execute_retrieval
+
+            def _execute_retrieval():
+                # Retrieval is a content boundary. Apply any due permanent
+                # erasure before either relevance or exact inspection can
+                # observe the store, matching the MCP tool guard.
+                from daecore.server.tool_runtime import (
+                    _dispatch_autonomous_forget_sweep,
+                )
+
+                _dispatch_autonomous_forget_sweep()
+                return execute_retrieval(parsed).response.to_payload()
+
+            try:
+                response_payload = await _asyncio.get_running_loop().run_in_executor(
+                    None,
+                    lambda: _run_http_operation(
+                        '/retrieval',
+                        _execute_retrieval,
+                    ),
+                )
+            except InvalidContinuation as exc:
+                response_payload = RetrievalResponse.failure(
+                    parsed,
+                    mode=parsed.mode,
+                    error=str(exc),
+                    code='invalid_continuation',
+                ).to_payload()
+                return JSONResponse(response_payload, status_code=400)
+            except EvidenceIdentityError as exc:
+                response_payload = RetrievalResponse.failure(
+                    parsed,
+                    mode=parsed.mode,
+                    error=str(exc),
+                    code='invalid_reference',
+                ).to_payload()
+                return JSONResponse(response_payload, status_code=400)
+            except StaleEvidenceReference as exc:
+                response_payload = RetrievalResponse.failure(
+                    parsed,
+                    mode=parsed.mode,
+                    error=str(exc),
+                    code='stale_reference',
+                ).to_payload()
+                return JSONResponse(response_payload, status_code=404)
+            except OperationRefusedError as exc:
+                response_payload = RetrievalResponse.failure(
+                    parsed,
+                    mode=parsed.mode,
+                    error=str(exc),
+                    code='operation_refused',
+                    retryable=True,
+                ).to_payload()
+                return JSONResponse(response_payload, status_code=503)
+            except ModelStagingInProgress as exc:
+                response_payload = RetrievalResponse.failure(
+                    parsed,
+                    mode=parsed.mode,
+                    error=str(exc),
+                    code='model_staging',
+                    retryable=True,
+                ).to_payload()
+                return JSONResponse(response_payload, status_code=503)
+            except Exception as exc:  # noqa: BLE001 - closed daemon envelope
+                response_payload = RetrievalResponse.failure(
+                    parsed,
+                    mode=parsed.mode,
+                    error=f'{type(exc).__name__}: {exc}',
+                    code='retrieval_failed',
+                ).to_payload()
+                return JSONResponse(response_payload, status_code=500)
+            return JSONResponse(response_payload)
+
         app.routes.append(
             Route('/attach', _attach_route, methods=['POST']),
         )
@@ -1244,6 +1398,9 @@ def _register_admin_routes_once() -> None:
         )
         app.routes.append(
             Route('/attach/ready', _attach_ready, methods=['POST']),
+        )
+        app.routes.append(
+            Route('/retrieval', _retrieval, methods=['POST']),
         )
         app.routes.append(
             Route('/admin/replace', _admin_replace, methods=['POST']),

@@ -15,11 +15,10 @@ installation telemetry key (``dtl1:`` envelope — see
 full, the oldest already-sealed roll moves unchanged into the
 content-addressed ``queries.jsonl.archive/`` instead of being deleted.
 
-Retention: indefinite. Nothing age-prunes query telemetry, rotation
-never discards a roll (archival failure keeps the roll and skips the
-rotation), and generated-memory forget never touches this log. The only
-deletion path is the operator's deliberate telemetry reset
-(``truncate()``), which clears the ring and the archive together.
+Retention: indefinite. Nothing age-prunes query telemetry, rotation never
+discards a roll (archival failure keeps the roll and skips the rotation), and
+generated-memory forget never touches this log. Daecore exposes no telemetry
+reset; removing the installation is the current deletion boundary.
 
 Durability: appends are best-effort and not fsynced — an OS crash may
 lose the unsynced tail, and a torn tail line is skipped on read.
@@ -86,14 +85,12 @@ from daecore.observability.rotate import (
     read_rotated_lines,
     rotated_log_paths,
     serialized_path,
-    truncate_rotated_log,
 )
 from daecore.observability.semconv import validate_event_record
 from daecore.observability.telemetry_seal import (
     TelemetrySealError,
     archive_sealed_segment,
     archive_segment_paths,
-    clear_archive,
     is_sealed_line,
     open_line,
     read_archive_segment_lines,
@@ -508,7 +505,7 @@ def _as_utc(value: datetime | None) -> datetime | None:
 def summarize_retrieval_activity(
     entries: list[dict[str, Any]] | None = None,
     *,
-    window_days: int = ACTIVITY_WINDOW_DAYS,
+    window_days: int | None = ACTIVITY_WINDOW_DAYS,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Summarize content-free retrieval delivery telemetry.
@@ -523,7 +520,7 @@ def summarize_retrieval_activity(
     legacy/incomplete rather than being presented as evidence that no memory
     rows were delivered.
     """
-    if window_days < 1:
+    if window_days is not None and window_days < 1:
         raise ValueError('window_days must be at least 1')
 
     now = now or datetime.now(UTC)
@@ -531,7 +528,7 @@ def summarize_retrieval_activity(
         now = now.replace(tzinfo=UTC)
     else:
         now = now.astimezone(UTC)
-    cutoff = now - timedelta(days=window_days)
+    cutoff = None if window_days is None else now - timedelta(days=window_days)
     available = entries is not None
     invalid_rows = 0
     undated_calls = 0
@@ -585,7 +582,7 @@ def summarize_retrieval_activity(
         if ts is None:
             undated_calls += 1
             continue
-        if ts < cutoff or ts > now:
+        if (cutoff is not None and ts < cutoff) or ts > now:
             continue
 
         calls += 1
@@ -696,32 +693,6 @@ def _format_summary_ts(value: datetime | None) -> str | None:
     return value.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
-def truncate() -> bool:
-    """Empty the query log (deliberate telemetry reset).
-
-    Returns True if the file was cleared (or didn't exist), False on
-    IO error. This is the ONLY deletion path for query telemetry: it
-    clears the active file, every numbered roll, and every graduated
-    archive segment in one locked reset.
-    """
-    path = log_path()
-    try:
-        # Truncate rather than delete the active file — keeps permissions /
-        # parent directory stable. Numbered generations and the sealed
-        # archive must be removed too, otherwise "clear log" leaves most
-        # history readable.
-        with serialized_path(path):
-            truncate_rotated_log(path)
-            clear_archive(path)
-        return True
-    except OSError as e:
-        print(
-            f'daecore query_log: truncate failed ({type(e).__name__}: {e})',
-            file=sys.stderr,
-        )
-        return False
-
-
 __all__ = [
     'ACTIVITY_WINDOW_DAYS',
     'DEFAULT_LOG_FILENAME',
@@ -732,5 +703,4 @@ __all__ = [
     'read_entries',
     'reindex_log_path',
     'summarize_retrieval_activity',
-    'truncate',
 ]

@@ -276,21 +276,6 @@ def read_archive_segment_lines(path: Path) -> list[str]:
     return lines
 
 
-def clear_archive(base_path: Path) -> int:
-    """Remove every archive segment (deliberate telemetry reset only)."""
-    removed = 0
-    for segment in archive_segment_paths(base_path):
-        segment.unlink(missing_ok=True)
-        removed += 1
-    root = archive_dir(base_path)
-    if root.is_dir():
-        try:
-            root.rmdir()
-        except OSError:
-            pass
-    return removed
-
-
 __all__ = [
     'ARCHIVE_SEGMENT_SUFFIX',
     'TELEMETRY_LINE_PREFIX',
@@ -298,7 +283,6 @@ __all__ = [
     'archive_sealed_segment',
     'archive_dir',
     'archive_segment_paths',
-    'clear_archive',
     'configure_telemetry_key',
     'is_sealed_line',
     'open_line',

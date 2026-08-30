@@ -1979,6 +1979,11 @@ class SqlcipherBackend:
             out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
         return out
 
+    def event_count(self) -> int:
+        """Count retained lifecycle events without decoding their payloads."""
+        row = self._connection().execute('SELECT COUNT(*) FROM events').fetchone()
+        return int(row[0])
+
     def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
         """Events whose SUBJECT is ``record_id`` — fully index-served.
 

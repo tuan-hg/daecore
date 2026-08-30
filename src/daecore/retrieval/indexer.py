@@ -1435,7 +1435,7 @@ def _parse_source_path(source, path: Path, repo_root: Path):
             # runs keep every line for machine logs.
             extra={
                 'live_aggregate': 'non-clean parser outcomes',
-                'live_aggregate_hint': 'per-file detail via `daecore reports ingestion`',
+                'live_aggregate_hint': 'per-file detail via `daecore reports sources`',
             },
         )
     return list(outcome.chunks), outcome

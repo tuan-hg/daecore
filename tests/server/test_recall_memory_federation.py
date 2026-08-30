@@ -11,13 +11,13 @@ from daecore.memory.store import MemoryStore
 from daecore.retrieval.searcher import SearchResults
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
-from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.evidence_ids import corp_ref, mem_ref
 
 
 def _corpus_item() -> dict:
     return {
-        "id": "chunk-1",
-        "chunk_id": "chunk-1",
+        "id": corp_ref("federation"),
+        "chunk_id": corp_ref("federation"),
         "title": "Corpus failure",
         "source_path": "docs/failure.md",
         "text": "The deployment failed because the index was stale.",
@@ -333,9 +333,13 @@ def test_fused_expansion_metadata_reaches_query_log(
 def test_query_log_records_memory_delivery_and_drop_dispositions(
     recall_boundary, monkeypatch,
 ) -> None:
-    corpus = [{**_corpus_item(), "chunk_id": "corpus", "fused_rank": 0}]
-    memory_kept = _memory_item(memory_id="mem-kept", content_type="trap")
-    memory_cut = _memory_item(memory_id="mem-cut", content_type="trap")
+    corpus = [{
+        **_corpus_item(),
+        "chunk_id": corp_ref("corpus"),
+        "fused_rank": 0,
+    }]
+    memory_kept = _memory_item(memory_id=mem_ref("kept"), content_type="trap")
+    memory_cut = _memory_item(memory_id=mem_ref("cut"), content_type="trap")
     monkeypatch.setattr(
         server,
         "_search_recall_channels",
@@ -343,8 +347,8 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
             corpus,
             [],
             {
-                "mem-kept": {"fused_rank": 1},
-                "mem-cut": {"fused_rank": 2},
+                mem_ref("kept"): {"fused_rank": 1},
+                mem_ref("cut"): {"fused_rank": 2},
             },
         ),
     )
@@ -355,7 +359,10 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
             "ranking_pipeline": "memory_hybrid",
             "degradation_reason": None,
             "dropped": [
-                {"memory_id": "mem-filtered", "drop_reason": "candidate_filtered"},
+                {
+                    "memory_id": mem_ref("filtered"),
+                    "drop_reason": "candidate_filtered",
+                },
             ],
         },
     )
@@ -371,11 +378,11 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
         row.get("memory_id") or row.get("chunk_id"): row
         for row in logged["results"]
     }
-    assert rows["mem-kept"]["shown"] == "delivered"
-    assert rows["mem-cut"]["shown"] == "computed_only"
-    assert rows["mem-filtered"]["shown"] == "computed_only"
-    assert rows["mem-filtered"]["drop_reason"] == "candidate_filtered"
-    assert rows["corpus"]["shown"] == "delivered"
+    assert rows[mem_ref("kept")]["shown"] == "delivered"
+    assert rows[mem_ref("cut")]["shown"] == "computed_only"
+    assert rows[mem_ref("filtered")]["shown"] == "computed_only"
+    assert rows[mem_ref("filtered")]["drop_reason"] == "candidate_filtered"
+    assert rows[corp_ref("corpus")]["shown"] == "delivered"
 
 
 def test_delivered_ranks_describe_the_delivered_order(
@@ -388,14 +395,18 @@ def test_delivered_ranks_describe_the_delivered_order(
     caller never received.
     """
     corpus = [
-        {**_corpus_item(), "chunk_id": "c-best", "fused_rank": 0},
-        {**_corpus_item(), "chunk_id": "c-later", "fused_rank": 3},
+        {**_corpus_item(), "chunk_id": corp_ref("best"), "fused_rank": 0},
+        {**_corpus_item(), "chunk_id": corp_ref("later"), "fused_rank": 3},
     ]
-    memory = _memory_item(memory_id="mem-best", content_type="trap")
+    memory = _memory_item(memory_id=mem_ref("best"), content_type="trap")
     monkeypatch.setattr(
         server,
         "_search_recall_channels",
-        lambda *_args, **_kwargs: (corpus, [], {"mem-best": {"fused_rank": 1}}),
+        lambda *_args, **_kwargs: (
+            corpus,
+            [],
+            {mem_ref("best"): {"fused_rank": 1}},
+        ),
     )
     monkeypatch.setattr(
         "daecore.retrieval.context_composer.retrieve_memory_context",

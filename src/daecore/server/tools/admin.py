@@ -229,8 +229,6 @@ def refresh_archive(ctx: Context | None = None) -> str:
     """
     import daecore.server as _s
     from daecore import storage
-    from daecore.retrieval.searcher import SemanticSearcher
-    from daecore.server import _state
     from daecore.storage.index_generations import index_exists
     from daecore.workspace.registry import load_registry
 
@@ -264,14 +262,6 @@ def refresh_archive(ctx: Context | None = None) -> str:
     swapped = _s._background_rebuild_and_swap(build_config)
 
     count = 0
-    if swapped:
-        with _s._singleton_lock:
-            _state._searcher = SemanticSearcher(
-                str(build_config.index_path),
-                embedder_model=build_config.embedder_model,
-                reranker_model=build_config.reranker_model,
-            )
-            _state._stale_check_done = True
     if index_exists(build_config.index_path):
         conn = storage.open_db(str(build_config.index_path))
         try:

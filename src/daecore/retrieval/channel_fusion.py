@@ -21,12 +21,10 @@ from typing import Any
 
 RERANK_MAX = 50
 
-# The conditional per-channel floor was RETIRED 2026-07-27. It guaranteed a
-# channel presence in the result list. Nothing bounded the rank gap it would
-# bridge — measured, it evicted corpus results ranked 4th and 5th for memory
-# ranked 41st and 42nd — so it demoted better evidence to satisfy a quota. The
-# same rule now applies to cross-encoder access: the combined retrieval order,
-# not channel identity, decides which 50 candidates are scored.
+# Delivery follows one global order. A per-channel floor can evict highly
+# ranked evidence for an arbitrarily weaker row merely to guarantee channel
+# representation. The combined retrieval order therefore decides both which
+# results are delivered and which 50 candidates the cross-encoder scores.
 
 
 @dataclass(frozen=True)
@@ -82,7 +80,7 @@ def _shared_rank(entry: tuple[str, dict]) -> tuple[int, float]:
        admission. This keeps BM25-only rows comparable when they legitimately
        have no dense cosine.
     2. dense cosine — no shared hybrid rank is available (for example the
-       dense-only paraphrase route or a secondary-variant-only row), but the
+       secondary-variant-only row), but the
        dense lane runs ONCE over the whole index, so its score is comparable
        across channels by construction.
     3. no comparable signal — a lexical-fallback memory channel scores on

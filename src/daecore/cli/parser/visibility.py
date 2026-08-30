@@ -116,13 +116,12 @@ _STORE_IMPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 
 _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
+    'sources': VisibilityClass.OPERATOR,
+    'memory': VisibilityClass.OPERATOR,
     'audit': VisibilityClass.OPERATOR,
-    'monitoring': VisibilityClass.OPERATOR,
-    'ingestion': VisibilityClass.OPERATOR,
-    'explain': VisibilityClass.OPERATOR,
-    'inspect': VisibilityClass.OPERATOR,
-    # Tuning instrumentation (DEV_ONLY): a model-diagnostics view over the
-    # query log. Callable by exact name; hidden from operator help.
+    # Assurance and retrieval instrumentation remain callable for internal
+    # diagnosis but do not expand the operator command inventory.
+    'monitoring': VisibilityClass.DEV_ONLY,
     'telemetry': VisibilityClass.DEV_ONLY,
 }
 
@@ -146,10 +145,8 @@ _VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'search': VisibilityClass.OPERATOR,
     'tier': VisibilityClass.DEV_ONLY,
     'reclassify': VisibilityClass.DEV_ONLY,
-    'map': VisibilityClass.OPERATOR,
     'revert-correction': VisibilityClass.OPERATOR,
 }
 
@@ -253,17 +250,17 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='server/readiness.py',
         evidence='daecore models prepare',
     ),
+    'reports monitoring': RecoveryDisclosure(
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore reports --help` when developer commands are shown.',
+    ),
     'reports telemetry': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'A mode usage error prints the exact telemetry invocation.',
-        owner='cli/retrieval_commands/reports.py',
-        evidence='daecore reports telemetry',
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore reports --help` when developer commands are shown.',
     ),
     'verify events': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Memory inventory prints it as the transparency-log follow-up.',
-        owner='cli/memory_commands/inventory.py',
-        evidence='daecore verify events',
+        DiscoveryKind.DEVELOPER_HELP,
+        'Listed by `daecore verify --help` once the dev inventory shows verify.',
     ),
     'verify chain': RecoveryDisclosure(
         DiscoveryKind.DEVELOPER_HELP,

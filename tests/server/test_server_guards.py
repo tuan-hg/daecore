@@ -112,6 +112,28 @@ class RefreshArchiveGuardTests(unittest.TestCase):
         self.assertIn('manual hard refresh', result)
         self.assertIn('daecore refresh', result)
 
+    def test_successful_refresh_does_not_publish_an_untracked_searcher(self):
+        """The next request adopts the pointer through the one lifecycle path."""
+        from daecore.server import _state
+
+        os.environ['DAECORE_MCP_ALLOW_REFRESH'] = '1'
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        current = object()
+        token = (1, 2.0, 3)
+        with (
+            patch(
+                'daecore.server.watcher._automatic_corpus_config',
+                return_value=server._get_config(),
+            ),
+            patch.object(server, '_background_rebuild_and_swap', return_value=True),
+            patch('daecore.storage.index_generations.index_exists', return_value=False),
+            patch.object(_state, '_searcher', current),
+            patch.object(_state, '_searcher_generation_token', token),
+        ):
+            server.refresh_archive()
+            self.assertIs(_state._searcher, current)
+            self.assertEqual(_state._searcher_generation_token, token)
+
 
 class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
     """`_background_rebuild_and_swap` must not swap an empty temp DB.

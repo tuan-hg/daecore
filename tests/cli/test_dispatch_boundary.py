@@ -235,9 +235,9 @@ def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
 
     code = _run_main_with(
         _refuse,
-        ['daecore', 'memory', 'search', 'query'],
+        ['daecore', 'reports', 'memory'],
         monkeypatch,
-        command='memory',
+        command='reports',
     )
     err = capsys.readouterr().err
 
@@ -255,14 +255,14 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
     import daecore.memory.store as memory_store
     from daecore.storage.fs_safety import StoreFsUnsafeError
 
-    def _refuse(_config):
+    def _refuse(_config, **_kwargs):
         raise StoreFsUnsafeError(
             'rule=drive-remote; final_path=X; remediation: move it with '
             '`daecore store relocate --to <local path>`',
         )
 
     monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
-    monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'search', 'query'])
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'reports', 'memory'])
     with pytest.raises(SystemExit) as exc:
         _parser.main()
 
@@ -278,7 +278,7 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
 @pytest.mark.parametrize(
     "argv",
     [
-        ['daecore', 'memory', 'search', 'query'],
+        ['daecore', 'reports', 'memory'],
         ['daecore', 'remember', 'durable fact'],
     ],
     ids=['read', 'mutating'],
@@ -290,7 +290,7 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
     import daecore.memory.store as memory_store
     from daecore.memory.store import EcsRequiredButUnavailableError
 
-    def _refuse(_config):
+    def _refuse(_config, **_kwargs):
         raise EcsRequiredButUnavailableError(
             'encrypted store exists but keystore is locked or absent'
         )

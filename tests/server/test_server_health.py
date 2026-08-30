@@ -208,7 +208,7 @@ class TestHealthSnapshot:
         attachments.install_registry(attachments.AttachmentRegistry()).acquire('conversation')
         block = server._build_health_snapshot()['attachments']
         # Content-free lifetime facts: counts and posture, never lease ids.
-        assert block['attachments'] == {'conversation': 1}
+        assert block['attachments'] == {'conversation': 1, 'operation': 0}
         assert block['shutdown_pending'] is False
 
     def test_drain_block_includes_state(self, monkeypatch, tmp_path):

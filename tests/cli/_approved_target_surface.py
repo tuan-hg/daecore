@@ -3,14 +3,13 @@
 This is NOT the as-built census — the live parser owns that, and
 ``test_cli_surface_contract`` asserts against it. This record exists so a
 command cannot be added, kept, or renamed without someone deciding which class
-it belongs to. Spellings listed here may not exist yet (``reports memory``,
-``reports sources``); spellings in :data:`APPROVED_RETIREMENTS` still parse
-until the phase that removes them, and rows retired by a completed phase are
-deleted here rather than accumulating.
+it belongs to. The first three sets describe the current surface.
+Spellings in :data:`APPROVED_RETIREMENTS` are the remaining approved removals;
+once one is removed, its row is deleted here rather than accumulating.
 
 The single enforced rule is coverage: every live invocable route must appear
-in one of these four sets. Nothing here makes an unbuilt command required or
-a retired command unparseable ahead of its owning phase.
+in one of these four sets. This record does not make a planned removal happen;
+the parser and its behavior tests remain the authority.
 """
 
 from __future__ import annotations
@@ -71,15 +70,6 @@ APPROVED_INTERNAL: frozenset[str] = frozenset({
 """Machinery with a proved production caller and no human-facing inventory."""
 
 APPROVED_RETIREMENTS: frozenset[str] = frozenset({
-    # The bare-group shortcut; `reports` will show its designed screen
-    'reports',
-    # Reports folded into `reports stats` / `reports memory` / `reports sources`
-    'reports inspect',
-    'reports explain',
-    'reports ingestion',
-    # Owned-memory surface shrinks to remember / forget / revert-correction
-    'memory search',
-    'memory map',
     # Storage: transfer replaces archives
     'store import archive',
     # Maintenance internals leave the product surface

@@ -46,7 +46,6 @@ ALLOWED: dict[str, set[str]] = {
     # The root package exposes only lightweight version metadata.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     "admission": {"auto_init", "config"},
-    "agentic": {"retrieval"},
     # Assurance owns the durable contract/ledger/repair control plane;
     # admitted mutations bind the shared operation authority.
     "assurance": {"operations"},
@@ -65,9 +64,11 @@ ALLOWED: dict[str, set[str]] = {
         "memory",
         "observability",
         "operations",
+        "reports",
         "security",
         "setup",
         "storage",
+        "sync",
     },
     # storage.schema identity/hash primitives (passage_content_hash,
     # stable_qrel_target_id) anchor geometry identity to the persisted layout.
@@ -77,7 +78,7 @@ ALLOWED: dict[str, set[str]] = {
     # Maintenance fence, manifest, adjudication, and background schedulers
     # bind admitted operation contexts and policy descriptors. Daemon health
     # is projected through assurance using observability evidence.
-    "daemon": {"assurance", "observability", "operations"},
+    "daemon": {"assurance", "observability", "operations", "retrieval"},
     # Doctor reads durable assurance evidence for the fast tier and owns the
     # explicit backup-backed Deep proof session. Feature-specific probes are
     # function-scoped so importing Doctor stays neutral.
@@ -96,7 +97,7 @@ ALLOWED: dict[str, set[str]] = {
     # documented cycle. Both halves import leaf-ward at runtime; breaking the
     # cycle needs the facet constants extracted, tracked as future work.
     # operations: guarded store writers require admitted operation authority.
-    "memory": {"assurance", "inference", "observability", "operations", "storage"},
+    "memory": {"assurance", "inference", "operations", "storage", "workspace"},
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # resource_posture reads the inference memory probe (accelerator) and the
@@ -123,7 +124,6 @@ ALLOWED: dict[str, set[str]] = {
     # packaged configuration authority.
     "auto_init": {"config"},
     "server": {
-        "agentic",
         "config",
         "daemon",
         "mcp",
@@ -139,10 +139,12 @@ ALLOWED: dict[str, set[str]] = {
     "setup": {
         "agent_use",
         "assurance",
+        "memory",
         "observability",
         "operations",
         "sentinel",
     },
+    "sync": {"daemon", "memory", "workspace"},
     # operations: canonical-store and recovery-artifact guards on writers.
     "storage": {"assurance", "operations"},
 }

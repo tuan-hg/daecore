@@ -537,14 +537,13 @@ class _ScopeStubSearcher(SemanticSearcher):
     can be exercised in isolation from a real index.
 
     Only the methods `_scope_reorder` / `_build_results` touch are stubbed; the
-    dense-floor instance attributes are set directly (no index load)."""
+        foreign-floor instance attribute is set directly (no index load)."""
 
     def __init__(self, rows_by_rowid):
         # Bypass __init__/_load: no DB. Set just the surface _build_results uses.
         self._rows = rows_by_rowid  # {rowid: {'rowid':.., 'workspace_id':..}}
         self.conn = None
-        self._early_exit_threshold = 0.5
-        self._paraphrase_dense_min = 0.6
+        self._foreign_dense_floor = 0.5
 
     def _fetch_rows(self, rowids):
         return [self._rows[int(r)] for r in rowids if int(r) in self._rows]
@@ -675,9 +674,9 @@ class TestScopeReorder:
         )
         assert out == [1], "foreign with no dense score must be floored out"
 
-    def test_sentinel_floor_uses_calibrated_early_exit(self, monkeypatch):
+    def test_sentinel_floor_uses_calibrated_foreign_floor(self, monkeypatch):
         # foreign_floor=-1.0 (the flag default sentinel) resolves to the
-        # embedder-calibrated early-exit threshold (0.5 on the stub).
+        # embedder-calibrated foreign-workspace floor (0.5 on the stub).
         monkeypatch.setenv("DAECORE_RECALL_LOCAL_BOOST", "0")
         s = self._searcher()
         out = s._scope_reorder(
@@ -789,12 +788,9 @@ class TestExpansionScoping:
         # workspace_rowids into _maybe_adaptive_expand — the main fall-through
         # path dropped it (the replace_all missed its 12-space indent), so an
         # expanded scoped recall re-ran unfiltered and leaked other workspaces.
-        # Disable the paraphrase router (rerank is already off by default) so the
-        # query lands on the MAIN _build_results fall-through return — the exact
-        # path that dropped the filter — instead of an early router path. Capture
-        # EVERY _maybe_adaptive_expand call (not just the last) and assert each
-        # threaded workspace_rowids, so a re-drop on ANY return path is caught.
-        monkeypatch.setenv("DAECORE_PARAPHRASE_ROUTE", "0")
+        # Capture EVERY _maybe_adaptive_expand call (not just the last) and assert
+        # each return path threads workspace_rowids, so a re-drop cannot hide
+        # behind whichever ranking path this query takes.
         cfg = _build_two_workspace_index(tmp_path)
         searcher = _open_searcher(cfg)
         captured: list = []
@@ -829,9 +825,7 @@ class TestExpansionScoping:
         # The NEW soft-scoping state (local_workspace_ids + foreign_floor) must
         # thread through EVERY hybrid_search return path into _maybe_adaptive_expand,
         # exactly like workspace_rowids — a drop on any path silently loses the
-        # boost/floor on an expanded recall. Disable the paraphrase router so the
-        # query lands on the MAIN fall-through return.
-        monkeypatch.setenv("DAECORE_PARAPHRASE_ROUTE", "0")
+        # boost/floor on an expanded recall.
         cfg = _build_two_workspace_index(tmp_path)
         searcher = _open_searcher(cfg)
         captured: list = []
@@ -860,17 +854,15 @@ class TestExpansionScoping:
             searcher.close()
 
     def test_main_path_expansion_rerun_keeps_scoping(self, tmp_path, monkeypatch):
-        # The two spy tests above land on EARLY return paths (paraphrase / rerank)
-        # which forward the scoping kwargs, so they never exercise the MAIN
+        # The spy tests above can land on the rerank return, which forwards the
+        # scoping kwargs. Force reranking off so this test exercises the MAIN
         # `_build_results` fall-through return at the bottom of `hybrid_search` —
-        # the one that previously dropped local_workspace_ids + foreign_floor.
-        # Force the query past BOTH early gates (paraphrase off, rerank off) so it
-        # lands on the main return, AND drive the adaptive-expansion branch
+        # the one that previously dropped local_workspace_ids + foreign_floor —
+        # and drive the adaptive-expansion branch
         # (expand_if_weak=True) so the re-run actually fires. Assert the spy sees
         # the scoping params at the originating main-path call AND on the expanded
         # re-run — a drop at the main site re-runs hybrid_search unscoped and
         # silently loses both the local boost and the foreign dense-floor.
-        monkeypatch.setenv("DAECORE_PARAPHRASE_ROUTE", "0")
         monkeypatch.setenv("DAECORE_RERANK_MODE", "off")
         monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
         cfg = _build_two_workspace_index(tmp_path)

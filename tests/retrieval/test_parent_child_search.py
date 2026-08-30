@@ -221,7 +221,8 @@ def test_dense_search_returns_before_scanning_an_empty_source_filter() -> None:
     assert searcher.search([1.0], source_filter="missing") == []
 
 
-def test_hybrid_threshold_keeps_a_later_eligible_sibling() -> None:
+def test_hybrid_threshold_keeps_a_later_eligible_sibling(monkeypatch) -> None:
+    monkeypatch.setenv("DAECORE_RERANK_MODE", "off")
     class _Searcher(SemanticSearcher):
         @property
         def chunk_count(self) -> int:
@@ -238,7 +239,6 @@ def test_hybrid_threshold_keeps_a_later_eligible_sibling() -> None:
         (3, 0.8),
     ][:top_n]
     searcher._bm25_retrieve_scored = lambda _query, *, top_n: []
-    searcher._apply_paraphrase_router = lambda **_kwargs: None
     searcher._fetch_rows = lambda rowids: [
         {
             "rowid": rowid,
@@ -263,7 +263,6 @@ def test_hybrid_threshold_keeps_a_later_eligible_sibling() -> None:
         top_k=2,
         top_n=3,
         dense_threshold=0.5,
-        rerank=False,
     )
 
     assert [row["chunk_id"] for row in results] == ["chunk-2", "chunk-3"]
@@ -340,7 +339,8 @@ def test_deep_channel_tail_order_is_independent_of_channel_order() -> None:
     ) == [1, 2, 4, 3]
 
 
-def test_filtered_hybrid_search_runs_one_bounded_corpus_scan() -> None:
+def test_filtered_hybrid_search_runs_one_bounded_corpus_scan(monkeypatch) -> None:
+    monkeypatch.setenv("DAECORE_RERANK_MODE", "off")
     class _LargeSearcher(SemanticSearcher):
         @property
         def chunk_count(self) -> int:
@@ -356,10 +356,9 @@ def test_filtered_hybrid_search_runs_one_bounded_corpus_scan() -> None:
         calls.append((retrieval_top_n, top_n))
         rowids = list(range(1, min(top_n, 400) + 1))
         pairs = [(rowid, 0.9) for rowid in rowids]
-        return {"default": [rowids]}, {}, dict(pairs), pairs, []
+        return {"default": [rowids]}, [], dict(pairs)
 
     searcher._generate_candidates = _generate
-    searcher._apply_paraphrase_router = lambda **_kwargs: None
     searcher._fetch_rows = lambda rowids: _chunk_rows(rowids, parents)
     searcher._attach_parent_context = lambda results: results
     searcher._maybe_adaptive_expand = lambda results, **_kwargs: results
@@ -368,7 +367,6 @@ def test_filtered_hybrid_search_runs_one_bounded_corpus_scan() -> None:
         "query",
         [1.0],
         top_k=10,
-        rerank=False,
         facet_rowids=set(range(1, 401)),
     )
 
@@ -376,7 +374,8 @@ def test_filtered_hybrid_search_runs_one_bounded_corpus_scan() -> None:
     assert [row["chunk_id"] for row in results] == ["chunk-1"]
 
 
-def test_hybrid_search_keeps_first_head_when_bounded_retry_is_empty() -> None:
+def test_hybrid_search_keeps_first_head_when_bounded_retry_is_empty(monkeypatch) -> None:
+    monkeypatch.setenv("DAECORE_RERANK_MODE", "off")
     class _Searcher(SemanticSearcher):
         @property
         def chunk_count(self) -> int:
@@ -393,15 +392,14 @@ def test_hybrid_search_keeps_first_head_when_bounded_retry_is_empty() -> None:
         calls += 1
         rowids = list(range(1, 51)) if calls == 1 else []
         pairs = [(rowid, 0.9) for rowid in rowids]
-        return {"default": [rowids]}, {}, dict(pairs), pairs, []
+        return {"default": [rowids]}, [], dict(pairs)
 
     searcher._generate_candidates = _generate
-    searcher._apply_paraphrase_router = lambda **_kwargs: None
     searcher._fetch_rows = lambda rowids: _chunk_rows(rowids, parents)
     searcher._attach_parent_context = lambda results: results
     searcher._maybe_adaptive_expand = lambda results, **_kwargs: results
 
-    results = searcher.hybrid_search("query", [1.0], top_k=10, rerank=False)
+    results = searcher.hybrid_search("query", [1.0], top_k=10)
 
     assert calls == 2
     assert [row["chunk_id"] for row in results] == ["chunk-1"]

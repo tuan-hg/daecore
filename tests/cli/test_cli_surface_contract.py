@@ -24,12 +24,7 @@ behind does.
 
 
 def test_every_invocable_route_declares_its_own_handler(routes):
-    """A leaf may not borrow the handler its parent group set as a default.
-
-    ``reports`` sets ``reports_func`` on the group parser so the bare form
-    works; argparse layers that default onto every child, so a leaf wired
-    without its own handler used to dispatch to its sibling instead of failing.
-    """
+    """A leaf may not borrow a misplaced handler from its parent group."""
     assert routes
     orphans = [r.spelling for r in routes if r.invocable and r.handler is None]
     assert not orphans, f'invocable routes with no owned handler: {orphans}'

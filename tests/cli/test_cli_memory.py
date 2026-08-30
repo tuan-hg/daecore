@@ -1,5 +1,4 @@
 """CLI wiring tests for delegated setup/install and memory subcommands."""
-
 from __future__ import annotations
 
 import importlib
@@ -23,7 +22,6 @@ _stub_deps()
 from daecore import cli  # noqa: E402
 from daecore.cli.parser import _build_command_handlers, build_parser  # noqa: E402
 from daecore.cli.parser.handlers import LazyHandler  # noqa: E402
-from tests._helpers.memory_state import set_exact_record_state  # noqa: E402
 
 # Direct handler invocations reach guarded store writers without the parser's
 # admission step; run the module under the registered internal coordinator.
@@ -41,11 +39,10 @@ def _selected_handler(args) -> LazyHandler:
     ['remember', 'a note', '--tier', 'working'],
     ['remember', 'a note', '--tier', 'short'],
     ['remember', 'a note', '--tier', 'long'],
-    ['memory', 'search', 'needle', '--tier', 'working'],
+    ['memory', 'search', 'needle'],
+    ['memory', 'map'],
 ])
-def test_creation_tier_and_removed_search_tier_are_rejected(argv: list[str]) -> None:
-    # Creation no longer accepts a retention decision. Memory search keeps a
-    # short/long result filter, but must still reject obsolete tier values.
+def test_removed_creation_and_memory_surfaces_are_rejected(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(argv)
 
@@ -103,23 +100,13 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
         build_parser().parse_args(argv)
 
 
-@pytest.mark.parametrize(('argv', 'expected_tier'), [
-    (['memory', 'search', 'needle', '--tier', 'short'], 'short'),
-    (['memory', 'search', 'needle', '--tier', 'long'], 'long'),
-])
-def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str | None) -> None:
-    ns = build_parser().parse_args(argv)
-    assert ns.tier == expected_tier
-    assert ns.tier in {'short', 'long'}
-
-
 @pytest.mark.parametrize(
     ('argv', 'handler_name', 'expected'),
     [
         (
-            ['daecore', 'memory', 'search', 'needle', '--limit', '3'],
-            'cmd_memory_search',
-            {'memory_cmd': 'search', 'query': 'needle', 'limit': 3},
+            ['daecore', 'search', 'needle', '--limit', '3'],
+            'cmd_search',
+            {'cmd': 'search', 'query': 'needle', 'limit': 3},
         ),
         (
             ['daecore', 'memory', 'tier', mem_ref('1'), 'long'],
@@ -166,25 +153,12 @@ def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str |
             },
         ),
         (
-            ['daecore', 'reports', 'inspect', 'record', mem_ref('123'), '--format', 'json'],
-            'cmd_inspect',
+            ['daecore', 'search', '--inspect', mem_ref('123'), '--json'],
+            'cmd_search',
             {
-                'cmd': 'reports',
-                'reports_cmd': 'inspect',
-                'inspect_target': 'record',
-                'memory_id': mem_ref('123'),
-                'format': 'json',
-            },
-        ),
-        (
-            ['daecore', 'reports', 'inspect', mem_ref('123')],
-            'cmd_inspect',
-            {
-                'cmd': 'reports',
-                'reports_cmd': 'inspect',
-                'inspect_target': mem_ref('123'),
-                'memory_id': None,
-                'format': 'markdown',
+                'cmd': 'search',
+                'inspect': mem_ref('123'),
+                'json': True,
             },
         ),
         (
@@ -296,101 +270,3 @@ def test_cli_commands_dispatch_to_expected_handler(
     args = seen[0]
     for attr, value in expected.items():
         assert getattr(args, attr) == value
-
-
-# --- memory map ---------------------------------------------------------
-#
-# These tests check the deferred target without importing its command owner.
-
-
-def test_memory_map_wires_handler_and_parses_flags() -> None:
-    ns = build_parser().parse_args([
-        'memory', 'map', '--type', 'trap', '--tier', 'long',
-        '--tier-mode', 'pinned_long', '--attention', 'active',
-        '--workspace', 'daecore',
-        '--limit', '5', '--all', '--json',
-    ])
-
-    assert ns.memory_func.module == 'memory_commands.inventory'
-    assert ns.memory_func.name == 'cmd_memory_map'
-    assert ns.memory_cmd == 'map'
-    assert ns.type == 'trap'
-    # `--tier` filters the tier a record is currently IN; `--tier-mode` filters
-    # how it got there. They are separate questions and separate flags.
-    assert ns.tier == 'long'
-    assert ns.tier_mode == 'pinned_long'
-    assert ns.attention == 'active'
-    assert ns.workspace == 'daecore'
-    assert ns.limit == 5
-    assert ns.all is True
-    assert ns.json is True
-
-
-def test_memory_map_defaults_have_no_filters_and_json_off() -> None:
-    ns = build_parser().parse_args(['memory', 'map'])
-
-    assert ns.memory_func.module == 'memory_commands.inventory'
-    assert ns.memory_func.name == 'cmd_memory_map'
-    assert ns.memory_cmd == 'map'
-    for attr in ('type', 'tier', 'tier_mode', 'attention', 'workspace'):
-        assert getattr(ns, attr) is None
-    assert ns.limit == 50
-    assert ns.all is False
-    assert ns.json is False
-
-
-def test_memory_map_tier_and_attention_reject_unknown_values() -> None:
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(['memory', 'map', '--tier', 'bogus'])
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(['memory', 'map', '--tier-mode', 'bogus'])
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(['memory', 'map', '--attention', 'bogus'])
-    # The two-state attention axis: the retired third state must not be
-    # quietly accepted as an unrecognised-but-harmless filter.
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(['memory', 'map', '--attention', 'established'])
-
-
-def test_cmd_memory_map_runs_default_and_json_against_a_real_store(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    import json
-
-    from daecore.cli.common import _load_config
-    from daecore.cli.memory_commands.inventory import MEMORY_MAP_SCHEMA_VERSION, cmd_memory_map
-    from daecore.memory.store import MemoryStore
-    from tests._helpers.records import make_record
-
-    assert MEMORY_MAP_SCHEMA_VERSION == 3
-
-    # Seed through the same single-authority resolver cmd_memory_map uses.
-    store = MemoryStore(_load_config(types.SimpleNamespace()))
-    record = make_record(
-        'Mirror Daecore changes to the sibling OSS repo.',
-        content_types=['trap'],
-    )
-    set_exact_record_state(store, [record])
-    def _args(**overrides):
-        base = dict(
-            type=None, tier=None, tier_mode=None, attention=None, workspace=None,
-            limit=50, all=False, json=False,
-        )
-        base.update(overrides)
-        return types.SimpleNamespace(**base)
-
-    assert cmd_memory_map(_args()) == 0
-    capsys.readouterr()  # discard human-rendered dashboard chrome
-
-    assert cmd_memory_map(_args(json=True)) == 0
-    dashboard = json.loads(capsys.readouterr().out)
-    assert dashboard['ok'] is True
-    assert dashboard['schema_version'] == MEMORY_MAP_SCHEMA_VERSION
-    assert dashboard['totals']['total_records'] == 1
-    assert 'by_class' not in dashboard['annotations']
-
-    assert cmd_memory_map(_args(type='trap', json=True)) == 0
-    listing = json.loads(capsys.readouterr().out)
-    assert listing['ok'] is True
-    assert listing['count'] == 1
-    assert listing['records'][0]['id'] == record.id

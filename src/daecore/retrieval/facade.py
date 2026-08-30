@@ -1,4 +1,4 @@
-"""Shared retrieval helpers used by CLI, MCP, agentic, and eval workflows."""
+"""Shared retrieval helpers used by CLI, MCP, and evaluation workflows."""
 from __future__ import annotations
 
 from typing import Any

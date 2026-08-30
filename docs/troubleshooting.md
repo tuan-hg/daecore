@@ -548,12 +548,12 @@ installation.
 In rough order of effectiveness for typical corpora:
 
 1. **Use `daecore search`** for quick spot-checks. Run `daecore doctor`
-   and `daecore reports` to confirm the index is healthy and chunks are
+   and `daecore reports stats` to confirm the index is healthy and chunks are
    indexed from every source.
 2. **Try `mode = "tm2c2"` with `alpha = 0.7-0.8`.** If the corpus has
    well-titled chunks, dense-leaning fusion often outperforms RRF.
-3. **Audit the stored ingestion evidence and source layout.** Run `daecore doctor` to verify the current generation's ingestion report. Use `daecore reports ingestion --workspace WORKSPACE --path RELATIVE_PATH` for one file's stored admission and parser disposition. `WORKSPACE` is its name, or the copyable `NAME@SUFFIX` form printed when names collide. If the file was assigned the wrong shape, adjust its structure (for example, ensure dated-entry bullets follow `- TYPE (YYYY-MM-DD): body`) and refresh the index.
-4. **Run `daecore reports`** and check the per-source chunk count. If one
+3. **Audit the stored source evidence and layout.** Run `daecore doctor` to verify the current generation's report. Use `daecore reports sources --workspace WORKSPACE --path RELATIVE_PATH` for one file's stored admission and parser disposition. `WORKSPACE` is its name, or the copyable `NAME@SUFFIX` form printed when names collide. If the file was assigned the wrong shape, adjust its structure (for example, ensure dated-entry bullets follow `- TYPE (YYYY-MM-DD): body`) and refresh the index.
+4. **Run `daecore reports stats`** and check the per-source chunk count. If one
    source dominates 10:1 over others, queries get crowded out by the
    dominant source.
 

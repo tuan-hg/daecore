@@ -94,7 +94,7 @@ class AutoToolRegistrationTests(unittest.TestCase):
                     getattr(function, "__name__", repr(function)),
                 )
 
-    def test_agentic_workflow_prompts_registered(self):
+    def test_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         prompt_names = set(server.mcp._prompts)
         self.assertIn('daecore_review_branch', prompt_names)

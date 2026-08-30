@@ -15,7 +15,6 @@ from daecore.cli import (
     maintenance_commands,
     prune_commands,
 )
-from daecore.cli.retrieval_commands import reports
 
 
 class _Utf8Tty(io.StringIO):
@@ -56,27 +55,6 @@ def _render_lifecycle(stream: io.StringIO) -> str:
         mock.patch.object(prune_commands, "execute_prune", return_value=report),
     ):
         assert prune_commands.cmd_prune(SimpleNamespace(apply=True)) == 0
-    return stream.getvalue()
-
-
-def _render_data(stream: io.StringIO) -> str:
-    with (
-        mock.patch.object(sys, "stdout", stream),
-        mock.patch(
-            "daecore.observability.query_log.read_entries",
-            return_value=([], 0),
-        ),
-        mock.patch(
-            "daecore.observability.routing_report.build_routing_report",
-            return_value={},
-        ),
-        mock.patch(
-            "daecore.observability.routing_report.render_routing_report",
-            return_value="routing body",
-        ),
-    ):
-        args = SimpleNamespace(oci=False, routing=True, reset=False, days=0, tool=None)
-        assert reports.cmd_telemetry_report(args) == 0
     return stream.getvalue()
 
 
@@ -160,14 +138,6 @@ def test_lifecycle_real_handler_captured():
     assert "apply: Delete superseded artifacts" not in rendered
     assert "Success! — pruned 1 artifact(s)" in rendered
     assert "\x1b[" not in rendered
-
-
-def test_data_real_handler_tty():
-    assert _render_data(_Utf8Tty()) == "routing body\n"
-
-
-def test_data_real_handler_captured():
-    assert _render_data(_Captured()) == "routing body\n"
 
 
 def test_machine_real_handler_tty():

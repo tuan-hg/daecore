@@ -6,6 +6,40 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: search, inspection, and reports now describe one evidence
+  system (2026-08-30).** `daecore search` demand-starts the authenticated local
+  daemon and uses the same fused corpus-plus-memory ranking request as MCP
+  `recall`; the CLI no longer opens an index, embeds a query, or chooses a
+  second ranking policy. Both default to 10 results and cap requests at 50.
+  Search supports request-local workspace scope, all-workspace corpus scope,
+  memory/corpus restriction, and a verbose view of the exact served ranking
+  identity. An unresolved workspace is explicit and memory may still answer.
+
+  `daecore search --inspect REF` and MCP `inspect_memory` now use the same
+  exact read-only expansion for owned memory, consented imported memory, and
+  current corpus references. Identity-shaped text remains an ordinary query
+  unless `--inspect` is present. Inspection never reruns relevance, starts a
+  rebuild, records delivery, or changes memory lifecycle state; the MCP
+  assurance entrypoint retains one bounded content-free read-audit event.
+
+  Reports are explicit typed observations: `reports stats` reads one or all
+  workspaces' served corpus generation, `reports sources` verifies one
+  workspace's stored discovery and parser decisions, `reports memory` returns
+  content-free continuity and projection arithmetic, and `reports audit`
+  remains the public assurance history. Hidden monitoring and telemetry are
+  read-only; telemetry defaults to 30 days and accepts `--days N` or `--all`
+  with no reset mode. Bare `reports`, `reports ingestion`, `reports explain`,
+  `reports inspect`, `memory search`, and `memory map` are removed without
+  aliases. The now-empty `daecore.agentic` package and its duplicate renderers
+  are deleted; live evidence helpers are retrieval-owned.
+
+  A healthy configured reranker now scores one shared 50-candidate head for
+  every relevance query. Keyword, punctuation, dense-affinity, paraphrase,
+  and caller-limit guesses no longer skip or shrink that pass. The sole
+  operator switch is `DAECORE_RERANK_MODE=off`; unavailable models preserve
+  fusion order and are reported as degraded rather than silently changing the
+  query policy.
+
 - **Fixed: Deep Doctor no longer invalidates itself when a read-only database
   open creates an empty SQLite WAL file (2026-08-30).** Deep's global subject,
   storage-integrity provider, memory-lifecycle provider, and retrieval provider

@@ -23,7 +23,7 @@ from daecore.retrieval.indexer import (
     make_embedder,
     query_path_providers,
 )
-from daecore.retrieval.searcher import SemanticSearcher
+from daecore.retrieval.searcher import SemanticSearcher, resolve_rerank_mode
 from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
 from daecore.server.scoping import (
     _resolve_request_workspace,  # noqa: F401 — re-exported via daecore.server
@@ -84,7 +84,7 @@ def _resolve_rerank_eager() -> tuple[str, bool]:
     embedder execution is surfaced to readiness and never deferred to the
     first recall.
     """
-    mode = envconf.get('DAECORE_RERANK_MODE').lower()
+    mode = resolve_rerank_mode()
     return mode, mode == 'replace'
 
 
@@ -610,6 +610,7 @@ def _get_searcher() -> SemanticSearcher:
                     db_path,
                     embedder_model=config.embedder_model,
                     reranker_model=config.reranker_model,
+                    generation=snapshot.generation,
                 )
             except Exception as e:
                 if not _is_index_drift_error(e):
@@ -916,7 +917,8 @@ def _warmup() -> None:
             f'critical embedder warm-up failed: {embed_err[0]}'
         ) from embed_err[0]
     if rerank_err:
-        # Reranker is best-effort; the early-exit path skips it anyway.
+        # Reranker failure is non-fatal: retrieval keeps the fused order and
+        # exposes the degradation on the response and diagnostic surfaces.
         print(f"daecore: reranker warmup failed ({rerank_err[0]})", file=sys.stderr)
 
     # Existing stale snapshots serve as-is by default. Operators who explicitly

@@ -87,7 +87,7 @@ def _stub_candidates(searcher, order):
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, [list(order)], {rid: 0.9 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.9 for rid in order}
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
 
@@ -112,20 +112,15 @@ def test_cross_encoder_runs_exactly_once_across_both_channels(tmp_path):
     assert out['corpus'] and out['memory']
 
 
-def test_keyword_shape_caps_the_combined_candidate_order(tmp_path, monkeypatch):
-    """The keyword cap is one global head, not one allowance per channel."""
-    # Pin the keyword gate explicitly: the ambient environment may carry the
-    # documented escape hatches (a different cap, or mode=skip), and this
-    # test's counts are about the cap being GLOBAL, not about its default.
-    monkeypatch.setenv('DAECORE_RERANK_KEYWORD_MODE', 'cap')
-    monkeypatch.setenv('DAECORE_RERANK_KEYWORD_CAP', '10')
+def test_keyword_spelling_uses_the_same_combined_rerank_head(tmp_path, monkeypatch):
+    """Punctuation and function words never decide whether reranking runs."""
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
     _stub_candidates(searcher, sorted(corpus_ids) + sorted(memory_ids))
     reranker = _CountingReranker()
     searcher._reranker = reranker
     searcher._init_reranker = lambda: None  # type: ignore[method-assign]
 
-    # No '?', no leading question stem, few function words -> keyword shape.
     out = searcher.fused_channel_search(
         'stale index deployment rollback', [0.1],
         channels=_channels(corpus_ids, memory_ids), budget=5,
@@ -133,10 +128,10 @@ def test_keyword_shape_caps_the_combined_candidate_order(tmp_path, monkeypatch):
 
     assert len(reranker.calls) == 1
     scored = reranker.calls[0]
-    assert len(scored) == 10
+    assert len(scored) == 16
     assert sum(p.startswith('corpus passage') for p in scored) == 8
-    assert sum(p.startswith('memory note') for p in scored) == 2
-    assert out['memory'], 'scored memory should compete normally after the keyword cap'
+    assert sum(p.startswith('memory note') for p in scored) == 8
+    assert out['memory'], 'scored memory should compete normally in the shared head'
 
 
 def test_channel_membership_filter_keeps_eligible_rows_in_the_union(
@@ -183,7 +178,7 @@ def test_channel_membership_filter_keeps_eligible_rows_in_the_union(
 
 
 def test_disabled_reranker_still_returns_both_channels(tmp_path, monkeypatch):
-    monkeypatch.setenv('DAECORE_DISABLE_RERANKER', '1')
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
     _stub_candidates(searcher, sorted(corpus_ids) + sorted(memory_ids))
     searcher._reranker = _CountingReranker()
@@ -488,11 +483,8 @@ def test_reconstituted_entries_keep_their_place_in_the_shared_order():
 def test_rerank_mode_off_disables_the_fused_pass_too(tmp_path, monkeypatch):
     """`DAECORE_RERANK_MODE=off` must mean the same thing on both paths.
 
-    The single-channel path returns the fused order untouched when the mode is
-    not `replace`. The fused path consulted only `DAECORE_DISABLE_RERANKER`, so
-    the documented disable switch silently stopped working the moment a recall
-    federated memory — the operator's latency escape hatch was live for a
-    corpus-only recall and dead for a federated one.
+    The single-channel and fused paths must both return fusion order without
+    constructing or invoking the model.
     """
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
@@ -510,13 +502,8 @@ def test_rerank_mode_off_disables_the_fused_pass_too(tmp_path, monkeypatch):
     assert out['corpus'] and out['memory'], 'both channels still return candidates'
 
 
-def test_weak_dense_affinity_skips_the_cross_encoder(tmp_path, monkeypatch):
-    """The dense early-exit applies to the fused pass as well.
-
-    When no candidate has reasonable dense affinity the cross-encoder cannot
-    manufacture a good answer, and it is the dominant per-query cost. The
-    single-channel path short-circuits; the fused path paid it anyway.
-    """
+def test_weak_dense_affinity_still_runs_the_cross_encoder(tmp_path, monkeypatch):
+    """A guessed dense-strength class never bypasses a healthy reranker."""
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setenv('DAECORE_ADAPTIVE_TOPK', 'off')
     searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
@@ -527,8 +514,7 @@ def test_weak_dense_affinity_skips_the_cross_encoder(tmp_path, monkeypatch):
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        # Every candidate sits below the embedder-calibrated dense floor.
-        return rankings, [list(order)], {rid: 0.01 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.01 for rid in order}
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     reranker = _CountingReranker()
@@ -540,18 +526,14 @@ def test_weak_dense_affinity_skips_the_cross_encoder(tmp_path, monkeypatch):
         channels=_channels(corpus_ids, memory_ids), budget=5,
     )
 
-    assert reranker.calls == [], 'a hopeless query must not pay the cross-encoder'
-    assert out['corpus'] and out['memory'], 'candidates are kept in fused order'
+    assert len(reranker.calls) == 1
+    assert out['corpus'] and out['memory']
 
 
-def test_mixed_dense_affinity_uses_one_query_wide_early_exit(
+def test_mixed_dense_affinity_uses_one_shared_rerank_pass(
     tmp_path, monkeypatch,
 ):
-    """One strong population activates the pass over the combined head.
-
-    Early exit decides whether the query pays for the model. It does not issue
-    separate channel decisions or scoring reservations.
-    """
+    """Channel strength never creates separate ranking decisions."""
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setenv('DAECORE_ADAPTIVE_TOPK', 'off')
     searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
@@ -566,7 +548,7 @@ def test_mixed_dense_affinity_uses_one_query_wide_early_exit(
             rid: (0.01 if rid in corpus_ids else 0.90)
             for rid in order
         }
-        return rankings, [list(order)], dense, [], []
+        return rankings, [list(order)], dense
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     reranker = _CountingReranker()
@@ -584,39 +566,10 @@ def test_mixed_dense_affinity_uses_one_query_wide_early_exit(
     assert any(p.startswith('memory note') for p in scored)
 
 
-def test_keyword_skip_mode_scores_nothing_at_all(tmp_path, monkeypatch):
-    """`skip` must leave the fused order untouched, not score the whole channel.
-
-    `_rerank_cap` returns `skip=True` to mean "do not cross-encode this query".
-    Treating that the same as "everything fits inside the cap" put the entire
-    channel into the scored window — the exact inverse of the gate's intent,
-    and the most expensive possible reading of it.
-    """
-    monkeypatch.setenv('DAECORE_RERANK_KEYWORD_MODE', 'skip')
-    searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
-    _stub_candidates(searcher, sorted(corpus_ids) + sorted(memory_ids))
-    reranker = _CountingReranker()
-    searcher._reranker = reranker
-    searcher._init_reranker = lambda: None  # type: ignore[method-assign]
-
-    out = searcher.fused_channel_search(
-        'stale index deployment rollback', [0.1],
-        channels=_channels(corpus_ids, memory_ids), budget=5,
-    )
-
-    assert reranker.calls == [], 'a skipped query must not reach the cross-encoder'
-    assert out['corpus'] and out['memory'], 'both channels still return candidates'
-    # Nothing was scored, so nothing carries a position in a shared order.
-    assert all(
-        'fused_rank' not in result
-        for results in out.values() for result in results
-    )
-
-
-def test_keyword_skip_carries_the_global_hybrid_order_across_channels(
+def test_reranker_off_carries_the_global_hybrid_order_across_channels(
     tmp_path, monkeypatch,
 ):
-    """BM25-only rows must retain their place when reranking is skipped."""
+    """BM25-only rows retain their place when reranking is operator-disabled."""
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setenv('DAECORE_ADAPTIVE_TOPK', 'off')
     searcher, corpus_ids, memory_ids = _make_searcher(
@@ -648,81 +601,6 @@ def test_keyword_skip_carries_the_global_hybrid_order_across_channels(
     ]
 
 
-def test_paraphrase_route_fires_on_the_fused_path_too(tmp_path, monkeypatch):
-    """The router decision belongs to the query, not to a channel.
-
-    `_generate_candidates` captures the primary lane pairs over the whole index
-    before any channel admission, and the single-channel path returns the dense
-    order when they show the paraphrase regime. The fused path discarded those
-    pairs, so a federated recall silently lost the routing — and the registered
-    split-versus-fused replay would have been comparing two ranking changes.
-    """
-    monkeypatch.setenv('DAECORE_PARAPHRASE_ROUTE', '1')
-    searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
-    order = sorted(corpus_ids) + sorted(memory_ids)
-
-    def _generate(_query_text, _query_embedding, *, channel_rowids, top_n, **_kw):
-        rankings = {}
-        for name, allowed in channel_rowids.items():
-            seq = [r for r in order if allowed is None or r in allowed][:top_n]
-            rankings[name] = [seq] if seq else []
-        dense_pairs = [(rid, 0.9 - i * 0.01) for i, rid in enumerate(order)]
-        # BM25 top-1 weaker than the calibrated threshold, dense strong: the
-        # paraphrase regime exactly.
-        bm25_pairs = [(order[0], -1.0)]
-        return rankings, [list(order)], dict(dense_pairs), dense_pairs, bm25_pairs
-
-    searcher._generate_candidates = _generate  # type: ignore[method-assign]
-    reranker = _CountingReranker()
-    searcher._reranker = reranker
-    searcher._init_reranker = lambda: None  # type: ignore[method-assign]
-
-    out = searcher.fused_channel_search(
-        'what happens when the index goes stale?', [0.1],
-        channels=_channels(corpus_ids, memory_ids), budget=5,
-    )
-
-    assert reranker.calls == [], 'the route returns before the cross-encoder'
-    assert out['corpus'] and out['memory'], 'every channel takes the dense order'
-    assert all(
-        'fused_rank' not in result
-        for results in out.values() for result in results
-    ), 'nothing was scored, so nothing carries a shared cross-encoder rank'
-
-
-def test_paraphrase_route_still_applies_adaptive_expansion(tmp_path, monkeypatch):
-    """Routing changes the ranking lane, not the adaptive-depth contract."""
-    monkeypatch.setenv('DAECORE_PARAPHRASE_ROUTE', '1')
-    monkeypatch.setenv('DAECORE_ADAPTIVE_TOPK', 'on')
-    searcher, corpus_ids, memory_ids = _make_searcher(tmp_path)
-    order = sorted(corpus_ids) + sorted(memory_ids)
-
-    def _generate(_query_text, _query_embedding, *, channel_rowids, top_n, **_kw):
-        rankings = {}
-        for name, allowed in channel_rowids.items():
-            seq = [r for r in order if allowed is None or r in allowed][:top_n]
-            rankings[name] = [seq] if seq else []
-        dense_pairs = [(rid, 0.40 - i * 0.001) for i, rid in enumerate(order)]
-        return (
-            rankings,
-            [list(order)],
-            dict(dense_pairs),
-            dense_pairs,
-            [(order[0], -1.0)],
-        )
-
-    searcher._generate_candidates = _generate  # type: ignore[method-assign]
-
-    out = searcher.fused_channel_search(
-        'what happens when the index goes stale?', [0.1],
-        channels=_channels(corpus_ids, memory_ids, top_k=5), budget=5,
-        top_n=20,
-    )
-
-    assert len(out['corpus']) == 8
-    assert len(out['memory']) == 8
-
-
 def test_empty_fused_candidate_set_still_applies_adaptive_expansion(
     tmp_path, monkeypatch,
 ):
@@ -737,12 +615,12 @@ def test_empty_fused_candidate_set_still_applies_adaptive_expansion(
         nonlocal calls
         calls += 1
         if calls == 1:
-            return ({name: [] for name in channel_rowids}, [], {}, [], [])
+            return {name: [] for name in channel_rowids}, [], {}
         rankings = {}
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, [list(order)], {rid: 0.80 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.80 for rid in order}
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
 
@@ -771,7 +649,7 @@ def test_adaptive_expansion_never_shrinks_an_overfetching_channel(
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, [list(order)], {rid: 0.40 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.40 for rid in order}
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     reranker = _CountingReranker()
@@ -808,7 +686,7 @@ def test_adaptive_expansion_keeps_trigger_metadata(tmp_path, monkeypatch):
         for name, allowed in channel_rowids.items():
             seq = [r for r in order if allowed is None or r in allowed][:top_n]
             rankings[name] = [seq] if seq else []
-        return rankings, [list(order)], {rid: 0.40 for rid in order}, [], []
+        return rankings, [list(order)], {rid: 0.40 for rid in order}
 
     searcher._generate_candidates = _generate  # type: ignore[method-assign]
     out = searcher.fused_channel_search(
@@ -871,18 +749,10 @@ def test_combined_candidate_pool_caps_cross_encoder_at_fifty_total(
     assert len(out['memory']) == 80
 
 
-def test_reranker_hard_ceiling_is_fifty_even_for_larger_overrides(
-    monkeypatch,
-):
-    """No recall mode or escape-hatch setting may widen production past 50."""
-
-    monkeypatch.setenv('DAECORE_RERANK_CAP', '200')
+def test_reranker_depth_is_fifty_for_every_caller_limit():
+    """Caller result depth never shrinks or widens the evaluated score pass."""
     searcher = SemanticSearcher.__new__(SemanticSearcher)
 
-    cap, skip = searcher._rerank_cap(
-        'What evidence explains the deployment failure?',
-        top_k=100,
-    )
-
-    assert skip is False
-    assert cap == 50
+    assert searcher._rerank_cap(top_k=1) == 50
+    assert searcher._rerank_cap(top_k=50) == 50
+    assert searcher._rerank_cap(top_k=100) == 50

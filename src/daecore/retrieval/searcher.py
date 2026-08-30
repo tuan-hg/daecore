@@ -101,6 +101,7 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     emit_line(line, stream=sys.stderr)
 
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
+_RERANK_MODES = frozenset({'replace', 'off'})
 
 # Release reranker identity comes from storage.RERANKER_MODEL. Imported lazily
 # inside the searcher to keep module imports cheap.
@@ -113,57 +114,21 @@ RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
 # noise words are common and shouldn't gate the lexical lane.
 _VOCAB_PREFLIGHT_MAX_TOKENS = 5
 
-# Reranker early-exit threshold. After fusion (BM25+dense), BEFORE the
-# cross-encoder rerank step, if the top-3 dense scores are ALL below
-# this floor, skip rerank and keep the fused order. The cross-encoder is the
-# dominant cost in the pipeline (~50-200ms vs ~5-30ms for everything
-# else); when no candidate has reasonable dense affinity to the query
-# the rerank can't manufacture a good answer. 0.30 mirrors the default
-# `dense_threshold` callers commonly pass — anything below it is the
-# zone where `_build_results` would filter out the result anyway.
-_RERANKER_EARLY_EXIT_THRESHOLD = 0.30
-
-# Adaptive paraphrase-router thresholds. Empirically calibrated on the
-# paraphrase-augmented evaluation set's BM25 / dense distributions:
-# paraphrase queries cluster at BM25 top-1 ~ -17 (median)
-# while typed queries (decision_rationale, factual_lookup, error_resolution,
-# multi_hop, pattern_recognition) cluster at -20 to -30. Threshold at -15
-# catches the worst-BM25 paraphrase tail while keeping false-positive rate
-# on other types in the 5-15% range. Dense floor at 0.30 prevents routing
-# genuinely-weak queries (where neither lane helps) onto the dense path
-# where they have nothing to recover.
-_PARAPHRASE_BM25_WEAK_THRESHOLD = -15.0
-_PARAPHRASE_DENSE_MIN = 0.30
-
-# Dense-cosine floors are EMBEDDER-SPECIFIC: a model's cosine distribution sets
-# where "weak dense" begins. gte-modernbert relevant-hit cosines run ~0.64-0.84
-# (min 0.64 / p1 0.66 / p50 0.75 on the held-out evaluation set) vs bge's ~0.3-0.6 — so the
-# bge floors are inert under gte. Map (early_exit_floor, paraphrase_dense_min)
-# per model prefix; the default keeps the bge-calibrated floors so a non-default
-# embedder override is never silently mis-floored (e.g. a 0.64 early-exit
-# dropping bge's legitimately-lower cosines).
-#   - early-exit 0.64 sits just below gte's p1, so it short-circuits only
-#     genuinely-hopeless queries, never a real hit.
-#   - paraphrase floor 0.75 (gte's median has-relevant top-1): route dense-only
-#     only when dense is clearly confident. A lower floor (0.55, also tested)
-#     routed more weak-BM25 queries dense-only and was marginally
-#     WORSE overall (over-routing drops useful BM25) WITHOUT recovering
-#     paraphrase — gte's paraphrase regression (−0.167, n=30) is inherent to the
-#     off-the-shelf model, not a routing artifact, and is recoverable only by a
-#     domain fine-tune of the embedder, so the conservative floor is right.
-_DEFAULT_DENSE_THRESHOLDS = (_RERANKER_EARLY_EXIT_THRESHOLD, _PARAPHRASE_DENSE_MIN)
-_DENSE_THRESHOLDS_BY_PREFIX = {
-    'Alibaba-NLP/gte-modernbert': (0.64, 0.75),
+# The global cross-workspace posture admits foreign corpus rows only above an
+# embedder-calibrated cosine floor. This is an eligibility rule, not a reason
+# to skip the reranker. Local and installation-global memory rows are exempt.
+_DEFAULT_FOREIGN_DENSE_FLOOR = 0.30
+_FOREIGN_DENSE_FLOORS_BY_PREFIX = {
+    'Alibaba-NLP/gte-modernbert': 0.64,
 }
 
 
-def _dense_thresholds_for(model_id: str) -> tuple[float, float]:
-    """(early_exit_floor, paraphrase_dense_min) calibrated to the embedder's
-    cosine distribution; bge-safe defaults for anything unmapped."""
-    for prefix, vals in _DENSE_THRESHOLDS_BY_PREFIX.items():
+def _foreign_dense_floor_for(model_id: str) -> float:
+    """Return the foreign-row cosine floor for the configured embedder."""
+    for prefix, value in _FOREIGN_DENSE_FLOORS_BY_PREFIX.items():
         if model_id.startswith(prefix):
-            return vals
-    return _DEFAULT_DENSE_THRESHOLDS
+            return value
+    return _DEFAULT_FOREIGN_DENSE_FLOOR
 
 
 # Original query + at most one conservative multi-hop subquery. Each variant
@@ -225,61 +190,16 @@ _PARENT_DEDUPE_RETRY_FACTOR = 8
 
 _WH_WORDS = ("what", "why", "how", "where", "when", "who", "which")
 
-# Query-shape classification for the rerank gate. Cross-encoder LoRA was
-# trained on question-passage pairs and degrades on bag-of-keyword input
-# (paired n=265: covers_all@10 −3.40pp on keyword form vs +1.89pp on
-# question form — 5pp swing in the rerank lane attributable to query
-# shape alone). When `_classify_query_shape` returns 'keyword', `_rerank`
-# applies a tighter cap (or skips entirely) so the question-trained
-# reranker doesn't reorder a fused list that's already mostly correct.
-#
-# Detection: question if (`?` present) OR (starts with a wh-word/aux
-# verb) OR (function-word ratio ≥ FUNCWORD_RATIO_THRESHOLD). All three
-# checks are strictly conservative — false-positive question is harmless
-# (existing prod behavior); false-negative question would tighten the
-# cap unnecessarily, costing recall on borderline phrasing.
-_QUESTION_SHAPE_AUX = (
-    "is", "are", "was", "were", "be", "been", "being",
-    "do", "does", "did", "have", "has", "had",
-    "can", "could", "should", "would", "will", "shall", "may", "might",
-)
-_QUESTION_SHAPE_STEMS = _WH_WORDS + _QUESTION_SHAPE_AUX
-_FUNCTION_WORDS = frozenset({
-    "a", "an", "the", "and", "or", "but", "if", "then", "than", "of",
-    "in", "on", "at", "to", "for", "with", "by", "from", "as", "this",
-    "that", "these", "those", "is", "are", "was", "were", "be", "been",
-    "being", "have", "has", "had", "do", "does", "did", "can", "could",
-    "should", "would", "will", "shall", "may", "might", "not", "no",
-    "what", "why", "how", "when", "where", "who", "which", "whose",
-    "into", "onto", "over", "under", "between", "across", "through",
-    "before", "after", "while", "during", "about", "against", "without",
-    "it", "its", "they", "them", "their", "we", "us", "our", "you",
-    "your", "i", "my", "me", "he", "she", "his", "her",
-})
-def _classify_query_shape(query_text: str) -> str:
-    """Return 'question' or 'keyword' for the rerank gate.
 
-    Conservative: any of three signals classifies as 'question'.
-    Returns 'keyword' only if all three fail.
-    """
-    threshold = float(envconf.get('DAECORE_RERANK_FUNCWORD_THRESHOLD'))
-    text = (query_text or "").strip()
-    if not text:
-        # Empty/whitespace queries don't reach rerank in practice, but
-        # default to question-shape so the existing path handles them.
-        return "question"
-    if "?" in text:
-        return "question"
-    tokens = text.lower().split()
-    if not tokens:
-        return "question"
-    if tokens[0] in _QUESTION_SHAPE_STEMS:
-        return "question"
-    fn_count = sum(1 for t in tokens if t in _FUNCTION_WORDS)
-    if fn_count / len(tokens) >= threshold:
-        return "question"
-    return "keyword"
-
+def resolve_rerank_mode() -> str:
+    """Return the one validated query-time reranker posture."""
+    mode = str(envconf.get('DAECORE_RERANK_MODE')).strip().lower()
+    if mode not in _RERANK_MODES:
+        raise ValueError(
+            'DAECORE_RERANK_MODE must be `replace` or `off`; '
+            f'got {mode!r}'
+        )
+    return mode
 
 @dataclass(frozen=True)
 class DenseDegradation:
@@ -427,11 +347,9 @@ class SemanticSearcher:
     _fusion_only_noted = False
     _rerank_degradation: RerankDegradation | None = None
 
-    # Class-level dense floors so a searcher built without __init__ (test
-    # doubles via __new__) still has safe values; __init__ overrides these
-    # with the embedder-calibrated floors.
-    _early_exit_threshold = _RERANKER_EARLY_EXIT_THRESHOLD
-    _paraphrase_dense_min = _PARAPHRASE_DENSE_MIN
+    # Class-level default so a searcher built without __init__ (test doubles
+    # via __new__) still applies the foreign-row eligibility floor safely.
+    _foreign_dense_floor = _DEFAULT_FOREIGN_DENSE_FLOOR
 
     # Same reason: a __new__-built searcher must answer "was the dense pool
     # truncated?" with "no" rather than raising, and must announce by default.
@@ -470,12 +388,16 @@ class SemanticSearcher:
         embedder_model: str | None = None,
         reranker_model: str | None = None,
         announce_drift: bool = True,
+        generation: int | None = None,
     ):
         # Explicit `embedder_model` / `reranker_model` thread the
         # `Config.*` values through. `None` falls back to the env-time
         # `storage.EMBED_MODEL` / `storage.RERANKER_MODEL` for callers
         # that construct a searcher without a resolved Config.
         self.db_path = str(db_path)
+        self.resolved_db_path = str(db_path)
+        self.generation = generation
+        self.index_config_hash: str | None = None
         self._embedder_model = embedder_model
         self._reranker_model = reranker_model
         self.conn: sqlite3.Connection | None = None
@@ -497,9 +419,9 @@ class SemanticSearcher:
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._workspace_rowids_cache: dict[tuple, set[int]] = {}
-        # Dense floors calibrated to the configured embedder's cosine range.
-        self._early_exit_threshold, self._paraphrase_dense_min = _dense_thresholds_for(
-            self._effective_embedder_model())
+        self._foreign_dense_floor = _foreign_dense_floor_for(
+            self._effective_embedder_model(),
+        )
         self._load()
 
     def _effective_embedder_model(self) -> str:
@@ -550,10 +472,15 @@ class SemanticSearcher:
         # and bailing here would leave conn=None silently for a valid index.
         from daecore.storage.index_generations import resolve_index_path
         p = resolve_index_path(Path(self.db_path))
+        self.resolved_db_path = str(p)
         if not p.exists():
             self.conn = None
+            self.index_config_hash = None
             return
-        self.conn = storage.open_db(self.db_path)
+        # Open the path resolved above, not the logical base again. A pointer
+        # flip between those two operations must not relabel one searcher's
+        # connection as a different generation.
+        self.conn = storage.open_db(p)
         # Read-only drift classification (never mutates — an earlier version
         # called the destructive `init_schema` here, so a plain `daecore search`
         # against an older index could silently DROP populated tables). Only a
@@ -570,6 +497,13 @@ class SemanticSearcher:
             self.conn.close()
             self.conn = None
             raise storage.SchemaMismatchError(report.message)
+        try:
+            self.index_config_hash = storage.get_meta(self.conn, 'config_hash')
+        except DB_ERRORS:
+            # Ranking can still serve from a structurally valid index. The
+            # response leaves this optional observation empty rather than
+            # borrowing a hash from whichever generation is current later.
+            self.index_config_hash = None
         chunk_columns = {
             str(row[1]) for row in self.conn.execute("PRAGMA table_info(chunks)")
         }
@@ -1187,94 +1121,25 @@ class SemanticSearcher:
     @staticmethod
     def _rerank_window(top_k):
         """K-relative working-window size, floored at 50 (the evaluated
-        operating point). Sizes the cross-encoder score depth (consumers
-        clamp it to the hard `RERANK_MAX` production ceiling) and the
-        `_build_results` hydration batches. `top_k` None (direct _rerank
-        callers) falls back to the floor."""
+        operating point). This sizes result hydration; cross-encoder scoring
+        has one fixed 50-pair depth. `top_k` None falls back to the floor."""
         return max(2 * top_k, 50) if top_k else 50
 
-    def _rerank_cap(self, query_text, top_k=None):
-        """Resolve the cross-encoder score depth for one query.
+    def _rerank_cap(self, top_k=None):
+        """Return the one production cross-encoder score depth.
 
-        Returns ``(cap, skip)``: ``skip`` means the query-shape gate elected to
-        leave the fused order untouched. Every non-skipped mode is capped at
-        ``RERANK_MAX`` so neither a large result request nor an environment
-        override can widen production beyond 50 pairs. Shared by `_rerank` and
-        the fused path so both resolve depth by exactly the same rules.
-
-        Query-shape gate. The cross-encoder is question-fit; on keyword
-        input it slightly hurts coverage (paired covers_all@10
-        F−E = −3.40pp on n=265). Modes via DAECORE_RERANK_KEYWORD_MODE:
-          skip  — return fused order unchanged on keyword shape
-          cap   — apply DAECORE_RERANK_KEYWORD_CAP (default 10) instead
-                  of the question-shape cap (default 20)
-          off   — disable the gate entirely (ungated baseline)
-        Default is `cap` because skip throws away the rerank lane's
-        +0.24pp keyword MRR@10 lift; tightening the cap preserves the
-        rerank ordering on the highest-confidence candidates while
-        limiting how far the cross-encoder can disrupt fused order.
-
-        Rerank *score depth* — how many fused candidates the cross-encoder
-        scores. Cost is linear in this count, so score a bounded head and
-        leave the tail in fused order instead of dropping it. Production
-        holds a HARD 50-pair ceiling (`RERANK_MAX`): no result budget,
-        keyword cap, or `DAECORE_RERANK_CAP` override may widen it. Question
-        shape scores `min(_rerank_window(top_k), RERANK_MAX)` — the ceiling
-        at every live budget — so a cut at or past 50 is delivered partly in
-        fused order. Keyword shape keeps the tight, deliberate keyword cap
-        (clamped to the ceiling; 0 selects the ceiling, not "unbounded").
-        DAECORE_RERANK_CAP > 0 lowers the depth (eval / escape hatch);
-        values above the ceiling clamp to it.
-
-        A fused recall resolves this once against its shared result budget.
-        Corpus and generated memory therefore compete for one bounded head;
-        channel identity does not create another cap or reserve model slots.
+        Every healthy relevance request scores the same bounded head,
+        independent of punctuation, guessed query shape, caller limit, or an
+        environment override. The evaluated 50-pair window is both the floor
+        and ceiling; only disabling or losing the reranker bypasses it.
         """
-        keyword_mode = envconf.get('DAECORE_RERANK_KEYWORD_MODE').lower()
-        shape = _classify_query_shape(query_text)
-        if shape == 'keyword' and keyword_mode == 'skip':
-            return 0, True
-        if shape == 'keyword' and keyword_mode == 'cap':
-            cap = envconf.get('DAECORE_RERANK_KEYWORD_CAP')
-            if not isinstance(cap, int) or cap < 0:
-                cap = 0
-            return min(cap or RERANK_MAX, RERANK_MAX), False
-        env_cap = envconf.get('DAECORE_RERANK_CAP')
-        if isinstance(env_cap, int) and env_cap > 0:
-            return min(env_cap, RERANK_MAX), False
-        return min(self._rerank_window(top_k), RERANK_MAX), False
+        del top_k
+        return RERANK_MAX
 
     @staticmethod
     def _rerank_requested() -> bool:
-        """Whether the operator has rerank enabled at all, for either path.
-
-        Both switches are honored: `DAECORE_DISABLE_RERANKER` short-circuits
-        inside `_rerank`, and `DAECORE_RERANK_MODE` selects the mode the search
-        paths consume ('replace'; anything else keeps the cheap fused order).
-        Resolved here rather than at each call site so the two paths cannot
-        answer the question differently — the fused path read only the first
-        switch, so `DAECORE_RERANK_MODE=off` stopped disabling rerank the
-        moment a recall federated memory.
-        """
-        if envconf.get('DAECORE_DISABLE_RERANKER'):
-            return False
-        return envconf.get('DAECORE_RERANK_MODE').lower() == 'replace'
-
-    def _dense_early_exit(self, fused, dense_score_by_rowid) -> bool:
-        """Whether the cross-encoder has nothing strong enough to work with.
-
-        When the top-3 fused candidates all sit below the embedder-calibrated
-        dense floor, scoring them costs the dominant per-query latency to
-        confirm what `_build_results`'s dense threshold would reject anyway.
-        Shared by both search paths so the decision cannot drift between them;
-        it is a latency optimization and never drops a candidate.
-        """
-        top_dense = sorted(
-            (dense_score_by_rowid.get(r, 0.0) for r in fused[:3]), reverse=True,
-        )
-        return bool(top_dense) and all(
-            score < self._early_exit_threshold for score in top_dense
-        )
+        """Whether the one operator-controlled rerank mode is enabled."""
+        return resolve_rerank_mode() == 'replace'
 
     def _score_passages(self, query_text, rowids):
         """Cross-encode `rowids` against the query in ONE batched pass.
@@ -1391,18 +1256,15 @@ class SemanticSearcher:
         return ranked
 
     def _rerank(self, query_text, candidate_rowids, top_k=None):
-        # Honor DAECORE_DISABLE_RERANKER to skip the rerank step at query
-        # time without rebuilding. Model weights and serving realization are
-        # query-time concerns; only a registered tokenizer or passage-envelope
-        # change affects the persisted chunk-geometry signature.
-        if envconf.get('DAECORE_DISABLE_RERANKER'):
+        # Rerank mode is a query-time serving concern; it never requires an
+        # index rebuild. Keep the guard here as well as at composed-call sites
+        # because evaluation invokes this primitive directly.
+        if not self._rerank_requested():
             return candidate_rowids
         self._init_reranker()
         if self._reranker is None or not candidate_rowids:
             return candidate_rowids
-        cap, skip = self._rerank_cap(query_text, top_k)
-        if skip:
-            return candidate_rowids
+        cap = self._rerank_cap(top_k)
         head, tail = self._partition_parent_head(
             candidate_rowids,
             limit=cap or len(candidate_rowids),
@@ -1799,15 +1661,15 @@ class SemanticSearcher:
         """Resolve the foreign-admission dense floor.
 
         ``None`` -> no foreign floor (scoping inactive). A sentinel ``< 0``
-        (the flag default ``-1.0``) -> the embedder-calibrated early-exit floor
-        (``_dense_thresholds_for``'s first element). Any value in ``[0, 1]`` is
+        (the flag default ``-1.0``) -> the embedder-calibrated foreign floor.
+        Any value in ``[0, 1]`` is
         used verbatim. This is the floor a FOREIGN-workspace row must clear to
         be admitted under the global posture; local rows are exempt.
         """
         if foreign_floor is None:
             return None
         if foreign_floor < 0:
-            return self._early_exit_threshold
+            return self._foreign_dense_floor
         return float(foreign_floor)
 
     def _row_is_local(self, row, local_workspace_ids):
@@ -1853,8 +1715,8 @@ class SemanticSearcher:
         Provable no-op: with ``local_workspace_ids`` empty/None AND no foreign
         floor (foreign_floor None), every row scores its incoming pseudo-score
         with zero boost and clears (no floor), so the stable sort reproduces the
-        incoming order EXACTLY — applied identically across the main, paraphrase,
-        and rerank orderings that funnel through here.
+        incoming order EXACTLY — applied identically across the main and rerank
+        orderings that funnel through here.
         """
         resolved_floor = self._resolved_foreign_floor(foreign_floor)
         if not local_workspace_ids and resolved_floor is None:
@@ -2087,8 +1949,7 @@ class SemanticSearcher:
 
         ``channel_rowids`` maps a channel name to its allowed rowid set (or
         None for unrestricted). Returns ``(rankings_by_channel,
-        shared_rankings, dense_score_by_rowid, primary_dense_pairs,
-        primary_bm25_pairs)``. ``shared_rankings`` retains each variant's
+        shared_rankings, dense_score_by_rowid)``. ``shared_rankings`` retains each variant's
         pre-admission BM25+dense order so a fused caller can compare BM25-only
         rows across channels without pretending their missing cosine is zero.
 
@@ -2108,13 +1969,6 @@ class SemanticSearcher:
         rankings: dict[str, list[list[int]]] = {name: [] for name in channel_rowids}
         shared_rankings: list[list[int]] = []
         dense_score_by_rowid: dict[int, float] = {}
-        # Capture the original query's lane scores for the paraphrase router.
-        # Only set on the FIRST variant — multi-hop decomposition variants
-        # are not the paraphrase regime. On a vocab-miss first variant the
-        # BM25 capture is an empty list; the router's truthiness guard
-        # treats that as "no BM25 signal" and stays off.
-        primary_dense_pairs: list[tuple[int, float]] | None = None
-        primary_bm25_pairs: list[tuple[int, float]] | None = None
         # Per-lane time accumulators across variants. Sum, not max,
         # because the lanes run sequentially per variant.
         dense_dt = 0.0
@@ -2137,10 +1991,6 @@ class SemanticSearcher:
                 t = time.perf_counter()
                 bm25_pairs = self._bm25_retrieve_scored(variant_text, top_n=retrieval_top_n)
                 bm25_dt += (time.perf_counter() - t) * 1000
-            if primary_dense_pairs is None:
-                primary_dense_pairs = dense_pairs
-                primary_bm25_pairs = bm25_pairs
-
             for rid, sim in dense_pairs:
                 dense_score_by_rowid[rid] = max(
                     sim,
@@ -2203,13 +2053,7 @@ class SemanticSearcher:
         _profile_recall('search_dense', dense_dt)
         _profile_recall('search_bm25', bm25_dt)
         _profile_recall('search_fusion', fusion_dt)
-        return (
-            rankings,
-            shared_rankings,
-            dense_score_by_rowid,
-            primary_dense_pairs,
-            primary_bm25_pairs,
-        )
+        return rankings, shared_rankings, dense_score_by_rowid
 
     def _maybe_expand_fused(self, ranked, *, query_text, budget, rerun):
         """Evaluate adaptive depth ONCE for a fused multi-channel pass.
@@ -2327,8 +2171,6 @@ class SemanticSearcher:
             rankings,
             shared_variant_rankings,
             dense_score_by_rowid,
-            primary_dense_pairs,
-            primary_bm25_pairs,
         ) = self._generate_candidates(
             query_text, query_embedding,
             channel_rowids={c.name: c.rowids for c in channels},
@@ -2344,38 +2186,6 @@ class SemanticSearcher:
                 return empty
             return self._maybe_expand_fused(
                 empty,
-                query_text=query_text,
-                budget=budget,
-                rerun=_rerun,
-            )
-
-        if self._paraphrase_route_fires(primary_bm25_pairs, primary_dense_pairs):
-            # Routing fires once for the whole recall, then every channel takes
-            # the SAME global dense order, filtered to its own membership and
-            # built with its own policy. That is exact parity with the
-            # single-channel path, which returns the dense order before the
-            # cross-encoder — so nothing is scored here and no result carries a
-            # `fused_rank`. The budget cut ranks them on the shared dense score,
-            # which is the very signal the route decided to trust.
-            _profile_recall('search_paraphrase_route')
-            dense_order = [rowid for rowid, _score in primary_dense_pairs]
-            t = time.perf_counter()
-            routed = FusedSearchResults({
-                channel.name: self._build_results(
-                    self._filter_rowids(dense_order, channel.rowids),
-                    dense_score_by_rowid,
-                    top_k=channel.top_k,
-                    dense_threshold=channel.dense_threshold,
-                    local_workspace_ids=channel.local_workspace_ids,
-                    foreign_floor=channel.foreign_floor,
-                )
-                for channel in channels
-            })
-            _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-            if _already_expanded:
-                return routed
-            return self._maybe_expand_fused(
-                routed,
                 query_text=query_text,
                 budget=budget,
                 rerun=_rerun,
@@ -2431,28 +2241,11 @@ class SemanticSearcher:
         if rerank_enabled:
             self._init_reranker()
             rerank_enabled = self._reranker is not None
-        cap, query_skip = (
-            self._rerank_cap(query_text, budget)
-            if rerank_enabled else (0, True)
-        )
-        # Defense in depth only: every live `_rerank_cap` return is already
-        # clamped to the hard ceiling, and a zero cap always arrives with
-        # its skip flag set, so `cap` is never read on that path.
+        cap = self._rerank_cap(budget) if rerank_enabled else 0
+        # Defense in depth: the one production cap is already 50, but keep
+        # the expensive model boundary unable to grow if that owner changes.
         cap = min(cap, RERANK_MAX)
-        non_empty_fused = [
-            fused for fused in fused_by_channel.values() if fused
-        ]
-        # Early exit remains conservative: if any admitted population has a
-        # strong dense head, pay for the one combined pass. This gate decides
-        # whether the model runs, not which rows enter its top-50 window.
-        combined_weak = bool(non_empty_fused) and all(
-            self._dense_early_exit(fused, dense_score_by_rowid)
-            for fused in non_empty_fused
-        )
-        skip_shared_pass = (
-            not rerank_enabled or query_skip or combined_weak
-        )
-        if skip_shared_pass:
+        if not rerank_enabled:
             scored_window: list[int] = []
             unscored_tail = combined_fused
         else:
@@ -2533,13 +2326,12 @@ class SemanticSearcher:
                       fusion='rrf', alpha=0.6,
                       query_variants=None,
                       expand_if_weak: bool = False,
-                      rerank: bool = True,
                       _already_expanded: bool = False,
                       facet_rowids: set[int] | None = None,
                       workspace_rowids: set[int] | None = None,
                       local_workspace_ids: tuple[str, ...] | None = None,
                       foreign_floor: float | None = None):
-        """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
+        """BM25 + dense + fusion + the configured cross-encoder reranker.
 
         `fusion`: 'rrf' (rank-based, k=rrf_k) or 'tm2c2' (min-max normalized
         score-based convex combination, weight `alpha` on dense).
@@ -2547,10 +2339,6 @@ class SemanticSearcher:
         ``query_variants`` lets callers pass ``[(query_text, embedding), ...]``
         for conservative multi-hop decomposition. The original query should be
         first; this method reranks the deduped union against ``query_text``.
-
-        ``rerank=False`` is an explicit per-call cross-encoder bypass for
-        retrieval-only workflows such as candidate mining. It overrides the
-        process-wide default without changing concurrent production recalls.
 
         Returns a `SearchResults` (a `list[dict]` subclass) so adaptive
         top-k can attach `expansion_metadata` when the
@@ -2593,7 +2381,7 @@ class SemanticSearcher:
         candidate_top_n = min(self.chunk_count, max(top_n, RERANK_MAX))
         distinct_target = min(
             self.chunk_count,
-            max(top_k, RERANK_MAX if rerank else top_k),
+            max(top_k, RERANK_MAX) if self._rerank_requested() else top_k,
         )
         candidate_ceiling = min(
             self.chunk_count,
@@ -2614,15 +2402,11 @@ class SemanticSearcher:
         fused = []
         variant_rankings = []
         dense_score_by_rowid = {}
-        primary_dense_pairs = []
-        primary_bm25_pairs = []
         while True:
             (
                 candidate_rankings,
                 _candidate_shared_rankings,
                 candidate_dense_scores,
-                candidate_dense_pairs,
-                candidate_bm25_pairs,
             ) = self._generate_candidates(
                 query_text, query_embedding,
                 channel_rowids={'default': allowed_rowids},
@@ -2644,8 +2428,6 @@ class SemanticSearcher:
             variant_rankings = candidate_variants
             fused = candidate_fused
             dense_score_by_rowid = candidate_dense_scores
-            primary_dense_pairs = candidate_dense_pairs
-            primary_bm25_pairs = candidate_bm25_pairs
             if (
                 not fused
                 or len(
@@ -2682,7 +2464,6 @@ class SemanticSearcher:
                     'fusion': fusion,
                     'alpha': alpha,
                     'query_variants': query_variants,
-                    'rerank': rerank,
                 },
             )
 
@@ -2707,57 +2488,17 @@ class SemanticSearcher:
                     'fusion': fusion,
                     'alpha': alpha,
                     'query_variants': query_variants,
-                    'rerank': rerank,
                 },
             )
 
-        routed = self._apply_paraphrase_router(
-            primary_bm25_pairs=primary_bm25_pairs,
-            primary_dense_pairs=primary_dense_pairs,
-            allowed_rowids=allowed_rowids,
+        reranked = self._apply_rerank_path(
+            query_text=query_text,
+            fused=fused,
             dense_score_by_rowid=dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
-        )
-        if routed is not None:
-            return self._maybe_adaptive_expand(
-                SearchResults(routed),
-                kind="hybrid",
-                query_text=query_text,
-                query_embedding=query_embedding,
-                source_filter=source_filter,
-                original_top_k=top_k,
-                already_expanded=_already_expanded,
-                expand_if_weak=expand_if_weak,
-                facet_rowids=facet_rowids,
-                workspace_rowids=workspace_rowids,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-                hybrid_kwargs={
-                    'top_n': top_n,
-                    'rrf_k': rrf_k,
-                    'dense_threshold': dense_threshold,
-                    'fusion': fusion,
-                    'alpha': alpha,
-                    'query_variants': query_variants,
-                    'rerank': rerank,
-                },
-            )
-
-        reranked = (
-            self._apply_rerank_path(
-                query_text=query_text,
-                fused=fused,
-                dense_score_by_rowid=dense_score_by_rowid,
-                top_k=top_k,
-                dense_threshold=dense_threshold,
-                local_workspace_ids=local_workspace_ids,
-                foreign_floor=foreign_floor,
-            )
-            if rerank
-            else None
         )
         if reranked is not None:
             return self._maybe_adaptive_expand(
@@ -2780,7 +2521,6 @@ class SemanticSearcher:
                     'fusion': fusion,
                     'alpha': alpha,
                     'query_variants': query_variants,
-                    'rerank': rerank,
                 },
             )
 
@@ -2814,69 +2554,8 @@ class SemanticSearcher:
                 'fusion': fusion,
                 'alpha': alpha,
                 'query_variants': query_variants,
-                'rerank': rerank,
             },
         )
-
-    def _paraphrase_route_fires(self, primary_bm25_pairs, primary_dense_pairs) -> bool:
-        """Whether this QUERY sits in the paraphrase regime.
-
-        Reads only the primary variant's lane outputs, which `_generate_candidates`
-        captures over the whole index before any channel admission. The decision
-        is therefore a property of the query, never of a channel, and both search
-        paths must reach the same answer for the same query — the fused path
-        discarded these pairs entirely, so a federated recall silently lost the
-        routing a corpus-only recall still applied.
-        """
-        return bool(
-            envconf.get('DAECORE_PARAPHRASE_ROUTE')
-            and primary_bm25_pairs
-            and primary_dense_pairs
-            and primary_bm25_pairs[0][1] > _PARAPHRASE_BM25_WEAK_THRESHOLD
-            and primary_dense_pairs[0][1] > self._paraphrase_dense_min
-        )
-
-    def _apply_paraphrase_router(
-        self,
-        *,
-        primary_bm25_pairs,
-        primary_dense_pairs,
-        allowed_rowids,
-        dense_score_by_rowid,
-        top_k,
-        dense_threshold,
-        local_workspace_ids=None,
-        foreign_floor=None,
-    ):
-        """Return dense-only paraphrase results when the router fires."""
-        # Adaptive paraphrase router. When BM25 finds nothing strong (top-1
-        # FTS5 score weaker than _PARAPHRASE_BM25_WEAK_THRESHOLD — note FTS5
-        # bm25 returns negative scores; closer to zero = weaker) but dense
-        # does (top-1 cosine over _PARAPHRASE_DENSE_MIN), the query is in the
-        # natural-question / paraphrase regime where BM25 contributes
-        # vocab-mismatch noise that drags fusion away from the dense-correct
-        # chunk. Returning the dense order directly recovers the lift the
-        # 2026-05-08 evaluation surfaced (paraphrase hit@20: 0.730 hybrid →
-        # 0.841 dense, +11pp on the dominant agent-query failure mode) while
-        # leaving every non-paraphrase type on the hybrid path. Fires before
-        # the rerank early-exit so weak-dense queries with paraphrase signal
-        # can still surface results. Disable via DAECORE_PARAPHRASE_ROUTE=0.
-        if not self._paraphrase_route_fires(primary_bm25_pairs, primary_dense_pairs):
-            return None
-        dense_order = [r for r, _ in primary_dense_pairs]
-        dense_order = self._filter_rowids(dense_order, allowed_rowids)
-        _profile_recall('search_paraphrase_route')
-        t = time.perf_counter()
-        built = self._build_results(
-            dense_order,
-            dense_score_by_rowid,
-            top_k=top_k,
-            dense_threshold=dense_threshold,
-            local_workspace_ids=local_workspace_ids,
-            foreign_floor=foreign_floor,
-        )
-        _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-        return built
 
     def _apply_rerank_path(
         self,
@@ -2895,28 +2574,8 @@ class SemanticSearcher:
         # Mode 'replace' runs the cross-encoder over a bounded head clamped
         # to the hard RERANK_MAX production ceiling (see _rerank_cap); the
         # tail keeps fused order.
-        # Anything other than 'replace' (incl. unset) keeps the cheap fused
-        # order. The weighted-RRF 'merge' mode was removed: paired eval showed
-        # it strictly dominated by 'replace' on adversarial paraphrase.
-        if envconf.get('DAECORE_RERANK_MODE').lower() != 'replace':
-            return None
-        # Reranker early-exit. If the top-3 dense scores are all
-        # below the early-exit floor, the cross-encoder has nothing
-        # strong to work with — running it costs 50-200ms to confirm
-        # what `_build_results`'s `dense_threshold` filter would reject
-        # anyway. Saves the dominant per-query cost on truly-empty
-        # queries that slipped past the vocab preflight. Only applied
-        # when rerank is requested; without the cross-encoder there is
-        # no expensive op to short-circuit, and the historical empty-
-        # result return spuriously dropped weak-dense queries that the
-        # K=20 agent-consumption metric would have credited.
-        if self._dense_early_exit(fused, dense_score_by_rowid):
-            # Skip the cross-encoder but fall through to the fused order (return
-            # None, NOT []). Under default-on rerank this runs on every query; a
-            # weak-dense query whose top fused candidates came from BM25 has
-            # dense_score 0.0 for them, so returning [] would emit EMPTY results
-            # even when BM25 found the answer. None = "rerank not worth it here,
-            # keep the cheap fusion order" — a latency optimization, never a drop.
+        # The validated alternate mode is `off`, which keeps fused order.
+        if resolve_rerank_mode() != 'replace':
             return None
         t = time.perf_counter()
         reranked = self._rerank(query_text, fused, top_k=top_k)
