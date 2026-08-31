@@ -15,6 +15,12 @@ from daecore.cli import exit_codes
 from daecore.cli.parser.handlers import LazyHandler as lazy
 from daecore.cli.parser.visibility import _USER_SCOPE_ONLY_COMMANDS
 
+# A daemon-backed command can return just before its server-side operation
+# scope releases the shared lease. Deep Doctor takes the exclusive observation
+# lease, so give that ordinary handoff a short bound without waiting on a real
+# long-running operation.
+_DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC = 2.0
+
 
 # Noun-group dispatch: each leaf stamps one deferred handler during parser
 # construction, and these routers call only the selected leaf.
@@ -386,7 +392,11 @@ def _dispatch() -> int:
     with operation_scope(
         operation_type,
         initiator=Initiator.CLI,
-        timeout_sec=(0.0 if operation_type == "daecore.cli.doctor.deep" else None),
+        timeout_sec=(
+            _DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC
+            if operation_type == "daecore.cli.doctor.deep"
+            else None
+        ),
         trace_expected_refusals=not observation_only,
         trace_routine_lifecycle=not observation_only,
         trace_failures=not observation_only,
