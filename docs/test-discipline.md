@@ -98,9 +98,10 @@ the matching profile through `scripts/verify_installation.py`:
   or treats the operator installation as its predecessor. A supported baseline
   must expose both local-source update and the admission handoff needed by an
   offline child migration; older baselines are refused before state is seeded.
-  The sandbox predecessor completes normal workspace and index setup and proves
-  a readable served generation before update, so the gate never manufactures
-  an invalid baseline and blames the candidate for refusing it.
+  The sandbox predecessor completes workspace and index setup through its
+  public install-plus-absorb path and proves a readable served generation
+  before update, so the gate never manufactures an invalid baseline and blames
+  the candidate for refusing it.
   Promotion uses the public `--no-restart` path, proves migration and an
   identical no-op update with no daemon racing them, then requires a separate
   public candidate restart. If the cut requires an operator-run migration that

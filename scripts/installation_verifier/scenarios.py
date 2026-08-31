@@ -368,6 +368,10 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
         "--host",
         "codex",
         "--skip",
+        "absorb",
+        "--skip",
+        "refresh",
+        "--skip",
         "doctor",
         timeout=2400,
         accept=(0, 4),
@@ -377,11 +381,19 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
         name="baseline_host_setup",
         installed=installed,
         proof=(
-            "baseline install converged its workspace, models, index, and "
-            "isolated Codex host"
+            "baseline install converged models and the isolated Codex host"
         ),
     )
     if not host_ready:
+        return False
+
+    absorbed = drive.run("absorb", str(drive.box.workspace), timeout=2400)
+    drive.step(
+        "baseline_workspace_absorbed",
+        absorbed,
+        proof="the predecessor registered and indexed its synthetic workspace",
+    )
+    if not absorbed.ok:
         return False
 
 
@@ -456,6 +468,7 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
     )
     return bool(
         remembered.ok
+        and absorbed.ok
         and chunk_count is not None
         and memory_ok
         and quiesced
