@@ -89,7 +89,9 @@ the matching profile through `scripts/verify_installation.py`:
   wheel into a disposable pipx home, converges an isolated Codex host, proves
   the first MCP recall call succeeds once without a verifier retry, writes and
   reads back synthetic memory, seals a bounded Deep Doctor campaign, and proves
-  shutdown. It deliberately skips model download and corpus construction.
+  shutdown. It deliberately skips model download and corpus construction. A
+  quick receipt proves a fresh install only; it never authorizes promotion over
+  an existing installation.
 - `--profile update --baseline-manifest PATH` is required when an update,
   setup, schema, storage, migration, or activation change depends on prior
   installed state. The baseline is explicit; the verifier never guesses a tag
@@ -98,7 +100,11 @@ the matching profile through `scripts/verify_installation.py`:
   offline child migration; older baselines are refused before state is seeded.
   Promotion uses the public `--no-restart` path, proves migration and an
   identical no-op update with no daemon racing them, then requires a separate
-  public candidate restart.
+  public candidate restart. If the cut requires an operator-run migration that
+  intentionally lives outside the product, rehearse that exact predecessor,
+  migration, update, and readback in an isolated home as a separate recorded
+  gate. The update profile does not turn an external migration into product
+  code or silently assume it happened.
 - `--profile release` retains the full cold lifecycle and measurement contract.
   It bypasses the reusable model cache, refuses the weak encryption fallback,
   and on Windows requires a read-back of the sandbox's DPAPI-sealed key. The

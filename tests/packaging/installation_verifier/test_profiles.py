@@ -30,17 +30,174 @@ def box(tmp_path, monkeypatch):
         sandbox.remove(made)
 
 
+def _doctor_areas() -> list[dict[str, object]]:
+    return [
+        {
+            "name": name,
+            "verdict": "pass",
+            "checks": [{
+                "id": f"health.{index}",
+                "verdict": "pass",
+                "reason_code": None,
+                "evidence_digest": f"{index + 1:064x}",
+            }],
+        }
+        for index, name in enumerate(scenarios._DOCTOR_AREA_NAMES)
+    ]
+
+
+def _deep_doctor_payload(*, verdict: str = "pass") -> dict[str, object]:
+    return {
+        "schema_version": 4,
+        "command": "doctor",
+        "tier": "deep",
+        "completed": True,
+        "verdict": verdict,
+        "evidence_persisted": True,
+        "areas": _doctor_areas(),
+        "scan": {
+            "scan_id": "DS-test",
+            "completeness": "complete",
+            "baseline_digest": "a" * 64,
+            "seal_digest": "b" * 64,
+            "providers": [
+                {
+                    "health_id": f"health.{index}",
+                    "provider_id": f"provider.{index}",
+                    "terminal": "observed",
+                    "verdict": "pass",
+                    "identity_digest": "c" * 64,
+                    "evidence_digest": f"{index + 1:064x}",
+                }
+                for index in range(9)
+            ],
+        },
+    }
+
+
 def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> None:
     assert profiles.names() == ("quick", "update", "release")
     assert profiles.resolve("quick").use_model_blob_cache is False
     assert profiles.resolve("quick").allow_weak_encryption is True
     assert profiles.resolve("update").requires_baseline is True
+    assert "candidate_deep_doctor" in profiles.resolve("update").scenarios
+    assert "candidate_doctor_evidence_current" in profiles.resolve("update").scenarios
     assert profiles.resolve("release").use_model_blob_cache is False
     assert profiles.resolve("release").allow_weak_encryption is False
     assert profiles.resolve("quick").measurements == ()
     assert "recall_warm" in profiles.resolve("release").measurements
     with pytest.raises(ValueError, match="unknown installation-verifier profile"):
         profiles.resolve("receipt-label-that-runs-whatever")
+
+
+def test_update_doctor_readback_rejects_stale_evidence_after_deep() -> None:
+    areas = _doctor_areas()
+    areas[0]["verdict"] = "failed"
+    areas[0]["checks"][0].update({
+        "verdict": "failed",
+        "reason_code": "evidence_stale",
+    })
+
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("daecore", "doctor", "--json"),
+                returncode=1,
+                stdout=json.dumps({
+                    "schema_version": 4,
+                    "command": "doctor",
+                    "tier": "standard",
+                    "completed": True,
+                    "verdict": "failed",
+                    "areas": areas,
+                }),
+                stderr="",
+                duration_ms=1.0,
+                accept=(0, 1),
+            )
+
+    _outcome, current, evidence = scenarios._standard_doctor_has_current_evidence(
+        Drive(), expected_evidence={"health.0": f"{1:064x}"},
+    )
+
+    assert current is False
+    assert evidence["missing_or_stale_checks"] == ["health.0"]
+
+
+def test_update_deep_doctor_rejects_a_complete_but_unhealthy_campaign() -> None:
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("daecore", "doctor", "--deep", "--json"),
+                returncode=1,
+                stdout=json.dumps(_deep_doctor_payload(verdict="failed")),
+                stderr="",
+                duration_ms=1.0,
+                accept=(0, 1),
+            )
+
+    _outcome, healthy, evidence = scenarios._deep_doctor_readback(
+        Drive(), require_healthy=True,
+    )
+
+    assert healthy is False
+    assert evidence["verdict"] == "failed"
+
+
+def test_update_deep_doctor_rejects_an_empty_complete_campaign() -> None:
+    payload = _deep_doctor_payload()
+    payload["scan"]["providers"] = []
+
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("daecore", "doctor", "--deep", "--json"),
+                returncode=0,
+                stdout=json.dumps(payload),
+                stderr="",
+                duration_ms=1.0,
+            )
+
+    _outcome, healthy, evidence = scenarios._deep_doctor_readback(
+        Drive(), require_healthy=True,
+    )
+
+    assert healthy is False
+    assert evidence["provider_count"] == 0
+
+
+def test_update_standard_doctor_rejects_a_current_real_fault() -> None:
+    areas = _doctor_areas()
+    areas[0]["verdict"] = "failed"
+    areas[0]["checks"][0].update({
+        "verdict": "failed",
+        "reason_code": "runtime_pointer_invalid",
+    })
+
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("daecore", "doctor", "--json"),
+                returncode=1,
+                stdout=json.dumps({
+                    "schema_version": 4,
+                    "command": "doctor",
+                    "tier": "standard",
+                    "completed": True,
+                    "verdict": "failed",
+                    "areas": areas,
+                }),
+                stderr="",
+                duration_ms=1.0,
+                accept=(0, 1),
+            )
+
+    _outcome, current, evidence = scenarios._standard_doctor_has_current_evidence(
+        Drive(), expected_evidence={"health.0": f"{1:064x}"},
+    )
+
+    assert current is False
+    assert evidence["deep_evidence_matches"] == 1
 
 
 def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
@@ -472,6 +629,24 @@ def test_managed_runtime_probe_returns_only_a_real_candidate_python(
     assert drive.active_runtime_python() == python
 
 
+def test_noop_runtime_identity_changes_when_installed_bytes_change(tmp_path) -> None:
+    python = tmp_path / "runtime" / "Scripts" / "python.exe"
+    package = tmp_path / "runtime" / "Lib" / "site-packages" / "daecore"
+    python.parent.mkdir(parents=True)
+    package.mkdir(parents=True)
+    python.touch()
+    module = package / "example.py"
+    module.write_text("VALUE = 1\n", encoding="utf-8")
+
+    before = scenarios._installed_payload_identity(python)
+    module.write_text("VALUE = 2\n", encoding="utf-8")
+    after = scenarios._installed_payload_identity(python)
+
+    assert before is not None
+    assert after is not None
+    assert before != after
+
+
 def test_update_refuses_an_incapable_baseline_before_creating_state(
     tmp_path,
     monkeypatch,
@@ -566,7 +741,12 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
 
         def run(self, *args, **_kwargs):
             calls.append(args)
-            output = 'promotaris' if args[:3] == ('memory', 'map', '--all') else ''
+            output = (
+                '{"ok":true,"items":[{"channel":"memory",'
+                '"excerpt":"promotaris"}]}'
+                if args[:4] == ('search', 'promotaris', '--type', 'memory')
+                else ''
+            )
             return runner.Outcome(
                 command=('daecore', *args),
                 returncode=0,
@@ -593,10 +773,113 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
     )
 
     assert scenarios._seed_update_baseline(Drive(), token='promotaris') is True
+    assert calls[2] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-2:] == [('disable',), ('enable',)]
     assert rows[-1][0] == 'baseline_daemon_quiesced'
     assert rows[-1][1]['status'] == STATUS_PASSED
     assert rows[-1][1]['data']['port_free'] is True
+
+
+def test_update_keeps_the_daemon_down_until_noop_proof_then_checks_doctor(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='candidate'\n")
+    calls = []
+    rows = []
+    active_python = tmp_path / "python.exe"
+
+    class Drive:
+        receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
+
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            if args == ("update", "--help"):
+                output = "usage: daecore update --source PATH"
+            elif args[0] == "update":
+                output = "Daecore is already up to date" if len([
+                    call for call in calls if call and call[0] == "update"
+                ]) > 2 else "Daecore is updated"
+            elif args == ("search", "promotaris", "--type", "memory", "--json"):
+                assert ("restart",) in calls
+                output = json.dumps({
+                    "ok": True,
+                    "items": [{"channel": "memory", "excerpt": "promotaris"}],
+                })
+            elif args == ("doctor", "--deep", "--json"):
+                output = json.dumps(_deep_doctor_payload())
+            elif args == ("doctor", "--json"):
+                output = json.dumps({
+                    "schema_version": 4,
+                    "command": "doctor",
+                    "tier": "standard",
+                    "completed": True,
+                    "verdict": "pass",
+                    "areas": _doctor_areas(),
+                })
+            else:
+                output = ""
+            return runner.Outcome(
+                command=("daecore", *args),
+                returncode=0,
+                stdout=output,
+                stderr="",
+                duration_ms=1.0,
+                accept=kwargs.get("accept", (0,)),
+            )
+
+        def probe_python(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("python", "-c"),
+                returncode=0,
+                stdout="UPDATE-HANDOFF-OK\n",
+                stderr="",
+                duration_ms=1.0,
+            )
+
+        def active_runtime_python(self):
+            return active_python
+
+        def verify_installed_distribution(self, **_kwargs):
+            return None
+
+        def prove_not_shadowed(self, **_kwargs):
+            return None
+
+        def prove_payload_equivalence(self, *_args, **_kwargs):
+            return None
+
+        def step(self, *_args, **_kwargs):
+            return None
+
+        def record(self, name, **fields):
+            rows.append((name, fields))
+
+        def retain_for_diagnosis(self, *_args, **_kwargs):
+            pytest.fail("a passing update must not retain diagnosis state")
+
+    monkeypatch.setattr(scenarios, "_seed_update_baseline", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        scenarios, "_installed_payload_identity", lambda _python: "d" * 64,
+    )
+
+    assert scenarios.exercise_update(
+        Drive(),
+        candidate_manifest=tmp_path / "candidate.json",
+        candidate_version="0.2.0",
+        candidate_source=tmp_path,
+    ) is True
+    repeated_index = max(
+        index for index, call in enumerate(calls) if call and call[0] == "update"
+    )
+    restart_index = calls.index(("restart",))
+    search_index = calls.index(("search", "promotaris", "--type", "memory", "--json"))
+    assert repeated_index < restart_index < search_index
+    assert [name for name, _fields in rows[-3:]] == [
+        "post_update_memory_readback",
+        "candidate_deep_doctor",
+        "candidate_doctor_evidence_current",
+    ]
 
 
 class _Receipt:
@@ -674,24 +957,18 @@ class _QuickDrive:
                 "--skip", "refresh", "--skip", "doctor",
             ): "partial installation configured",
             ("remember", "The quoralis marker proves durable installed-runtime readback."): "remembered",
-            ("search", "quoralis", "--json"): json.dumps({
+            ("search", "quoralis", "--type", "memory", "--json"): json.dumps({
                 "ok": True,
                 "items": [{
                     "channel": "memory",
                     "excerpt": "The quoralis marker proves durable readback.",
                 }],
             }),
-            ("doctor", "--deep", "--json"): json.dumps({
-                "completed": True,
-                "evidence_persisted": True,
-                "scan": {"completeness": "complete", "providers": []},
-            }),
+            ("doctor", "--deep", "--json"): json.dumps(_deep_doctor_payload()),
         }
         assert args in outputs
         accepted = _kwargs.get("accept", (0,))
-        returncode = 4 if args[0] == "install" else (
-            1 if args[0] == "doctor" else 0
-        )
+        returncode = 4 if args[0] == "install" else 0
         return runner.Outcome(
             command=("daecore", *args),
             returncode=returncode,

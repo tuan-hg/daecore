@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: update and Doctor now preserve the real command result when a
+  Windows terminal handle disappears (2026-08-31).** A final console flush can
+  no longer turn completed work into an unrelated `OSError`. Standard Doctor
+  now explains that missing or old proof does not itself mean an area is
+  broken, shows when stale proof was last checked, and gives the Deep Doctor
+  refresh action. The installed-update gate now uses the retained memory search
+  surface, keeps the daemon down through its no-op proof, then requires restart,
+  durable readback, a complete Deep campaign, and current ordinary-Doctor
+  evidence.
+
 - **Changed: status, Doctor, integrity proof, and interrupted-operation recovery now have one
   operating model (2026-08-30).** `daecore status` produces one bounded read-only snapshot and no
   longer has a live loop. Standard Doctor reads current materialized evidence without running
