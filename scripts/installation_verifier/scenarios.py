@@ -387,7 +387,9 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
     if not host_ready:
         return False
 
-    absorbed = drive.run("absorb", str(drive.box.workspace), timeout=2400)
+    absorbed = drive.run(
+        "absorb", str(drive.box.workspace), "--yes", timeout=2400,
+    )
     drive.step(
         "baseline_workspace_absorbed",
         absorbed,

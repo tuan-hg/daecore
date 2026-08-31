@@ -781,7 +781,7 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
         'install', '--yes', '--host', 'codex', '--skip', 'absorb',
         '--skip', 'refresh', '--skip', 'doctor',
     )
-    assert calls[1] == ('absorb', str(tmp_path))
+    assert calls[1] == ('absorb', str(tmp_path), '--yes')
     assert calls[2] == ('reports', 'stats', '--json')
     assert calls[4] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-2:] == [('disable',), ('enable',)]
