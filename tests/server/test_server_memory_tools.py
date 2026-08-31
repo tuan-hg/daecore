@@ -187,7 +187,7 @@ class RecallSurfaceTests(unittest.TestCase):
                    return_value=fake_context), \
              patch.object(server, '_search_recall_channels',
                           return_value=([], [], {})), \
-             patch('daecore.memory.store.MemoryStore', autospec=True) as fake_store:
+             patch.object(server, '_get_memory_store', autospec=True) as fake_store:
             fake_store.return_value = types.SimpleNamespace(
                 backend=_InertStoreBackend(),
             )
@@ -213,7 +213,7 @@ class RecallSurfaceTests(unittest.TestCase):
                    return_value=empty_context), \
              patch.object(server, '_search_recall_channels',
                           return_value=([], [], {})), \
-             patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(server, '_get_memory_store', autospec=True):
             body = server.recall('topic with no evidence')
         self.assertIn('No relevant evidence was returned for this query.', body)
         # A zero result carries its own diagnosis metadata rather than a
@@ -240,7 +240,7 @@ class RecallSurfaceTests(unittest.TestCase):
         # rows, so the composer falls back to the lexical scorer over the
         # store — the path a just-acknowledged write travels before its
         # derived projection lands.
-        with patch('daecore.memory.store.MemoryStore', return_value=FakeStore()), \
+        with patch.object(server, '_get_memory_store', return_value=FakeStore()), \
              patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8):
@@ -287,7 +287,7 @@ class RecallSurfaceTests(unittest.TestCase):
                        return_value=fake_context), \
                  patch.object(server, '_search_recall_channels',
                               return_value=([], [], {})), \
-                 patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(server, '_get_memory_store', autospec=True):
                 server.recall('rank disposition probe')
             lines = _read_query_log(log_path)
         self.assertEqual(len(lines), 1)
@@ -338,7 +338,7 @@ class RecallSurfaceTests(unittest.TestCase):
                        return_value=fake_context), \
                  patch.object(server, '_search_recall_channels',
                               return_value=([], [], {})), \
-                 patch('daecore.memory.store.MemoryStore', autospec=True), \
+             patch.object(server, '_get_memory_store', autospec=True), \
                  patch.object(server, '_get_searcher', return_value=object()), \
                  patch.object(
                      server, '_embed',
@@ -370,7 +370,7 @@ class RecallSurfaceTests(unittest.TestCase):
 
         with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context), \
-             patch('daecore.memory.store.MemoryStore', return_value=FakeStore()), \
+             patch.object(server, '_get_memory_store', return_value=FakeStore()), \
              patch('daecore.memory.search.search_memory', return_value=[]), \
              patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
@@ -397,7 +397,7 @@ class RecallSurfaceTests(unittest.TestCase):
             def list_records(self, *, include_inactive=False):
                 return [marker_like, ordinary]
 
-        with patch('daecore.memory.store.MemoryStore', return_value=FakeStore()), \
+        with patch.object(server, '_get_memory_store', return_value=FakeStore()), \
              patch.object(server, '_search_recall_channels',
                           return_value=([], None, {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8):
@@ -416,7 +416,7 @@ class RecallSurfaceTests(unittest.TestCase):
                    return_value=empty), \
              patch.object(server, '_search_recall_channels',
                           return_value=([], [], {})), \
-             patch('daecore.memory.store.MemoryStore', autospec=True), \
+             patch.object(server, '_get_memory_store', autospec=True), \
              patch.object(server.query_log, 'append_recall') as fake_log:
             server.recall('q', focus='failures', max_results=7)
         fake_log.assert_called_once()
@@ -452,7 +452,7 @@ class RecallSurfaceTests(unittest.TestCase):
                        return_value=empty), \
                  patch.object(server, '_search_recall_channels',
                               return_value=([], [], {})), \
-                 patch('daecore.memory.store.MemoryStore', autospec=True), \
+             patch.object(server, '_get_memory_store', autospec=True), \
                  patch.object(server.query_log, 'append_recall') as fake_log:
                 if focus is None:
                     server.recall('q')
@@ -470,7 +470,7 @@ class RecallSurfaceTests(unittest.TestCase):
                    return_value=empty) as fake_retrieve, \
              patch.object(server, '_search_recall_channels',
                           return_value=([], [], {})), \
-             patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(server, '_get_memory_store', autospec=True):
             # Non-int (e.g. None) clamps to the per-tool default.
             server.recall('q', max_results=None)
             self.assertEqual(fake_retrieve.call_args.kwargs['limit'], 10)
@@ -535,7 +535,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.store.MemoryStore', autospec=True), \
+             patch.object(server, '_get_memory_store', autospec=True), \
              patch('daecore.memory.as_of.apply_as_of',
                    return_value=([], 0, 0, 0)) as fake_apply, \
              patch('daecore.memory.as_of.resolve_history',
@@ -557,7 +557,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.store.MemoryStore', autospec=True), \
+             patch.object(server, '_get_memory_store', autospec=True), \
              patch('daecore.memory.as_of.apply_as_of',
                    return_value=([], 0, 0, 0)) as fake_apply, \
              patch('daecore.memory.as_of.resolve_history',
@@ -617,7 +617,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory), \
-             patch('daecore.memory.store.MemoryStore', autospec=True), \
+             patch.object(server, '_get_memory_store', autospec=True), \
              patch('daecore.memory.as_of.apply_as_of', return_value=([], 0, 0, 0)), \
              patch('daecore.memory.as_of.resolve_history',
                    return_value=(list(memory['items']), 0, 0, 0)), \
@@ -655,7 +655,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory), \
-             patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(server, '_get_memory_store', autospec=True):
             body = server.recall('q')
 
         banner = body.splitlines()[0]
@@ -674,7 +674,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
-             patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(server, '_get_memory_store', autospec=True):
             server.recall('q')
             server.recall('q')
 
@@ -693,7 +693,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
-             patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(server, '_get_memory_store', autospec=True):
             server.recall('q', max_results=8)
 
         fake_search.assert_called_once()
@@ -731,7 +731,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    side_effect=lambda *a, **kw: (retrievals.append((a, kw)) or memory)), \
              patch('daecore.time_utils.utc_now', return_value=fixed_now), \
-             patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(server, '_get_memory_store', autospec=True):
             general = server.recall('q')
             failures = server.recall('q', focus='failures')
 
@@ -799,7 +799,7 @@ class RecallBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory_context), \
-             patch('daecore.memory.store.MemoryStore', autospec=True), \
+             patch.object(server, '_get_memory_store', autospec=True), \
              patch('daecore.observability.query_log.append_recall',
                    side_effect=lambda **kwargs: logged.update(kwargs)):
             server.recall('q', max_results=2)
@@ -833,8 +833,11 @@ class RecallBudgetTests(unittest.TestCase):
         with patch.object(server, '_search_recall_channels',
                           return_value=(corpus, [], {})), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.memory.store.MemoryStore',
-                   side_effect=PermissionError('store lock denied')):
+             patch.object(
+                 server,
+                 '_get_memory_store',
+                 side_effect=PermissionError('store lock denied'),
+             ):
             body = server.recall('q')
 
         # Degrade-not-crash: the tool must still return a well-formed packet
@@ -874,7 +877,7 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
              patch.object(self._server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=self._empty_memory), \
-             patch('daecore.memory.store.MemoryStore', autospec=True):
+             patch.object(self._server, '_get_memory_store', autospec=True):
             return self._server.recall('q', **kwargs)
 
     def test_unresolved_workspace_surfaces_the_notice(self):

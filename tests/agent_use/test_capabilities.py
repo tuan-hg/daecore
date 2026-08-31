@@ -374,7 +374,9 @@ def test_runtime_posture_fails_closed_for_unproven_optional_features(tmp_path) -
     assert snapshot.capability("host.integration").posture_reason == "missing_intent"
     assert snapshot.capability("models.acceleration").posture is AdoptionPosture.UNAVAILABLE
     assert snapshot.capability("continuity.recall").posture is AdoptionPosture.CALLABLE
-    assert snapshot.capability("event.integrity").posture is AdoptionPosture.SUGGEST_ONLY
+    event_integrity = snapshot.capability("event.integrity")
+    assert event_integrity.posture is AdoptionPosture.REPORT_ONLY
+    assert event_integrity.operator_assisted is False
 
 
 def test_invalid_intent_is_not_misreported_as_merely_missing(tmp_path) -> None:
