@@ -339,7 +339,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
     )
 
     deep = drive.run(
-        "doctor", "--deep", "--json", "--no-repair",
+        "doctor", "--deep", "--json",
         timeout=2400,
         accept=(0, 1),
     )

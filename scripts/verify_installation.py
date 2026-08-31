@@ -560,10 +560,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
             detail='remember exited zero but provisioned no store',
         )
 
-    # `--all` because the bare verb renders a composition dashboard rather than
-    # records: asserting content against that surface would fail on a healthy
-    # installation, and accepting its exit code would prove nothing.
-    listing = drive.run('memory', 'map', '--all')
+    listing = drive.run('search', 'zarvintel', '--type', 'memory')
     drive.step(
         'memory_read_back',
         listing,
@@ -1025,7 +1022,7 @@ def _exercise_forget(drive: runner.Runner) -> None:
     )
     drive.assert_names(
         'memory_survives_a_refused_forget',
-        drive.run('memory', 'map', '--all'),
+        drive.run('search', 'zarvintel', '--type', 'memory'),
         'zarvintel',
         why='a refused forget still removed the memory it named',
     )
@@ -1034,59 +1031,6 @@ def _exercise_forget(drive: runner.Runner) -> None:
         drive.run('forget', 'status', '--json'),
         '"requests":[]',
         why='a refused forget left an operation pending',
-    )
-
-
-def _assert_one_side(
-    drive: runner.Runner, applied: runner.Outcome, side_token: str | None,
-) -> None:
-    """Check the recovered home against the side the recovery said it chose.
-
-    A rollback has to leave the post-checkpoint memory in place; a roll
-    forward has to remove it. A home holding metadata from one side and
-    project stores from the other would disagree with whichever it named.
-    """
-    if side_token is None:
-        return
-    try:
-        payload = json.loads(applied.stdout or '{}')
-    except json.JSONDecodeError:
-        payload = None
-    # The product itself renders `disposition or kind`: a decision
-    # without a side (clear-intent-only, abort-provisional-entry)
-    # legitimately carries no disposition, and then the kind is the
-    # answer.
-    named = None
-    if isinstance(payload, dict):
-        named = payload.get('disposition') or payload.get('kind')
-    expected = {'roll_back': True, 'roll_forward': False}.get(named)
-    if expected is None:
-        drive.receipt.open_claim(
-            name='interrupted_restore_side_consistency',
-            status=STATUS_NOT_RUN,
-            reason=(
-                f'the recovery answered {named!r}, which names no side '
-                'this profile can check the home against'
-                if named
-                else 'the recovery output held no readable decision'
-            ),
-        )
-        return
-    listing = drive.run('memory', 'map', '--all')
-    present = side_token.lower() in (listing.stdout + listing.stderr).lower()
-    agrees = listing.accepted and present == expected
-    if not agrees:
-        drive.retain_for_diagnosis(listing)
-    drive.record(
-        'recovered_home_is_on_exactly_one_side',
-        status=STATUS_PASSED if agrees else STATUS_FAILED,
-        detail=(
-            f'the home matches the {named} the recovery reported'
-            if agrees
-            else f'the recovery reported {named}, but the memory written '
-                 f'after the checkpoint is {"present" if present else "absent"}'
-        ),
-        data=listing.receipt_evidence(),
     )
 
 
@@ -1142,7 +1086,7 @@ def _exercise_custody(drive: runner.Runner) -> bool:
                 status=STATUS_FAILED,
                 detail='restore exited zero but left no store behind',
             )
-        after = drive.run('memory', 'map', '--all')
+        after = drive.run('search', 'zarvintel', '--type', 'memory')
         drive.step(
             'post_restore_read',
             after,
@@ -1178,7 +1122,7 @@ def _exercise_custody(drive: runner.Runner) -> bool:
     if later.ok:
         drive.assert_names(
             'post_checkpoint_memory_is_live',
-            drive.run('memory', 'map', '--all'),
+            drive.run('search', 'quolvane', '--type', 'memory'),
             'quolvane',
             why='the memory written after the checkpoint is not in the live home',
         )
@@ -1191,29 +1135,28 @@ def _exercise_custody(drive: runner.Runner) -> bool:
             required=False,
             proof='a memory written after the checkpoint tells the sides apart',
         )
-        drive.receipt.open_claim(
-            name='interrupted_restore_side_consistency',
-            status=STATUS_NOT_RUN,
-            reason='no post-checkpoint memory exists to tell the two sides apart',
-        )
     return _exercise_interrupted_restore(
-        drive, checkpoint_dir, side_token='quolvane' if later.ok else None,
+        drive,
+        checkpoint_dir,
+        rollback_token="quolvane" if later.ok else None,
     )
 
 
 def _exercise_interrupted_restore(
-    drive: runner.Runner, checkpoint: Path, *, side_token: str | None = None,
+    drive: runner.Runner,
+    checkpoint: Path,
+    *,
+    rollback_token: str | None = None,
 ) -> bool:
-    """Kill a restore with the home torn, then recover through the public verbs.
+    """Kill a restore with the home torn, then prove automatic convergence.
 
     The half-second between replacing canonical metadata and replacing the
     project stores is the one window where the home holds two different
     restores at once. An exception thrown here would be caught by the restore's
     own rollback, so the only way to observe the boundary is to kill the
     process at it — which is what the installed package's crashpoint seam is
-    for. The claim under test is that no later read mistakes the torn home for
-    a finished restore, and that the operator's own recovery settles the home on
-    the side it reports choosing.
+    for. The claim under test is that status reports the fenced owner and the
+    next admitted write converges the exact journal before it runs.
     """
     # The crash is the drill, so its exit is the expected answer here and
     # does not belong in a transcript of children that failed.
@@ -1242,22 +1185,20 @@ def _exercise_interrupted_restore(
         # Nothing was torn, so nothing was left armed.
         return True
 
-    # A home with recovery owed is reported with DRIFT, which is the state
-    # this drill just created: reading that as a failed command would make the
-    # claim passable only on a run where the tear went unnoticed.
-    fenced = drive.run('maintenance', 'status', '--json', accept=(0, 3))
-    try:
-        posture = json.loads(fenced.stdout or '{}')
-    except json.JSONDecodeError:
-        posture = None
-    # This surface names the fenced OPERATION; the journal kind belongs to
-    # `maintenance recover`, which the next call checks.
+    # Status is the read-only operating view. It names the owner and action but
+    # does not mutate or expose an internal recovery command.
+    fenced = drive.run('status', '--json')
+    posture = _json_object(fenced)
+    maintenance = (
+        posture.get('maintenance') if isinstance(posture, dict) else None
+    )
     reported = bool(
         fenced.accepted
-        and isinstance(posture, dict)
-        and posture.get('active')
-        and posture.get('recovery_required')
-        and 'store.restore' in str(posture.get('operation') or '')
+        and isinstance(maintenance, dict)
+        and maintenance.get('active')
+        and maintenance.get('recovery_required')
+        and 'store.restore' in str(maintenance.get('operation') or '')
+        and maintenance.get('action')
     )
     if not reported:
         drive.retain_for_diagnosis(fenced)
@@ -1265,86 +1206,73 @@ def _exercise_interrupted_restore(
         'torn_home_is_fenced_not_reported_done',
         status=STATUS_PASSED if reported else STATUS_FAILED,
         detail=(
-            'the torn home reports an armed barrier over the restore operation'
+            'status reports the armed restore barrier and its owner action'
             if reported
-            else 'the interrupted restore left no barrier naming the restore'
+            else 'status did not name the interrupted restore and its action'
         ),
         data=fenced.receipt_evidence(),
     )
-    # A preview that finds recovery owed answers with DRIFT and changes
-    # nothing; that is the whole point of previewing, so it is the pass here.
-    # Success is NOT accepted: the drill just tore the home, so a preview
-    # reporting nothing owed would mean the interruption went unnoticed.
-    previewed = drive.run('maintenance', 'recover', '--json', accept=(3,))
-    preview_payload = _json_object(previewed)
-    preview_valid = bool(
-        previewed.accepted
-        and preview_payload
-        and preview_payload.get('applied') is False
-        and preview_payload.get('recovered') is False
-        and preview_payload.get('journal_kind') == 'store-restore-v1'
-        and preview_payload.get('operation_type') == 'daecore.cli.store.restore'
+    # The next admitted write must first converge the exact journal-proven
+    # recovery and only then commit its own content.
+    trigger = drive.run(
+        'remember',
+        'The autorestalis marker proves automatic interrupted restore recovery.',
+        timeout=900,
     )
-    if not preview_valid:
-        drive.retain_for_diagnosis(previewed)
+    recovered = trigger.accepted
+    if not recovered:
+        drive.retain_for_diagnosis(trigger)
     drive.record(
-        'recovery_action_is_derived_before_it_is_applied',
-        status=STATUS_PASSED if preview_valid else STATUS_FAILED,
+        'recovery_applied_on_next_admitted_write',
+        status=STATUS_PASSED if recovered else STATUS_FAILED,
         detail=(
-            'recovery previewed the interrupted restore without applying it'
-            if preview_valid
-            else 'recovery preview did not identify the interrupted restore'
+            'the next write converged recovery before committing'
+            if recovered
+            else 'the next write could not converge interrupted restore recovery'
         ),
-        data=previewed.receipt_evidence(),
-        duration_ms=previewed.duration_ms,
+        data=trigger.receipt_evidence(),
+        duration_ms=trigger.duration_ms,
     )
-    applied = drive.run('maintenance', 'recover', '--apply', '--json', timeout=900)
-    applied_payload = _json_object(applied)
-    applied_valid = bool(
-        applied.accepted
-        and applied_payload
-        and applied_payload.get('applied') is True
-        and applied_payload.get('recovered') is True
-        and applied_payload.get('journal_kind') == 'store-restore-v1'
-        and applied_payload.get('operation_type') == 'daecore.cli.store.restore'
-    )
-    if not applied_valid:
-        drive.retain_for_diagnosis(applied)
-    drive.record(
-        'recovery_applied',
-        status=STATUS_PASSED if applied_valid else STATUS_FAILED,
-        detail=(
-            'the derived interrupted-restore recovery was applied'
-            if applied_valid
-            else 'recovery did not report applying the interrupted restore'
-        ),
-        data=applied.receipt_evidence(),
-        duration_ms=applied.duration_ms,
-    )
-    _assert_one_side(drive, applied, side_token)
-    # The read-back that matters: the home has to be one side of the restore,
-    # and the memory written before the checkpoint is on both sides — so its
-    # absence means the recovery lost governed state rather than settling it.
+    # The read-back that matters: the pre-checkpoint memory exists on both
+    # valid sides, and the post-recovery marker proves the new write landed.
     drive.assert_names(
         'recovered_home_holds_governed_state',
-        drive.run('memory', 'map', '--all'),
+        drive.run('search', 'zarvintel', '--type', 'memory'),
         'zarvintel',
         why='recovery left a readable home without the memory both sides hold',
     )
-    # A home owing recovery answers DRIFT(3) -- the fenced call above
-    # accepts 3 for exactly that reason. But exit zero alone cannot prove
-    # the barrier fell: an armed fence with no recovery owed also exits
-    # zero. Read the posture the command reports instead.
-    settled = drive.run('maintenance', 'status', '--json')
-    try:
-        posture = json.loads(settled.stdout or '{}')
-    except json.JSONDecodeError:
-        posture = None
+    if rollback_token is None:
+        drive.receipt.open_claim(
+            name='interrupted_restore_side_consistency',
+            status=STATUS_NOT_RUN,
+            reason='no post-checkpoint memory exists to identify the rollback side',
+        )
+    else:
+        drive.assert_names(
+            'recovered_home_matches_rollback_side',
+            drive.run('search', rollback_token, '--type', 'memory'),
+            rollback_token,
+            why=(
+                'automatic restore recovery did not preserve the post-checkpoint '
+                'memory from the proved predecessor side'
+            ),
+        )
+    drive.assert_names(
+        'post_recovery_write_is_readable',
+        drive.run('search', 'autorestalis', '--type', 'memory'),
+        'autorestalis',
+        why='the write that triggered recovery was not durable afterward',
+    )
+    settled = drive.run('status', '--json')
+    posture = _json_object(settled)
+    maintenance = (
+        posture.get('maintenance') if isinstance(posture, dict) else None
+    )
     cleared = bool(
         settled.accepted
-        and isinstance(posture, dict)
-        and not posture.get('active')
-        and not posture.get('recovery_required')
+        and isinstance(maintenance, dict)
+        and not maintenance.get('active')
+        and not maintenance.get('recovery_required')
     )
     if not cleared:
         drive.retain_for_diagnosis(settled)

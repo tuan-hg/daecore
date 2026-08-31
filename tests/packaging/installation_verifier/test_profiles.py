@@ -681,7 +681,7 @@ class _QuickDrive:
                     "excerpt": "The quoralis marker proves durable readback.",
                 }],
             }),
-            ("doctor", "--deep", "--json", "--no-repair"): json.dumps({
+            ("doctor", "--deep", "--json"): json.dumps({
                 "completed": True,
                 "evidence_persisted": True,
                 "scan": {"completeness": "complete", "providers": []},

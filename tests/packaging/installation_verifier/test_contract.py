@@ -746,6 +746,68 @@ def test_an_exit_zero_command_that_proved_nothing_is_kept_for_diagnosis(
     assert drive.failures == [outcome]
 
 
+def test_interrupted_restore_proves_the_registered_rollback_side(
+    verify_installation,
+    tmp_path,
+) -> None:
+    checked = []
+    status_payloads = iter((
+        {
+            'maintenance': {
+                'active': True,
+                'recovery_required': True,
+                'operation': 'daecore.cli.store.restore',
+                'action': 'retry the owning command',
+            },
+        },
+        {
+            'maintenance': {
+                'active': False,
+                'recovery_required': False,
+            },
+        },
+    ))
+
+    class FakeReceipt:
+        def open_claim(self, **fields):
+            checked.append(('claim', fields['name']))
+
+    class FakeDrive:
+        receipt = FakeReceipt()
+
+        def run(self, *args, **kwargs):
+            if args[:2] == ('store', 'restore'):
+                return runner.Outcome(
+                    tuple(args), 97, '', '', 1.0, accept=kwargs.get('accept', (0,)),
+                )
+            if args == ('status', '--json'):
+                return runner.Outcome(
+                    tuple(args), 0, json.dumps(next(status_payloads)), '', 1.0,
+                )
+            if args[0] == 'search':
+                return runner.Outcome(tuple(args), 0, args[1], '', 1.0)
+            return runner.Outcome(tuple(args), 0, 'remembered', '', 1.0)
+
+        def assert_names(self, name, outcome, expected, **_kwargs):
+            assert outcome.accepted
+            assert expected in outcome.stdout
+            checked.append((name, expected))
+
+        def record(self, *_args, **_kwargs):
+            return None
+
+        def retain_for_diagnosis(self, outcome):
+            raise AssertionError(f'unexpected failure: {outcome}')
+
+    assert verify_installation._exercise_interrupted_restore(
+        FakeDrive(),
+        tmp_path / 'checkpoint',
+        rollback_token='quolvane',
+    )
+    assert ('recovered_home_matches_rollback_side', 'quolvane') in checked
+    assert ('claim', 'interrupted_restore_side_consistency') not in checked
+
+
 @pytest.mark.parametrize(
     ('keep_sandbox', 'expected_exit', 'cleanup_event'),
     [
