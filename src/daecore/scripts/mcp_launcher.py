@@ -1202,11 +1202,15 @@ def _wait_for_daemon(
     adopt_compatible: bool = False,
     spawned_process: object | None = None,
 ) -> bool:
-    """Poll until TCP is bound, ownership is trusted, and health responds.
+    """Poll until TCP, ownership, health, and startup publication are ready.
 
     TCP can bind before the daemon's pidfile writer replaces stale state.
     Waiting for the same trust predicate used before proxying prevents a
-    false ownership failure immediately after a successful spawn.
+    false ownership failure immediately after a successful spawn. The
+    pidfile writer also launches background services before releasing the
+    external STARTUP lease. Waiting for that release prevents a successful
+    restart or MCP demand-start from handing its very next request to a
+    daemon that still refuses normal admission as startup maintenance.
 
     ``adopt_compatible`` is forwarded to ``_daemon_alive_and_trusted``: True on
     the reconnect/adoption path so a post-update daemon of the same protocol is
@@ -1217,9 +1221,10 @@ def _wait_for_daemon(
     while time.monotonic() < deadline:
         if not tcp_seen and _tcp_alive(host, port, timeout=1.0):
             tcp_seen = True
-        if tcp_seen and _daemon_alive_and_trusted(
+        trusted = tcp_seen and _daemon_alive_and_trusted(
             host, port, explicit_url=explicit_url, adopt_compatible=adopt_compatible,
-        ):
+        )
+        if trusted and (explicit_url or _startup_lease_released()):
             return True
         if (
             spawned_process is not None
@@ -1238,6 +1243,21 @@ def _wait_for_daemon(
             return False
         time.sleep(0.25)
     return False
+
+
+def _startup_lease_released() -> bool:
+    """Whether the local daemon finished its guarded startup publication."""
+    from daecore.daemon.lifecycle_gate import (
+        LifecycleGateError,
+        read_lifecycle_decision,
+    )
+
+    try:
+        return not read_lifecycle_decision().active
+    except (LifecycleGateError, OSError):
+        # Readiness is a positive proof. An unreadable control lease cannot
+        # turn a still-starting daemon into a successful restart or MCP route.
+        return False
 
 
 def _is_spawn_process_monitor(value: object) -> bool:

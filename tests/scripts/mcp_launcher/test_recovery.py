@@ -74,6 +74,24 @@ def test_wait_for_daemon_waits_for_trusted_and_healthy_daemon(monkeypatch, tmp_p
     assert launcher._wait_for_daemon("127.0.0.1", 7424, timeout_sec=1.0)
 
 
+def test_wait_for_daemon_waits_for_startup_lease_release(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    startup_released = iter([False, True])
+
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(
+        launcher,
+        "_daemon_alive_and_trusted",
+        lambda host, port, explicit_url, adopt_compatible=False: True,
+    )
+    monkeypatch.setattr(
+        launcher, "_startup_lease_released", lambda: next(startup_released),
+    )
+    monkeypatch.setattr(launcher.time, "sleep", lambda seconds: None)
+
+    assert launcher._wait_for_daemon("127.0.0.1", 7424, timeout_sec=1.0)
+
+
 def test_wait_for_daemon_trusts_explicit_url_after_tcp_bind(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
 
@@ -84,6 +102,11 @@ def test_wait_for_daemon_trusts_explicit_url_after_tcp_bind(monkeypatch, tmp_pat
         lambda host, port, adopt_compatible=False: pytest.fail(
             "explicit daemon URL should not require pidfile ownership"
         ),
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_startup_lease_released",
+        lambda: pytest.fail("an explicit URL has no local startup lease"),
     )
 
     assert launcher._wait_for_daemon(
