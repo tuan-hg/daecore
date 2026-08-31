@@ -38,8 +38,8 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
         payload = json.loads(outcome.stdout)
     except (TypeError, ValueError):
         return None
-    index = payload.get("index") if isinstance(payload, dict) else None
-    chunks = index.get("chunks") if isinstance(index, dict) else None
+    totals = payload.get("totals") if isinstance(payload, dict) else None
+    chunks = totals.get("chunks") if isinstance(totals, dict) else None
     if (
         isinstance(payload, dict)
         and payload.get("schema_version") == 1

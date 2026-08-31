@@ -16,19 +16,22 @@ def test_only_a_positive_contracted_index_count_proves_publication() -> None:
         )
 
     assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': True, 'index': {'chunks': 2},
+        'schema_version': 1, 'ok': True, 'totals': {'chunks': 2},
     })) == 2
     assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': True, 'index': {'chunks': 0},
+        'schema_version': 1, 'ok': True, 'totals': {'chunks': 0},
     })) is None
     assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': True, 'index': None,
+        'schema_version': 1, 'ok': True, 'totals': None,
     })) is None
     assert scenarios.published_index_chunks(outcome({
-        'schema_version': 1, 'ok': False, 'index': {'chunks': 2},
+        'schema_version': 1, 'ok': False, 'totals': {'chunks': 2},
     }, returncode=1)) is None
     assert scenarios.published_index_chunks(outcome({
-        'schema_version': 2, 'ok': True, 'index': {'chunks': 2},
+        'schema_version': 2, 'ok': True, 'totals': {'chunks': 2},
+    })) is None
+    assert scenarios.published_index_chunks(outcome({
+        'schema_version': 1, 'ok': True, 'index': {'chunks': 2},
     })) is None
 
 
@@ -155,7 +158,7 @@ def test_provisioned_doctor_runs_after_the_daemon_is_ready(
                 return runner.Outcome(args, 0, json.dumps({
                     'schema_version': 1,
                     'ok': True,
-                    'index': {'chunks': 2},
+                    'totals': {'chunks': 2},
                 }), '', 1.0)
             return runner.Outcome(args, 0, 'zarvintel', '', 1.0)
 

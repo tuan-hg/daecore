@@ -747,7 +747,7 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
                 '{"ok":true,"items":[{"channel":"memory",'
                 '"excerpt":"promotaris"}]}'
                 if args[:4] == ('search', 'promotaris', '--type', 'memory')
-                else '{"schema_version":1,"ok":true,"index":{"chunks":1}}'
+                else '{"schema_version":1,"ok":true,"totals":{"chunks":1}}'
                 if args == ('reports', 'stats', '--json')
                 else ''
             )
