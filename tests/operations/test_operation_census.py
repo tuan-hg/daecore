@@ -211,6 +211,18 @@ def test_absorb_has_one_permissioned_mutation_boundary() -> None:
     assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
 
 
+def test_install_owns_the_refresh_publication_it_composes() -> None:
+    operation_types = CLI_ENTRYPOINT_OPERATION_TYPES["install"]
+    assert operation_types == ("daecore.cli.install",)
+    descriptor = OPERATION_REGISTRY[operation_types[0]]
+    assert descriptor.permits(Authority.CONFIGURATION, Effect.MUTATE)
+    assert descriptor.permits(Authority.HOST_INTEGRATION, Effect.MUTATE)
+    assert descriptor.permits(Authority.CANONICAL_STORE, Effect.MUTATE)
+    assert descriptor.permits(Authority.INDEX_GENERATION, Effect.REPLACE)
+    assert descriptor.permits(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    assert descriptor.resource_claim.profile == "model-heavy"
+
+
 def test_sync_modes_that_restart_declare_runtime_replacement() -> None:
     for operation_type in CLI_ENTRYPOINT_OPERATION_TYPES['sync']:
         descriptor = OPERATION_REGISTRY[operation_type]

@@ -463,17 +463,20 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.INDEX_GENERATION, Effect.OBSERVE),
         ),
     },
-    # Host and configuration writers. `install --confirm-detected` imports
-    # detected native memories into the canonical store as part of first-run
-    # provisioning, so its descriptor carries the store-mutation claim
-    # beyond the host wiring.
+    # Host and configuration writers. Install composes first workspace intake
+    # and refresh in the same admitted operation: it can import native memory,
+    # publish the served index generation, and run refresh's best-effort
+    # superseded-artifact sweep after publication.
     "setup": _HOST_WRITE,
     "install": {
         "claims": _claims(
             (Authority.CONFIGURATION, Effect.MUTATE),
             (Authority.HOST_INTEGRATION, Effect.MUTATE),
             (Authority.CANONICAL_STORE, Effect.MUTATE),
+            (Authority.INDEX_GENERATION, Effect.REPLACE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
         ),
+        "resource": "model-heavy",
     },
     # Runtime replacement.
     "update": _UPDATE_REPLACE,
