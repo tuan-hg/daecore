@@ -1,0 +1,126 @@
+"""One owner action for each actionable Doctor finding."""
+
+from __future__ import annotations
+
+_REASON_ACTIONS = {
+    "acceleration_not_active": "Run `daecore update --accelerator auto`.",
+    "assurance_integrity_failed": (
+        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "assurance_projection_failed": (
+        "Run `daecore doctor --deep`; if the projection still cannot be proven, "
+        "restore a trusted checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "assurance_record_unavailable": (
+        "Run `daecore doctor --deep` from the account that owns the Daecore "
+        "home; if the encrypted record remains unreadable, restore a trusted "
+        "checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "breach_active": (
+        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "classifier_model_unavailable": "Run `daecore models prepare`.",
+    "configuration_authority_invalid": "Run `daecore setup`.",
+    "configuration_authority_missing": "Run `daecore setup`.",
+    "configuration_authority_unreadable": "Run `daecore setup --check`.",
+    "continuity_evidence_invalid": "Reconnect the MCP client.",
+    "continuity_evidence_unavailable": "Run `daecore restart`, then reconnect the MCP client.",
+    "deep_scan_busy": "Retry `daecore doctor --deep` after the active scan finishes.",
+    "event_schema_drift": "Run `daecore doctor --deep` for the exact affected logs.",
+    "event_schema_integrity_failed": (
+        "Preserve the reported event logs and restore them from a trusted backup."
+    ),
+    "event_semantics_unverified": (
+        "Retry `daecore doctor --deep`; if a provider remains unavailable, "
+        "resolve its reported prerequisite before trusting the audit."
+    ),
+    "event_schema_patch_required": "Update Daecore, then run `daecore doctor --deep`.",
+    "host_integration_drift": "Run `daecore setup`.",
+    "host_plan_failed": "Run `daecore setup --check`.",
+    "memory_consistency_failed": "Run `daecore doctor --deep` before changing memory state.",
+    "memory_projection_pending": "Run `daecore sync`.",
+    "model_functional_probe_failed": "Run `daecore models prepare`.",
+    "profile_activation_unfinished": "Run `daecore update --accelerator auto`.",
+    "profile_rebuild_pending": "Run `daecore refresh --all`.",
+    "profile_state_invalid": "Run `daecore update --accelerator auto`.",
+    "profile_suspect_degraded": "Run `daecore update --accelerator auto`.",
+    "plaintext_residue_detected": (
+        "Stop Daecore, review the paths named by `daecore doctor --deep`, "
+        "and remove only confirmed retired plaintext build residue."
+    ),
+    "plaintext_residue_unverified": (
+        "Run `daecore doctor --deep` from an account that can read the named "
+        "paths; do not delete unverified files."
+    ),
+    "recovery_checkpoint_attempt_failed": "Run `daecore store backup`.",
+    "recovery_checkpoint_missing": "Run `daecore store backup`.",
+    "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore store backup`.",
+    "repair_execution_active": "Retry `daecore doctor --deep` after the active operation finishes.",
+    "required_model_missing": "Run `daecore models prepare`.",
+    "reranker_provider_unavailable": "Run `daecore update --accelerator auto`.",
+    "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
+    "retrieval_generation_missing": "Run `daecore refresh --all`.",
+    "runtime_pointer_broken": "Run `daecore update`.",
+    "runtime_provider_execution_failed": "Run `daecore update --accelerator auto`.",
+    "runtime_provider_shadowed": "Run `daecore update --accelerator auto`.",
+    "runtime_provider_unavailable": "Run `daecore update --accelerator auto`.",
+    "service_identity_missing": "Run `daecore restart`.",
+    "service_probe_failed": "Run `daecore restart`.",
+    "service_runtime_stale": "Run `daecore restart`.",
+    "service_unresponsive": "Run `daecore restart`.",
+    "storage_breach_detected": (
+        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "storage_integrity_failed": (
+        "Run `daecore doctor --deep`; if integrity is not proven, restore a "
+        "trusted checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "checkpoint_boundary_invalid": (
+        "Run `daecore doctor --deep` to create and verify a current signed "
+        "boundary; if that fails, restore a trusted checkpoint with "
+        "`daecore store restore CHECKPOINT`."
+    ),
+    "checkpoint_chain_invalid": (
+        "Preserve the Daecore home for investigation, then restore a trusted "
+        "checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "checkpoint_inclusion_failed": (
+        "Preserve the Daecore home for investigation, then restore a trusted "
+        "checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "checkpoint_root_invalid": (
+        "Preserve the Daecore home for investigation, then restore a trusted "
+        "checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+    "checkpoint_signature_invalid": (
+        "Preserve the Daecore home for investigation, then restore a trusted "
+        "checkpoint with `daecore store restore CHECKPOINT`."
+    ),
+}
+
+
+def action_for_reason(reason_code: str | None) -> str | None:
+    """Return the owning command or closed manual action, never a repair alias."""
+    if reason_code in {None, "operator_disabled", "recovery_not_yet_applicable"}:
+        return None
+    action = _REASON_ACTIONS.get(reason_code)
+    if action is not None:
+        return action
+    if reason_code in {
+        "evidence_missing",
+        "evidence_stale",
+        "evidence_stale_grace",
+        "provider_crashed",
+        "provider_invalid",
+        "provider_missing",
+        "provider_planning_failed",
+        "provider_timed_out",
+    }:
+        return "Run `daecore doctor --deep` for current evidence."
+    return None
+
+
+__all__ = ["action_for_reason"]

@@ -365,7 +365,8 @@ class _StoreRestoreRecoveryAdapter:
         )
 
     @staticmethod
-    def apply(config, plan, *, operation_context) -> None:
+    def apply(config, plan, *, operation_context, recovery_fence=None) -> None:
+        del recovery_fence
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
         from daecore.operations.recovery import OperationRecoveryError

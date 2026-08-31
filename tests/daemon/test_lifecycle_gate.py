@@ -341,6 +341,14 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from daecore.cli import daemon_commands, exit_codes
+    from daecore.daemon.maintenance import automatic
+
+    recovery_calls = []
+    monkeypatch.setattr(
+        automatic,
+        "attempt_automatic_maintenance_recovery",
+        lambda: recovery_calls.append("attempted"),
+    )
 
     maintenance = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
@@ -372,6 +380,7 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     assert payload['mode'] == 'maintenance'
     assert payload['operation'] == 'uninstall'
     assert payload['retryable'] is True
+    assert recovery_calls == ["attempted"]
 
 
 def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(

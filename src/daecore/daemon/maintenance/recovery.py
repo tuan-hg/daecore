@@ -36,6 +36,7 @@ from daecore.operations.recovery import (
     OperationRecoveryError,
     apply_operation_recovery,
     finalize_operation_recovery,
+    verify_operation_recovery,
 )
 
 
@@ -390,14 +391,14 @@ def recover_offline_maintenance(
             decision=decision,
         )
         with handle:
-            if (
-                decision.expected_identity_sha256 is None
-                or decision.operation_verification_sha256 is None
-            ):
-                raise MaintenanceFenceError(
-                    "maintenance recovery decision omitted verification identity"
-                )
             if operation_plan is None:
+                if (
+                    decision.expected_identity_sha256 is None
+                    or decision.operation_verification_sha256 is None
+                ):
+                    raise MaintenanceFenceError(
+                        "maintenance recovery decision omitted verification identity"
+                    )
                 handle.resume_recovery(
                     expected_identity_sha256=decision.expected_identity_sha256,
                     operation_verification_sha256=(
@@ -411,11 +412,18 @@ def recover_offline_maintenance(
                         config,
                         operation_plan,
                         operation_context=operation,
+                        recovery_fence=handle,
+                    )
+                    verification = verify_operation_recovery(
+                        config,
+                        operation_plan,
                     )
                     handle.begin_verification(
-                        expected_identity_sha256=decision.expected_identity_sha256,
+                        expected_identity_sha256=(
+                            verification.expected_identity_sha256
+                        ),
                         operation_verification_sha256=(
-                            decision.operation_verification_sha256
+                            verification.operation_verification_sha256
                         ),
                     )
                     finalize_operation_recovery(

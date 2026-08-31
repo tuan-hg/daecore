@@ -538,7 +538,24 @@ def test_operator_recovery_applies_domain_journal_before_reopening(
     monkeypatch.setattr(
         recovery_module,
         "apply_operation_recovery",
-        lambda _config, _plan, *, operation_context: events.append("apply"),
+        lambda _config, _plan, *, operation_context, recovery_fence: events.append(
+            "apply"
+        ),
+    )
+    from daecore.daemon.maintenance.verification import operation_evidence_sha256
+    from daecore.operations.recovery import OperationRecoveryVerification
+
+    expected_verification = operation_evidence_sha256(
+        plan.verification_evidence()
+    )
+
+    monkeypatch.setattr(
+        recovery_module,
+        "verify_operation_recovery",
+        lambda _config, _plan: OperationRecoveryVerification(
+            plan.expected_identity_sha256,
+            expected_verification,
+        ),
     )
     monkeypatch.setattr(
         recovery_module,
@@ -564,6 +581,89 @@ def test_operator_recovery_applies_domain_journal_before_reopening(
 
     assert decision.kind is RecoveryDecisionKind.APPLY_OPERATION_JOURNAL
     assert events == ["apply", "verify", "finalize"]
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+
+
+def test_post_commit_recovery_reobserves_after_the_domain_apply(
+    isolated_control: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
+    _isolate_recovery_io(monkeypatch)
+    monkeypatch.setattr(
+        adjudication_module,
+        "capture_installation_identity",
+        lambda _config: _identity("c"),
+    )
+    plan = OperationRecoveryPlan(
+        request=OperationRecoveryRequest(
+            operation_type=manifest.operation_type,
+            journal_kind=manifest.operation_journal_kind,
+            journal_id=manifest.operation_journal_id,
+            manifest_hash=manifest.manifest_hash,
+            manifest_phase=manifest.phase.value,
+            frozen_identity_sha256=installation_identity_sha256(
+                manifest.frozen_identity
+            ),
+        ),
+        disposition="roll_forward",
+        resume_phase="cutover",
+        expected_identity_sha256=None,
+        artifact_sha256="7" * 64,
+        reason="the journal names one idempotent continuation",
+        verification_mode="post_commit_reobservation",
+    )
+    monkeypatch.setattr(
+        adjudication_module,
+        "inspect_operation_recovery",
+        lambda _config, _request: plan,
+    )
+    events: list[str] = []
+    monkeypatch.setattr(
+        recovery_module,
+        "apply_operation_recovery",
+        lambda _config, _plan, *, operation_context, recovery_fence: events.append(
+            "apply"
+        ),
+    )
+    from daecore.operations.recovery import OperationRecoveryVerification
+
+    selected = _identity("d")
+    monkeypatch.setattr(
+        recovery_module,
+        "verify_operation_recovery",
+        lambda _config, _plan: events.append("domain-verify")
+        or OperationRecoveryVerification(
+            installation_identity_sha256(selected),
+            "e" * 64,
+        ),
+    )
+    monkeypatch.setattr(
+        recovery_module,
+        "finalize_operation_recovery",
+        lambda _config, _plan, *, operation_context: events.append("finalize"),
+    )
+
+    def verify(_config, **kwargs):
+        events.append("fence-verify")
+        return MaintenanceVerification(
+            selected_identity=selected,
+            selected_identity_sha256=kwargs["expected_identity_sha256"],
+            operation_verification_sha256=kwargs[
+                "operation_verification_sha256"
+            ],
+            verification_sha256="f" * 64,
+        )
+
+    monkeypatch.setattr(fence_module, "verify_reopen_state", verify)
+    monkeypatch.setattr(fence_module, "_restart_daemon", lambda: True)
+
+    decision = recover_offline_maintenance(SimpleNamespace(), apply=True)
+
+    assert decision.expected_identity_sha256 is None
+    assert decision.operation_verification_sha256 is None
+    assert events == ["apply", "domain-verify", "fence-verify", "finalize"]
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
 

@@ -78,12 +78,24 @@ class _Sandbox:
 
 
 def _make_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
-    """Materialise a runtime target dir with a fake Python interpreter."""
+    """Materialise a structurally valid managed runtime target."""
     target = home_dir / "runtime" / name
     py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
     py_dir.mkdir(parents=True)
     py = py_dir / ("python.exe" if sys.platform == "win32" else "python")
     py.write_text("")
+    site = (
+        target / "Lib" / "site-packages"
+        if sys.platform == "win32"
+        else target / "lib" / "python3.12" / "site-packages"
+    )
+    package = site / "daecore"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    dist = site / "daecore-1.0.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
+    (dist / "RECORD").write_text("daecore/__init__.py,,\n")
     return target
 
 
@@ -306,6 +318,50 @@ class FindRepairTargetTests(unittest.TestCase):
         with _Sandbox() as home_dir:
             broken = home_dir / "runtime" / "daecore-broken"
             broken.mkdir(parents=True)
+            self.assertIsNone(find_repair_target())
+
+    def test_rejects_a_package_marker_without_distribution_evidence(self):
+        with _Sandbox() as home_dir:
+            target = home_dir / "runtime" / "daecore-corrupt"
+            py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
+            py_dir.mkdir(parents=True)
+            (py_dir / ("python.exe" if sys.platform == "win32" else "python")).write_text("")
+            site = (
+                target / "Lib" / "site-packages"
+                if sys.platform == "win32"
+                else target / "lib" / "python3.12" / "site-packages"
+            )
+            package = site / "daecore"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("")
+
+            self.assertIsNone(find_repair_target())
+
+    def test_rejects_multiple_distribution_evidence_directories(self):
+        with _Sandbox() as home_dir:
+            target = _make_target(home_dir)
+            site = (
+                target / "Lib" / "site-packages"
+                if sys.platform == "win32"
+                else target / "lib" / "python3.12" / "site-packages"
+            )
+            duplicate = site / "daecore-2.0.0.dist-info"
+            duplicate.mkdir()
+            (duplicate / "METADATA").write_text("Name: daecore\nVersion: 2.0.0\n")
+            (duplicate / "RECORD").write_text("daecore/__init__.py,,\n")
+
+            self.assertIsNone(find_repair_target())
+
+    def test_rejects_empty_distribution_record(self):
+        with _Sandbox() as home_dir:
+            target = _make_target(home_dir)
+            site = (
+                target / "Lib" / "site-packages"
+                if sys.platform == "win32"
+                else target / "lib" / "python3.12" / "site-packages"
+            )
+            (site / "daecore-1.0.0.dist-info" / "RECORD").write_text("")
+
             self.assertIsNone(find_repair_target())
 
     def test_orders_by_mtime_not_version_lex(self):

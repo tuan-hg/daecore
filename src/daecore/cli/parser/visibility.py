@@ -66,9 +66,9 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Versioning, update & daemon
     'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
-    # Daemon lifetime is demand-driven: hosts start it, `update`/`sync` restart
-    # it, and doctor repairs it. `restart` stays invocable by exact name for the
-    # findings that print it, but an operator who has to learn it from the help
+    # Daemon lifetime is demand-driven: hosts start it, `update`/`sync` replace
+    # it, and Doctor names `restart` when diagnosis proves it is needed. The
+    # command stays invocable by exact name, but an operator who learns it from help
     # inventory is being handed the daemon to manage by hand.
     'restart': VisibilityClass.DEV_ONLY,
     # Diagnostics
@@ -83,17 +83,10 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # survives only to carry the exact hidden recovery leaf, so it never
     # appears in any help inventory.
     'models': VisibilityClass.INTERNAL,
-    # Recovery remains invocable by exact name from Doctor/refusal guidance,
-    # but it is installation machinery rather than a command family users
-    # should learn from the general or developer help inventory.
-    'maintenance': VisibilityClass.INTERNAL,
     # `serve` is the daemon body itself, spawned by the launcher and relay
     # (name FROZEN). Nobody types it: a hand-started daemon bypasses the spawn
     # guard and the lifecycle lease, so it never appears in any help mode.
     'serve': VisibilityClass.INTERNAL,
-    # Hidden (DEV_ONLY): verify is governance machinery an operator rarely
-    # drives directly.
-    'verify': VisibilityClass.DEV_ONLY,
     # Update probes this exact-runtime bridge. It is machinery, not an
     # operator or developer command, and never appears in help.
     '_drift-plan': VisibilityClass.INTERNAL,
@@ -131,19 +124,6 @@ _MODELS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'prepare': VisibilityClass.INTERNAL,
 }
 
-_MAINTENANCE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'status': VisibilityClass.INTERNAL,
-    'recover': VisibilityClass.INTERNAL,
-}
-
-_VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'events': VisibilityClass.OPERATOR,
-    'chain': VisibilityClass.OPERATOR,
-    'inclusion': VisibilityClass.OPERATOR,
-    'checkpoint': VisibilityClass.OPERATOR,
-    'anchor': VisibilityClass.OPERATOR,
-}
-
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'tier': VisibilityClass.DEV_ONLY,
     'reclassify': VisibilityClass.DEV_ONLY,
@@ -160,8 +140,6 @@ _GROUP_VISIBILITY: Mapping[tuple[str, ...], Mapping[str, VisibilityClass]] = {
     ('store', 'import'): _STORE_IMPORT_COMMAND_VISIBILITY,
     ('reports',): _REPORTS_COMMAND_VISIBILITY,
     ('models',): _MODELS_COMMAND_VISIBILITY,
-    ('maintenance',): _MAINTENANCE_COMMAND_VISIBILITY,
-    ('verify',): _VERIFY_COMMAND_VISIBILITY,
     ('memory',): _MEMORY_COMMAND_VISIBILITY,
 }
 
@@ -221,18 +199,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='cli/update_commands.py',
         evidence="'_drift-plan'",
     ),
-    'maintenance status': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Operation admission refusal prints it when a barrier blocks work.',
-        owner='operations/admission.py',
-        evidence='daecore maintenance status',
-    ),
-    'maintenance recover': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Operation admission refusal prints it when recovery is required.',
-        owner='operations/admission.py',
-        evidence='daecore maintenance recover',
-    ),
     'memory reclassify': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Classifier drift findings print the exact journal recovery command.',
@@ -257,26 +223,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     'reports telemetry': RecoveryDisclosure(
         DiscoveryKind.DEVELOPER_HELP,
         'Listed by `daecore reports --help` when developer commands are shown.',
-    ),
-    'verify events': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore verify --help` once the dev inventory shows verify.',
-    ),
-    'verify chain': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore verify --help` once the dev inventory shows verify.',
-    ),
-    'verify inclusion': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore verify --help` once the dev inventory shows verify.',
-    ),
-    'verify checkpoint': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore verify --help` once the dev inventory shows verify.',
-    ),
-    'verify anchor': RecoveryDisclosure(
-        DiscoveryKind.DEVELOPER_HELP,
-        'Listed by `daecore verify --help` once the dev inventory shows verify.',
     ),
 }
 

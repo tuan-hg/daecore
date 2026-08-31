@@ -6,12 +6,10 @@ import uuid
 from collections.abc import Callable
 
 from daecore.operations.context import OperationContext, _mint_operation_context
-from daecore.operations.contract import Initiator, Posture
+from daecore.operations.contract import Idempotency, Initiator, Posture
 from daecore.operations.errors import OperationRefusal, OperationRefusedError
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.registry import descriptor_for, registry_generation
-
-_RESTRICTED_READ_ADMISSION_TIMEOUT_SEC = 5 * 60.0
 
 
 def _refuse(
@@ -64,22 +62,28 @@ def _maintenance_refusal(
     decision = maintenance_artifact_spawn_refusal()
     if decision is None:
         return None
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    status_action = read_maintenance_status().action
+    if status_action is not None:
+        recovery_action = status_action
+    elif decision.retryable:
+        recovery_action = "retry after the active maintenance owner finishes"
+    else:
+        recovery_action = (
+            "preserve the maintenance artifacts and use the owning command "
+            "with its original input"
+        )
     return _refuse(
         "operation.maintenance_active",
         operation_type,
         initiator=initiator,
         reason=decision.reason or "installation maintenance is active",
-        blocked_by=decision.operation,
+        blocked_by=decision.operation or "maintenance recovery",
         posture=Posture.OFFLINE,
         retryable=decision.retryable,
         retry_after_class="after-maintenance" if decision.retryable else None,
-        recovery_action=(
-            "run `daecore maintenance status`; if recovery is required, "
-            "preview `daecore maintenance recover`"
-            if decision.correlation_id
-            else "run `daecore maintenance status` to inspect lifecycle "
-            "control state"
-        ),
+        recovery_action=recovery_action,
         correlation_id=decision.correlation_id,
         trace=trace,
     )
@@ -161,13 +165,7 @@ def _acquire_registered_lease(
     trace_expected_refusals: bool,
 ):
     exclusive = posture is Posture.RESTRICTED_READ
-    lease_timeout = (
-        _RESTRICTED_READ_ADMISSION_TIMEOUT_SEC
-        if exclusive and timeout_sec is None
-        else 0.0
-        if timeout_sec is None
-        else timeout_sec
-    )
+    lease_timeout = 0.0 if timeout_sec is None else timeout_sec
     lease = acquire_operation_admission_lease(
         exclusive=exclusive,
         timeout_sec=lease_timeout,
@@ -239,6 +237,18 @@ def admit_operation(
         )
     if timeout_sec is not None and timeout_sec < 0:
         raise ValueError("operation admission timeout must be non-negative")
+
+    if (
+        initiator is not Initiator.RECOVERY
+        and not descriptor.safe_during_maintenance
+        and descriptor.idempotency is not Idempotency.READ_ONLY
+        and descriptor.minimum_posture is not Posture.RESTRICTED_READ
+    ):
+        from daecore.daemon.maintenance.automatic import (
+            attempt_automatic_maintenance_recovery,
+        )
+
+        attempt_automatic_maintenance_recovery()
 
     if not descriptor.safe_during_maintenance:
         refusal = _current_barrier_refusal(

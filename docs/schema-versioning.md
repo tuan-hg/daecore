@@ -50,6 +50,11 @@ runtime owner for each current contract.
 | `CONSENT_SCHEMA_VERSION` | `daecore.memory.native_import` | Native-memory consent and lifecycle state in `~/.daecore/external_imports.json` |
 | `DISCOVERY_SCHEMA_VERSION` | `daecore.sync.discovery` | Read-only native-source discovery evidence in `~/.daecore/native-discovery.json` |
 
+Current machine-output owners include `STATUS_SCHEMA_VERSION = 5` for
+`status --json`, `DOCTOR_JSON_SCHEMA_VERSION = 4` for both Doctor tiers, and
+`ASSURANCE_REPORT_SCHEMA_VERSION = 2` for assurance audit and monitoring
+reports. These version rendered contracts, not database layouts.
+
 Protocol envelopes, backups, portable archives, and evaluation artifacts own
 their own versions near their serializers. They are not aliases for the live
 storage schemas above.
@@ -57,7 +62,7 @@ storage schemas above.
 The current runtime declares retrieval-index `SCHEMA_VERSION` **20**,
 canonical-store `ENCRYPTED_SCHEMA_VERSION` **11**, memory-payload
 `MEMORY_SCHEMA_VERSION` **10**, and encrypted-meta
-`ENCRYPTED_META_SCHEMA_VERSION` **4**. These are independent equality tokens;
+`ENCRYPTED_META_SCHEMA_VERSION` **5**. These are independent equality tokens;
 their matching decimal values do not make them one version. Payload schema 8
 and index schema 20 are the typed-evidence-identity cut: durable
 references carry their owning namespace and a full-width body, while removed
@@ -67,6 +72,17 @@ and payload schema 9 replaced classified annotations with one event-linked
 additive-note shape. Store schema 11 and payload schema 10 add an opaque
 record-incarnation identity plus the reverse reference index used by final
 erasure; the public content-derived identity is unchanged.
+
+Encrypted-meta schema 5 removes the producerless `chain_anchors` and
+`assurance_chain_checkpoints` tables and the obsolete
+`assurance_breach_state.acknowledged_at` field. Current state keeps one
+signed-checkpoint chain and its atomic current Merkle boundary; event, ledger,
+projection, checkpoint, and inclusion proof now share one integrity owner. The
+runtime deliberately refuses schema 4 rather than retaining dormant tables or
+compatibility readers. Promotion over an existing installation requires the
+reviewed one-time conversion, exact schema-5 validation, creation and
+independent verification of a schema-5 managed checkpoint, and then retirement
+of the converter. This handoff has not yet been applied to the operator runtime.
 
 Workspace registry schema 2 and native-consent schema 2 are one coordinated
 native-source identity cut. The registry now persists each workspace's stable

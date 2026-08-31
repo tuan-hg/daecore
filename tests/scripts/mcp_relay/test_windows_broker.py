@@ -55,11 +55,13 @@ def test_job_hosted_spawn_uses_the_wmi_broker(monkeypatch, tmp_path):
 
     monkeypatch.setattr(relay, "_windows_process_in_job", lambda: True)
 
+    broker_process = object()
+
     def broker(cmd, *, env, cwd, boot_log_path):
         captured.update(
             cmd=cmd, env=env, cwd=cwd, boot_log_path=boot_log_path,
         )
-        return True
+        return True, broker_process
 
     monkeypatch.setattr(relay, "_spawn_via_windows_broker", broker)
     monkeypatch.setattr(
@@ -78,7 +80,7 @@ def test_job_hosted_spawn_uses_the_wmi_broker(monkeypatch, tmp_path):
     )
 
     assert accepted is True
-    assert process is None
+    assert process is broker_process
     assert handle.closed
     assert captured == {
         "cmd": ["daemon", "serve"],
@@ -129,7 +131,7 @@ def test_wmi_command_exposes_only_the_private_request_path(
         return SimpleNamespace(returncode=1)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    accepted = relay._spawn_via_windows_broker(
+    accepted, process = relay._spawn_via_windows_broker(
         ["daemon", "serve"],
         env={"DAECORE_PRIVATE_TEST_VALUE": "not-for-the-process-list"},
         cwd=str(tmp_path),
@@ -137,6 +139,7 @@ def test_wmi_command_exposes_only_the_private_request_path(
     )
 
     assert accepted is False
+    assert process is None
     assert observed["payload"]["env"] == {
         "DAECORE_PRIVATE_TEST_VALUE": "not-for-the-process-list",
     }
@@ -171,6 +174,10 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
 
     assert relay._run_daemon_spawn_broker(request) == 0
     assert not request.exists(), "the environment-bearing request is one-shot"
+    result = json.loads(
+        relay._spawn_result_path(request).read_text(encoding="utf-8")
+    )
+    assert result == {"schema": 1, "accepted": True, "pid": 17}
     assert captured["cmd"] == ["daemon", "serve", "--port", "7424"]
     assert captured["kwargs"]["env"] == {
         "DAECORE_HOME": str(tmp_path), "TOKEN": "private",
@@ -181,6 +188,35 @@ def test_broker_consumes_request_and_spawns_the_exact_child(
         flags = captured["kwargs"]["creationflags"]
         assert flags & subprocess.DETACHED_PROCESS
         assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+
+
+def test_wmi_broker_returns_a_monitor_for_the_spawned_child(
+    monkeypatch, tmp_path,
+):
+    relay = load_relay("daecore_mcp_relay_broker_monitor")
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    monkeypatch.setattr("shutil.which", lambda _name: "powershell.exe")
+    monkeypatch.setattr(
+        relay,
+        "_WindowsPidProcess",
+        lambda pid: SimpleNamespace(pid=pid, poll=lambda: None),
+    )
+
+    def fake_run(*_args, **_kwargs):
+        request = next((tmp_path / "relay").glob(".daemon-spawn-*.json"))
+        request.unlink()
+        relay._write_spawn_result(request, pid=41)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    accepted, process = relay._spawn_via_windows_broker(
+        ["daemon", "serve"], env={}, cwd=None, boot_log_path=None,
+    )
+
+    assert accepted is True
+    assert process.pid == 41
+    assert not list((tmp_path / "relay").glob(".daemon-spawn-*.json"))
 
 
 def test_broker_refuses_and_removes_a_malformed_request(tmp_path):

@@ -6,7 +6,11 @@ import sys
 
 from daecore import term
 from daecore.assurance.access import AssuranceAuthorityError, open_assurance_authority
-from daecore.assurance.reporting import build_audit_report, build_monitoring_report
+from daecore.assurance.reporting import (
+    ASSURANCE_REPORT_SCHEMA_VERSION,
+    build_audit_report,
+    build_monitoring_report,
+)
 from daecore.cli import data, exit_codes
 
 
@@ -15,6 +19,7 @@ def cmd_audit(args) -> int:
         with open_assurance_authority() as authority:
             report = build_audit_report(
                 authority.ledger,
+                authority.integrity.prove_consistency(),
                 limit=None if bool(getattr(args, "complete", False)) else args.limit,
             )
     except (AssuranceAuthorityError, RuntimeError, ValueError) as exc:
@@ -45,7 +50,10 @@ def cmd_audit(args) -> int:
 def cmd_monitoring(args) -> int:
     try:
         with open_assurance_authority() as authority:
-            report = build_monitoring_report(authority.ledger)
+            report = build_monitoring_report(
+                authority.ledger,
+                authority.integrity.prove_consistency(),
+            )
     except (AssuranceAuthorityError, RuntimeError, ValueError) as exc:
         return _report_error("monitoring", exc, machine=bool(args.json))
 
@@ -84,7 +92,7 @@ def _report_error(report: str, exc: Exception, *, machine: bool) -> int:
     if machine:
         data.emit_json(
             {
-                "schema_version": 1,
+                "schema_version": ASSURANCE_REPORT_SCHEMA_VERSION,
                 "report": report,
                 "completed": False,
                 "error": str(exc),

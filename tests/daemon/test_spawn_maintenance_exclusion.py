@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from argparse import Namespace
 from pathlib import Path
 
@@ -317,7 +318,9 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
 ) -> None:
     from daecore.scripts import mcp_relay
 
-    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
+    monkeypatch.setattr(
+        mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
+    )
     monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
@@ -327,31 +330,24 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
     _assert_refusal(capsys.readouterr().err)
 
 
-def test_native_free_relay_refuses_dormant_durable_intent(
+def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
     active_maintenance,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from daecore.scripts import mcp_relay
 
     active_maintenance.release()
     record = _publish_dormant_intent()
-    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
-    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
-    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
+    payload = mcp_relay._native_maintenance_artifact_refusal()
 
-    assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
-    payload = _assert_refusal(
-        capsys.readouterr().err,
-        operation='daecore.cli.memory.reclassify.apply',
-    )
+    assert payload is not None
     assert payload['correlation_id'] == record.correlation_id
+    assert mcp_relay._spawn_turn(
+        '127.0.0.1', 7424, deadline=time.monotonic() + 1,
+    ) == 'lead'
 
 
-def test_native_free_relay_fails_closed_on_corrupt_durable_intent(
+def test_native_free_relay_delegates_corrupt_intent_without_rewriting_it(
     active_maintenance,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from daecore.scripts import mcp_relay
 
@@ -360,16 +356,16 @@ def test_native_free_relay_fails_closed_on_corrupt_durable_intent(
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = b'{"schema_version":999}'
     path.write_bytes(raw)
-    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
-    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
-    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
+    payload = mcp_relay._native_maintenance_artifact_refusal()
 
-    assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
-    payload = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
+    assert payload is not None
     assert payload['kind'] == 'daecore.lifecycle.maintenance'
     assert payload['active'] is True
     assert payload['retryable'] is True
     assert 'maintenance intent' in payload['reason']
+    assert mcp_relay._spawn_turn(
+        '127.0.0.1', 7424, deadline=time.monotonic() + 1,
+    ) == 'lead'
     assert path.read_bytes() == raw
 
 
@@ -389,25 +385,41 @@ def test_python_spawn_guard_fails_closed_on_orphan_manifest(
     assert 'manifest' in decision.reason
 
 
-def test_native_free_relay_fails_closed_on_orphan_manifest(
+def test_package_spawn_refusal_keeps_the_owner_recovery_action(
     active_maintenance,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+) -> None:
+    from daecore.daemon.spawn_guard import (
+        maintenance_artifact_spawn_refusal,
+        render_daemon_spawn_refusal,
+    )
+
+    active_maintenance.release()
+    _publish_dormant_intent('daecore.cli.memory.reclassify.apply')
+    decision = maintenance_artifact_spawn_refusal()
+    assert decision is not None
+
+    render_daemon_spawn_refusal(decision)
+
+    payload = json.loads(capsys.readouterr().err)
+    assert payload['action'] == 'Run `daecore memory reclassify`.'
+
+
+def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
+    active_maintenance,
 ) -> None:
     from daecore.scripts import mcp_relay
 
     active_maintenance.release()
     _publish_orphan_manifest()
-    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
-    monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
-    monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
+    payload = mcp_relay._native_maintenance_artifact_refusal()
 
-    assert mcp_relay._maybe_spawn_daemon('127.0.0.1', 7424, 0.01) is False
-    payload = _assert_refusal(
-        capsys.readouterr().err,
-        operation='daecore.cli.store.restore',
-    )
+    assert payload is not None
+    assert payload['operation'] == 'daecore.cli.store.restore'
     assert 'manifest' in payload['reason']
+    assert mcp_relay._spawn_turn(
+        '127.0.0.1', 7424, deadline=time.monotonic() + 1,
+    ) == 'lead'
 
 
 def test_spawn_guards_return_structured_refusal_for_surrogate_intent(
@@ -430,26 +442,27 @@ def test_spawn_guards_return_structured_refusal_for_surrogate_intent(
     assert 'intent' in native['reason']
 
 
-def test_mode_off_launcher_refuses_dormant_maintenance_before_stdio(
+def test_mode_off_launcher_recovers_dormant_intent_before_stdio(
     active_maintenance,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.scripts import mcp_launcher
 
     active_maintenance.release()
     _publish_dormant_intent()
     monkeypatch.setenv('DAECORE_DAEMON_MODE', 'off')
-    monkeypatch.setattr(mcp_launcher, '_run_in_process_stdio', _popen_must_not_run)
-
-    with pytest.raises(SystemExit) as exc:
-        mcp_launcher._route_and_run()
-
-    assert exc.value.code == 2
-    _assert_refusal(
-        capsys.readouterr().err,
-        operation='daecore.cli.memory.reclassify.apply',
+    calls = []
+    monkeypatch.setattr(
+        mcp_launcher,
+        '_run_in_process_stdio',
+        lambda: calls.append('stdio'),
     )
+
+    mcp_launcher._route_and_run()
+
+    assert calls == ['stdio']
+    assert read_maintenance_intent() is None
 
 
 def test_direct_stdio_refuses_dormant_maintenance_before_boot(
@@ -478,7 +491,9 @@ def test_native_free_relay_fails_closed_on_tampered_uninstall_journal(
     from daecore.scripts import mcp_relay
 
     _write_invalid_uninstall_journal()
-    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
+    monkeypatch.setattr(
+        mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
+    )
     monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
@@ -496,7 +511,9 @@ def test_native_free_relay_fails_closed_on_hash_valid_semantic_tamper(
     from daecore.scripts import mcp_relay
 
     _write_semantically_inconsistent_scoped_journal()
-    monkeypatch.setattr(mcp_relay, '_daecore_serve_command', lambda: [sys.executable])
+    monkeypatch.setattr(
+        mcp_relay, '_daecore_serve_commands', lambda: [[sys.executable]]
+    )
     monkeypatch.setattr(mcp_relay, '_windowless_prefix', lambda value: value)
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 

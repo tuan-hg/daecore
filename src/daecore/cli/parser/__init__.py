@@ -21,10 +21,8 @@ import sys  # noqa: F401
 from daecore.cli.parser.builder import build_parser  # noqa: F401
 from daecore.cli.parser.dispatch import (  # noqa: F401
     _build_command_handlers,
-    _cmd_maintenance,
     _cmd_reports,
     _cmd_store,
-    _cmd_verify,
     _designed_bare_screens,
     _dispatch,
     _machine_output_requested,
@@ -50,7 +48,6 @@ from daecore.cli.parser.surface import (  # noqa: F401
 )
 from daecore.cli.parser.visibility import (  # noqa: F401
     _GROUP_VISIBILITY,
-    _MAINTENANCE_COMMAND_VISIBILITY,
     _MEMORY_COMMAND_VISIBILITY,
     _RECOVERY_DISCLOSURE,
     _REPORTS_COMMAND_VISIBILITY,
@@ -59,7 +56,6 @@ from daecore.cli.parser.visibility import (  # noqa: F401
     _TRUTHY_ENV,
     _UNSTABLE_JSON_NOTICE,
     _USER_SCOPE_ONLY_COMMANDS,
-    _VERIFY_COMMAND_VISIBILITY,
     CommandSurfaceError,
     DiscoveryKind,
     RecoveryDisclosure,

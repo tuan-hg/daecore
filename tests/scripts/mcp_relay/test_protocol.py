@@ -935,8 +935,8 @@ def test_maybe_spawn_daemon_sends_stderr_to_boot_log(monkeypatch, tmp_path):
     monkeypatch.setattr(relay, "_native_maintenance_artifact_refusal", lambda: None)
     monkeypatch.setattr(relay, "_native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
-    monkeypatch.setattr(relay, "_daecore_serve_command", lambda: [sys.executable])
-    monkeypatch.setattr(relay, "_tcp_alive", lambda *a, **k: True)
+    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda: [[sys.executable]])
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
     monkeypatch.setattr(relay, "_wait_local_daemon_identity", lambda *_a, **_k: True)
 
     captured: dict = {}

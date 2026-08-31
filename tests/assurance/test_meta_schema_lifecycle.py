@@ -23,7 +23,7 @@ def _stamp_version(path, master_key: bytes, version: str) -> None:
         connection.close()
 
 
-@pytest.mark.parametrize("old_version", ["1", "2", "3"])
+@pytest.mark.parametrize("old_version", ["1", "2", "3", "4"])
 def test_pre_release_schema_versions_are_refused_without_compatibility(
     tmp_path,
     old_version: str,
@@ -95,6 +95,7 @@ def test_fresh_store_provisions_exact_current_inventory(tmp_path) -> None:
     from daecore.storage.encrypted_meta_schema import (
         ENCRYPTED_META_SCHEMA_VERSION,
         EXPECTED_ENCRYPTED_META_TABLES,
+        EXPECTED_META_COLUMNS,
     )
     from daecore.storage.meta_store import open_meta_store
 
@@ -108,12 +109,22 @@ def test_fresh_store_provisions_exact_current_inventory(tmp_path) -> None:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        assert EXPECTED_ENCRYPTED_META_TABLES <= tables
+        assert tables == EXPECTED_ENCRYPTED_META_TABLES | {"sqlite_sequence"}
+        assert set(EXPECTED_META_COLUMNS) == EXPECTED_ENCRYPTED_META_TABLES
         assert "archon_global" not in tables
+        assert "chain_anchors" not in tables
+        assert "assurance_chain_checkpoints" not in tables
+        breach_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("assurance_breach_state")'
+            ).fetchall()
+        }
+        assert "acknowledged_at" not in breach_columns
         assert connection.execute(
             "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
         ).fetchone()[0] == str(ENCRYPTED_META_SCHEMA_VERSION)
-        assert ENCRYPTED_META_SCHEMA_VERSION == 4
+        assert ENCRYPTED_META_SCHEMA_VERSION == 5
     finally:
         store.close()
 
@@ -207,5 +218,79 @@ def test_current_version_missing_table_is_not_silently_recreated(tmp_path) -> No
     try:
         with pytest.raises(EncryptedMetaSchemaMismatchError, match="missing required tables"):
             reopened.assurance_ledger().events()
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("table", ["checkpoints", "merkle_roots"])
+def test_current_version_validates_proof_table_shapes(tmp_path, table) -> None:
+    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
+    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+
+    master_key = b"u" * 32
+    store = open_meta_store(tmp_path, master_key)
+    store.assurance_ledger().events()
+    store.close()
+    connection = open_encrypted_db(tmp_path / "meta.enc", derive_meta_key(master_key))
+    try:
+        connection.execute(f'ALTER TABLE "{table}" ADD COLUMN stray TEXT')
+        connection.commit()
+    finally:
+        connection.close()
+
+    reopened = open_meta_store(tmp_path, master_key)
+    try:
+        with pytest.raises(EncryptedMetaSchemaMismatchError, match="table shape"):
+            reopened.assurance_ledger().events()
+    finally:
+        reopened.close()
+
+
+def test_current_version_refuses_an_unowned_declared_index(tmp_path) -> None:
+    from daecore.storage.encrypted import open_encrypted_db
+    from daecore.storage.encrypted_meta_schema import EncryptedMetaSchemaMismatchError
+    from daecore.storage.meta_store import derive_meta_key, open_meta_store
+
+    master_key = b"v" * 32
+    store = open_meta_store(tmp_path, master_key)
+    store.assurance_ledger().events()
+    store.close()
+    connection = open_encrypted_db(tmp_path / "meta.enc", derive_meta_key(master_key))
+    try:
+        connection.execute(
+            "CREATE INDEX stray_assurance_index ON assurance_ledger(scope_ref)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    reopened = open_meta_store(tmp_path, master_key)
+    try:
+        with pytest.raises(EncryptedMetaSchemaMismatchError, match="unsupported indexes"):
+            reopened.assurance_ledger().events()
+    finally:
+        reopened.close()
+
+
+def test_current_version_allows_sqlite_internal_statistics_tables(tmp_path) -> None:
+    from daecore.storage.meta_store import open_meta_store
+
+    master_key = b"w" * 32
+    store = open_meta_store(tmp_path, master_key)
+    try:
+        connection = store._connection()
+        connection.execute("ANALYZE")
+        connection.commit()
+        assert connection.execute(
+            "SELECT count(*) FROM sqlite_master "
+            "WHERE type='table' AND name='sqlite_stat1'"
+        ).fetchone()[0] == 1
+    finally:
+        store.close()
+
+    reopened = open_meta_store(tmp_path, master_key)
+    try:
+        assert reopened.assurance_ledger().events() == ()
     finally:
         reopened.close()

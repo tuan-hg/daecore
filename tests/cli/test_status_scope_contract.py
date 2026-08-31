@@ -1,83 +1,259 @@
-"""Status project scope comes only from the workspace registry."""
-from unittest import mock
+"""Status resolves one request-local workspace without changing state."""
+from __future__ import annotations
 
-from daecore.cli import exit_codes
-from tests.cli.test_status_doctor_json_contract import _run_json, _status_args, dc
+import hashlib
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
-
-def test_status_from_home_dir_reports_no_phantom_project_scope(
-    tmp_path, monkeypatch,
-):
-    """From the user's home directory, `<cwd>/.daecore/disabled` IS the user
-    sentinel. Status must report exactly one installation-wide disable — never
-    a synthesized project scope claiming the 'workspace' is also disabled."""
-    home_dir = tmp_path / 'userhome'
-    daecore_home = home_dir / '.daecore'
-    daecore_home.mkdir(parents=True)
-    (daecore_home / 'disabled').write_text('', encoding='utf-8')
-    monkeypatch.setenv('DAECORE_HOME', str(daecore_home))
-    monkeypatch.chdir(home_dir)
-
-    with mock.patch(
-        'daecore.daemon.status.build_snapshot', return_value={'alive': False},
-    ):
-        code, obj = _run_json(dc.cmd_status, _status_args())
-
-    assert code == exit_codes.OK
-    assert obj['user']['disabled'] is True
-    assert obj['project'] == {
-        'disabled': None, 'sentinel_path': None, 'sentinel_state': None,
-        'project_root': None,
-    }
-    assert not any('individually disabled' in note for note in obj['notes'])
+from daecore.status import build_status_snapshot
+from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
 
-def test_status_inside_registered_workspace_reports_the_workspace_root(
-    tmp_path, monkeypatch,
-):
-    from daecore.workspace.registry import WorkspaceEntry, register_workspace
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-    repo = tmp_path / 'repo'
-    sub = repo / 'src' / 'pkg'
-    sub.mkdir(parents=True)
-    register_workspace(WorkspaceEntry(
-        workspace_id='ws-statusroot',
-        display_name='repo',
-        root_path=str(repo),
-    ))
-    monkeypatch.chdir(sub)
-
-    with mock.patch(
-        'daecore.daemon.status.build_snapshot', return_value={'alive': False},
-    ):
-        code, obj = _run_json(dc.cmd_status, _status_args())
-
-    assert code == exit_codes.OK
-    # The scope reports the OWNING workspace's root, not the bare cwd.
-    assert obj['project']['project_root'] == str(repo.resolve())
-    assert obj['project']['sentinel_state'] == 'enabled'
+def _tree_digest(root: Path) -> tuple[tuple[str, str], ...]:
+    if not root.exists():
+        return ()
+    return tuple(
+        (str(path.relative_to(root)), hashlib.sha256(path.read_bytes()).hexdigest())
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    )
 
 
-def test_status_names_an_unreadable_registry_without_inventing_project_scope(
-    tmp_path, monkeypatch,
-):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
-    monkeypatch.chdir(tmp_path)
+def _bound_owners(monkeypatch) -> None:
     monkeypatch.setattr(
-        'daecore.workspace.registry.load_registry_cached',
-        lambda: (_ for _ in ()).throw(ValueError('registry_version 99 is unsupported')),
+        "daecore.daemon.status.build_snapshot",
+        lambda: {
+            "alive": False,
+            "maintenance": {
+                "active": False,
+                "integrity": "ok",
+                "operation": None,
+                "phase": "open",
+                "recovery_required": False,
+                "action": None,
+            },
+        },
+    )
+    monkeypatch.setattr(
+        "daecore.status._served_generation",
+        lambda: (None, None, None),
+    )
+    monkeypatch.setattr(
+        "daecore.operations.resource_posture.read_daemon_residency_skip",
+        lambda _scope: None,
+    )
+    monkeypatch.setattr(
+        "daecore.inference.model.status.serving_summary",
+        lambda: (_ for _ in ()).throw(RuntimeError("models unavailable")),
     )
 
-    with mock.patch(
-        'daecore.daemon.status.build_snapshot', return_value={'alive': False},
-    ):
-        code, obj = _run_json(dc.cmd_status, _status_args())
 
-    assert code == exit_codes.OK
-    assert obj['project']['project_root'] is None
-    assert any(
-        'workspace registry unreadable' in note
-        and 'registry_version 99 is unsupported' in note
-        for note in obj['notes']
+def test_status_uses_the_deepest_registered_workspace_and_writes_nothing(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    home = tmp_path / "home"
+    parent = tmp_path / "repo"
+    child = parent / "docs"
+    requested = child / "src"
+    requested.mkdir(parents=True)
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id="ws-parent",
+            display_name="parent",
+            root_path=str(parent),
+        )
     )
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id="ws-child",
+            display_name="child",
+            root_path=str(child),
+        )
+    )
+    _bound_owners(monkeypatch)
+    before = _tree_digest(home)
+
+    snapshot = build_status_snapshot(requested_root=requested)
+
+    assert snapshot.workspace.workspace_id == "ws-child"
+    assert snapshot.workspace.name == "child"
+    assert snapshot.workspace.root == str(child.resolve())
+    assert snapshot.workspace.requested_root == str(requested.resolve())
+    assert _tree_digest(home) == before
+
+
+def test_status_names_registry_failure_without_inventing_a_workspace(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(
+        "daecore.workspace.registry.load_registry_cached",
+        lambda: (_ for _ in ()).throw(ValueError("registry_version 99")),
+    )
+    _bound_owners(monkeypatch)
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert snapshot.workspace.workspace_id is None
+    assert snapshot.workspace.root is None
+    assert "workspace_registry_unreadable" in snapshot.degradation
+
+
+def test_status_surfaces_daemon_and_index_observation_failures(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    _bound_owners(monkeypatch)
+    monkeypatch.setattr(
+        "daecore.daemon.status.build_snapshot",
+        lambda: {
+            "alive": False,
+            "health_error": "daemon_identity_mismatch",
+            "maintenance": {
+                "active": False,
+                "integrity": "ok",
+                "operation": None,
+                "phase": "open",
+                "recovery_required": False,
+                "action": None,
+            },
+        },
+    )
+    monkeypatch.setattr(
+        "daecore.status._served_generation",
+        lambda: (None, None, "GenerationSchemaError"),
+    )
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert "daemon_identity_mismatch" in snapshot.degradation
+    assert "index_generation_unreadable" in snapshot.degradation
+
+
+def test_status_uses_readiness_for_a_model_free_recall_path(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    _bound_owners(monkeypatch)
+    monkeypatch.setattr(
+        "daecore.daemon.status.build_snapshot",
+        lambda: {
+            "alive": True,
+            "host": "127.0.0.1",
+            "port": 7424,
+            "models_warm": False,
+            "readiness": {"phase": "ready", "posture": "model-free"},
+            "maintenance": {
+                "active": False,
+                "integrity": "ok",
+                "operation": None,
+                "phase": "open",
+                "recovery_required": False,
+                "action": None,
+            },
+        },
+    )
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert snapshot.daemon.recall_ready is True
+
+
+def test_status_surfaces_unreadable_disable_state_and_deferred_rebuild(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    _bound_owners(monkeypatch)
+    monkeypatch.setattr(
+        "daecore.sentinel.lifecycle.status",
+        lambda **_kwargs: SimpleNamespace(
+            daecore_home=home,
+            user_disabled=False,
+            project_disabled=None,
+            user_sentinel_state="indeterminate",
+            project_sentinel_state=None,
+            memory_store_present=False,
+        ),
+    )
+    monkeypatch.setattr(
+        "daecore.operations.resource_posture.read_daemon_residency_skip",
+        lambda _scope: {"reason": "rebuild pending"},
+    )
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert "user_disable_state_unreadable" in snapshot.degradation
+    assert "index_rebuild_deferred" in snapshot.degradation
+
+
+def test_status_surfaces_a_broken_managed_runtime_pointer(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.daemon.runtime import RuntimeState
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    _bound_owners(monkeypatch)
+    monkeypatch.setattr(
+        "daecore.daemon.runtime.health",
+        lambda: SimpleNamespace(state=RuntimeState.BROKEN),
+    )
+
+    snapshot = build_status_snapshot(requested_root=tmp_path)
+
+    assert snapshot.runtime.state == "broken"
+    assert snapshot.runtime.repair_needed is True
+    assert "runtime_pointer_broken" in snapshot.degradation
+
+
+def _isolate_dispatch_control(tmp_path: Path, monkeypatch) -> Path:
+    home = tmp_path / "home"
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setenv("DAECORE_MEMORY_HOME", str(home / "projects"))
+    if sys.platform == "win32":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
+    else:
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    return home
+
+
+def test_status_dispatch_creates_no_product_state(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    from daecore.cli import parser as cli_parser
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    _bound_owners(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["daecore", "status", "--json"])
+
+    assert cli_parser._dispatch() == 0
+
+    assert _tree_digest(home) == ()
+    assert "daemon_events.jsonl" not in capsys.readouterr().out
+
+
+def test_standard_doctor_dispatch_creates_no_product_state(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    from daecore.cli import parser as cli_parser
+
+    home = _isolate_dispatch_control(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--json"])
+
+    assert cli_parser._dispatch() == 1
+
+    assert _tree_digest(home) == ()
+    assert "daemon_events.jsonl" not in capsys.readouterr().out

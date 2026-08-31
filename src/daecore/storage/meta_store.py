@@ -3,7 +3,6 @@
 Holds encrypted installation-wide state that cannot live in a project store:
 
   - the hash-chained assurance ledger and current projections;
-  - chain anchor reset records (``chain_anchors``);
   - signed transparency-log checkpoints (``checkpoints``);
   - per-segment Merkle roots (``merkle_roots``).
 
@@ -31,7 +30,6 @@ from daecore.storage.encrypted_meta_schema import (
     init_encrypted_meta_schema,
     validate_encrypted_meta_schema,
 )
-from daecore.time_utils import format_time, utc_now
 
 META_STORE_FILENAME = 'meta.enc'
 """Filename for the daemon-global encrypted meta-store under ``~/.daecore/``."""
@@ -111,11 +109,13 @@ class MetaStore:
         meta_key: bytes,
         *,
         allow_provision: bool = True,
+        read_only: bool = False,
     ):
         self.home_dir = Path(home_dir)
         self.store_path = self.home_dir / META_STORE_FILENAME
         self._key = bytes(meta_key)
-        self._allow_provision = bool(allow_provision)
+        self._read_only = bool(read_only)
+        self._allow_provision = bool(allow_provision) and not self._read_only
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
 
@@ -162,7 +162,11 @@ class MetaStore:
     def _open_validated(self, store_existed: bool, *, wrap_fs_error) -> Any:
         """Open ``meta.enc`` and prove (or provision) the exact schema."""
         try:
-            conn = open_encrypted_db(self.store_path, self._key)
+            conn = open_encrypted_db(
+                self.store_path,
+                self._key,
+                mode="recovery-ro" if self._read_only else "active",
+            )
         except wrap_fs_error as exc:
             raise wrap_fs_error(
                 f'Daecore meta-store write refused: {exc}'
@@ -216,112 +220,71 @@ class MetaStore:
         return AssuranceLedger(self._connection, self._conn_lock)
 
     # ------------------------------------------------------------------
-    # chain_anchors — segment boundary records
-    # ------------------------------------------------------------------
-
-    @_requires_meta_effect(Effect.MUTATE)
-    def append_chain_anchor(
-        self,
-        *,
-        anchor_id: str,
-        reason: str,
-        new_segment_id: str,
-        prev_segment_id: str | None = None,
-        operator_note: str | None = None,
-        timestamp: str | None = None,
-    ) -> None:
-        conn = self._connection()
-        ts = timestamp if timestamp is not None else format_time(utc_now())
-        payload = {
-            'anchor_id': anchor_id,
-            'timestamp': ts,
-            'reason': reason,
-            'prev_segment_id': prev_segment_id,
-            'new_segment_id': new_segment_id,
-            'operator_note': operator_note,
-        }
-        try:
-            conn.execute(
-                'INSERT INTO chain_anchors ('
-                'anchor_id, timestamp, reason, prev_segment_id, '
-                'new_segment_id, operator_note, payload'
-                ') VALUES (?,?,?,?,?,?,?)',
-                (
-                    anchor_id, ts, reason, prev_segment_id,
-                    new_segment_id, operator_note,
-                    json.dumps(payload, sort_keys=True),
-                ),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
-    def read_chain_anchors(
-        self, *, since: str | None = None
-    ) -> list[dict[str, Any]]:
-        conn = self._connection()
-        if since is not None:
-            sql = (
-                'SELECT payload FROM chain_anchors '
-                'WHERE timestamp >= ? ORDER BY id ASC'
-            )
-            params: tuple = (since,)
-        else:
-            sql = 'SELECT payload FROM chain_anchors ORDER BY id ASC'
-            params = ()
-        return [
-            json.loads(row['payload'])
-            for row in conn.execute(sql, params).fetchall()
-        ]
-
-    # ------------------------------------------------------------------
     # checkpoints — signed transparency-log checkpoint records
     # ------------------------------------------------------------------
 
     @_requires_meta_effect(Effect.MUTATE)
-    def append_checkpoint(
+    def seal_assurance_checkpoint(
         self,
         *,
-        checkpoint_id: str,
-        segment_hashes: dict[str, str],
-        signature: str,
-        previous_checkpoint_hash: str | None = None,
-        timestamp: str | None = None,
+        checkpoint: dict[str, Any],
+        row_count: int,
+        merkle_root: str,
     ) -> None:
-        """Append a signed checkpoint record.
-
-        ``segment_hashes`` is a mapping of ``{source_segment_id: sha256_hex}``;
-        the writer stores it as canonical JSON so the signature verifier
-        can re-derive the signed message exactly. ``signature`` is an
-        ed25519 signature over the canonical message; caller computes it.
-        """
-        conn = self._connection()
-        ts = timestamp if timestamp is not None else format_time(utc_now())
-        seg_json = json.dumps(segment_hashes, sort_keys=True)
-        payload = {
-            'checkpoint_id': checkpoint_id,
-            'timestamp': ts,
-            'segment_hashes': segment_hashes,
-            'previous_checkpoint_hash': previous_checkpoint_hash,
-            'signature': signature,
-        }
-        try:
-            conn.execute(
-                'INSERT INTO checkpoints ('
-                'checkpoint_id, timestamp, segment_hashes_json, '
-                'previous_checkpoint_hash, signature, payload'
-                ') VALUES (?,?,?,?,?,?)',
-                (
-                    checkpoint_id, ts, seg_json,
-                    previous_checkpoint_hash, signature,
-                    json.dumps(payload, sort_keys=True),
-                ),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+        """Commit one signed checkpoint and its exact Merkle boundary atomically."""
+        timestamp = str(checkpoint["timestamp"])
+        checkpoint_id = str(checkpoint["checkpoint_id"])
+        segment_hashes = checkpoint["segment_hashes"]
+        signature = str(checkpoint["signature"])
+        previous = checkpoint.get("previous_checkpoint_hash")
+        if not isinstance(segment_hashes, dict):
+            raise TypeError("checkpoint segment_hashes must be a mapping")
+        if int(row_count) <= 0 or segment_hashes.get("assurance_ledger") != merkle_root:
+            raise ValueError("checkpoint and Merkle boundary do not agree")
+        with self._conn_lock:
+            conn = self._connection()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "INSERT INTO merkle_roots ("
+                    "segment_id, source_table, project_id, row_count, "
+                    "timestamp, merkle_root, leaf_strategy"
+                    ") VALUES (?,?,?,?,?,?,?) "
+                    "ON CONFLICT(segment_id) DO UPDATE SET "
+                    "source_table=excluded.source_table, "
+                    "project_id=excluded.project_id, "
+                    "row_count=excluded.row_count, "
+                    "timestamp=excluded.timestamp, "
+                    "merkle_root=excluded.merkle_root, "
+                    "leaf_strategy=excluded.leaf_strategy",
+                    (
+                        "assurance_ledger",
+                        "assurance_ledger",
+                        None,
+                        int(row_count),
+                        timestamp,
+                        merkle_root,
+                        "sha256_row_hash",
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO checkpoints ("
+                    "checkpoint_id, timestamp, segment_hashes_json, "
+                    "previous_checkpoint_hash, signature, payload"
+                    ") VALUES (?,?,?,?,?,?)",
+                    (
+                        checkpoint_id,
+                        timestamp,
+                        json.dumps(segment_hashes, sort_keys=True),
+                        previous,
+                        signature,
+                        json.dumps(checkpoint, sort_keys=True),
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def read_checkpoints(
         self,
@@ -361,72 +324,6 @@ class MetaStore:
     # merkle_roots — per-segment Merkle tree roots
     # ------------------------------------------------------------------
 
-    @_requires_meta_effect(Effect.MUTATE)
-    def append_merkle_root(
-        self,
-        *,
-        segment_id: str,
-        source_table: str,
-        row_count: int,
-        merkle_root: str,
-        project_id: str | None = None,
-        leaf_strategy: str = 'sha256_row_hash',
-        timestamp: str | None = None,
-    ) -> None:
-        conn = self._connection()
-        ts = timestamp if timestamp is not None else format_time(utc_now())
-        try:
-            conn.execute(
-                'INSERT INTO merkle_roots ('
-                'segment_id, source_table, project_id, row_count, '
-                'timestamp, merkle_root, leaf_strategy'
-                ') VALUES (?,?,?,?,?,?,?)',
-                (
-                    segment_id, source_table, project_id,
-                    int(row_count), ts, merkle_root, leaf_strategy,
-                ),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
-    @_requires_meta_effect(Effect.MUTATE)
-    def replace_merkle_root(
-        self,
-        *,
-        segment_id: str,
-        source_table: str,
-        row_count: int,
-        merkle_root: str,
-        project_id: str | None = None,
-        timestamp: str | None = None,
-    ) -> None:
-        """Overwrite the stored root for an existing segment.
-
-        ``merkle_roots`` is UNIQUE(segment_id); successive checkpoints over
-        the same logical segment rewrite the same row with growing counts.
-        The explicit method keeps the overwrite on the guarded writer
-        surface instead of callers reaching through ``_connection()``.
-        """
-        conn = self._connection()
-        ts = timestamp if timestamp is not None else format_time(utc_now())
-        try:
-            conn.execute(
-                'UPDATE merkle_roots SET '
-                'source_table = ?, project_id = ?, row_count = ?, '
-                'timestamp = ?, merkle_root = ? '
-                'WHERE segment_id = ?',
-                (
-                    source_table, project_id, int(row_count),
-                    ts, merkle_root, segment_id,
-                ),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
     def read_merkle_root(self, segment_id: str) -> dict[str, Any] | None:
         conn = self._connection()
         row = conn.execute(
@@ -447,46 +344,13 @@ class MetaStore:
             'leaf_strategy': row['leaf_strategy'],
         }
 
-    def list_merkle_roots(
-        self,
-        *,
-        source_table: str | None = None,
-        project_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        conn = self._connection()
-        clauses: list[str] = []
-        params: list[Any] = []
-        if source_table is not None:
-            clauses.append('source_table = ?')
-            params.append(source_table)
-        if project_id is not None:
-            clauses.append('project_id = ?')
-            params.append(project_id)
-        where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
-        sql = (
-            'SELECT segment_id, source_table, project_id, row_count, '
-            'timestamp, merkle_root, leaf_strategy '
-            f'FROM merkle_roots{where} ORDER BY id ASC'
-        )
-        return [
-            {
-                'segment_id': row['segment_id'],
-                'source_table': row['source_table'],
-                'project_id': row['project_id'],
-                'row_count': row['row_count'],
-                'timestamp': row['timestamp'],
-                'merkle_root': row['merkle_root'],
-                'leaf_strategy': row['leaf_strategy'],
-            }
-            for row in conn.execute(sql, tuple(params)).fetchall()
-        ]
-
 
 def open_meta_store(
     home: Path | str,
     master_key: bytes,
     *,
     allow_provision: bool = True,
+    read_only: bool = False,
 ) -> MetaStore:
     """Factory: derive the meta key + return an open MetaStore.
 
@@ -500,6 +364,7 @@ def open_meta_store(
         Path(home),
         meta_key,
         allow_provision=allow_provision,
+        read_only=read_only,
     )
 
 

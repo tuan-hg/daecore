@@ -30,7 +30,6 @@ def assurance_declarations() -> FeatureDeclarations:
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
-            "cli:maintenance status",
             "cli:restart",
             "cli:serve",
             "cli:status",
@@ -65,10 +64,7 @@ def assurance_declarations() -> FeatureDeclarations:
         monitor_policy=MonitorPolicy(30.0, ("daemon.lifecycle",), durable_catch_up=True),
         freshness=FreshnessPolicy(90.0, 60.0, 30.0),
         finding_policy=FindingPolicy("background.services"),
-        repair_recipe_ids=(
-            "daemon.pidfile.recover",
-            "daemon.stale-runtime.replace",
-        ),
+        repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
     )
     mcp_continuity = HealthContract(
@@ -99,10 +95,7 @@ def assurance_declarations() -> FeatureDeclarations:
         capabilities=(capability,),
         health_contracts=(health, mcp_continuity),
         provider_ids=(_MCP_CONTINUITY_PROVIDER_ID, _PROVIDER_ID),
-        recipe_ids=(
-            "daemon.pidfile.recover",
-            "daemon.stale-runtime.replace",
-        ),
+        recipe_ids=(),
         agent_capabilities=(
             AgentCapabilityDeclaration(
                 family_id="runtime.continuity",

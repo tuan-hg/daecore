@@ -298,23 +298,7 @@ def _wire_versioning_verbs(sub):
         action='store_true',
         help='Emit a machine-readable status report.',
     )
-    status_p.add_argument(
-        '--live',
-        action='store_true',
-        help=(
-            'htop-style refresh-every-1s view of the daemon\'s operational '
-            'surface (runtime fingerprint, uptime, in-flight, drain state, '
-            'MCP clients, event summaries, last index duration). '
-            'Reads /health when the daemon is alive; falls back to on-disk '
-            'snapshots when it is down.'
-        ),
-    )
-    status_p.add_argument(
-        '--refresh',
-        type=float,
-        default=1.0,
-        help='Refresh interval in seconds for --live (default: 1.0).',
-    )
+    status_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Diagnostics ----------------------------------------------------------
     doctor_p = sub.add_parser(
@@ -331,44 +315,14 @@ def _wire_versioning_verbs(sub):
         action='store_true',
         help='Show bounded evidence details for findings that need attention.',
     )
-    doctor_mode = doctor_p.add_mutually_exclusive_group()
-    doctor_mode.add_argument(
-        '--fix',
-        action='store_true',
-        help=(
-            'Repair findings that Daecore can fix safely. Automatic repairs '
-            'run without confirmation; prompted repairs require interactive '
-            'approval or --yes; '
-            'interactive repairs write a .new sidecar and leave customized '
-            'files untouched.'
-        ),
-    )
-    doctor_mode.add_argument(
+    doctor_p.add_argument(
         '--deep',
         action='store_true',
         help=(
             'Run one complete installation-wide diagnostic campaign. '
             'Deep may use bounded scratch space and records durable evidence; '
-            'it cannot be combined with --fix.'
+            'it never waits for or repairs another operation.'
         ),
-    )
-    doctor_p.add_argument(
-        '--no-repair',
-        action='store_true',
-        help='For --deep, do not admit new repairs after the evidence receipt seals.',
-    )
-    doctor_p.add_argument(
-        '--yes',
-        action='store_true',
-        help=(
-            'Approve PROMPT-tier repairs in the already-resolved fix plan. '
-            'Automatic repairs need no approval; manual repairs remain manual.'
-        ),
-    )
-    doctor_p.add_argument(
-        '--dry-run',
-        action='store_true',
-        help='Report what --fix would do without touching disk.',
     )
     doctor_p.set_defaults(_skip_autonomous_housekeeping=True)
 

@@ -63,9 +63,10 @@ class OperationRecoveryPlan:
     request: OperationRecoveryRequest
     disposition: str
     resume_phase: str
-    expected_identity_sha256: str
+    expected_identity_sha256: str | None
     artifact_sha256: str
     reason: str
+    verification_mode: str = "preselected"
 
     def __post_init__(self) -> None:
         if self.disposition not in {"roll_forward", "roll_back"}:
@@ -77,7 +78,24 @@ class OperationRecoveryPlan:
             raise OperationRecoveryError(
                 "operation recovery resume phase does not match its disposition"
             )
-        for name in ("expected_identity_sha256", "artifact_sha256"):
+        if self.verification_mode not in {
+            "preselected",
+            "post_commit_reobservation",
+        }:
+            raise OperationRecoveryError(
+                "operation recovery verification mode is invalid"
+            )
+        if (
+            self.verification_mode == "preselected"
+            and self.expected_identity_sha256 is None
+        ) or (
+            self.verification_mode == "post_commit_reobservation"
+            and self.expected_identity_sha256 is not None
+        ):
+            raise OperationRecoveryError(
+                "operation recovery identity does not match its verification mode"
+            )
+        for name in ("artifact_sha256",):
             value = getattr(self, name)
             if (
                 not isinstance(value, str)
@@ -85,6 +103,14 @@ class OperationRecoveryPlan:
                 or any(ch not in "0123456789abcdef" for ch in value)
             ):
                 raise OperationRecoveryError(f"operation recovery {name} is invalid")
+        if self.expected_identity_sha256 is not None:
+            value = self.expected_identity_sha256
+            if len(value) != 64 or any(
+                ch not in "0123456789abcdef" for ch in value
+            ):
+                raise OperationRecoveryError(
+                    "operation recovery expected_identity_sha256 is invalid"
+                )
         if not isinstance(self.reason, str) or not self.reason.strip():
             raise OperationRecoveryError("operation recovery reason is invalid")
 
@@ -97,6 +123,7 @@ class OperationRecoveryPlan:
             "expected_identity_sha256": self.expected_identity_sha256,
             "artifact_sha256": self.artifact_sha256,
             "reason": self.reason,
+            "verification_mode": self.verification_mode,
         }
 
     @property
@@ -118,7 +145,29 @@ class OperationRecoveryPlan:
             "disposition": self.disposition,
             "artifact_sha256": self.artifact_sha256,
             "plan_sha256": self.evidence_sha256,
+            "verification_mode": self.verification_mode,
         }
+
+
+@dataclass(frozen=True)
+class OperationRecoveryVerification:
+    """Post-commit re-observation bound to one recovery plan."""
+
+    expected_identity_sha256: str
+    operation_verification_sha256: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "expected_identity_sha256",
+            "operation_verification_sha256",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or len(value) != 64 or any(
+                ch not in "0123456789abcdef" for ch in value
+            ):
+                raise OperationRecoveryError(
+                    f"operation recovery {name} is invalid"
+                )
 
 
 class OperationRecoveryAdapter(Protocol):
@@ -136,6 +185,7 @@ class OperationRecoveryAdapter(Protocol):
         plan: OperationRecoveryPlan,
         *,
         operation_context: OperationContext,
+        recovery_fence: Any,
     ) -> None: ...
 
     def finalize(
@@ -146,14 +196,20 @@ class OperationRecoveryAdapter(Protocol):
         operation_context: OperationContext,
     ) -> None: ...
 
+    def verify(
+        self,
+        config: Any,
+        plan: OperationRecoveryPlan,
+    ) -> OperationRecoveryVerification: ...
+
 
 # The mapping selects domain-owned adapters without importing their heavy modules
 # until an interrupted operation actually needs recovery. Snapshot-owning
 # operations bind a bespoke rollback adapter; transactional or idempotent
 # operations share the attested-continuation adapter.
 # `home-relocation-v1` freezes identity under a synthetic relocation config, so
-# `maintenance recover` reconstructs that config from the still-unmoved
-# DAECORE_HOME before adjudicating; its adapter restores the journal-bound
+# Automatic recovery reconstructs that config from the still-unmoved
+# DAECORE_HOME before adjudicating; the adapter restores the journal-bound
 # pre-move backup (`<home>.backup-<ts>` with its retired marker).
 _CONTINUATION_ADAPTER = (
     "daecore.daemon.maintenance.continuation",
@@ -205,6 +261,34 @@ def _adapter_for(request: OperationRecoveryRequest) -> OperationRecoveryAdapter:
     return adapter
 
 
+def operation_recovery_config(
+    *,
+    operation_type: str,
+    journal_kind: str,
+    journal_id: str,
+) -> Any | None:
+    """Ask the owning recovery adapter for its identity config, when special."""
+    spec = _ADAPTER_SPECS.get((operation_type, journal_kind))
+    if spec is None:
+        return None
+    module_name, attribute = spec
+    try:
+        adapter = getattr(importlib.import_module(module_name), attribute)
+    except (AttributeError, ImportError) as exc:
+        raise OperationRecoveryError(
+            "the operation recovery adapter cannot be loaded"
+        ) from exc
+    resolver = getattr(adapter, "recovery_config", None)
+    if resolver is None:
+        return None
+    config = resolver(journal_id)
+    if config is None:
+        raise OperationRecoveryError(
+            "the operation recovery adapter returned no identity config"
+        )
+    return config
+
+
 def inspect_operation_recovery(
     config: Any,
     request: OperationRecoveryRequest,
@@ -239,9 +323,15 @@ def apply_operation_recovery(
     plan: OperationRecoveryPlan,
     *,
     operation_context: OperationContext,
+    recovery_fence: Any,
 ) -> None:
     adapter = _reinspect_exact_plan(config, plan)
-    adapter.apply(config, plan, operation_context=operation_context)
+    adapter.apply(
+        config,
+        plan,
+        operation_context=operation_context,
+        recovery_fence=recovery_fence,
+    )
 
 
 def finalize_operation_recovery(
@@ -254,12 +344,45 @@ def finalize_operation_recovery(
     adapter.finalize(config, plan, operation_context=operation_context)
 
 
+def verify_operation_recovery(
+    config: Any,
+    plan: OperationRecoveryPlan,
+) -> OperationRecoveryVerification:
+    """Re-observe a completed operation or bind its preselected identity."""
+    adapter = _adapter_for(plan.request)
+    if plan.verification_mode == "preselected":
+        if plan.expected_identity_sha256 is None:
+            raise OperationRecoveryError(
+                "preselected recovery lost its expected identity"
+            )
+        from daecore.daemon.maintenance.verification import operation_evidence_sha256
+
+        return OperationRecoveryVerification(
+            plan.expected_identity_sha256,
+            operation_evidence_sha256(plan.verification_evidence()),
+        )
+    verifier = getattr(adapter, "verify", None)
+    if verifier is None:
+        raise OperationRecoveryError(
+            "post-commit recovery has no domain verifier"
+        )
+    result = verifier(config, plan)
+    if not isinstance(result, OperationRecoveryVerification):
+        raise OperationRecoveryError(
+            "operation recovery verifier returned an invalid result"
+        )
+    return result
+
+
 __all__ = [
     "OperationRecoveryAdapter",
     "OperationRecoveryError",
     "OperationRecoveryPlan",
     "OperationRecoveryRequest",
+    "OperationRecoveryVerification",
     "apply_operation_recovery",
     "finalize_operation_recovery",
     "inspect_operation_recovery",
+    "operation_recovery_config",
+    "verify_operation_recovery",
 ]

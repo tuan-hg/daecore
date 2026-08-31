@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 
@@ -31,26 +30,4 @@ def escape_markup(value: object) -> str:
     return escape(str(value))
 
 
-def live_loop(render: Callable[[], Any], *, refresh_sec: float) -> int:
-    """Refresh one specialist renderable until the operator interrupts."""
-    from rich.console import Console
-    from rich.live import Live
-
-    console = Console()
-    try:
-        with Live(
-            render(),
-            console=console,
-            refresh_per_second=max(1.0, 1.0 / refresh_sec),
-            screen=False,
-            redirect_stdout=False,
-            redirect_stderr=False,
-        ) as live:
-            while True:
-                time.sleep(refresh_sec)
-                live.update(render())
-    except KeyboardInterrupt:
-        return 0
-
-
-__all__ = ['escape_markup', 'live_loop', 'rich_table']
+__all__ = ['escape_markup', 'rich_table']

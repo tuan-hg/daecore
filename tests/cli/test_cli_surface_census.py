@@ -109,14 +109,8 @@ def test_typo_suggestions_never_advertise_a_hidden_route(
 
     ``_render_unknown_choice`` offers a candidate only above difflib's 0.6
     cutoff, so a nonsense token can never elicit one and would pass with the
-    filter deleted.
-
-    The contract is per-policy, not per-ancestry: a group may not offer a child
-    its OWN policy hides, but a child of a hidden group (every ``verify``
-    subcommand is OPERATOR under a DEV_ONLY parent) is fair to suggest to
-    someone who already typed the parent. Probing each parent with typos of its
-    own hidden children also avoids the ``status`` collision — hidden under
-    ``maintenance``, visible under ``models``.
+    filter deleted. The contract is per-policy: each group must suppress the
+    routes its own visibility policy hides.
     """
     import pytest
 

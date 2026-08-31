@@ -77,10 +77,7 @@ from daecore.cli.daemon_commands.services import (  # noqa: F401
     _start_scheduler,
 )
 from daecore.cli.daemon_commands.status import (  # noqa: F401
-    _STATUS_JSON_SCHEMA,
     _daecore_version,
-    _fmt_generation,
-    _read_served_generation,
     cmd_status,
     cmd_version,
 )

@@ -12,7 +12,6 @@ from daecore import term
 from daecore.cli import (
     daemon_commands,
     drift_commands,
-    maintenance_commands,
     prune_commands,
 )
 
@@ -72,28 +71,6 @@ def _render_machine(stream: io.StringIO) -> str:
     return stream.getvalue()
 
 
-def _render_maintenance_status(stream: io.StringIO) -> str:
-    status = SimpleNamespace(
-        active=False,
-        integrity="ok",
-        operation=None,
-        posture=None,
-        phase="idle",
-        recovery_required=False,
-        detail=None,
-    )
-    with (
-        mock.patch.object(maintenance_commands.sys, "stdout", stream),
-        mock.patch.object(
-            maintenance_commands, "read_maintenance_status", return_value=status,
-        ),
-    ):
-        assert maintenance_commands.cmd_maintenance_status(
-            SimpleNamespace(json=False)
-        ) == 0
-    return stream.getvalue()
-
-
 def test_flat_real_handler_tty():
     out = _Utf8Tty()
     with mock.patch.dict(os.environ, {"FORCE_COLOR": "1", "NO_COLOR": ""}):
@@ -105,20 +82,6 @@ def test_flat_real_handler_tty():
 def test_flat_real_handler_captured():
     rendered = _render_flat(_Captured())
     assert rendered == "daecore 1.2.3\n"
-
-
-def test_maintenance_status_flat_tty_closes_with_timed_verdict():
-    rendered = term._ANSI_RE.sub("", _render_maintenance_status(_Utf8Tty()))
-    assert "Maintenance status" in rendered
-    assert "maintenance status ready" in rendered
-    assert "0.0s" in rendered
-
-
-def test_maintenance_status_flat_captured_closes_with_timed_verdict():
-    rendered = _render_maintenance_status(_Captured())
-    assert "maintenance status ready" in rendered
-    assert "0.0s" in rendered
-    assert "\x1b[" not in rendered
 
 
 def test_lifecycle_real_handler_tty():

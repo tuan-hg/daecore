@@ -230,7 +230,7 @@ def _build_instructions() -> str:
         adoption_summary = (
             "DAECORE CAPABILITY MAP UNAVAILABLE\n"
             "Use the registered tool descriptions as the exact current "
-            "contracts, and run `daecore doctor` to repair capability discovery.\n"
+            "contracts, and run `daecore doctor` to diagnose capability discovery.\n"
         )
     return (
         "Daecore is the agent's durable, self-governed continuity substrate over "

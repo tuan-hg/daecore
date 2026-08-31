@@ -19,7 +19,6 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.assurance.repair.actions.contracts import RemediationContext  # noqa: E402
 from daecore.assurance.repair.actions.runtime import (  # noqa: E402
     _remediate_repair_runtime_current,
 )
@@ -53,6 +52,18 @@ def _make_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
     py_dir.mkdir(parents=True)
     py = py_dir / ("python.exe" if sys.platform == "win32" else "python")
     py.write_text("")
+    site = (
+        target / "Lib" / "site-packages"
+        if sys.platform == "win32"
+        else target / "lib" / "python3.12" / "site-packages"
+    )
+    package = site / "daecore"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    dist = site / "daecore-1.0.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
+    (dist / "RECORD").write_text("daecore/__init__.py,,\n")
     return target
 
 
@@ -97,6 +108,19 @@ class RuntimeCurrentCheckTests(unittest.TestCase):
             self.assertEqual(status, 'FAIL')
             self.assertIn('repair target available', msg)
 
+    def test_fail_when_pointer_target_has_no_installed_distribution(self):
+        with _Sandbox() as home_dir:
+            target = home_dir / "runtime" / "daecore-incomplete"
+            py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
+            py_dir.mkdir(parents=True)
+            (py_dir / ("python.exe" if sys.platform == "win32" else "python")).write_text("")
+            (home_dir / "runtime" / "current").write_text(str(target) + "\n")
+
+            finding = _check_runtime_current()
+
+            self.assertEqual(finding.status, "FAIL")
+            self.assertIn("runtime incomplete", finding.message)
+
 
 class RemediateRepairRuntimeCurrentTests(unittest.TestCase):
     def test_repoints_pointer_to_newest_valid_target(self):
@@ -104,32 +128,38 @@ class RemediateRepairRuntimeCurrentTests(unittest.TestCase):
             _make_target(home_dir, "daecore-1.0.0")
             time.sleep(0.05)
             t2 = _make_target(home_dir, "daecore-1.1.0")
-            ctx = RemediationContext(project_root=home_dir, yes=True, dry_run=False)
-            outcome = _remediate_repair_runtime_current(ctx)
+            outcome = _remediate_repair_runtime_current()
             self.assertEqual(outcome.status, 'fixed')
-            self.assertIn(str(t2), outcome.detail)
+            self.assertIn(t2.name, outcome.detail)
             # Verify the pointer was actually written.
             from daecore.daemon import runtime
             self.assertEqual(runtime.current_target(), t2)
 
     def test_returns_skipped_when_no_repair_target(self):
-        with _Sandbox() as home_dir:
-            ctx = RemediationContext(project_root=home_dir, yes=True, dry_run=False)
-            outcome = _remediate_repair_runtime_current(ctx)
+        with _Sandbox():
+            outcome = _remediate_repair_runtime_current()
             self.assertEqual(outcome.status, 'skipped')
-            self.assertIn('reinstall required', outcome.detail)
+            self.assertIn('daecore update', outcome.detail)
 
-    def test_dry_run_does_not_flip(self):
+    def test_does_not_promote_a_runtime_with_only_a_package_marker(self):
         with _Sandbox() as home_dir:
-            _make_target(home_dir, "daecore-1.0.0")
-            ctx = RemediationContext(project_root=home_dir, yes=True, dry_run=True)
-            outcome = _remediate_repair_runtime_current(ctx)
-            self.assertEqual(outcome.status, 'fixed')
-            self.assertIn('dry-run', outcome.detail)
-            # Pointer NOT written on dry-run.
+            target = home_dir / "runtime" / "daecore-corrupt"
+            py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
+            py_dir.mkdir(parents=True)
+            (py_dir / ("python.exe" if sys.platform == "win32" else "python")).write_text("")
+            site = (
+                target / "Lib" / "site-packages"
+                if sys.platform == "win32"
+                else target / "lib" / "python3.12" / "site-packages"
+            )
+            package = site / "daecore"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("")
+            outcome = _remediate_repair_runtime_current()
+
+            self.assertEqual(outcome.status, 'skipped')
             from daecore.daemon import runtime
             self.assertIsNone(runtime.current_target())
-
 
 if __name__ == "__main__":
     unittest.main()
@@ -139,8 +169,14 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _ambient_operation_authority(doctor_fix_authority):
-    """Run every test in this module under the registered doctor-fix
-    capability; direct action calls reach guarded writers that
-    refuse without an admitted operation."""
-    yield
+def _ambient_operation_authority():
+    """Run direct action tests under the one registered repair operation."""
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import REPAIR_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(
+        REPAIR_OPERATION_TYPES["runtime.current-pointer.repair"],
+        initiator=Initiator.INTERNAL,
+    ):
+        yield

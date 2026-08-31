@@ -179,7 +179,7 @@ def test_relay_disabled_never_spawns(monkeypatch, tmp_path):
     monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
     monkeypatch.setattr(
         relay,
-        "_daecore_serve_command",
+        "_daecore_serve_commands",
         lambda: pytest.fail("disabled relay must not resolve a spawn command"),
     )
 

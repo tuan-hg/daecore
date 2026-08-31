@@ -15,16 +15,8 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
     ``--debug`` additionally exposes the transport-neutral fields.
     """
     if refusal.code == 'operation.admission_busy':
-        if refusal.requested_operation == 'daecore.cli.doctor.deep':
-            title = 'Deep Doctor could not get a stable view'
-            detail = (
-                'Another Daecore task did not finish within five minutes, so '
-                'the scan did not run. Check `daecore sync status`, then '
-                'run `daecore doctor --deep` again.'
-            )
-        else:
-            title = 'Daecore is temporarily busy'
-            detail = 'Another Daecore task is active. Wait a moment, then try again.'
+        title = 'Daecore is temporarily busy'
+        detail = 'Another Daecore task is active. Wait a moment, then try again.'
     elif refusal.code == 'operation.maintenance_active':
         title = 'Daecore maintenance is active'
         detail = (
@@ -163,7 +155,19 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         )
         term.fix_hint('daecore doctor', stream=sys.stderr)
     elif isinstance(exc, OperationRefusedError):
-        _render_operation_refusal(exc.refusal, term, debug=debug)
+        if exc.refusal.requested_operation == "daecore.cli.doctor.deep":
+            from argparse import Namespace
+
+            from daecore.cli.daemon_commands.doctor import (
+                render_deep_admission_refusal,
+            )
+
+            render_deep_admission_refusal(
+                Namespace(json="--json" in sys.argv[1:]),
+                exc.refusal,
+            )
+        else:
+            _render_operation_refusal(exc.refusal, term, debug=debug)
     else:
         return False
     return True

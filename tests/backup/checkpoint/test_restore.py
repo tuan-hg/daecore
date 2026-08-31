@@ -400,3 +400,39 @@ def test_checkpoint_restore_fails_closed_when_the_erasure_ledger_is_unreadable(
     # The failed restore left the predecessor state coherent.
     records = _read_project(destination_home)
     assert seeded_reference("restore fail closed") in records
+
+
+def test_trusted_restore_boundary_clears_a_stale_external_breach(tmp_path) -> None:
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.backup.checkpoint.restore import _clear_breach_after_trusted_restore
+    from daecore.storage.meta_store import open_meta_store
+
+    home = tmp_path / "home"
+    with _canonical_mutation():
+        from daecore.assurance.events import AssuranceEventType
+        from daecore.assurance.integrity.transparency import (
+            derive_signing_seed,
+            write_signed_checkpoint,
+        )
+
+        store = open_meta_store(home, MASTER_KEY)
+        ledger = store.assurance_ledger()
+        ledger.append(
+            AssuranceEventType.DECISION_COMMITTED,
+            {"decision_kind": "restore-test", "outcome": "accepted"},
+            correlation_id="restore-test",
+        )
+        write_signed_checkpoint(
+            meta_store=store,
+            ledger=ledger,
+            signing_seed=derive_signing_seed(MASTER_KEY),
+            checkpoint_id="restore-test",
+        )
+        store.close()
+    watcher = BreachWatcher(home)
+    watcher.record_integrity_failure("assurance_integrity_failed")
+    (home / "mcp_events.jsonl").write_text("{not-json", encoding="utf-8")
+
+    _clear_breach_after_trusted_restore(home, MASTER_KEY)
+
+    assert watcher.current_state().active is False

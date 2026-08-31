@@ -1,6 +1,7 @@
 """Pidfile publication proves the listener belongs to the serving process."""
 from __future__ import annotations
 
+import http.client
 import json
 
 from daecore.cli.daemon_commands import serve
@@ -47,5 +48,14 @@ def test_listener_ownership_rejects_malformed_json(monkeypatch):
             return b'{broken'
 
     monkeypatch.setattr('urllib.request.urlopen', lambda *_a, **_k: _Malformed({}))
+
+    assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)
+
+
+def test_listener_ownership_retries_during_partial_http_startup(monkeypatch):
+    def partial_response(*_args, **_kwargs):
+        raise http.client.BadStatusLine('GET /health HTTP/1.1')
+
+    monkeypatch.setattr('urllib.request.urlopen', partial_response)
 
     assert not serve._daemon_listener_owned('127.0.0.1', 7424, expected_pid=42)

@@ -42,7 +42,7 @@ class RuntimeState(Enum):
     | DOWN     | no lock, no pid                                                      |
     | ORPHAN   | three sub-cases: broken pointer with pid; stale pid + fresh lock;    |
     |          | pid file present without lock                                        |
-    | BROKEN   | ``runtime/current`` points to a non-existent target                  |
+    | BROKEN   | ``runtime/current`` points to a missing or incomplete runtime        |
 
     Exhaustive — adding a new state requires updating every consumer's
     match arm. Locked by ``test_runtime_state_enum_exhaustive``.
@@ -93,8 +93,20 @@ def pointer_target(runtime_root: Path) -> Path | None:
     return _read_pointer(runtime_root / "current")
 
 
+def _has_managed_daecore_layout(target: Path) -> bool:
+    """Whether a runtime has one complete installed Daecore distribution."""
+    interpreter = target / (
+        "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    )
+    if not interpreter.is_file():
+        return False
+    from daecore.daemon.identity import installed_distribution_is_valid
+
+    return installed_distribution_is_valid(target)
+
+
 def find_repair_target() -> Path | None:
-    """Return the newest-by-mtime ``runtime/daecore-*/`` with a working interpreter.
+    """Return the newest structurally valid managed ``runtime/daecore-*/``.
 
     Mtime (not version-string) ordering is intentional — mtime reflects
     install-completion time; a partial install with a high version lex
@@ -103,6 +115,10 @@ def find_repair_target() -> Path | None:
     """
     runtime_dir = home() / "runtime"
     if not runtime_dir.exists():
+        return None
+    try:
+        runtime_root = runtime_dir.resolve()
+    except OSError:
         return None
     candidates = sorted(
         (
@@ -113,9 +129,13 @@ def find_repair_target() -> Path | None:
         reverse=True,
     )
     for cand in candidates:
-        py = cand / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-        if py.exists():
-            return cand
+        try:
+            resolved = cand.resolve()
+            resolved.relative_to(runtime_root)
+        except (OSError, ValueError):
+            continue
+        if _has_managed_daecore_layout(resolved):
+            return resolved
     return None
 
 
@@ -127,7 +147,7 @@ def health() -> RuntimeHealth:
 
     State resolution order — earlier branches win. A missing pointer
     resolves to DOWN when no pid file is present or ORPHAN otherwise.
-    A pointer that resolves to a non-existent target is BROKEN. DRAINING
+    A pointer that resolves to a missing or incomplete managed runtime is BROKEN. DRAINING
     is checked next, gated by a successor-check: the drain sentinel
     only counts when no fresh lock holder has taken over. A stale pid
     file paired with a fresh lock owner reports ORPHAN. STARTING covers
@@ -147,7 +167,7 @@ def health() -> RuntimeHealth:
 
     if target is None:
         state = RuntimeState.DOWN if pid_state is None else RuntimeState.ORPHAN
-    elif not target.exists():
+    elif not target.exists() or not _has_managed_daecore_layout(target):
         state = RuntimeState.BROKEN
     elif (
         pid_state is not None

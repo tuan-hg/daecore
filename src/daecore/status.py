@@ -1,0 +1,292 @@
+"""One bounded, typed operating snapshot shared by status renderers."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+STATUS_SCHEMA_VERSION = 5
+
+
+@dataclass(frozen=True, slots=True)
+class DaemonStatus:
+    state: str
+    host: str | None
+    port: int | None
+    accelerator: str | None
+    recall_ready: bool | None
+    attachments: dict[str, Any] | None
+    readiness: dict[str, Any] | None
+    locked: bool
+    execution_profile: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncStatus:
+    automatic: bool
+    source: str
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceStatus:
+    requested_root: str
+    workspace_id: str | None
+    name: str | None
+    root: str | None
+    user_disabled: bool
+    workspace_disabled: bool | None
+    user_sentinel_state: str
+    workspace_sentinel_state: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class IndexStatus:
+    generation: int | None
+    last_flip: float | None
+    rebuild_deferred: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ModelStatus:
+    posture: str
+    detail: str | None
+    roles: tuple[dict[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeStatus:
+    state: str
+    repair_needed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SystemStatusSnapshot:
+    daemon: DaemonStatus
+    runtime: RuntimeStatus
+    sync: SyncStatus
+    workspace: WorkspaceStatus
+    index: IndexStatus
+    models: ModelStatus | None
+    maintenance: dict[str, Any]
+    current_operation: str | None
+    degradation: tuple[str, ...]
+    daecore_home: str
+    memory_store_present: bool
+
+    schema_version = STATUS_SCHEMA_VERSION
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "daemon": asdict(self.daemon),
+            "runtime": asdict(self.runtime),
+            "sync": asdict(self.sync),
+            "workspace": asdict(self.workspace),
+            "index": asdict(self.index),
+            "models": None if self.models is None else asdict(self.models),
+            "maintenance": self.maintenance,
+            "current_operation": self.current_operation,
+            "degradation": list(self.degradation),
+            "daecore_home": self.daecore_home,
+            "memory_store_present": self.memory_store_present,
+        }
+
+
+def _served_generation() -> tuple[int | None, float | None, str | None]:
+    from daecore.storage.index_generations import (
+        observed_index_base,
+        served_generation_state,
+    )
+
+    try:
+        generation, last_flip = served_generation_state(observed_index_base())
+        return generation, last_flip, None
+    except Exception as exc:
+        return None, None, type(exc).__name__
+
+
+def _managed_runtime_status() -> tuple[RuntimeStatus, str | None]:
+    from daecore.daemon.runtime import RuntimeState, health
+
+    try:
+        snapshot = health()
+    except Exception as exc:
+        return RuntimeStatus("unavailable", True), type(exc).__name__
+    return RuntimeStatus(
+        state=snapshot.state.value,
+        repair_needed=snapshot.state is RuntimeState.BROKEN,
+    ), None
+
+
+def build_status_snapshot(
+    *,
+    requested_root: Path | str | None = None,
+) -> SystemStatusSnapshot:
+    """Read each bounded owner once without starting or mutating anything."""
+    from daecore.daemon.status import build_snapshot as build_daemon_snapshot
+    from daecore.sentinel.lifecycle import status as lifecycle_status
+
+    try:
+        requested = Path(requested_root or Path.cwd()).resolve()
+    except OSError:
+        requested = Path(requested_root or Path.cwd()).absolute()
+    registry_error: str | None = None
+    try:
+        from daecore.workspace.registry import load_registry_cached
+
+        workspace = load_registry_cached().workspace_for_path(requested)
+    except (OSError, ValueError) as exc:
+        workspace = None
+        registry_error = f"workspace registry unreadable: {exc}"
+    if workspace is None:
+        root = None
+    else:
+        try:
+            root = Path(workspace.root_path).resolve()
+        except OSError:
+            root = Path(workspace.root_path).absolute()
+    lifecycle = lifecycle_status(project_root=root)
+    daemon_raw = build_daemon_snapshot()
+
+    accelerator_raw = daemon_raw.get("accelerator")
+    accelerator = (
+        str(accelerator_raw.get("label") or "CPU")
+        if isinstance(accelerator_raw, dict)
+        else None
+    )
+    alive = bool(daemon_raw.get("alive"))
+    locked_raw = daemon_raw.get("locked")
+    readiness = (
+        dict(daemon_raw["readiness"])
+        if alive and isinstance(daemon_raw.get("readiness"), dict)
+        else None
+    )
+    readiness_phase = (
+        str(readiness.get("phase"))
+        if readiness is not None and readiness.get("phase") is not None
+        else None
+    )
+    if readiness_phase is not None:
+        recall_ready = readiness_phase == "ready"
+    elif alive and daemon_raw.get("models_warm") is not None:
+        # Compatibility fallback for a health response that predates the
+        # readiness block. Current daemons report the authoritative phase.
+        recall_ready = bool(daemon_raw.get("models_warm"))
+    else:
+        recall_ready = None
+    daemon = DaemonStatus(
+        state="running" if alive else "stopped",
+        host=str(daemon_raw.get("host")) if alive and daemon_raw.get("host") else None,
+        port=int(daemon_raw.get("port")) if alive and daemon_raw.get("port") else None,
+        accelerator=accelerator if alive else None,
+        recall_ready=recall_ready,
+        attachments=(
+            dict(daemon_raw["attachments"])
+            if alive and isinstance(daemon_raw.get("attachments"), dict)
+            else None
+        ),
+        readiness=readiness,
+        locked=bool(isinstance(locked_raw, dict) and locked_raw.get("active")),
+        execution_profile=(
+            dict(daemon_raw["execution_profile"])
+            if isinstance(daemon_raw.get("execution_profile"), dict)
+            else None
+        ),
+    )
+
+    from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
+
+    try:
+        policy = read_sync_policy()
+        sync = SyncStatus(policy.automatic, policy.source, None)
+    except SyncPolicyError as exc:
+        sync = SyncStatus(False, "unreadable", str(exc))
+
+    maintenance = dict(daemon_raw["maintenance"])
+    generation, last_flip, generation_error = _served_generation()
+    runtime, runtime_error = _managed_runtime_status()
+    from daecore.operations.resource_posture import read_daemon_residency_skip
+
+    deferred = isinstance(read_daemon_residency_skip(None), dict)
+    try:
+        from daecore.inference.model.status import serving_summary
+
+        summary = serving_summary()
+        models = ModelStatus(
+            posture=summary.posture,
+            detail=summary.detail or None,
+            roles=tuple(
+                {"role": state.role, "state": state.state}
+                for state in summary.roles
+            ),
+        )
+    except Exception:
+        models = None
+
+    degradation: list[str] = []
+    if registry_error:
+        degradation.append("workspace_registry_unreadable")
+    if sync.error:
+        degradation.append("sync_policy_unreadable")
+    if daemon.locked:
+        degradation.append("store_locked")
+    daemon_health_error = daemon_raw.get("health_error")
+    if daemon_health_error == "daemon_identity_mismatch":
+        degradation.append("daemon_identity_mismatch")
+    elif daemon_health_error:
+        degradation.append("daemon_health_unavailable")
+    if lifecycle.user_sentinel_state == "indeterminate":
+        degradation.append("user_disable_state_unreadable")
+    if lifecycle.project_sentinel_state == "indeterminate":
+        degradation.append("workspace_disable_state_unreadable")
+    if generation_error:
+        degradation.append("index_generation_unreadable")
+    if runtime_error:
+        degradation.append("runtime_state_unreadable")
+    elif runtime.repair_needed:
+        degradation.append("runtime_pointer_broken")
+    if deferred:
+        degradation.append("index_rebuild_deferred")
+    if maintenance.get("integrity") not in {None, "ok"}:
+        degradation.append("maintenance_evidence_invalid")
+    if models is None or models.posture == "unavailable":
+        degradation.append("models_unavailable")
+    current_operation = (
+        str(maintenance.get("operation"))
+        if maintenance.get("active") and maintenance.get("operation")
+        else None
+    )
+    return SystemStatusSnapshot(
+        daemon=daemon,
+        runtime=runtime,
+        sync=sync,
+        workspace=WorkspaceStatus(
+            requested_root=str(requested),
+            workspace_id=(
+                str(workspace.workspace_id) if workspace is not None else None
+            ),
+            name=(str(workspace.display_name) if workspace is not None else None),
+            root=str(root) if root is not None else None,
+            user_disabled=bool(lifecycle.user_disabled),
+            workspace_disabled=(
+                bool(lifecycle.project_disabled) if root is not None else None
+            ),
+            user_sentinel_state=str(lifecycle.user_sentinel_state),
+            workspace_sentinel_state=(
+                str(lifecycle.project_sentinel_state) if root is not None else None
+            ),
+        ),
+        index=IndexStatus(generation, last_flip, deferred),
+        models=models,
+        maintenance=maintenance,
+        current_operation=current_operation,
+        degradation=tuple(dict.fromkeys(degradation)),
+        daecore_home=str(lifecycle.daecore_home),
+        memory_store_present=bool(lifecycle.memory_store_present),
+    )
+__all__ = [
+    "STATUS_SCHEMA_VERSION",
+    "RuntimeStatus",
+    "SystemStatusSnapshot",
+    "build_status_snapshot",
+]

@@ -42,10 +42,8 @@ _SCRATCH_PREFIX = ".checkpoint-scratch-"
 _SCRATCH_MARKER = ".daecore-checkpoint-scratch.json"
 _DEFAULT_STALE_AFTER = timedelta(hours=24)
 _META_GOVERNANCE_TABLES = (
-    "chain_anchors",
     "checkpoints",
     "merkle_roots",
-    "assurance_chain_checkpoints",
 )
 # Recorder-owned bookkeeping (checkpoint lifecycle events and heartbeat
 # anchors) is not governed content. Creation manifests and every later

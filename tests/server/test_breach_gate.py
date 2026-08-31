@@ -42,7 +42,9 @@ class BreachGateTests(unittest.TestCase):
 
     def _seed_breach(self) -> None:
         from daecore.assurance.integrity.breach import BreachWatcher
-        BreachWatcher(self._tmp).check_page_checksum(conn=None, verifier=lambda _c: False)
+        BreachWatcher(self._tmp).record_page_integrity_failure(
+            "storage_breach_detected"
+        )
 
     def test_guarded_tool_refuses_recall_when_breach_active(self) -> None:
         from daecore.server.tool_runtime import McpError, mcp_tool_guard

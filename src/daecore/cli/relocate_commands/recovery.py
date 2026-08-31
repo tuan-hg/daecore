@@ -8,6 +8,7 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 from daecore.cli.relocation_state import (
     RelocationStateError,
@@ -470,6 +471,47 @@ class _HomeRelocationRecoveryAdapter:
         )
 
     @staticmethod
+    def recovery_config(journal_id: str):
+        """Reconstruct the source-home identity without CLI-layer help."""
+        from daecore.operations.recovery import OperationRecoveryError
+        from daecore.paths import home as daecore_home
+
+        current = daecore_home()
+        candidates = [current]
+        try:
+            receipt = read_final_receipt(current)
+            marker = read_relocation_marker(current)
+        except RelocationStateError as exc:
+            raise OperationRecoveryError(
+                "relocation recovery identity evidence is invalid"
+            ) from exc
+        records = tuple(record for record in (receipt, marker) if record is not None)
+        sources = {
+            normalize_relocation_path(Path(record.source))
+            for record in records
+            if record.journal_id == journal_id
+        }
+        if len(sources) > 1:
+            raise OperationRecoveryError(
+                "relocation recovery identity evidence names multiple source homes"
+            )
+        candidates.extend(sources)
+        root = next(
+            (
+                candidate
+                for candidate in candidates
+                if _journal_bound_backups(candidate, journal_id)
+            ),
+            current,
+        )
+        root = normalize_relocation_path(root)
+        return SimpleNamespace(
+            repo_root=root,
+            memory_root=root / "memory",
+            index_path=root / "index.db",
+        )
+
+    @staticmethod
     def _bound_backup(config, request) -> Path:
         from daecore.operations.recovery import OperationRecoveryError
 
@@ -538,7 +580,15 @@ class _HomeRelocationRecoveryAdapter:
         )
 
     @classmethod
-    def apply(cls, config, plan, *, operation_context) -> None:
+    def apply(
+        cls,
+        config,
+        plan,
+        *,
+        operation_context,
+        recovery_fence=None,
+    ) -> None:
+        del recovery_fence
         import daecore.cli.relocate_commands as _pkg
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError

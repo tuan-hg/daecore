@@ -59,7 +59,7 @@ def pidfile_record(fields: dict, *, kind: str = "current") -> PidfileRead:
 
 def assert_action_hint(stderr: str) -> None:
     assert "action_hint:" in stderr
-    assert "daecore doctor --fix" in stderr
+    assert "daecore restart" in stderr
 
 
 __all__ = [

@@ -19,29 +19,13 @@ from typing import Any
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 
-ENCRYPTED_META_SCHEMA_VERSION = 4
+ENCRYPTED_META_SCHEMA_VERSION = 5
 """Current daemon-global encrypted metadata schema version."""
-
-# Chain anchor reset records. Each anchor legitimizes a new chain
-# segment after a forget --all / breach-acknowledge / operator-driven
-# recovery flow.
-CHAIN_ANCHORS_DDL = """
-CREATE TABLE IF NOT EXISTS chain_anchors (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    anchor_id       TEXT NOT NULL UNIQUE,
-    timestamp       TEXT NOT NULL,
-    reason          TEXT NOT NULL,
-    prev_segment_id TEXT,
-    new_segment_id  TEXT NOT NULL,
-    operator_note   TEXT,
-    payload         TEXT NOT NULL
-)
-"""
 
 # Signed checkpoint records for local transparency-log mechanics. Each
 # checkpoint commits a set of
 # per-segment Merkle roots so the chain becomes cryptographically
-# verifiable to an operator-controlled offline anchor.
+# verifiable through the signed checkpoint chain.
 CHECKPOINTS_DDL = """
 CREATE TABLE IF NOT EXISTS checkpoints (
     id                       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -178,7 +162,6 @@ CREATE TABLE IF NOT EXISTS assurance_breach_state (
     state               TEXT NOT NULL,
     opened_at           TEXT NOT NULL,
     updated_at          TEXT NOT NULL,
-    acknowledged_at     TEXT,
     last_event_sequence INTEGER NOT NULL,
     payload             TEXT NOT NULL
 )
@@ -219,18 +202,6 @@ CREATE TABLE IF NOT EXISTS assurance_recovery_policy (
 )
 """
 
-ASSURANCE_CHAIN_CHECKPOINTS_DDL = """
-CREATE TABLE IF NOT EXISTS assurance_chain_checkpoints (
-    id                       INTEGER PRIMARY KEY AUTOINCREMENT,
-    checkpoint_id            TEXT NOT NULL UNIQUE,
-    timestamp                TEXT NOT NULL,
-    ledger_sequence          INTEGER NOT NULL,
-    ledger_event_hash        TEXT NOT NULL,
-    previous_checkpoint_hash TEXT NOT NULL,
-    checkpoint_hash          TEXT NOT NULL UNIQUE
-)
-"""
-
 ASSURANCE_DDL = (
     ASSURANCE_LEDGER_DDL,
     ASSURANCE_HEARTBEAT_JOURNAL_DDL,
@@ -242,11 +213,9 @@ ASSURANCE_DDL = (
     ASSURANCE_SCANS_DDL,
     ASSURANCE_RECOVERY_STATE_DDL,
     ASSURANCE_RECOVERY_POLICY_DDL,
-    ASSURANCE_CHAIN_CHECKPOINTS_DDL,
 )
 
 INDEX_DDL = [
-    'CREATE INDEX IF NOT EXISTS idx_chain_anchors_timestamp ON chain_anchors(timestamp)',
     'CREATE INDEX IF NOT EXISTS idx_checkpoints_timestamp ON checkpoints(timestamp)',
     'CREATE INDEX IF NOT EXISTS idx_merkle_roots_source ON merkle_roots(source_table)',
     'CREATE INDEX IF NOT EXISTS idx_merkle_roots_project ON merkle_roots(project_id)',
@@ -268,7 +237,6 @@ INDEX_DDL = [
 ]
 
 EXPECTED_ENCRYPTED_META_TABLES = frozenset({
-    'chain_anchors',
     'checkpoints',
     'merkle_roots',
     'daecore_meta',
@@ -282,11 +250,9 @@ EXPECTED_ENCRYPTED_META_TABLES = frozenset({
     'assurance_scans',
     'assurance_recovery_state',
     'assurance_recovery_policy',
-    'assurance_chain_checkpoints',
 })
 
 EXPECTED_ENCRYPTED_META_INDEXES = frozenset({
-    'idx_chain_anchors_timestamp',
     'idx_checkpoints_timestamp',
     'idx_merkle_roots_source',
     'idx_merkle_roots_project',
@@ -303,7 +269,16 @@ EXPECTED_ENCRYPTED_META_INDEXES = frozenset({
     'idx_assurance_scans_time',
 })
 
-EXPECTED_ASSURANCE_COLUMNS = {
+EXPECTED_META_COLUMNS = {
+    'checkpoints': (
+        'id', 'checkpoint_id', 'timestamp', 'segment_hashes_json',
+        'previous_checkpoint_hash', 'signature', 'payload',
+    ),
+    'merkle_roots': (
+        'id', 'segment_id', 'source_table', 'project_id', 'row_count',
+        'timestamp', 'merkle_root', 'leaf_strategy',
+    ),
+    'daecore_meta': ('key', 'value'),
     'assurance_ledger': (
         'sequence', 'event_id', 'schema_version', 'event_type', 'timestamp',
         'correlation_id', 'scope_ref', 'payload', 'prev_hash', 'event_hash',
@@ -332,7 +307,7 @@ EXPECTED_ASSURANCE_COLUMNS = {
     ),
     'assurance_breach_state': (
         'scope_ref', 'issue_key', 'state', 'opened_at', 'updated_at',
-        'acknowledged_at', 'last_event_sequence', 'payload',
+        'last_event_sequence', 'payload',
     ),
     'assurance_scans': (
         'scan_id', 'scope_ref', 'completeness', 'started_at', 'ended_at',
@@ -345,13 +320,12 @@ EXPECTED_ASSURANCE_COLUMNS = {
     'assurance_recovery_policy': (
         'singleton', 'state', 'latched_at', 'last_event_sequence', 'payload',
     ),
-    'assurance_chain_checkpoints': (
-        'id', 'checkpoint_id', 'timestamp', 'ledger_sequence', 'ledger_event_hash',
-        'previous_checkpoint_hash', 'checkpoint_hash',
-    ),
 }
 
-EXPECTED_ASSURANCE_PRIMARY_KEYS = {
+EXPECTED_META_PRIMARY_KEYS = {
+    'checkpoints': ('id',),
+    'merkle_roots': ('id',),
+    'daecore_meta': ('key',),
     'assurance_ledger': ('sequence',),
     'assurance_heartbeat_journal': ('sequence',),
     'assurance_monitor_state': ('health_id', 'scope_ref'),
@@ -362,7 +336,6 @@ EXPECTED_ASSURANCE_PRIMARY_KEYS = {
     'assurance_scans': ('scan_id',),
     'assurance_recovery_state': ('checkpoint_id',),
     'assurance_recovery_policy': ('singleton',),
-    'assurance_chain_checkpoints': ('id',),
 }
 
 
@@ -377,6 +350,7 @@ def validate_encrypted_meta_schema(conn: Any) -> None:
         for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
         ).fetchall()
+        if not str(row[0]).startswith("sqlite_")
     }
     if 'daecore_meta' in tables:
         row = conn.execute(
@@ -396,7 +370,13 @@ def validate_encrypted_meta_schema(conn: Any) -> None:
             'encrypted meta-store is missing required tables: '
             + ', '.join(missing_tables)
         )
-    for table, expected_columns in EXPECTED_ASSURANCE_COLUMNS.items():
+    unexpected_tables = sorted(tables - EXPECTED_ENCRYPTED_META_TABLES)
+    if unexpected_tables:
+        raise EncryptedMetaSchemaMismatchError(
+            "encrypted meta-store contains unsupported tables: "
+            + ", ".join(unexpected_tables)
+        )
+    for table, expected_columns in EXPECTED_META_COLUMNS.items():
         table_info = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
         actual_columns = tuple(str(row[1]) for row in table_info)
         if actual_columns != expected_columns:
@@ -408,14 +388,15 @@ def validate_encrypted_meta_schema(conn: Any) -> None:
             for row in sorted(table_info, key=lambda item: int(item[5]))
             if int(row[5]) > 0
         )
-        if primary_key != EXPECTED_ASSURANCE_PRIMARY_KEYS[table]:
+        if primary_key != EXPECTED_META_PRIMARY_KEYS[table]:
             raise EncryptedMetaSchemaMismatchError(
                 f'encrypted meta-store primary key mismatch: {table}'
             )
     indexes = {
         str(row[0])
         for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'index'"
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'index' AND sql IS NOT NULL"
         ).fetchall()
     }
     missing_indexes = sorted(EXPECTED_ENCRYPTED_META_INDEXES - indexes)
@@ -423,6 +404,12 @@ def validate_encrypted_meta_schema(conn: Any) -> None:
         raise EncryptedMetaSchemaMismatchError(
             'encrypted meta-store is missing required indexes: '
             + ', '.join(missing_indexes)
+        )
+    unexpected_indexes = sorted(indexes - EXPECTED_ENCRYPTED_META_INDEXES)
+    if unexpected_indexes:
+        raise EncryptedMetaSchemaMismatchError(
+            'encrypted meta-store contains unsupported indexes: '
+            + ', '.join(unexpected_indexes)
         )
     head_rows = {
         str(row[0]): str(row[1])
@@ -493,7 +480,6 @@ def init_encrypted_meta_schema(conn: Any) -> None:
     try:
         cur.execute('BEGIN IMMEDIATE')
         cur.execute(META_DDL)
-        cur.execute(CHAIN_ANCHORS_DDL)
         cur.execute(CHECKPOINTS_DDL)
         cur.execute(MERKLE_ROOTS_DDL)
         for ddl in ASSURANCE_DDL:
@@ -529,7 +515,6 @@ def init_encrypted_meta_schema(conn: Any) -> None:
 
 __all__ = [
     'ASSURANCE_BREACH_STATE_DDL',
-    'ASSURANCE_CHAIN_CHECKPOINTS_DDL',
     'ASSURANCE_DDL',
     'ASSURANCE_FINDINGS_DDL',
     'ASSURANCE_HEARTBEAT_JOURNAL_DDL',
@@ -540,12 +525,11 @@ __all__ = [
     'ASSURANCE_RECOVERY_POLICY_DDL',
     'ASSURANCE_REPAIRS_DDL',
     'ASSURANCE_SCANS_DDL',
-    'CHAIN_ANCHORS_DDL',
     'CHECKPOINTS_DDL',
     'EXPECTED_ENCRYPTED_META_INDEXES',
     'EXPECTED_ENCRYPTED_META_TABLES',
-    'EXPECTED_ASSURANCE_COLUMNS',
-    'EXPECTED_ASSURANCE_PRIMARY_KEYS',
+    'EXPECTED_META_COLUMNS',
+    'EXPECTED_META_PRIMARY_KEYS',
     'EncryptedMetaSchemaMismatchError',
     'ENCRYPTED_META_SCHEMA_VERSION',
     'INDEX_DDL',

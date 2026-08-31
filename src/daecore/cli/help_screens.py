@@ -46,8 +46,6 @@ _GROUP_ORDER = (
     'store',
     'reports',
     'models',
-    'maintenance',
-    'verify',
 )
 
 # Front-door layout: the short list a first glance needs, not the full map.

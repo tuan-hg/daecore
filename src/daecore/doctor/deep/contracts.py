@@ -13,7 +13,6 @@ from daecore.doctor.standard.contracts import (
     DOCTOR_JSON_SCHEMA_VERSION,
     AreaResult,
     DoctorVerdict,
-    RepairResult,
 )
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -128,7 +127,6 @@ class DeepScanResult:
     providers: tuple[DeepProviderRecord, ...]
     started_at: datetime
     ended_at: datetime
-    repair_admission_enabled: bool
 
     def __post_init__(self) -> None:
         _require_id(self.scan_id, "scan_id")
@@ -151,7 +149,6 @@ class DeepScanResult:
             "providers": [provider.as_dict() for provider in self.providers],
             "started_at": self.started_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             "ended_at": self.ended_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
-            "repair_admission_enabled": self.repair_admission_enabled,
         }
 
 
@@ -161,9 +158,9 @@ class DeepDoctorResult:
     verdict: DoctorVerdict
     evidence_persisted: bool
     areas: tuple[AreaResult, ...]
-    repairs: tuple[RepairResult, ...]
     duration_ms: int
     scan: DeepScanResult
+    blocker: Mapping[str, str | None] | None = None
     tier: str = "deep"
 
     schema_version = DOCTOR_JSON_SCHEMA_VERSION
@@ -186,9 +183,17 @@ class DeepDoctorResult:
             raise ValueError("Deep completion must agree with scan completeness")
         if self.evidence_persisted and not valid_terminal:
             raise ValueError("invalidated or interrupted Deep evidence cannot be sealed")
+        if self.blocker is not None:
+            expected = {"reason_code", "owner", "action"}
+            if set(self.blocker) != expected:
+                raise ValueError("Deep blocker must use the closed blocker shape")
+            if not str(self.blocker["reason_code"] or "").strip():
+                raise ValueError("Deep blocker requires a reason code")
+            if not str(self.blocker["owner"] or "").strip():
+                raise ValueError("Deep blocker requires an owner")
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "command": self.command,
             "tier": self.tier,
@@ -196,10 +201,12 @@ class DeepDoctorResult:
             "verdict": self.verdict.value,
             "evidence_persisted": self.evidence_persisted,
             "areas": [area.as_dict() for area in self.areas],
-            "repairs": [repair.as_dict() for repair in self.repairs],
             "scan": self.scan.as_dict(),
             "duration_ms": self.duration_ms,
         }
+        if self.blocker is not None:
+            payload["blocker"] = dict(self.blocker)
+        return payload
 
 
 __all__ = [

@@ -195,103 +195,73 @@ class MetaStoreTests(unittest.TestCase):
 
         self.assertFalse(unsafe_home.exists())
 
-    # ------------------------------------------------------------------
-    # chain_anchors + checkpoints + merkle_roots round-trips
-    # ------------------------------------------------------------------
-
-    def test_chain_anchors_round_trip(self) -> None:
+    def test_signed_checkpoint_and_merkle_boundary_round_trip(self) -> None:
+        from daecore.assurance.events import AssuranceEventType
+        from daecore.assurance.integrity.transparency import (
+            derive_signing_seed,
+            write_signed_checkpoint,
+        )
         from daecore.storage.meta_store import open_meta_store
+
         store = open_meta_store(self._tmp, self._master)
         try:
-            store.append_chain_anchor(
-                anchor_id='anchor-001',
-                reason='post-forget-all-recovery',
-                new_segment_id='seg-002',
-                prev_segment_id='seg-001',
-                operator_note='operator-initiated full forget then recover',
+            ledger = store.assurance_ledger()
+            ledger.append(
+                AssuranceEventType.DECISION_COMMITTED,
+                {'decision_kind': 'checkpoint-test', 'outcome': 'accepted'},
+                correlation_id='checkpoint-test',
             )
-            anchors = store.read_chain_anchors()
-            self.assertEqual(len(anchors), 1)
-            self.assertEqual(anchors[0]['anchor_id'], 'anchor-001')
-            self.assertEqual(anchors[0]['reason'], 'post-forget-all-recovery')
-            self.assertEqual(anchors[0]['new_segment_id'], 'seg-002')
-            self.assertEqual(anchors[0]['prev_segment_id'], 'seg-001')
-        finally:
-            store.close()
-
-    def test_checkpoints_round_trip_and_latest(self) -> None:
-        from daecore.storage.meta_store import open_meta_store
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_checkpoint(
+            checkpoint = write_signed_checkpoint(
+                meta_store=store,
+                ledger=ledger,
+                signing_seed=derive_signing_seed(self._master),
                 checkpoint_id='ckpt-001',
-                segment_hashes={'records.seg-001': 'a' * 64, 'events.seg-001': 'b' * 64},
-                signature='ed25519:sig-001',
-                previous_checkpoint_hash=None,
             )
-            store.append_checkpoint(
-                checkpoint_id='ckpt-002',
-                segment_hashes={'records.seg-002': 'c' * 64},
-                signature='ed25519:sig-002',
-                previous_checkpoint_hash='ckpt-001-hash',
+
+            self.assertEqual(store.latest_checkpoint(), checkpoint)
+            root = store.read_merkle_root('assurance_ledger')
+            self.assertIsNotNone(root)
+            self.assertEqual(root['row_count'], 1)
+            self.assertEqual(
+                root['merkle_root'],
+                checkpoint['segment_hashes']['assurance_ledger'],
             )
-            all_ckpts = store.read_checkpoints()
-            self.assertEqual(len(all_ckpts), 2)
-            latest = store.latest_checkpoint()
-            self.assertIsNotNone(latest)
-            self.assertEqual(latest['checkpoint_id'], 'ckpt-002')
-            self.assertEqual(latest['previous_checkpoint_hash'], 'ckpt-001-hash')
-            # Limit
-            limited = store.read_checkpoints(limit=1)
-            self.assertEqual(len(limited), 1)
-            self.assertEqual(limited[0]['checkpoint_id'], 'ckpt-001')
         finally:
             store.close()
 
-    def test_merkle_roots_round_trip_and_filters(self) -> None:
-        from daecore.storage.meta_store import open_meta_store
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_merkle_root(
-                segment_id='assurance_ledger',
-                source_table='assurance_ledger',
-                project_id='proj-a',
-                row_count=100,
-                merkle_root='aa' * 32,
-            )
-            store.append_merkle_root(
-                segment_id='records.proj-b.seg-001',
-                source_table='records',
-                project_id='proj-b',
-                row_count=42,
-                merkle_root='bb' * 32,
-            )
-            store.append_merkle_root(
-                segment_id='records.proj-a.seg-001',
-                source_table='records',
-                project_id='proj-a',
-                row_count=500,
-                merkle_root='cc' * 32,
-            )
-            specific = store.read_merkle_root('assurance_ledger')
-            self.assertIsNotNone(specific)
-            self.assertEqual(specific['row_count'], 100)
-            self.assertEqual(specific['merkle_root'], 'aa' * 32)
-            # Missing segment returns None
-            self.assertIsNone(store.read_merkle_root('does-not-exist'))
-            # Filter by source table
-            assurance_only = store.list_merkle_roots(source_table='assurance_ledger')
-            self.assertEqual(len(assurance_only), 1)
-            # Filter by project
-            proj_a = store.list_merkle_roots(project_id='proj-a')
-            self.assertEqual(len(proj_a), 2)
-            # Filter combined
-            assurance_proj_a = store.list_merkle_roots(
-                source_table='assurance_ledger', project_id='proj-a',
-            )
-            self.assertEqual(len(assurance_proj_a), 1)
-        finally:
-            store.close()
+    def test_checkpoint_seal_holds_the_shared_connection_lock(self) -> None:
+        from daecore.storage.meta_store import MetaStore
+
+        store = MetaStore(self._tmp, b"k" * 32)
+        lock_owned: list[bool] = []
+
+        class Connection:
+            def execute(self, _sql, _params=()):
+                lock_owned.append(store._conn_lock._is_owned())
+                return self
+
+            def commit(self):
+                lock_owned.append(store._conn_lock._is_owned())
+
+            def rollback(self):
+                lock_owned.append(store._conn_lock._is_owned())
+
+        store._conn = Connection()
+        store.seal_assurance_checkpoint(
+            checkpoint={
+                "checkpoint_id": "ckpt-lock-test",
+                "timestamp": "2026-08-30T00:00:00Z",
+                "segment_hashes": {"assurance_ledger": "a" * 64},
+                "signature": "ed25519:test",
+                "previous_checkpoint_hash": None,
+            },
+            row_count=1,
+            merkle_root="a" * 64,
+        )
+
+        self.assertTrue(lock_owned)
+        self.assertTrue(all(lock_owned))
+        store._conn = None
 
     # ------------------------------------------------------------------
     # Key isolation (meta key ≠ project key)

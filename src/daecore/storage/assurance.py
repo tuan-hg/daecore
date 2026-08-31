@@ -35,10 +35,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:store prune",
             "cli:store relocate",
             "cli:store restore",
-            "cli:verify anchor",
-            "cli:verify chain",
-            "cli:verify checkpoint",
-            "cli:verify inclusion",
         ),
         persisted_authority_refs=(
             "authority:store:daecore_meta",
@@ -58,7 +54,7 @@ def assurance_declarations() -> FeatureDeclarations:
         monitor_policy=MonitorPolicy(300.0, ("store.changed", "key.changed")),
         freshness=FreshnessPolicy(600.0, 300.0, 120.0),
         finding_policy=FindingPolicy("storage.encryption"),
-        repair_recipe_ids=("storage.plaintext-residue.purge",),
+        repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
     )
     integrity_signals = HealthContract(
@@ -82,7 +78,7 @@ def assurance_declarations() -> FeatureDeclarations:
         capabilities=(capability,),
         health_contracts=(health, integrity_signals),
         provider_ids=(_INTEGRITY_PROVIDER_ID, _PROVIDER_ID),
-        recipe_ids=("storage.plaintext-residue.purge",),
+        recipe_ids=(),
         agent_capabilities=(
             AgentCapabilityDeclaration(
                 family_id="storage.custody",

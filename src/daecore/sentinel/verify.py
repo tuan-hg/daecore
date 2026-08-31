@@ -177,8 +177,8 @@ def verify_owned_block(
             observed=block.content_hash,
             expected=expected_hash,
             remediation_hint=(
-                'file was edited off-template; resolve via `daecore doctor --fix` '
-                'or review the file manually before reinstalling.'
+                'file was edited off-template; review or back it up, then run '
+                '`daecore setup` to reinstall the managed block.'
             ),
         )
     return None

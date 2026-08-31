@@ -250,19 +250,6 @@ def control_plane_authority():
 
 
 @pytest.fixture
-def doctor_fix_authority():
-    """Run doctor inspection/remediation tests under the registered fix policy."""
-    from daecore.operations.contract import Initiator
-    from daecore.operations.runtime import operation_scope
-
-    with operation_scope(
-        'daecore.cli.doctor.fix',
-        initiator=Initiator.CLI,
-    ):
-        yield
-
-
-@pytest.fixture
 def index_and_store_write_authority():
     """Run index-build tests that also seed store rows under one registered
     policy. The projection-outbox background operation is the production

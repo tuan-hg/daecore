@@ -328,8 +328,11 @@ def _operation_journal_decision(
         )
     disposition = RecoveryDisposition(plan.disposition)
     resume_phase = MaintenancePhase(plan.resume_phase)
-    operation_verification_sha256 = operation_evidence_sha256(
-        plan.verification_evidence()
+    preselected = plan.verification_mode == "preselected"
+    operation_verification_sha256 = (
+        operation_evidence_sha256(plan.verification_evidence())
+        if preselected
+        else None
     )
     return _mint_decision(
         kind=RecoveryDecisionKind.APPLY_OPERATION_JOURNAL,
@@ -342,7 +345,9 @@ def _operation_journal_decision(
         disposition=disposition,
         resume_phase=resume_phase,
         evidence_sha256=plan.evidence_sha256,
-        expected_identity_sha256=plan.expected_identity_sha256,
+        expected_identity_sha256=(
+            plan.expected_identity_sha256 if preselected else None
+        ),
         operation_verification_sha256=operation_verification_sha256,
         reason=plan.reason,
         operation_plan=plan,
@@ -618,8 +623,23 @@ def _validate_durable_recovery_decision(
                 decision.disposition is RecoveryDisposition.ROLL_BACK
                 and decision.resume_phase is not MaintenancePhase.ROLLBACK
             )
-            or decision.expected_identity_sha256 is None
-            or decision.operation_verification_sha256 is None
+            or (
+                decision.operation_plan is not None
+                and decision.operation_plan.verification_mode == "preselected"
+                and (
+                    decision.expected_identity_sha256 is None
+                    or decision.operation_verification_sha256 is None
+                )
+            )
+            or (
+                decision.operation_plan is not None
+                and decision.operation_plan.verification_mode
+                == "post_commit_reobservation"
+                and (
+                    decision.expected_identity_sha256 is not None
+                    or decision.operation_verification_sha256 is not None
+                )
+            )
         ):
             raise MaintenanceRecoveryAdjudicationError(
                 "operation-journal recovery has an invalid disposition or evidence"
@@ -646,10 +666,12 @@ def _validate_durable_recovery_decision(
             or plan.evidence_sha256 != decision.evidence_sha256
             or plan.disposition != decision.disposition.value
             or plan.resume_phase != decision.resume_phase.value
-            or plan.expected_identity_sha256
-            != decision.expected_identity_sha256
-            or operation_evidence_sha256(plan.verification_evidence())
-            != decision.operation_verification_sha256
+            or plan.expected_identity_sha256 != decision.expected_identity_sha256
+            or (
+                plan.verification_mode == "preselected"
+                and operation_evidence_sha256(plan.verification_evidence())
+                != decision.operation_verification_sha256
+            )
         ):
             raise MaintenanceRecoveryAdjudicationError(
                 "operation-journal recovery evidence changed after adjudication"

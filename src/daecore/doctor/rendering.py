@@ -192,7 +192,6 @@ _REASON_MESSAGES = {
     "recovery_checkpoint_missing": "No verified recovery checkpoint is available.",
     "recovery_checkpoint_restore_failed": "The recovery checkpoint failed its restore test.",
     "recovery_not_yet_applicable": "There is no canonical state to checkpoint yet.",
-    "repair_engine_not_ready": "Registered repairs are not ready to run safely.",
     "repair_execution_active": "A repair is already changing the diagnostic subject.",
     "required_model_missing": "A required model is missing or incomplete.",
     "reranker_provider_unavailable": (
@@ -284,6 +283,14 @@ def check_lines(
                 "    " + term.style(line, "dim", stream=stream)
                 for line in term._wrap_text(count_detail, max(12, width - 4))
             )
+        if check.action:
+            lines.extend(
+                "    " + term.style(line, "cyan", stream=stream)
+                for line in term._wrap_text(
+                    f"Action: {check.action}",
+                    max(12, width - 4),
+                )
+            )
     if verbose:
         evidence: list[str] = []
         if check.observed_at:
@@ -297,13 +304,6 @@ def check_lines(
             "    " + term.style(f"finding: {finding.state.replace('_', ' ')}", "dim", stream=stream)
             for finding in check.findings
         )
-    lines.extend(
-        "    "
-        + term.style("repair:", "cyan", stream=stream)
-        + " "
-        + term.style(repair.state.replace("_", " "), "dim", stream=stream)
-        for repair in check.repairs
-    )
     return lines
 
 

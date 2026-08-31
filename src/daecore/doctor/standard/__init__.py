@@ -6,7 +6,6 @@ from daecore.doctor.standard.contracts import (
     DoctorResult,
     DoctorVerdict,
     FindingResult,
-    RepairResult,
 )
 from daecore.doctor.standard.engine import assemble_standard_result, roll_up_area
 from daecore.doctor.standard.runner import StandardDoctorRunner
@@ -18,7 +17,6 @@ __all__ = [
     "DoctorResult",
     "DoctorVerdict",
     "FindingResult",
-    "RepairResult",
     "StandardDoctorRunner",
     "assemble_standard_result",
     "roll_up_area",

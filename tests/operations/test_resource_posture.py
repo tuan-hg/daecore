@@ -408,16 +408,14 @@ def test_adapter_for_resolves_resource_escalated_refresh():
     assert _adapter_for(request) is rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER
 
 
-def test_adapter_inspect_yields_attest_current_rollforward_plan(tmp_path):
-    # Oracle: inspect on a synthetic install yields a sane roll-forward plan
-    # bound to the CURRENT durable identity (attest-current), and apply/finalize
-    # mutate nothing. Killing mutation: a plan whose disposition/resume-phase or
-    # bound identity is wrong, or an apply that touches the store.
-    from daecore.daemon.maintenance.identity import capture_installation_identity
-    from daecore.daemon.maintenance.verification import installation_identity_sha256
+def test_adapter_finishes_and_reobserves_a_published_generation(
+    tmp_path,
+    monkeypatch,
+):
     from daecore.operations.recovery import (
         OperationRecoveryRequest,
         inspect_operation_recovery,
+        verify_operation_recovery,
     )
 
     memory_dir = tmp_path / "memory"
@@ -425,7 +423,17 @@ def test_adapter_inspect_yields_attest_current_rollforward_plan(tmp_path):
     (memory_dir / "records.jsonl").write_text("", encoding="utf-8")
     (memory_dir / "events.jsonl").write_text("", encoding="utf-8")
     (memory_dir / "edges.jsonl").write_text("", encoding="utf-8")
-    config = SimpleNamespace(memory_root=memory_dir)
+    config = SimpleNamespace(memory_root=memory_dir, index_path=tmp_path / "index.db")
+    identity = SimpleNamespace()
+    monkeypatch.setattr(
+        "daecore.daemon.maintenance.identity.capture_installation_identity",
+        lambda _config: identity,
+    )
+    monkeypatch.setattr(
+        "daecore.daemon.maintenance.verification.installation_identity_sha256",
+        lambda value: "c" * 64 if value is identity else "d" * 64,
+    )
+    monkeypatch.setattr(rp, "_verified_served_generation", lambda _config: 7)
 
     request = OperationRecoveryRequest(
         operation_type=REFRESH_OFFLINE_OPERATION_TYPE,
@@ -438,23 +446,56 @@ def test_adapter_inspect_yields_attest_current_rollforward_plan(tmp_path):
     plan = inspect_operation_recovery(config, request)
     assert plan.disposition == "roll_forward"
     assert plan.resume_phase == "cutover"
-    assert plan.expected_identity_sha256 == installation_identity_sha256(
-        capture_installation_identity(config)
-    )
-    # Evidence stable across reinspection (the framework reinspects before apply).
+    assert plan.expected_identity_sha256 is None
+    assert plan.verification_mode == "post_commit_reobservation"
     assert inspect_operation_recovery(config, request).evidence_sha256 == plan.evidence_sha256
 
-    # apply/finalize under a matching context mutate nothing.
     context = SimpleNamespace(
         descriptor=SimpleNamespace(operation_type=REFRESH_OFFLINE_OPERATION_TYPE)
     )
-    before = (memory_dir / "records.jsonl").read_bytes()
-    rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.apply(config, plan, operation_context=context)
+    monkeypatch.setattr(
+        "daecore.retrieval.indexer.complete_interrupted_publication",
+        lambda _config, _registry: SimpleNamespace(complete=True),
+    )
+    monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: object())
+    rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.apply(
+        config,
+        plan,
+        operation_context=context,
+        recovery_fence=object(),
+    )
+    verification = verify_operation_recovery(config, plan)
+    assert verification.expected_identity_sha256 == "c" * 64
     rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.finalize(config, plan, operation_context=context)
-    assert (memory_dir / "records.jsonl").read_bytes() == before
 
 
-def test_adapter_apply_refuses_a_foreign_operation_context(tmp_path):
+def test_adapter_rolls_back_when_the_served_identity_never_changed(
+    tmp_path,
+) -> None:
+    from daecore.daemon.maintenance.identity import capture_installation_identity
+    from daecore.daemon.maintenance.verification import installation_identity_sha256
+    from daecore.operations.recovery import OperationRecoveryRequest
+
+    config = SimpleNamespace(memory_root=tmp_path / "memory")
+    config.memory_root.mkdir()
+    frozen = installation_identity_sha256(capture_installation_identity(config))
+    request = OperationRecoveryRequest(
+        operation_type=REFRESH_OFFLINE_OPERATION_TYPE,
+        journal_kind=rp.RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
+        journal_id="refresh-rollback",
+        manifest_hash="a" * 64,
+        manifest_phase="cutover",
+        frozen_identity_sha256=frozen,
+    )
+
+    plan = rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.inspect(config, request)
+
+    assert plan.disposition == "roll_back"
+    assert plan.expected_identity_sha256 == frozen
+    assert plan.verification_mode == "preselected"
+
+
+def test_adapter_apply_refuses_a_foreign_operation_context(tmp_path, monkeypatch):
     # Killing mutation: an apply that trusts any context, letting another
     # operation's authority drive this recovery.
     from daecore.operations.recovery import (
@@ -466,7 +507,16 @@ def test_adapter_apply_refuses_a_foreign_operation_context(tmp_path):
     memory_dir.mkdir()
     for name in ("records.jsonl", "events.jsonl", "edges.jsonl"):
         (memory_dir / name).write_text("", encoding="utf-8")
-    config = SimpleNamespace(memory_root=memory_dir)
+    config = SimpleNamespace(memory_root=memory_dir, index_path=tmp_path / "index.db")
+    monkeypatch.setattr(
+        "daecore.daemon.maintenance.identity.capture_installation_identity",
+        lambda _config: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        "daecore.daemon.maintenance.verification.installation_identity_sha256",
+        lambda _value: "c" * 64,
+    )
+    monkeypatch.setattr(rp, "_verified_served_generation", lambda _config: 7)
     request = OperationRecoveryRequest(
         operation_type=REFRESH_OFFLINE_OPERATION_TYPE,
         journal_kind=rp.RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND,
@@ -480,4 +530,9 @@ def test_adapter_apply_refuses_a_foreign_operation_context(tmp_path):
         descriptor=SimpleNamespace(operation_type="daecore.cli.store.rekey.apply")
     )
     with pytest.raises(OperationRecoveryError, match="another operation"):
-        rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.apply(config, plan, operation_context=foreign)
+        rp.RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER.apply(
+            config,
+            plan,
+            operation_context=foreign,
+            recovery_fence=object(),
+        )

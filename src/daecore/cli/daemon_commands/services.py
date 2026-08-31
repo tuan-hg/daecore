@@ -107,7 +107,7 @@ def _start_scheduler(
                 report = execute_prune(plan_prune(home()))
                 if report['deleted'] or report['skipped']:
                     _log.info(
-                        "daecore maintenance [artifact_prune]: deleted=%d "
+                        "daecore housekeeping [artifact_prune]: deleted=%d "
                         "skipped=%d bytes=%d",
                         report['deleted'], report['skipped'],
                         report['bytes_reclaimed'],
@@ -115,7 +115,7 @@ def _start_scheduler(
             except Exception as exc:  # noqa: BLE001 - run model cleanup too
                 failures.append(exc)
                 _log.error(
-                    "daecore maintenance [artifact_prune]: failed — %s: %s",
+                    "daecore housekeeping [artifact_prune]: failed — %s: %s",
                     type(exc).__name__, exc,
                 )
             try:
@@ -126,7 +126,7 @@ def _start_scheduler(
                     or model_report.errors
                 ):
                     _log.info(
-                        "daecore maintenance [model_cache]: deleted=%d "
+                        "daecore housekeeping [model_cache]: deleted=%d "
                         "skipped=%d bytes=%d errors=%d",
                         model_report.deleted,
                         model_report.skipped,
@@ -136,7 +136,7 @@ def _start_scheduler(
             except Exception as exc:  # noqa: BLE001 - scheduler owns retry
                 failures.append(exc)
                 _log.error(
-                    "daecore maintenance [model_cache]: failed — %s: %s",
+                    "daecore housekeeping [model_cache]: failed — %s: %s",
                     type(exc).__name__, exc,
                 )
             if failures:
@@ -306,7 +306,7 @@ def _start_assurance_monitor_loop(
         load_assurance_runtime_context,
     )
     from daecore.assurance.repair.builtin import build_builtin_repair_registry
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
+    from daecore.assurance.repair.engine import RepairEngine
     from daecore.backup.checkpoint import (
         CanonicalCheckpointEngine,
         reap_stale_checkpoint_scratch,
@@ -343,15 +343,24 @@ def _start_assurance_monitor_loop(
             raise RuntimeError("the active key no longer matches encrypted authority")
         return verdict
 
+    from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
+
+    integrity_owner = AssuranceIntegrityOwner(
+        home=resolved_home,
+        ledger=ledger,
+        meta_store=meta_store,
+        master_key=bytes(master_key),
+    )
     provider_set = build_assurance_provider_set(
         home=resolved_home,
         config=runtime_context.config,
         key_verdict=_DaemonKeyVerdict(),
         key_verdict_supplier=_current_key_verdict,
+        meta_store=meta_store,
         ledger=ledger,
         catalog=catalog,
-        repair_registry=repair_registry,
         checkpoint_engine=checkpoint_engine,
+        integrity_owner=integrity_owner,
         workspace_count=runtime_context.workspace_count,
     )
     monitor = AssuranceMonitor(
@@ -363,7 +372,7 @@ def _start_assurance_monitor_loop(
             catalog.capabilities.values(),
         ),
         repair_engine=repair_engine,
-        repair_source=RepairSource.MONITOR,
+        integrity_owner=integrity_owner,
     )
     checkpoint_schedule = _ManagedCheckpointSchedule(
         normal_interval=_MANAGED_CHECKPOINT_POLL_SECONDS,

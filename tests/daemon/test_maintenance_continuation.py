@@ -24,26 +24,17 @@ def _request(kind: str = "classifier-restamp-v1") -> OperationRecoveryRequest:
     )
 
 
-def test_attested_continuation_binds_current_identity(monkeypatch) -> None:
-    identity = SimpleNamespace(as_dict=lambda: {"identity": "current"})
-    monkeypatch.setattr(continuation, "capture_installation_identity", lambda _cfg: identity)
-    monkeypatch.setattr(
-        continuation,
-        "installation_identity_sha256",
-        lambda value: "c" * 64 if value is identity else "d" * 64,
-    )
-
+def test_classifier_continuation_requires_post_commit_reobservation() -> None:
     plan = continuation.ATTESTED_CONTINUATION_RECOVERY_ADAPTER.inspect(
         SimpleNamespace(),
         _request(),
     )
 
     assert plan.disposition == "roll_forward"
-    assert plan.expected_identity_sha256 == "c" * 64
+    assert plan.expected_identity_sha256 is None
+    assert plan.verification_mode == "post_commit_reobservation"
     assert len(plan.artifact_sha256) == 64
-    assert all(word in plan.reason for word in ("memory", "corpus", "anchor", "rerun"))
-    assert "`daecore memory reclassify`" in plan.reason
-    assert "--all" not in plan.reason
+    assert "classifier transition" in plan.reason
 
 
 def test_attested_continuation_rejects_unknown_lineage() -> None:
@@ -66,4 +57,52 @@ def test_apply_requires_matching_operation_context() -> None:
             SimpleNamespace(),
             plan,
             operation_context=context,
+            recovery_fence=object(),
+        )
+
+
+def test_apply_finishes_the_exact_classifier_journal(monkeypatch) -> None:
+    calls = []
+    plan = continuation.ATTESTED_CONTINUATION_RECOVERY_ADAPTER.inspect(
+        SimpleNamespace(),
+        _request(),
+    )
+    context = SimpleNamespace(
+        descriptor=SimpleNamespace(operation_type=plan.request.operation_type),
+    )
+    fence = object()
+    monkeypatch.setattr(
+        "daecore.memory.reclassification.recover_classifier_transition",
+        lambda config, journal_id, *, fence: calls.append(
+            (config, journal_id, fence)
+        ),
+    )
+    config = SimpleNamespace()
+
+    continuation.ATTESTED_CONTINUATION_RECOVERY_ADAPTER.apply(
+        config,
+        plan,
+        operation_context=context,
+        recovery_fence=fence,
+    )
+
+    assert calls == [(config, "journal-1", fence)]
+
+
+def test_verify_rechecks_that_classifier_transition_remains_terminal(
+    monkeypatch,
+) -> None:
+    plan = continuation.ATTESTED_CONTINUATION_RECOVERY_ADAPTER.inspect(
+        SimpleNamespace(),
+        _request(),
+    )
+    monkeypatch.setattr(
+        "daecore.memory.reclassification._owed_classifier_transition",
+        lambda _config: SimpleNamespace(journal_id="new-obligation"),
+    )
+
+    with pytest.raises(OperationRecoveryError, match="remains owed"):
+        continuation.ATTESTED_CONTINUATION_RECOVERY_ADAPTER.verify(
+            SimpleNamespace(),
+            plan,
         )

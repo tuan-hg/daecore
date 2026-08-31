@@ -150,6 +150,35 @@ class SpawnAndWaitBackoffTests(unittest.TestCase):
         spawn.assert_called_once_with('127.0.0.1', 7424)
         wait.assert_called_once()
 
+    def test_pid_monitor_from_windows_broker_waits_for_readiness(self):
+        launcher = self.launcher
+
+        class PidMonitor:
+            pid = 41
+
+            @staticmethod
+            def poll():
+                return None
+
+        process = PidMonitor()
+        with mock.patch.dict(os.environ, {'DAECORE_SPAWN_TIMEOUT': '10'}), \
+             mock.patch.object(launcher, '_tcp_alive', return_value=False), \
+             mock.patch.object(
+                 launcher, '_spawn_daemon_detached', return_value=process,
+             ), \
+             mock.patch.object(
+                 launcher, '_wait_for_daemon', return_value=True,
+             ) as wait, \
+             mock.patch.object(
+                 launcher, '_daemon_alive_and_trusted', return_value=True,
+             ):
+            result = launcher._spawn_and_wait_with_backoff(
+                '127.0.0.1', 7424, False,
+            )
+
+        self.assertTrue(result)
+        self.assertIs(wait.call_args.kwargs['spawned_process'], process)
+
     def test_existing_daemon_skips_spawn(self):
         """If TCP is alive before attempt 1, no spawn and trust check is returned."""
         launcher = self.launcher

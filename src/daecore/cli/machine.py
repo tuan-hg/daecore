@@ -16,7 +16,7 @@ at 1 and bumps only its own on a breaking change, so a consumer of surface X
 is never churned by an unrelated change to surface Y. Evolution is
 additive-only: new fields may appear, existing fields keep their name, type,
 and nullability. The failure shape extends the ``{"ok": false, "error": ...}``
-form already used ad hoc across the CLI (verify and inspect), now with
+form already used across the CLI (search and reports), now with
 a version stamp and a home in one place.
 
 The manifest separates shared-envelope contracts (:data:`CONTRACTED`), stable
@@ -115,9 +115,6 @@ DIRECT_CONTRACTED: frozenset[str] = frozenset({
 
 UNSTABLE: frozenset[str] = frozenset({
     'store relocate',
-    'verify events', 'verify chain', 'verify inclusion',
-    'verify checkpoint', 'verify anchor',
-    'maintenance status', 'maintenance recover',
 })
 """Surfaces that emit JSON best-effort and declare themselves unstable in help.
 

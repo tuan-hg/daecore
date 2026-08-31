@@ -14,7 +14,6 @@ from daecore.assurance.access import (
 )
 from daecore.assurance.builtin import build_builtin_catalog
 from daecore.assurance.catalog import AssuranceCatalog
-from daecore.assurance.contracts import StandardEvidencePolicy
 from daecore.assurance.intent import (
     IntentRegistry,
     load_validated_intent_registry,
@@ -31,15 +30,11 @@ from daecore.assurance.providers import (
     ProviderResult,
     digest_evidence,
 )
-from daecore.assurance.repair.builtin import build_builtin_repair_registry
-from daecore.assurance.repair.engine import RepairEngine, RepairSource
 from daecore.backup.checkpoint import CanonicalCheckpointEngine
-from daecore.config.assurance_provider import RuntimeConfigurationProvider
-from daecore.daemon.assurance_provider import BackgroundServicesProvider
+from daecore.doctor.guidance import action_for_reason
 from daecore.doctor.standard.contracts import CheckResult, DoctorResult, doctor_verdict
 from daecore.doctor.standard.engine import assemble_standard_result
 from daecore.doctor.standard.runner import StandardDoctorRunner
-from daecore.storage.assurance_provider import StorageEncryptionProvider
 from daecore.time_utils import format_time, utc_now
 
 
@@ -58,35 +53,15 @@ def _read_intents(home: Path, catalog: AssuranceCatalog) -> IntentRegistry:
     return load_validated_intent_registry(home, catalog.capabilities.values())
 
 
-def _live_providers(
-    home: Path,
-    *,
-    key_verdict: Any | None,
-) -> ProviderRegistry:
-    storage = StorageEncryptionProvider(
-        home,
-        key_verdict_supplier=lambda: key_verdict,
-    )
-    return ProviderRegistry(
-        (
-            RuntimeConfigurationProvider(home),
-            storage,
-            BackgroundServicesProvider(home),
-        )
-    )
-
-
 def _ephemeral_result(
     catalog: AssuranceCatalog,
     home: Path,
     *,
     reason_code: str,
-    key_verdict: Any | None,
     authority_absent: bool,
     started: float,
     clock=time.monotonic,
 ) -> DoctorResult:
-    providers = _live_providers(home, key_verdict=key_verdict)
     intents = _read_intents(home, catalog)
     checks: list[CheckResult] = []
     for health in catalog.ordered_health_contracts:
@@ -111,27 +86,6 @@ def _ephemeral_result(
                 reason_code=current_reason,
                 observed_at=utc_now(),
             )
-        elif health.standard_evidence is StandardEvidencePolicy.LIVE_BOUNDED:
-            provider = providers.get(health.provider_id)
-            if provider is None:
-                verdict = ObservationVerdict.FAIL
-                result = ProviderResult(
-                    verdict,
-                    digest_evidence(health.provider_id, verdict, "provider_missing"),
-                    reason_code="provider_missing",
-                    observed_at=utc_now(),
-                )
-            else:
-                try:
-                    result = provider.observe(health)
-                except Exception:  # noqa: BLE001 - one probe cannot erase nine-area output
-                    verdict = ObservationVerdict.FAIL
-                    result = ProviderResult(
-                        verdict,
-                        digest_evidence(health.provider_id, verdict, "provider_crashed"),
-                        reason_code="provider_crashed",
-                        observed_at=utc_now(),
-                    )
         else:
             verdict = (
                 ObservationVerdict.NOT_APPLICABLE
@@ -156,6 +110,7 @@ def _ephemeral_result(
                 area=health.area,
                 verdict=doctor_verdict(result.verdict),
                 reason_code=result.reason_code,
+                action=action_for_reason(result.reason_code),
                 evidence_digest=result.evidence_digest,
                 observed_at=format_time(result.observed_at or utc_now()),
                 counts=result.counts,
@@ -174,9 +129,10 @@ def _provider_registry(
     *,
     catalog: AssuranceCatalog,
     key_verdict: Any,
+    meta_store,
     ledger,
-    repair_registry,
     checkpoint_engine,
+    integrity_owner,
     config: Any | None,
     workspace_count: int,
 ) -> ProviderRegistry:
@@ -184,10 +140,11 @@ def _provider_registry(
         home=home,
         config=config,
         key_verdict=key_verdict,
+        meta_store=meta_store,
         ledger=ledger,
         catalog=catalog,
-        repair_registry=repair_registry,
         checkpoint_engine=checkpoint_engine,
+        integrity_owner=integrity_owner,
         workspace_count=workspace_count,
     ).observations
 
@@ -213,8 +170,6 @@ def run_standard_doctor(
             key_resolver=key_resolver,
         ) as authority:
             ledger = authority.ledger
-            repair_registry = build_builtin_repair_registry()
-            repair_engine = RepairEngine(ledger, repair_registry)
             checkpoint_engine = CanonicalCheckpointEngine(
                 home,
                 bytes(authority.key_verdict.key),
@@ -223,9 +178,10 @@ def run_standard_doctor(
                 home,
                 catalog=catalog,
                 key_verdict=authority.key_verdict,
+                meta_store=authority.meta_store,
                 ledger=ledger,
-                repair_registry=repair_registry,
                 checkpoint_engine=checkpoint_engine,
+                integrity_owner=authority.integrity,
                 config=runtime_context.config,
                 workspace_count=runtime_context.workspace_count,
             )
@@ -234,8 +190,7 @@ def run_standard_doctor(
                 providers,
                 ledger,
                 intents=_read_intents(home, catalog),
-                repair_engine=repair_engine,
-                repair_source=RepairSource.STANDARD,
+                integrity_owner=authority.integrity,
             )
             result = StandardDoctorRunner(catalog, monitor, ledger, clock=clock).run()
             return replace(
@@ -252,7 +207,6 @@ def run_standard_doctor(
             catalog,
             home,
             reason_code=reason_code,
-            key_verdict=None,
             authority_absent=exc.state is AuthorityState.ABSENT,
             started=started,
             clock=clock,
@@ -264,7 +218,6 @@ def run_standard_doctor(
             catalog,
             home,
             reason_code="assurance_record_unavailable",
-            key_verdict=None,
             authority_absent=False,
             started=started,
             clock=clock,

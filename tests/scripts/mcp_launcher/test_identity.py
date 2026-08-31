@@ -281,6 +281,12 @@ def test_pidfile_claim_rejects_old_daemon_after_runtime_current_flip(monkeypatch
         package_dir = target / "lib" / "python3.12" / "site-packages" / "daecore"
     package_dir.mkdir(parents=True, exist_ok=True)
     (package_dir / "__init__.py").write_text("# fake\n", encoding="utf-8")
+    dist = package_dir.parent / "daecore-0.2.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Name: daecore\nVersion: 0.2.0\n", encoding="utf-8"
+    )
+    (dist / "RECORD").write_text("daecore/__init__.py,,\n", encoding="utf-8")
     current = home / "runtime" / "current"
     current.write_text(str(target), encoding="utf-8")
 

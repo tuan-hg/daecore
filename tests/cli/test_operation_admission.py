@@ -122,7 +122,7 @@ def test_delegated_dispatch_is_admitted_before_its_handler(
     assert order == ["admit", "release", "handler"]
 
 
-def test_deep_dispatch_waits_for_active_work_and_explains_delay(
+def test_deep_dispatch_refuses_active_work_without_waiting(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -131,15 +131,18 @@ def test_deep_dispatch_waits_for_active_work_and_explains_delay(
     monkeypatch.setattr(sys, "argv", ["daecore", "doctor", "--deep"])
     _stub_doctor_handler(monkeypatch)
 
-    with _active_work_for(5.25):
-        assert cli_parser._dispatch() == 0
+    with _active_work_for(0.1):
+        with pytest.raises(Exception) as raised:
+            cli_parser._dispatch()
 
-    output = capsys.readouterr().out
-    assert "Waiting for current Daecore work to finish" in output
-    assert "stable view ready" in output
+    from daecore.operations.errors import OperationRefusedError
+
+    assert isinstance(raised.value, OperationRefusedError)
+    assert raised.value.refusal.code == "operation.admission_busy"
+    assert capsys.readouterr().out == ""
 
 
-def test_deep_dispatch_wait_is_silent_for_json_output(
+def test_deep_dispatch_json_refusal_is_immediate_and_silent_before_rendering(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -149,6 +152,11 @@ def test_deep_dispatch_wait_is_silent_for_json_output(
     _stub_doctor_handler(monkeypatch)
 
     with _active_work_for(0.1):
-        assert cli_parser._dispatch() == 0
+        with pytest.raises(Exception) as raised:
+            cli_parser._dispatch()
 
+    from daecore.operations.errors import OperationRefusedError
+
+    assert isinstance(raised.value, OperationRefusedError)
+    assert raised.value.refusal.code == "operation.admission_busy"
     assert capsys.readouterr().out == ""

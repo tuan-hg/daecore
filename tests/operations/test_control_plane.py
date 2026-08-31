@@ -61,10 +61,10 @@ def test_update_declares_the_data_it_now_converges() -> None:
     assert (Authority.HOST_INTEGRATION, Effect.MUTATE) in claims
 
 
-def test_stale_daemon_repair_declares_process_replacement() -> None:
+def test_runtime_pointer_repair_declares_runtime_replacement() -> None:
     from daecore.operations.registry import REPAIR_OPERATION_TYPES
 
-    operation_type = REPAIR_OPERATION_TYPES["daemon.stale-runtime.replace"]
+    operation_type = REPAIR_OPERATION_TYPES["runtime.current-pointer.repair"]
     descriptor = descriptor_for(operation_type)
     assert descriptor is not None
     claims = {(claim.authority, claim.effect) for claim in descriptor.authorities}
@@ -327,6 +327,25 @@ def test_deep_observation_defers_background_without_refusal_log_churn(
     ]
 
 
+def test_deep_observation_never_advances_maintenance_recovery(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "daecore.daemon.maintenance.automatic.attempt_automatic_maintenance_recovery",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("diagnosis must not advance recovery")
+        ),
+    )
+
+    context = admit_operation(
+        "daecore.cli.doctor.deep",
+        initiator=Initiator.CLI,
+        timeout_sec=0,
+    )
+    context.close()
+
+
 def test_background_monitor_can_suppress_routine_lifecycle_churn(
     isolated_control: Path,
     tmp_path: Path,
@@ -446,6 +465,9 @@ def test_normal_operation_refuses_corrupt_maintenance_artifact_but_health_remain
     with pytest.raises(OperationRefusedError) as raised:
         admit_operation("daecore.cli.refresh", initiator=Initiator.CLI)
     assert raised.value.refusal.code == "operation.maintenance_active"
+    assert raised.value.refusal.recovery_action is not None
+    assert "Preserve the maintenance artifacts" in raised.value.refusal.recovery_action
+    assert "doctor --deep" not in raised.value.refusal.recovery_action
 
     context = admit_operation("daecore.mcp.health", initiator=Initiator.MCP)
     try:

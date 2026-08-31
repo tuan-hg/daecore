@@ -6,223 +6,21 @@ with the terminal-tier renderer snapshots.
 """
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.cli import (
     daemon_commands,
-    event_commands,
     exit_codes,
-    verify_commands,
 )
-
-
-def _store_scope(operation_type: str | None = None):
-    from daecore.operations.contract import Initiator
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import operation_scope
-
-    operation_type = operation_type or INTERNAL_OPERATION_TYPES[
-        'canonical-store-mutation'
-    ]
-    initiator = (
-        Initiator.CLI
-        if operation_type.startswith('daecore.cli.')
-        else Initiator.INTERNAL
-    )
-    return operation_scope(operation_type, initiator=initiator)
-
-
-def _assert_data_channel(rendered: str, *, fmt: str, title: str) -> None:
-    assert rendered
-    assert "\x1b[" not in rendered
-    assert "lifecycle:" not in rendered
-    if fmt == "json":
-        assert isinstance(json.loads(rendered), dict)
-    else:
-        assert rendered.startswith(f"# {title}\n\n- status: ")
-
-
-
-@pytest.mark.parametrize(
-    ("leaf", "fmt", "title"),
-    [
-        ("chain", "markdown", "Chain verification"),
-        ("chain", "json", "Chain verification"),
-        ("checkpoint", "markdown", "Checkpoint verification"),
-        ("checkpoint", "json", "Checkpoint verification"),
-    ],
-)
-def test_verify_zero_state_uses_exact_data_channel(
-    tmp_path, capsys, leaf, fmt, title,
-):
-    handlers = {
-        "chain": verify_commands.cmd_verify_chain,
-        "checkpoint": verify_commands.cmd_verify_checkpoint,
-    }
-    args = SimpleNamespace(home=str(tmp_path), against=None, format=fmt)
-
-    assert handlers[leaf](args) == exit_codes.OK
-
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    _assert_data_channel(captured.out, fmt=fmt, title=title)
-
-
-def _seed_checkpoint(home, master: bytes):
-    from daecore.assurance.events import AssuranceEventType
-    from daecore.assurance.integrity.transparency import (
-        derive_signing_seed,
-        write_signed_checkpoint,
-    )
-    from daecore.storage.meta_store import open_meta_store
-
-    with _store_scope():
-        meta = open_meta_store(home, master)
-        ledger = meta.assurance_ledger()
-        event_ids = []
-        for index in range(3):
-            event = ledger.append(
-                AssuranceEventType.DECISION_COMMITTED,
-                {"decision_kind": f"output_test_{index}", "outcome": "accepted"},
-                event_id=f"AE-output-{index}",
-                correlation_id="output-test",
-            )
-            event_ids.append(event.event_id)
-        write_signed_checkpoint(
-            meta_store=meta,
-            ledger=ledger,
-            signing_seed=derive_signing_seed(master),
-        )
-        meta.close()
-    return tuple(event_ids)
-
-
-def _patch_assurance_authority(monkeypatch, master: bytes) -> None:
-    from daecore.assurance.access import open_assurance_authority
-
-    def opener(*, home_dir):
-        return open_assurance_authority(
-            home_dir=home_dir,
-            key_resolver=lambda **_kwargs: SimpleNamespace(key=master),
-        )
-
-    monkeypatch.setattr(verify_commands, "open_assurance_authority", opener)
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_verify_anchor_success_uses_exact_data_channel(
-    tmp_path, monkeypatch, capsys, fmt,
-):
-    master = b"\xa6" * 32
-    _seed_checkpoint(tmp_path, master)
-    _patch_assurance_authority(monkeypatch, master)
-    destination = tmp_path / f"anchor-{fmt}.json"
-
-    code = verify_commands.cmd_anchor_export(
-        SimpleNamespace(
-            home=str(tmp_path), to="file", output=str(destination), format=fmt,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert destination.is_file()
-    assert captured.err == ""
-    _assert_data_channel(captured.out, fmt=fmt, title="Anchor export")
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_verify_inclusion_success_uses_exact_data_channel(
-    tmp_path, monkeypatch, capsys, fmt,
-):
-    master = b"\xa7" * 32
-    event_ids = _seed_checkpoint(tmp_path, master)
-    _patch_assurance_authority(monkeypatch, master)
-
-    code = verify_commands.cmd_verify_inclusion(
-        SimpleNamespace(
-            home=str(tmp_path), event_id=event_ids[1], against=None, format=fmt,
-        )
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ""
-    _assert_data_channel(captured.out, fmt=fmt, title="Inclusion verification")
-
-
-@pytest.mark.parametrize("fmt", ["markdown", "json"])
-def test_verify_events_success_uses_exact_data_channel(
-    tmp_path, capsys, fmt,
-):
-    (tmp_path / "mcp_events.jsonl").write_text(
-        json.dumps(
-            {
-                "timestamp": "2026-07-13T12:00:00+00:00",
-                "kind": "read_audit",
-                "level": "info",
-                "tool": "recall_risks",
-                "records_read": 1,
-                "duration_ms": 4.0,
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    code = event_commands.cmd_verify_events(
-        SimpleNamespace(home=str(tmp_path), format=fmt)
-    )
-
-    captured = capsys.readouterr()
-    assert code == exit_codes.OK
-    assert captured.err == ""
-    _assert_data_channel(captured.out, fmt=fmt, title="Event verification")
-
-
-def test_status_human_snapshot_is_flat_and_closes_with_timed_verdict(
-    tmp_path, monkeypatch, capsys,
-):
-    from daecore.sentinel.lifecycle import StatusReport
-
-    report = StatusReport(
-        user_disabled=False,
-        user_sentinel=tmp_path / "disabled",
-        project_disabled=False,
-        project_sentinel=tmp_path / "project-disabled",
-        daecore_home=tmp_path,
-        memory_store_present=False,
-        notes=[],
-    )
-    monkeypatch.setattr("daecore.sentinel.lifecycle.status", lambda **_kw: report)
-    monkeypatch.setattr(
-        "daecore.daemon.status.build_snapshot",
-        lambda: {"alive": False},
-    )
-
-    code = daemon_commands.cmd_status(
-        SimpleNamespace(json=False, live=False, project_root=tmp_path)
-    )
-
-    rendered = capsys.readouterr().out
-    assert code == exit_codes.OK
-    assert "System status" in rendered
-    assert "lifecycle:" not in rendered
-    assert "status ready" in rendered
-    assert "0.0s" in rendered
 
 
 def _doctor_args(**overrides):
     values = {
         "json": False,
-        "fix": False,
-        "yes": False,
-        "dry_run": False,
         "project_root": None,
-        "all": False,
+        "deep": False,
         "verbose": False,
     }
     values.update(overrides)
@@ -247,7 +45,6 @@ def test_doctor_human_report_is_flat_and_closes_with_timed_verdict(
             AreaResult(area.value, DoctorVerdict.PASS, ())
             for area in AssuranceArea
         ),
-        repairs=(),
         duration_ms=0,
     )
     monkeypatch.setattr(

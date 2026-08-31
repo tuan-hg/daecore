@@ -21,6 +21,7 @@ from daecore.assurance.providers import ProviderRegistry
 class AssuranceProviderSet:
     observations: ProviderRegistry
     deep: ProviderRegistry
+    integrity: Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,8 +113,10 @@ def _storage_assurance_paths(home: Path, config: Any) -> tuple[Path, ...]:
 
 
 def _ledger_estimate(ledger: Any, catalog_digest: str) -> DeepEstimate:
-    head = ledger.verify_integrity()
-    projection = ledger.verify_projection_consistency()
+    # Planning identifies the subject without running its proof. The shared
+    # integrity owner performs the full chain, projection, and checkpoint
+    # verification exactly once when this provider executes.
+    head = ledger.head()
     return DeepEstimate(
         identity_digest=digest_identity(
             {
@@ -121,7 +124,6 @@ def _ledger_estimate(ledger: Any, catalog_digest: str) -> DeepEstimate:
                 "catalog_digest": catalog_digest,
                 "ledger_sequence": head.sequence,
                 "ledger_hash": head.event_hash,
-                "projection_digest": projection,
             }
         ),
         work_units=max(1, head.sequence),
@@ -134,17 +136,17 @@ def build_assurance_provider_set(
     home: Path | str,
     config: Any,
     key_verdict: Any,
+    meta_store: Any,
     ledger: Any,
     catalog: Any,
-    repair_registry: Any,
     checkpoint_engine: Any,
+    integrity_owner: Any,
     workspace_count: int,
     scratch_root: Path | str | None = None,
     key_verdict_supplier: Callable[[], Any] | None = None,
 ) -> AssuranceProviderSet:
     """Construct exact registries and refuse catalog/provider drift."""
     from daecore.assurance.control_provider import MonitoringRepairProvider
-    from daecore.assurance.integrity.breach import BreachWatcher
     from daecore.backup.checkpoint.provider import (
         RecoveryCheckpointProvider,
         RecoverySemanticProvider,
@@ -172,7 +174,6 @@ def build_assurance_provider_set(
 
     resolved_home = Path(home)
     master_key = bytes(key_verdict.key)
-    breach_watcher = BreachWatcher(resolved_home)
     providers = (
         RuntimeConfigurationProvider(resolved_home),
         ModelInferenceProvider(config),
@@ -188,7 +189,6 @@ def build_assurance_provider_set(
         StorageIntegrityProvider(
             resolved_home,
             config=config,
-            breach_watcher=breach_watcher,
         ),
         MemoryLifecycleProvider(resolved_home, master_key),
         RetrievalProvider(
@@ -198,13 +198,7 @@ def build_assurance_provider_set(
         ),
         BackgroundServicesProvider(resolved_home),
         McpContinuityProvider(resolved_home),
-        MonitoringRepairProvider(
-            ledger,
-            breach_watcher=breach_watcher,
-            repair_ready=lambda: (
-                set(repair_registry.ids()) == set(catalog.recipe_ids)
-            ),
-        ),
+        MonitoringRepairProvider(integrity_owner),
         EventSchemaProvider(resolved_home),
         HostIntegrationsProvider(),
         RecoveryCheckpointProvider(ledger),
@@ -320,7 +314,11 @@ def build_assurance_provider_set(
     deep = ProviderRegistry(adapters)
     if set(deep.ids()) != expected:
         raise RuntimeError("Deep assurance providers differ from the compiled catalog")
-    return AssuranceProviderSet(observations=observations, deep=deep)
+    return AssuranceProviderSet(
+        observations=observations,
+        deep=deep,
+        integrity=integrity_owner,
+    )
 
 
 __all__ = [

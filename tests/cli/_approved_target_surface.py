@@ -72,15 +72,6 @@ APPROVED_INTERNAL: frozenset[str] = frozenset({
 APPROVED_RETIREMENTS: frozenset[str] = frozenset({
     # Storage: transfer replaces archives
     'store import archive',
-    # Maintenance internals leave the product surface
-    'maintenance status',
-    'maintenance recover',
-    # Transparency-log governance stops being a user command family
-    'verify events',
-    'verify chain',
-    'verify inclusion',
-    'verify checkpoint',
-    'verify anchor',
 })
 """Live spellings that become unparseable in the phase that replaces them."""
 

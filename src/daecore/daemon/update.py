@@ -919,8 +919,9 @@ def _runtime_is_complete(venv_dir: Path) -> bool:
     venv was created but before daecore's entry points were written leaves
     ``daecore`` absent, and flipping ``current`` onto it would serve a runtime
     with no console script. The daecore console script is written by daecore's
-    own install, so its presence is the completion signal — stricter than
-    ``runtime.find_repair_target``'s interpreter-only probe. Dependency
+    own install, so its presence is the local install-completion signal.
+    ``runtime.find_repair_target`` separately requires one readable installed
+    Daecore distribution before it can recover an active pointer. Dependency
     completeness is NOT proven here: the activation owner's candidate
     validation (import probe plus ``pip check``) runs against every staged or
     reused candidate before it can activate, and the launcher's own target

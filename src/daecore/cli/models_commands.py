@@ -149,9 +149,9 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False) -
 
     A rendering shell over the ONE shared orchestration
     (`inference.model.prepare.prepare_models`) — install calls this command,
-    update runs it through the new runtime, Doctor repair calls the library
-    directly, and all of them produce the same on-disk state for the same
-    fault. Exit codes: 0 when every configured role was delivered,
+    update runs it through the new runtime, and Doctor names this exact command
+    when diagnosis proves it is needed. All mutation owners produce the same
+    on-disk state for the same fault. Exit codes: 0 when every configured role was delivered,
     byte-verified, and functionally probed; 4 when a documented degradation
     stands (no supported reranker accelerator, or the classifier could not
     stage — fusion-only search / deterministic stamping); 1 when a required

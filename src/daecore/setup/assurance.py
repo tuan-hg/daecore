@@ -50,20 +50,14 @@ def assurance_declarations() -> FeatureDeclarations:
         monitor_policy=MonitorPolicy(300.0, ("host.configuration.changed",)),
         freshness=FreshnessPolicy(600.0, 300.0, 120.0),
         finding_policy=FindingPolicy("host.integrations"),
-        repair_recipe_ids=(
-            "host.sentinel-orphans.repair",
-            "host.templates.refresh",
-        ),
+        repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.IDENTITY_ONLY,
     )
     return FeatureDeclarations(
         capabilities=(capability,),
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
-        recipe_ids=(
-            "host.sentinel-orphans.repair",
-            "host.templates.refresh",
-        ),
+        recipe_ids=(),
         agent_capabilities=(
             AgentCapabilityDeclaration(
                 family_id="host.integration",

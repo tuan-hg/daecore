@@ -101,6 +101,55 @@ def _registry(*providers):
     return ProviderRegistry(providers)
 
 
+def test_integrity_owner_runs_when_observation_persistence_fails(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.assurance.monitoring import AssuranceMonitor
+    from daecore.assurance.providers import ObservationVerdict, ProviderResult
+
+    class Owner:
+        def __init__(self):
+            self.calls = []
+
+        def reconcile_observation(self, **kwargs):
+            self.calls.append(kwargs)
+
+    owner = Owner()
+    provider = StubProvider(
+        "test.provider.fast",
+        ProviderResult(
+            ObservationVerdict.FAIL,
+            "f" * 64,
+            reason_code="assurance_integrity_failed",
+        ),
+    )
+    store = _open(tmp_path)
+    try:
+        monitor = AssuranceMonitor(
+            _catalog(),
+            _registry(provider),
+            store.assurance_ledger(),
+            integrity_owner=owner,
+        )
+        monkeypatch.setattr(
+            monitor,
+            "_persist_result",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                RuntimeError("meta store unwritable")
+            ),
+        )
+
+        with pytest.raises(RuntimeError, match="meta store unwritable"):
+            monitor.run_health("test.health.fast")
+
+        assert len(owner.calls) == 1
+        assert owner.calls[0]["health_id"] == "test.health.fast"
+        assert owner.calls[0]["result"].reason_code == "assurance_integrity_failed"
+    finally:
+        store.close()
+
+
 def test_each_declared_cadence_is_scheduled_independently(tmp_path) -> None:
     from daecore.assurance.monitoring import AssuranceMonitor
 
@@ -173,12 +222,10 @@ def test_missing_required_provider_fails_immediately_and_opens_finding(tmp_path)
 
 def test_non_green_observation_routes_only_after_finding_is_durable(tmp_path) -> None:
     from daecore.assurance.monitoring import AssuranceMonitor
-    from daecore.assurance.repair.engine import RepairSource
-
     catalog = _catalog()
     store = _open(tmp_path)
     ledger = store.assurance_ledger()
-    calls: list[tuple[str, str, str, str, RepairSource]] = []
+    calls: list[tuple[str, str, str, str]] = []
 
     class RecordingRepairEngine:
         def admit_automatic(
@@ -189,14 +236,13 @@ def test_non_green_observation_routes_only_after_finding_is_durable(tmp_path) ->
             health_id,
             reason_code,
             scope_ref,
-            source,
         ):
             assert any(
                 row["occurrence_id"] == occurrence_id
                 for row in ledger.findings()
             )
             calls.append(
-                (issue_key, occurrence_id, health_id, reason_code, source)
+                (issue_key, occurrence_id, health_id, reason_code)
             )
             return ()
 
@@ -206,25 +252,18 @@ def test_non_green_observation_routes_only_after_finding_is_durable(tmp_path) ->
             _registry(),
             ledger,
             repair_engine=RecordingRepairEngine(),
-            repair_source=RepairSource.MONITOR,
         )
         monitor.run_health("test.health.fast")
 
         assert len(calls) == 1
         assert calls[0][0] == "test.fast:global"
-        assert calls[0][2:] == (
-            "test.health.fast",
-            "provider_missing",
-            RepairSource.MONITOR,
-        )
+        assert calls[0][2:] == ("test.health.fast", "provider_missing")
     finally:
         store.close()
 
 
 def test_repair_routing_can_be_deferred_until_a_result_batch_is_sealed(tmp_path) -> None:
     from daecore.assurance.monitoring import AssuranceMonitor
-    from daecore.assurance.repair.engine import RepairSource
-
     catalog = _catalog()
     store = _open(tmp_path)
     calls: list[str] = []
@@ -240,7 +279,6 @@ def test_repair_routing_can_be_deferred_until_a_result_batch_is_sealed(tmp_path)
             _registry(),
             store.assurance_ledger(),
             repair_engine=RecordingRepairEngine(),
-            repair_source=RepairSource.STANDARD,
         )
         snapshot = monitor.run_health("test.health.fast", admit_repairs=False)
         assert calls == []
@@ -319,7 +357,7 @@ def test_content_free_provider_counts_survive_persistence_and_snapshot_reads(
         store.close()
 
 
-def test_provider_state_reconciliation_runs_only_after_evidence_and_finding_seal(
+def test_feature_provider_has_no_post_seal_mutation_hook(
     tmp_path,
 ) -> None:
     from daecore.assurance.events import AssuranceEventType
@@ -351,12 +389,11 @@ def test_provider_state_reconciliation_runs_only_after_evidence_and_finding_seal
             provider_version="deep-1",
         )
 
-        assert hook_events == [
-            (
-                AssuranceEventType.OBSERVATION_RECORDED,
-                AssuranceEventType.FINDING_OPENED,
-            )
-        ]
+        assert hook_events == []
+        assert tuple(event.event_type for event in ledger.events()) == (
+            AssuranceEventType.OBSERVATION_RECORDED,
+            AssuranceEventType.FINDING_OPENED,
+        )
     finally:
         store.close()
 

@@ -10,7 +10,9 @@ def _check_runtime_current() -> ProbeFinding:
 
     health = runtime.health()
     if health.state == runtime.RuntimeState.BROKEN:
-        message = f"pointer -> {health.current_target} (target missing)"
+        target = health.current_target
+        condition = "target missing" if target is None or not target.exists() else "runtime incomplete"
+        message = f"pointer -> {target} ({condition})"
         if health.has_repair_target:
             message += "; repair target available"
         return ProbeFinding("runtime-current", "FAIL", message)

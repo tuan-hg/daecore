@@ -78,24 +78,15 @@ def test_storage_integrity_observation_never_publishes_breach_state() -> None:
     from daecore.storage import assurance
     from daecore.storage.assurance_provider import StorageIntegrityProvider
 
-    calls: list[str] = []
-
-    class Watcher:
-        def record_page_integrity_failure(self, reason_code: str) -> None:
-            calls.append(reason_code)
-
     health = _health(assurance, "storage.integrity-signals.health")
     provider = StorageIntegrityProvider(
         findings_supplier=lambda: (_finding("FAIL", "page_checksum_mismatch"),),
-        breach_watcher=Watcher(),
     )
 
     result = provider.observe(health)
 
     assert result.reason_code == "storage_breach_detected"
-    assert calls == []
-    provider.reconcile_observation(result)
-    assert calls == ["storage_breach_detected"]
+    assert not hasattr(provider, "reconcile_observation")
 
 
 def test_storage_deep_census_fails_plaintext_and_warns_on_unknown() -> None:
@@ -142,48 +133,31 @@ def test_storage_deep_census_fails_plaintext_and_warns_on_unknown() -> None:
 def test_monitoring_integrity_observation_never_publishes_breach_state() -> None:
     from daecore.assurance.control import assurance_declarations
     from daecore.assurance.control_provider import MonitoringRepairProvider
+    from daecore.assurance.integrity.proof import (
+        IntegrityProof,
+        IntegrityProofLevel,
+        IntegrityProofVerdict,
+    )
 
-    calls: list[tuple[str, object]] = []
+    calls: list[str] = []
 
-    class Ledger:
-        def verify_hot_integrity(self):
-            from daecore.assurance.ledger import LedgerIntegrityError
-
-            raise LedgerIntegrityError("broken")
-
-        def active_breach(self):
-            return None
-
-        def append(self, event_type, payload, **_kwargs):
-            calls.append((event_type.value, payload))
-
-    class Watcher:
-        def record_integrity_failure(self, reason_code):
-            calls.append(("sentinel", reason_code))
-
-        def current_state(self):
-            return SimpleNamespace(
-                active=True,
-                kind="ledger_integrity",
-                stream="assurance_ledger",
-                row_index=None,
-                detected_at="2026-08-14T00:00:00Z",
+    class Owner:
+        def prove_bounded(self):
+            calls.append("prove")
+            return IntegrityProof(
+                IntegrityProofLevel.BOUNDED,
+                IntegrityProofVerdict.FAIL,
+                "assurance_integrity_failed",
             )
 
     health = next(iter(assurance_declarations().health_contracts))
-    provider = MonitoringRepairProvider(
-        Ledger(),
-        breach_watcher=Watcher(),
-        repair_ready=lambda: True,
-    )
+    provider = MonitoringRepairProvider(Owner())
 
     result = provider.observe(health)
 
     assert result.reason_code == "assurance_integrity_failed"
-    assert calls == []
-    provider.reconcile_observation(result)
-    assert calls[0] == ("sentinel", "assurance_integrity_failed")
-    assert calls[1][0] == "breach.opened"
+    assert calls == ["prove"]
+    assert not hasattr(provider, "reconcile_observation")
 
 
 def _event_issue(code: str, event_name: str, timestamp: str):

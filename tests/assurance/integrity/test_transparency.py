@@ -1,7 +1,6 @@
-"""Merkle proof, signed checkpoint, and offline anchor tests."""
+"""Merkle proof and signed-checkpoint tests."""
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 
@@ -70,13 +69,11 @@ def test_signing_seed_is_deterministic_and_strictly_sized() -> None:
         derive_signing_seed("not-bytes")  # type: ignore[arg-type]
 
 
-def test_signed_checkpoint_verifies_with_derived_and_public_keys() -> None:
+def test_signed_checkpoint_verifies_with_the_derived_installation_key() -> None:
     from daecore.assurance.integrity.transparency import (
         derive_signing_seed,
-        public_key_hex_for_seed,
         sign_checkpoint,
         verify_checkpoint_signature,
-        verify_checkpoint_signature_with_public_key,
     )
 
     seed = derive_signing_seed(b"k" * 32)
@@ -89,10 +86,6 @@ def test_signed_checkpoint_verifies_with_derived_and_public_keys() -> None:
     checkpoint["signature"] = sign_checkpoint(signing_seed=seed, **checkpoint)
 
     assert verify_checkpoint_signature(signing_seed=seed, checkpoint=checkpoint)
-    assert verify_checkpoint_signature_with_public_key(
-        public_key_hex=public_key_hex_for_seed(seed),
-        checkpoint=checkpoint,
-    )
 
     tampered = dict(checkpoint)
     tampered["segment_hashes"] = {"assurance_ledger": "b" * 64}
@@ -143,7 +136,6 @@ def test_checkpoint_writer_anchors_the_verified_assurance_ledger(tmp_path: Path)
             ledger=ledger,
             signing_seed=seed,
             checkpoint_id="ckpt-second",
-            previous_checkpoint_hash=previous,
         )
         assert second["previous_checkpoint_hash"] == previous
         assert store.latest_checkpoint()["checkpoint_id"] == "ckpt-second"
@@ -184,50 +176,3 @@ def test_checkpoint_writer_refuses_a_corrupt_ledger(tmp_path: Path) -> None:
         assert store.latest_checkpoint() is None
     finally:
         store.close()
-
-
-def test_anchor_export_round_trips_and_rejects_unknown_media(tmp_path: Path) -> None:
-    from daecore.assurance.integrity.transparency import (
-        derive_signing_seed,
-        export_anchor_to_file,
-        load_anchor_from_file,
-        public_key_hex_for_seed,
-        sign_checkpoint,
-    )
-
-    seed = derive_signing_seed(b"a" * 32)
-    checkpoint = {
-        "checkpoint_id": "ckpt-anchor",
-        "timestamp": "2026-08-14T00:00:00Z",
-        "segment_hashes": {"assurance_ledger": "d" * 64},
-        "previous_checkpoint_hash": None,
-    }
-    checkpoint["signature"] = sign_checkpoint(signing_seed=seed, **checkpoint)
-    destination = tmp_path / "anchor.json"
-    exported = export_anchor_to_file(
-        checkpoint=checkpoint,
-        public_key_hex=public_key_hex_for_seed(seed),
-        destination=destination,
-    )
-
-    payload = load_anchor_from_file(destination)
-    assert payload["checkpoint"] == checkpoint
-    assert payload["media"] == "file"
-    assert exported.destination == str(destination)
-
-    with pytest.raises(ValueError, match="unsupported anchor medium"):
-        export_anchor_to_file(
-            checkpoint=checkpoint,
-            public_key_hex=public_key_hex_for_seed(seed),
-            destination=destination,
-            media="cloud",
-        )
-
-
-def test_anchor_loader_rejects_non_object_payload(tmp_path: Path) -> None:
-    from daecore.assurance.integrity.transparency import load_anchor_from_file
-
-    path = tmp_path / "anchor.json"
-    path.write_text(json.dumps([]), encoding="utf-8")
-    with pytest.raises(ValueError, match="JSON object"):
-        load_anchor_from_file(path)

@@ -7,7 +7,7 @@ from argparse import Namespace
 from daecore.cli import daemon_commands, exit_codes
 
 
-def test_command_failure_emits_an_uncompleted_schema_three_report(
+def test_command_failure_emits_an_uncompleted_schema_four_report(
     monkeypatch,
     capsys,
 ) -> None:
@@ -21,18 +21,42 @@ def test_command_failure_emits_an_uncompleted_schema_three_report(
     code = daemon_commands.cmd_doctor(
         Namespace(
             json=True,
-            fix=False,
             verbose=False,
-            yes=False,
-            dry_run=False,
+            deep=False,
             project_root=None,
         )
     )
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.FAILED
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == 4
     assert payload["completed"] is False
     assert payload["evidence_persisted"] is False
     assert payload["areas"] == []
     assert payload["error"] == "assurance unavailable"
+
+
+def test_deep_failure_keeps_the_schema_four_scan_shape(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        "daecore.doctor.deep.run_deep_doctor",
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("proof failed")),
+    )
+
+    code = daemon_commands.cmd_doctor(
+        Namespace(json=True, verbose=False, deep=True, project_root=None)
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == exit_codes.FAILED
+    assert payload["schema_version"] == 4
+    assert payload["tier"] == "deep"
+    assert payload["completed"] is False
+    assert payload["scan"] == {
+        "scan_id": None,
+        "completeness": "interrupted",
+        "baseline_digest": None,
+        "seal_digest": None,
+        "providers": [],
+        "started_at": None,
+        "ended_at": None,
+    }

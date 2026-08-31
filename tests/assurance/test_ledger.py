@@ -440,26 +440,6 @@ def test_two_store_connections_serialize_concurrent_appends(tmp_path) -> None:
         verify.close()
 
 
-def test_chain_checkpoints_are_linked_and_verified(tmp_path) -> None:
-    from daecore.assurance.events import AssuranceEventType
-
-    store = _open(tmp_path)
-    try:
-        ledger = store.assurance_ledger()
-        ledger.append(
-            AssuranceEventType.OBSERVATION_RECORDED,
-            _observation_payload(),
-            correlation_id="corr-checkpoint",
-        )
-        first = ledger.create_chain_checkpoint("ALC-1")
-        second = ledger.create_chain_checkpoint("ALC-2")
-
-        assert second.previous_checkpoint_hash == first.checkpoint_hash
-        ledger.verify_chain_checkpoints()
-    finally:
-        store.close()
-
-
 def test_every_projection_family_round_trips_and_survives_reopen(tmp_path) -> None:
     from daecore.assurance.events import AssuranceEventType
 

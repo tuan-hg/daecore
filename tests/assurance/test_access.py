@@ -82,7 +82,7 @@ def test_open_authority_is_strict_and_always_closes(tmp_path) -> None:
         (
             tmp_path,
             b"k" * 32,
-            {"allow_provision": False},
+            {"allow_provision": False, "read_only": True},
         ),
         "head",
         "close",

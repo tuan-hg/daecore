@@ -24,13 +24,13 @@ def test_a_row_whose_operation_outgrew_its_ceiling_fails_construction():
     """A read exemption must not survive the read growing a write.
 
     `reports stats` is exempt because it observes. Handing that same
-    observe-only ceiling to `doctor --fix` stands in for the real regression:
+    observe-only ceiling to Deep Doctor stands in for the real regression:
     an operation gaining authority under an exemption written for the narrower
     one. Construction refuses rather than admitting the wider effect.
     """
     with pytest.raises(RuntimeError, match='permits less than'):
         _checked_while_disabled_policy({
-            'daecore.cli.doctor.fix': WhileDisabledRule(
+            'daecore.cli.doctor.deep': WhileDisabledRule(
                 _permits((Authority.CONFIGURATION, Effect.OBSERVE)),
             ),
         })
@@ -38,7 +38,7 @@ def test_a_row_whose_operation_outgrew_its_ceiling_fails_construction():
 
 def test_the_ceiling_is_per_claim_not_per_authority():
     # Naming the right authority at a weaker effect is the near miss that a
-    # coarse check would pass: `doctor --fix` REPLACES the index generation.
+    # coarse check would pass: update REPLACES the index generation.
     permitted = _permits(
         (Authority.CONTROL_PLANE, Effect.MUTATE),
         (Authority.CONFIGURATION, Effect.REPLACE),
@@ -50,7 +50,7 @@ def test_the_ceiling_is_per_claim_not_per_authority():
 
     with pytest.raises(RuntimeError, match='index_generation:replace'):
         _checked_while_disabled_policy({
-            'daecore.cli.doctor.fix': WhileDisabledRule(permitted),
+            'daecore.cli.update': WhileDisabledRule(permitted),
         })
 
 
@@ -84,8 +84,8 @@ def test_every_shipped_row_still_covers_its_live_descriptor():
 def test_an_unlisted_operation_is_refused_and_a_condition_is_honored():
     assert not while_disabled_permission('daecore.cli.refresh', dry_run=False)
     assert not while_disabled_permission('daecore.cli.refresh', dry_run=True)
-    assert not while_disabled_permission('daecore.cli.doctor.fix', dry_run=False)
-    assert while_disabled_permission('daecore.cli.doctor.fix', dry_run=True)
+    assert while_disabled_permission('daecore.cli.doctor.deep', dry_run=False)
+    assert while_disabled_permission('daecore.cli.doctor.deep', dry_run=True)
     # An unconditional row ignores the dry-run flag entirely.
     assert while_disabled_permission('daecore.cli.status', dry_run=False)
     assert while_disabled_permission('daecore.cli.status', dry_run=True)

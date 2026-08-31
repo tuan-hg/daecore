@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +14,6 @@ from daecore.assurance.events import (
 )
 from daecore.assurance.ledger import AssuranceLedger, LedgerIntegrityError
 from daecore.assurance.repair.contracts import (
-    RepairClassification,
-    RepairRecovery,
     StepObservation,
     VerificationResult,
     VerificationVerdict,
@@ -39,8 +36,6 @@ _STATE_EVENTS = {
     "running": AssuranceEventType.REPAIR_STARTED,
     "step-started": AssuranceEventType.REPAIR_STEP,
     "step-applied": AssuranceEventType.REPAIR_STEP,
-    "rollback-started": AssuranceEventType.REPAIR_STEP,
-    "rollback-applied": AssuranceEventType.REPAIR_STEP,
     "verifying": AssuranceEventType.REPAIR_VERIFYING,
     "verified": AssuranceEventType.REPAIR_VERIFIED,
     "blocked": AssuranceEventType.REPAIR_BLOCKED,
@@ -54,24 +49,11 @@ _ALLOWED_TRANSITIONS = {
     "running": frozenset({"step-started", "verifying", "blocked"}),
     "step-started": frozenset({"step-applied", "retrying", "blocked"}),
     "step-applied": frozenset({"step-started", "verifying", "blocked"}),
-    "verifying": frozenset(
-        {"verified", "retrying", "rollback-started", "blocked", "failed"}
-    ),
-    "rollback-started": frozenset({"rollback-applied", "blocked"}),
-    "rollback-applied": frozenset(
-        {"rollback-started", "retrying", "blocked", "failed"}
-    ),
+    "verifying": frozenset({"verified", "retrying", "blocked", "failed"}),
     "verified": frozenset(),
     "blocked": frozenset(),
     "failed": frozenset(),
 }
-
-
-class RepairSource(str, Enum):
-    MONITOR = "monitor"
-    STANDARD = "standard"
-    DEEP = "deep"
-    DOCTOR = "doctor"
 
 
 class RepairAdmissionRefused(RuntimeError):
@@ -178,16 +160,11 @@ class RepairEngine:
         issue_key: str,
         occurrence_id: str,
         scope_ref: str,
-        source: RepairSource,
-        consent: bool = False,
     ) -> RepairWork:
         validate_opaque_ref(recipe_id, field="recipe_id")
         validate_opaque_ref(issue_key, field="issue_key")
         validate_opaque_ref(occurrence_id, field="occurrence_id")
         validate_scope_ref(scope_ref)
-        if not isinstance(source, RepairSource):
-            raise TypeError("repair source must be a RepairSource")
-
         binding = self._registry.get(recipe_id)
         if binding is None:
             self._refuse(occurrence_id, "recipe_unknown")
@@ -204,22 +181,6 @@ class RepairEngine:
             scope_ref=scope_ref,
         ):
             self._refuse(occurrence_id, "finding_predicate_mismatch")
-
-        automatic_sources = {
-            RepairSource.MONITOR,
-            RepairSource.STANDARD,
-            RepairSource.DEEP,
-        }
-        classification = binding.recipe.classification
-        if source in automatic_sources and classification is not RepairClassification.AUTOMATIC_SAFE:
-            self._refuse(occurrence_id, "source_not_authorized")
-        if classification is RepairClassification.MANUAL:
-            self._refuse(occurrence_id, "manual_recipe")
-        if (
-            classification is RepairClassification.CONSENT_REQUIRED
-            and (source is not RepairSource.DOCTOR or not consent)
-        ):
-            self._refuse(occurrence_id, "consent_required")
 
         work_id = _identity(
             "RW", recipe_id, issue_key, occurrence_id, scope_ref
@@ -348,15 +309,8 @@ class RepairEngine:
         health_id: str,
         reason_code: str | None,
         scope_ref: str,
-        source: RepairSource,
     ) -> tuple[RepairWork, ...]:
         """Admit every matching automatic-safe recipe after finding seal."""
-        if source not in {
-            RepairSource.MONITOR,
-            RepairSource.STANDARD,
-            RepairSource.DEEP,
-        }:
-            raise ValueError("automatic repair admission requires an automatic source")
         admitted: list[RepairWork] = []
         for binding in self._registry.matching(
             issue_key=issue_key,
@@ -364,11 +318,6 @@ class RepairEngine:
             reason_code=reason_code,
             scope_ref=scope_ref,
         ):
-            if (
-                binding.recipe.classification
-                is not RepairClassification.AUTOMATIC_SAFE
-            ):
-                continue
             try:
                 admitted.append(
                     self.admit(
@@ -376,7 +325,6 @@ class RepairEngine:
                         issue_key=issue_key,
                         occurrence_id=occurrence_id,
                         scope_ref=scope_ref,
-                        source=source,
                     )
                 )
             except RepairAdmissionRefused:
@@ -469,12 +417,6 @@ class RepairEngine:
                 continue
             if work.state == "verifying":
                 work = self._verify(binding, work, invocation)
-                continue
-            if work.state == "rollback-started":
-                work = self._run_rollback(binding, work, invocation)
-                continue
-            if work.state == "rollback-applied":
-                work = self._advance_rollback(binding, work, invocation)
                 continue
             raise LedgerIntegrityError(f"repair work has an unknown state: {work.state}")
         return work
@@ -575,18 +517,6 @@ class RepairEngine:
                 reason_code=result.reason_code,
                 evidence_digest=result.evidence_digest,
             )
-        if (
-            result.verdict is VerificationVerdict.FAIL
-            and binding.recipe.recovery is RepairRecovery.ROLLBACK
-        ):
-            return self._transition(
-                binding,
-                work,
-                "rollback-started",
-                step=binding.recipe.steps[-1].step_id,
-                reason_code=result.reason_code,
-                evidence_digest=result.evidence_digest,
-            )
         if work.attempt < binding.recipe.max_attempts:
             return self._transition(
                 binding,
@@ -606,80 +536,6 @@ class RepairEngine:
             terminal,
             reason_code=result.reason_code,
             evidence_digest=result.evidence_digest,
-        )
-
-    def _run_rollback(
-        self,
-        binding: RepairBinding,
-        work: RepairWork,
-        invocation: RepairInvocation,
-    ) -> RepairWork:
-        step_index = self._step_index(binding, work.last_step)
-        step = binding.recipe.steps[step_index]
-        adapter = binding.steps[step.step_id]
-        if adapter.rollback is None:
-            return self._transition(
-                binding, work, "blocked", reason_code="rollback_unavailable"
-            )
-        observation = self._probe(adapter.probe, invocation)
-        if observation is StepObservation.AMBIGUOUS:
-            return self._transition(
-                binding, work, "blocked", reason_code="rollback_state_ambiguous"
-            )
-        if observation is StepObservation.APPLIED:
-            try:
-                for claim in step.authorities:
-                    require_operation_authority(claim.authority, claim.effect)
-                adapter.rollback(invocation)
-            except Exception:
-                return self._transition(
-                    binding, work, "blocked", reason_code="rollback_failed"
-                )
-            observation = self._probe(adapter.probe, invocation)
-        if observation is not StepObservation.NOT_APPLIED:
-            return self._transition(
-                binding, work, "blocked", reason_code="rollback_unverified"
-            )
-        return self._transition(
-            binding, work, "rollback-applied", step=step.step_id
-        )
-
-    def _advance_rollback(
-        self,
-        binding: RepairBinding,
-        work: RepairWork,
-        invocation: RepairInvocation,
-    ) -> RepairWork:
-        step_index = self._step_index(binding, work.last_step)
-        if step_index > 0:
-            return self._transition(
-                binding,
-                work,
-                "rollback-started",
-                step=binding.recipe.steps[step_index - 1].step_id,
-            )
-        try:
-            restored = binding.precondition.fingerprint(invocation)
-        except Exception:
-            return self._transition(
-                binding,
-                work,
-                "blocked",
-                reason_code="rollback_precondition_unavailable",
-            )
-        if restored != work.precondition_digest:
-            return self._transition(
-                binding,
-                work,
-                "blocked",
-                reason_code="rollback_precondition_mismatch",
-            )
-        if work.attempt >= binding.recipe.max_attempts:
-            return self._transition(
-                binding, work, "failed", reason_code="verification_failed"
-            )
-        return self._transition(
-            binding, work, "retrying", reason_code="rolled_back"
         )
 
     def _retry_or_circuit(
@@ -792,6 +648,5 @@ class RepairEngine:
 __all__ = [
     "RepairAdmissionRefused",
     "RepairEngine",
-    "RepairSource",
     "RepairWork",
 ]

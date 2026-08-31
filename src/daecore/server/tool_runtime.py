@@ -235,7 +235,7 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
             code=MCP_TOOL_CONFIG_ERROR_CODE,
             message=(
                 f'{tool_name}: recall refused — integrity breach active. '
-                f'Run `daecore doctor --fix` to review it. '
+                'Run `daecore doctor --deep` to review it. '
                 f'Detail: {exc.state.detail!r}'
             ),
             data={
@@ -916,8 +916,8 @@ def _timeout_error(
                 'timeout_sec': timeout_sec,
                 'duration_ms': round(elapsed_ms, 1),
                 'action_hint': (
-                    'Retry once. If the timeout repeats, run `daecore doctor --fix` '
-                    'or restart the Daecore daemon; inspect ~/.daecore/mcp_events.jsonl '
+                    'Retry once. If the timeout repeats, run `daecore restart`; '
+                    'inspect ~/.daecore/mcp_events.jsonl '
                     'for mcp_tool_timed_out records.'
                 ),
             },

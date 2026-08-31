@@ -79,7 +79,6 @@ def test_deep_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> 
         verdict=DoctorVerdict.FAILED,
         evidence_persisted=True,
         areas=areas,
-        repairs=(),
         duration_ms=1000,
         scan=DeepScanResult(
             scan_id="DS-test",
@@ -89,7 +88,6 @@ def test_deep_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> 
             providers=(),
             started_at=now,
             ended_at=now,
-            repair_admission_enabled=False,
         ),
     )
     stream = _Tty()

@@ -193,9 +193,14 @@ Placement rules:
   introduced or materially changed; mirror the boundary in its tests, and do
   not perform unrelated mechanical moves.
 - New health checks are feature-owned assurance providers. Standard Doctor
-  follows each feature's declared bounded-live or persisted evidence policy;
-  Deep Doctor invokes explicit proof providers. New CLI verbs live in their
-  own `cli/<name>_commands.py` module.
+  reads each feature's latest bounded evidence; assurance reports verify the
+  complete ledger and rebuild its projections in memory; Deep Doctor invokes
+  explicit proof providers and adds event semantics, signed checkpoints,
+  Merkle-boundary, and inclusion proof. One `AssuranceIntegrityOwner` owns all
+  three proof depths and is the only component allowed to publish breach
+  state. Only a trusted clean checkpoint restore may clear that state, after
+  full proof confirms the restored ledger has no active breach projection. New
+  CLI verbs live in their own `cli/<name>_commands.py` module.
 - A new module-level edge between packages is an **architecture change**:
   update the `ALLOWED` table and this section in the same commit,
   deliberately.
@@ -278,7 +283,6 @@ the only writers for their respective namespaces.
 - `daecore search QUERY` — the operator route into the daemon's same fused relevance authority. It supports a 1–50 result limit, request-workspace or all-workspace corpus scope, memory/corpus type restriction, and a verbose ranking identity; it carries no local embedder, reranker, or direct-index fallback.
 - `daecore search --inspect REFERENCE` — the operator mirror of `inspect_memory`; both surfaces share one exact read-only core over `mem_`, `imp_`, and `corp_` references. Neither records delivery or changes lifecycle state; the MCP assurance entrypoint appends one bounded content-free read-audit event.
 - `daecore forget MEM_REF | --workspace WORKSPACE | --all` — the terminal-only final-erasure path for owned memory. Planning resolves the exact record incarnations (an exact reference includes its superseded revision history); scheduling requires the exact typed confirmation or explicit `--yes`, then writes the targets, fixed 24-hour deadline, state, and eventual bounded completion receipt into encrypted `<home>/erasure.enc`. `daecore forget undo REQUEST` removes a pending target set; status is read-only and both remain available while Daecore is disabled. At the next content activation after the deadline, execution synchronously commits permanent keyed incarnation markers and advances a monotonic generation before canonical deletion. The canonical transaction deletes only the approved incarnations, uses the reverse reference index to scrub affected records and events, removes final query links and orphaned occurrences, and queues projection deletion. Restore, import, canonical adoption, and index rebuild all enforce the same incarnation markers before publication. A deliberate later re-creation gets a new incarnation and survives; interrupted retries cannot delete it.
-- `daecore verify events [--home PATH] [--format markdown|json]` (hidden from default help; `DAECORE_SHOW_DEV=1` reveals the `verify` group) — operator/CI lint for local event logs. It checks Daecore's semantic event-name registry and payload schemas for MCP, daemon, reindex, query, and audit logs without sending logs anywhere.
 - `supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` / `revert_correction(correction_id)` — hard-correction path for generated memory: retire a wrong record (omit `new_content`) or replace it with corrected content. Reversible at any time.
 - `merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — N→1 consolidation: supersede ≥2 duplicate or fragment memories in favour of one corrected record, as a single reversible correction (one `revert_correction` restores them all).
 - `annotate_memory(target_memory_id, content, evidence_refs?)` — append attributed context when the original memory remains coherent. One authoritative event backs the denormalized note; no annotation changes content, lifecycle, tier, or ranking.
@@ -375,17 +379,18 @@ can run alongside normal use. Live operations share an admission lane. An
 offline operation waits for admitted work to finish, acquires the exclusive
 lane, pauses daemon mutation, and publishes a durable maintenance barrier before
 it changes canonical state. Conflicting CLI commands, daemon workers, MCP
-content requests, and daemon spawn paths then refuse with a maintenance status
+content requests, and daemon spawn paths then return a structured maintenance refusal
 instead of racing the operation.
 
 The barrier records identity and ownership, not a generic promise that any
 recovery is safe. Each dangerous operation owns the evidence needed to continue
 or roll back: a verified snapshot, a replayable journal, or an idempotent
 continuation. After a crash, Daecore keeps the installation closed until that
-evidence proves one disposition. Doctor and structured refusals report the
-current state and supply the exact internal recovery action when one is
-required. There is no force-clear path, and maintenance coordination is not
-advertised as an ordinary command family.
+evidence proves one disposition. The next admitted mutation or daemon/MCP
+demand start applies that disposition automatically. Ambiguous or invalid
+evidence remains closed; status, Doctor, and structured refusals name the
+owning command and action. There is no generic recovery or force-clear path,
+and maintenance coordination is not advertised as a command family.
 
 Ordinary index refresh remains live. It builds an immutable generation beside
 the served one and publishes it with an atomic pointer change, so readers keep
@@ -464,8 +469,8 @@ remains an unbanked claim.
 - **Source paths.** All declared source paths must resolve inside their registered workspace root. There is no containment override; anything indexed becomes recallable via MCP.
 - **Model identities.** The embedder, reranker, and classifier are fixed by the Daecore release and checksum-bound to immutable manifests. Configuration can choose supported execution posture, never substitute model bytes.
 - **MCP inputs.** `query` capped at 4000 chars, `threshold` clamped to `[0, 1]` (NaN/Inf rejected), `max_results` clamped to `[1, 100]`.
-- **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. `daecore status --live` consumes `/health`, connection state, and recent event summaries for the operator view.
-- **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers drop unknown event names before appending; `daecore verify events` (hidden from default help) scans existing local logs and exits non-zero on unknown names, malformed JSON, or missing required schema fields.
+- **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. One-shot `daecore status` reads only bounded owner snapshots and at most one bounded one-second loopback health probe; it never starts the daemon, scans retained event history, waits for another operation, or writes state.
+- **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers reject unknown event names before appending. The event provider supplies bounded persisted evidence to standard Doctor and complete retained-log proof to Deep Doctor.
 ## Storage paths
 
 | Path | Purpose | Override |

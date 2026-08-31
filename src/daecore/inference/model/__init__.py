@@ -7,7 +7,7 @@ runtime leases, accounting, and rollback-safe collection; ``registry``
 registers and stages the fastembed-served embedder; ``status`` is the
 read-only per-role evidence every reporting surface consumes; ``prepare`` is
 the shared preparation operation behind ``daecore models prepare``, install,
-update, and Doctor repair. (The daemon recovers the embedder and reranker on
+and update. Doctor diagnoses and names that command without running it. (The daemon recovers the embedder and reranker on
 first use through the staging layer directly; it never runs preparation.)
 
 Serving stays outside this package: the retrieval embedder factory,

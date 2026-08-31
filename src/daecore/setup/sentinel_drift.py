@@ -17,7 +17,7 @@ from daecore.setup.hosts import HOST_INTEGRATIONS, ArtifactSpec
 
 
 class SentinelFixAction(Enum):
-    """How ``doctor --fix`` may remediate a setup sentinel issue."""
+    """How the setup owner may remediate a managed-file issue."""
 
     BACKUP_THEN_SETUP = 'backup_then_setup'
     SETUP_ONLY = 'setup_only'

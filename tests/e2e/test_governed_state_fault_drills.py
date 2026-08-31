@@ -68,16 +68,13 @@ _DRIVER = textwrap.dedent(
     from daecore.assurance.events import AssuranceEventType
     from daecore.assurance.repair.contracts import (
         FindingPredicate,
-        RepairClassification,
-        RepairPresentation,
         RepairRecipe,
-        RepairRecovery,
         RepairSafety,
         RepairStep,
         StepObservation,
         VerificationResult,
         VerificationVerdict)
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
+    from daecore.assurance.repair.engine import RepairEngine
     from daecore.assurance.repair.registry import (
         PreconditionAdapter,
         RepairBinding,
@@ -143,7 +140,6 @@ _DRIVER = textwrap.dedent(
             authorities=(AuthorityClaim(Authority.RUNTIME, Effect.REPLACE),),
             commit_boundary=True,
             replay_guarded=True,
-            rollback_supported=False,
         )
         recipe = RepairRecipe(
             recipe_id=RECIPE_ID,
@@ -158,21 +154,12 @@ _DRIVER = textwrap.dedent(
                 AuthorityClaim(Authority.CANONICAL_STORE, Effect.MUTATE),
                 AuthorityClaim(Authority.RUNTIME, Effect.REPLACE),
             ),
-            classification=RepairClassification.AUTOMATIC_SAFE,
             safety=RepairSafety.automatic_pointer_swap(),
             precondition_adapter_id="runtime.pointer.precondition",
             steps=(step,),
-            recovery=RepairRecovery.RESUME_OR_BLOCK,
             recovery_owner="assurance.repair-engine",
             max_attempts=2,
             verifier_id="runtime.pointer.verifier",
-            presentation=RepairPresentation(
-                "Repair the active runtime pointer",
-                "Restore the package-owned runtime pointer.",
-                ("Select the valid target.", "Verify the selected target."),
-                "Only the runtime pointer changes.",
-                "Verification failure leaves the finding open.",
-            ),
         )
         return RepairBinding(
             recipe=recipe,
@@ -182,7 +169,7 @@ _DRIVER = textwrap.dedent(
             ),
             steps={
                 step.step_id: StepAdapter(
-                    "runtime.pointer.step", probe, apply, None
+                    "runtime.pointer.step", probe, apply
                 )
             },
             verifier=VerifierAdapter("runtime.pointer.verifier", verify),
@@ -271,7 +258,6 @@ _DRIVER = textwrap.dedent(
                         issue_key=ISSUE_KEY,
                         occurrence_id=OCCURRENCE,
                         scope_ref="global",
-                        source=RepairSource.STANDARD,
                     )
                     _emit({"work_id": work.work_id, "state": work.state})
                 elif ACTION == "run":

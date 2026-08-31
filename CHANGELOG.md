@@ -6,6 +6,21 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: status, Doctor, integrity proof, and interrupted-operation recovery now have one
+  operating model (2026-08-30).** `daecore status` produces one bounded read-only snapshot and no
+  longer has a live loop. Standard Doctor reads current materialized evidence without running
+  providers or writing state; Deep runs one immediate diagnosis-only campaign and never waits for
+  or admits repair. The `maintenance` and `verify` command groups and Doctor's repair flags are
+  removed without aliases.
+
+  One assurance integrity owner now supplies bounded, complete-ledger/projection-consistency, and
+  full checkpoint/Merkle proof at the boundaries that need them. Generic event-log damage fails its
+  own evidence without globally blocking recall. Only trusted checkpoint restore may clear breach
+  state after full proof. The sole automatic assurance repair is the runtime-pointer swap; supported
+  interrupted maintenance operations continue or roll back automatically only when their own
+  journals prove one exact disposition. Ambiguous or damaged evidence stays closed and reports its
+  owner instead of offering a generic force-clear command.
+
 - **Changed: search, inspection, and reports now describe one evidence
   system (2026-08-30).** `daecore search` demand-starts the authenticated local
   daemon and uses the same fused corpus-plus-memory ranking request as MCP

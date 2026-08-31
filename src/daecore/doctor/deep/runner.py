@@ -25,6 +25,7 @@ from daecore.doctor.deep.contracts import (
     ScanCompleteness,
     ScanTerminal,
 )
+from daecore.doctor.guidance import action_for_reason
 from daecore.doctor.standard.contracts import (
     CheckResult,
     DoctorVerdict,
@@ -60,7 +61,7 @@ def _failed_record(health, *, terminal: ScanTerminal, reason_code: str) -> DeepP
 
 
 class DeepCampaignRunner:
-    """Estimate, observe, validate, seal, then consider repair."""
+    """Estimate, observe, validate, and seal one immutable campaign."""
 
     def __init__(
         self,
@@ -74,7 +75,6 @@ class DeepCampaignRunner:
         monotonic=time.monotonic,
         scan_id_factory=lambda: f"DS-{uuid.uuid4()}",
         scratch_capacity: Callable[[], int] | None = None,
-        before_repair: Callable[[], None] | None = None,
     ) -> None:
         self.catalog = catalog
         self.providers = providers
@@ -85,7 +85,6 @@ class DeepCampaignRunner:
         self.monotonic = monotonic
         self.scan_id_factory = scan_id_factory
         self.scratch_capacity = scratch_capacity
-        self.before_repair = before_repair
 
     def _ordered_health(self):
         return self.catalog.ordered_health_contracts
@@ -160,6 +159,7 @@ class DeepCampaignRunner:
             area=health.area,
             verdict=verdict,
             reason_code=record.reason_code,
+            action=action_for_reason(record.reason_code),
             evidence_digest=evidence_digest,
             observed_at=observed_at,
             counts={} if result is None else result.counts,
@@ -176,7 +176,6 @@ class DeepCampaignRunner:
         started_at: datetime,
         ended_at: datetime,
         started_monotonic: float,
-        repair_admission_enabled: bool,
         evidence_persisted: bool,
     ) -> DeepDoctorResult:
         checks = tuple(
@@ -209,14 +208,12 @@ class DeepCampaignRunner:
             providers=records,
             started_at=started_at,
             ended_at=ended_at,
-            repair_admission_enabled=repair_admission_enabled,
         )
         return DeepDoctorResult(
             completed=valid_terminal,
             verdict=verdict,
             evidence_persisted=evidence_persisted,
             areas=standard.areas,
-            repairs=standard.repairs,
             duration_ms=standard.duration_ms,
             scan=scan,
         )
@@ -232,7 +229,6 @@ class DeepCampaignRunner:
         started_at: datetime,
         ended_at: datetime,
         started_monotonic: float,
-        repair_admission_enabled: bool,
         reason_code: str,
     ) -> DeepDoctorResult:
         interrupted_records = []
@@ -272,7 +268,6 @@ class DeepCampaignRunner:
             providers=records_tuple,
             started_at=started_at,
             ended_at=ended_at,
-            repair_admission_enabled=repair_admission_enabled,
         )
         try:
             self.store.seal_terminal(scan, reason_code=reason_code)
@@ -289,14 +284,12 @@ class DeepCampaignRunner:
             started_at=started_at,
             ended_at=ended_at,
             started_monotonic=started_monotonic,
-            repair_admission_enabled=repair_admission_enabled,
             evidence_persisted=False,
         )
 
     def run(
         self,
         *,
-        repair_admission_enabled: bool,
         progress_factory: Any | None = None,
     ) -> DeepDoctorResult:
         started_monotonic = self.monotonic()
@@ -493,7 +486,6 @@ class DeepCampaignRunner:
                     providers=invalidated,
                     started_at=started_at,
                     ended_at=ended_at,
-                    repair_admission_enabled=repair_admission_enabled,
                 )
                 self.store.seal_terminal(scan, reason_code="subject_identity_changed")
                 terminal_sealed = True
@@ -506,22 +498,18 @@ class DeepCampaignRunner:
                     started_at=started_at,
                     ended_at=ended_at,
                     started_monotonic=started_monotonic,
-                    repair_admission_enabled=repair_admission_enabled,
                     evidence_persisted=False,
                 )
 
-            snapshots = []
             deferred_events = []
             for health in ordered:
                 result = results.get(health.health_id)
                 if result is None:
                     continue
-                snapshots.append(
-                    self.store.seal_observation(
-                        health,
-                        result,
-                        records[health.health_id].provider_version,
-                    )
+                self.store.seal_observation(
+                    health,
+                    result,
+                    records[health.health_id].provider_version,
                 )
                 deferred_events.extend(result.deferred_events)
             self.store.seal_deferred(tuple(deferred_events))
@@ -537,8 +525,33 @@ class DeepCampaignRunner:
                     started_at=started_at,
                     ended_at=ended_at,
                     started_monotonic=started_monotonic,
-                    repair_admission_enabled=repair_admission_enabled,
                     reason_code="proof_checkpoint_failed",
+                )
+            event_semantics = results.get("observability.event-schema.health")
+            if event_semantics is None:
+                return self._interrupted_result(
+                    scan_id=scan_id,
+                    baseline=baseline,
+                    ordered=ordered,
+                    records=records,
+                    plans=plans,
+                    started_at=started_at,
+                    ended_at=ended_at,
+                    started_monotonic=started_monotonic,
+                    reason_code="event_semantics_unverified",
+                )
+            integrity_proof = self.store.verify_integrity(event_semantics)
+            if not integrity_proof.ok:
+                return self._interrupted_result(
+                    scan_id=scan_id,
+                    baseline=baseline,
+                    ordered=ordered,
+                    records=records,
+                    plans=plans,
+                    started_at=started_at,
+                    ended_at=ended_at,
+                    started_monotonic=started_monotonic,
+                    reason_code=integrity_proof.reason_code,
                 )
 
             completeness = (
@@ -562,15 +575,9 @@ class DeepCampaignRunner:
                 providers=ordered_records,
                 started_at=started_at,
                 ended_at=ended_at,
-                repair_admission_enabled=repair_admission_enabled,
             )
             self.store.seal_terminal(provisional)
             terminal_sealed = True
-            if self.before_repair is not None:
-                self.before_repair()
-            if repair_admission_enabled:
-                for snapshot in snapshots:
-                    self.store.admit_repairs(snapshot)
             return self._result(
                 scan_id=scan_id,
                 completeness=completeness,
@@ -580,7 +587,6 @@ class DeepCampaignRunner:
                 started_at=started_at,
                 ended_at=ended_at,
                 started_monotonic=started_monotonic,
-                repair_admission_enabled=repair_admission_enabled,
                 evidence_persisted=True,
             )
         except KeyboardInterrupt:
@@ -600,7 +606,6 @@ class DeepCampaignRunner:
                 started_at=started_at,
                 ended_at=ended_at,
                 started_monotonic=started_monotonic,
-                repair_admission_enabled=repair_admission_enabled,
                 reason_code="operator_interrupted",
             )
         except Exception:
@@ -620,7 +625,6 @@ class DeepCampaignRunner:
                 started_at=started_at,
                 ended_at=ended_at,
                 started_monotonic=started_monotonic,
-                repair_admission_enabled=repair_admission_enabled,
                 reason_code="proof_persistence_failed",
             )
 

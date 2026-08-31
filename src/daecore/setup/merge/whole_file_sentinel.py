@@ -25,7 +25,7 @@ hybrid garbage by `MarkdownSectionEngine.MERGE_SECTION`.
 
 Refusal is per-item (returns `MergeAction.ORPHAN_FILE_NO_MARKER`) so
 sibling hooks still install when one slot is occupied. Sentinel-missing
-files can be backed up by `daecore doctor --fix`; files owned by a
+files can be backed up before rerunning `daecore setup`; files owned by a
 different sentinel key are left for operator review.
 """
 from __future__ import annotations
@@ -125,7 +125,7 @@ class WholeFileSentinelEngine:
                 rationale=(
                     f'Existing file lacks `{self._prefix} _daecore_owned: ...` sentinel; '
                     'refusing to overwrite. Back up + remove the file before re-running setup, '
-                    'or run `daecore doctor --fix` to back it up and reinstall safely.'
+                    'then run `daecore setup` to install the managed file safely.'
                 ),
                 metadata={'existing_bytes': len(existing_text)},
             )

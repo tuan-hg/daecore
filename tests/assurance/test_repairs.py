@@ -54,16 +54,11 @@ def _binding(
     apply=None,
     probe=None,
     verify=None,
-    rollback=None,
     max_attempts: int = 2,
-    recovery=None,
 ):
     from daecore.assurance.repair.contracts import (
         FindingPredicate,
-        RepairClassification,
-        RepairPresentation,
         RepairRecipe,
-        RepairRecovery,
         RepairSafety,
         RepairStep,
         StepObservation,
@@ -99,11 +94,6 @@ def _binding(
             "condition_repaired" if passed else "condition_persists",
         )
 
-    def default_rollback(_invocation):
-        state["applied"] = False
-
-    recovery = recovery or RepairRecovery.RESUME_OR_BLOCK
-    supports_rollback = recovery is RepairRecovery.ROLLBACK
     claims = (
         AuthorityClaim(Authority.CANONICAL_STORE, Effect.MUTATE),
         AuthorityClaim(Authority.RUNTIME, Effect.REPLACE),
@@ -114,7 +104,6 @@ def _binding(
         authorities=(AuthorityClaim(Authority.RUNTIME, Effect.REPLACE),),
         commit_boundary=True,
         replay_guarded=True,
-        rollback_supported=supports_rollback,
     )
     recipe = RepairRecipe(
         recipe_id="runtime.current-pointer.repair",
@@ -126,21 +115,12 @@ def _binding(
         ),
         operation_type=REPAIR_OPERATION_TYPES["runtime.current-pointer.repair"],
         authorities=claims,
-        classification=RepairClassification.AUTOMATIC_SAFE,
         safety=RepairSafety.automatic_pointer_swap(),
         precondition_adapter_id="runtime.pointer.precondition",
         steps=(step,),
-        recovery=recovery,
         recovery_owner="assurance.repair-engine",
         max_attempts=max_attempts,
         verifier_id="runtime.pointer.verifier",
-        presentation=RepairPresentation(
-            "Repair the active runtime pointer",
-            "Restore the package-owned runtime pointer.",
-            ("Select the valid target.", "Verify the selected target."),
-            "Only the runtime pointer changes.",
-            "Verification failure leaves the finding open.",
-        ),
     )
     return RepairBinding(
         recipe=recipe,
@@ -153,7 +133,6 @@ def _binding(
                 "runtime.pointer.step",
                 probe or default_probe,
                 apply or default_apply,
-                (rollback or default_rollback) if supports_rollback else None,
             )
         },
         verifier=VerifierAdapter(
@@ -232,7 +211,7 @@ def test_automatic_safe_classifier_rejects_unbounded_or_unapproved_authority() -
 
 
 def test_crash_after_visible_mutation_resumes_from_probe_without_replaying(tmp_path) -> None:
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
+    from daecore.assurance.repair.engine import RepairEngine
     from daecore.assurance.repair.registry import RepairRegistry
 
     class SimulatedProcessLoss(BaseException):
@@ -256,7 +235,6 @@ def test_crash_after_visible_mutation_resumes_from_probe_without_replaying(tmp_p
             issue_key="runtime.configuration:global",
             occurrence_id="occ-repair-1",
             scope_ref="global",
-            source=RepairSource.MONITOR,
         )
 
         with pytest.raises(SimulatedProcessLoss):
@@ -280,7 +258,7 @@ def test_admission_interrupted_before_queueing_resumes_without_readmission(
     tmp_path,
 ) -> None:
     from daecore.assurance.events import AssuranceEventType
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
+    from daecore.assurance.repair.engine import RepairEngine
     from daecore.assurance.repair.registry import RepairRegistry
 
     class SimulatedProcessLoss(BaseException):
@@ -307,7 +285,6 @@ def test_admission_interrupted_before_queueing_resumes_without_readmission(
                 issue_key="runtime.configuration:global",
                 occurrence_id="occ-repair-1",
                 scope_ref="global",
-                source=RepairSource.MONITOR,
             )
 
         admitted = engine.list_work()[0]
@@ -329,7 +306,7 @@ def test_admission_interrupted_before_queueing_resumes_without_readmission(
 
 def test_ambiguous_step_after_process_loss_blocks_instead_of_guessing(tmp_path) -> None:
     from daecore.assurance.repair.contracts import StepObservation
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
+    from daecore.assurance.repair.engine import RepairEngine
     from daecore.assurance.repair.registry import RepairRegistry
 
     class SimulatedProcessLoss(BaseException):
@@ -350,7 +327,6 @@ def test_ambiguous_step_after_process_loss_blocks_instead_of_guessing(tmp_path) 
             issue_key="runtime.configuration:global",
             occurrence_id="occ-repair-1",
             scope_ref="global",
-            source=RepairSource.MONITOR,
         )
         with pytest.raises(SimulatedProcessLoss):
             engine.run(work.work_id)
@@ -368,7 +344,7 @@ def test_ambiguous_step_after_process_loss_blocks_instead_of_guessing(tmp_path) 
 
 def test_finite_attempts_open_the_circuit_without_false_success(tmp_path) -> None:
     from daecore.assurance.repair.contracts import StepObservation
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
+    from daecore.assurance.repair.engine import RepairEngine
     from daecore.assurance.repair.registry import RepairRegistry
 
     state: dict[str, object] = {"calls": 0}
@@ -393,7 +369,6 @@ def test_finite_attempts_open_the_circuit_without_false_success(tmp_path) -> Non
             issue_key="runtime.configuration:global",
             occurrence_id="occ-repair-1",
             scope_ref="global",
-            source=RepairSource.MONITOR,
         )
 
         assert engine.run(work.work_id).state == "retrying"
@@ -407,104 +382,9 @@ def test_finite_attempts_open_the_circuit_without_false_success(tmp_path) -> Non
         store.close()
 
 
-def test_verification_failure_rolls_back_in_reverse_and_never_resolves_finding(tmp_path) -> None:
-    from daecore.assurance.repair.contracts import (
-        RepairRecovery,
-        VerificationResult,
-        VerificationVerdict,
-    )
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
-    from daecore.assurance.repair.registry import RepairRegistry
-
-    state: dict[str, object] = {"calls": []}
-
-    def apply(_invocation):
-        state["applied"] = True
-        state["calls"].append("apply")  # type: ignore[union-attr]
-
-    def rollback(_invocation):
-        state["applied"] = False
-        state["calls"].append("rollback")  # type: ignore[union-attr]
-
-    binding = _binding(
-        state,
-        apply=apply,
-        rollback=rollback,
-        recovery=RepairRecovery.ROLLBACK,
-        max_attempts=1,
-        verify=lambda _invocation: VerificationResult(
-            VerificationVerdict.FAIL,
-            _digest("failed-verification"),
-            "condition_persists",
-        ),
-    )
-    store = _open_store(tmp_path)
-    try:
-        ledger = store.assurance_ledger()
-        _open_finding(ledger)
-        engine = RepairEngine(ledger, RepairRegistry((binding,)))
-        work = engine.admit(
-            binding.recipe.recipe_id,
-            issue_key="runtime.configuration:global",
-            occurrence_id="occ-repair-1",
-            scope_ref="global",
-            source=RepairSource.MONITOR,
-        )
-        terminal = engine.run(work.work_id)
-
-        assert terminal.state == "failed"
-        assert state["calls"] == ["apply", "rollback"]
-        assert state["applied"] is False
-        assert ledger.findings()[0]["state"] == "open"
-    finally:
-        store.close()
-
-
-def test_automatic_source_cannot_admit_consent_recipe_with_ledger_backed_refusal(tmp_path) -> None:
-    from daecore.assurance.repair.contracts import RepairClassification
-    from daecore.assurance.repair.engine import (
-        RepairAdmissionRefused,
-        RepairEngine,
-        RepairSource,
-    )
-    from daecore.assurance.repair.registry import RepairRegistry
-
-    binding = _binding({})
-    binding = replace(
-        binding,
-        recipe=replace(
-            binding.recipe,
-            classification=RepairClassification.CONSENT_REQUIRED,
-        ),
-    )
-    store = _open_store(tmp_path)
-    try:
-        ledger = store.assurance_ledger()
-        _open_finding(ledger)
-        engine = RepairEngine(ledger, RepairRegistry((binding,)))
-
-        with pytest.raises(RepairAdmissionRefused) as exc_info:
-            engine.admit(
-                binding.recipe.recipe_id,
-                issue_key="runtime.configuration:global",
-                occurrence_id="occ-repair-1",
-                scope_ref="global",
-                source=RepairSource.MONITOR,
-                consent=True,
-            )
-        assert exc_info.value.reason_code == "source_not_authorized"
-        decision = ledger.events()[-1]
-        assert decision.event_type.value == "decision.committed"
-        assert decision.payload["decision_kind"] == "repair-admission"
-        assert decision.payload["outcome"] == "refused"
-        assert decision.payload["reason_code"] == "source_not_authorized"
-    finally:
-        store.close()
-
-
 def test_recipe_operation_context_grants_only_declared_mutation_authority(tmp_path) -> None:
     from daecore.assurance.repair.contracts import StepObservation
-    from daecore.assurance.repair.engine import RepairEngine, RepairSource
+    from daecore.assurance.repair.engine import RepairEngine
     from daecore.assurance.repair.registry import RepairRegistry
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
@@ -532,7 +412,6 @@ def test_recipe_operation_context_grants_only_declared_mutation_authority(tmp_pa
             issue_key="runtime.configuration:global",
             occurrence_id="occ-repair-1",
             scope_ref="global",
-            source=RepairSource.MONITOR,
         )
         result = engine.run(work.work_id)
         assert result.state == "blocked"

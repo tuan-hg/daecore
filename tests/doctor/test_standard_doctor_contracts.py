@@ -336,7 +336,7 @@ def test_narrow_area_truncation_uses_spaced_dots(monkeypatch) -> None:
     assert "…" not in rendered
 
 
-def test_schema_three_separates_completion_verdict_and_persistence() -> None:
+def test_schema_four_separates_completion_verdict_and_persistence() -> None:
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.standard.engine import assemble_standard_result
 
@@ -364,10 +364,9 @@ def test_schema_three_separates_completion_verdict_and_persistence() -> None:
         "verdict",
         "evidence_persisted",
         "areas",
-        "repairs",
         "duration_ms",
     )
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == 4
     assert payload["command"] == "doctor"
     assert payload["tier"] == "standard"
     assert payload["completed"] is True
@@ -393,14 +392,14 @@ def test_parser_rejects_retired_modes_and_suppresses_unrelated_housekeeping(
     assert raised.value.code == 2
 
 
-def test_parser_exposes_one_deep_mode_and_rejects_fix_combination() -> None:
+def test_parser_exposes_only_one_deep_mode() -> None:
     from daecore.cli.parser.builder import build_parser
 
     parser = build_parser()
-    args = parser.parse_args(["doctor", "--deep", "--no-repair"])
+    args = parser.parse_args(["doctor", "--deep"])
 
     assert args.deep is True
-    assert args.no_repair is True
-    with pytest.raises(SystemExit) as raised:
-        parser.parse_args(["doctor", "--deep", "--fix"])
-    assert raised.value.code == 2
+    for retired in ("--fix", "--no-repair", "--yes", "--dry-run"):
+        with pytest.raises(SystemExit) as raised:
+            parser.parse_args(["doctor", retired])
+        assert raised.value.code == 2

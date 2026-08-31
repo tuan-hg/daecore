@@ -137,5 +137,4 @@ from ._prompt import ask as ask  # noqa: E402
 from ._prompt import choose as choose  # noqa: E402
 from ._prompt import typed_confirm as typed_confirm  # noqa: E402
 from ._rich_surface import escape_markup as escape_markup  # noqa: E402
-from ._rich_surface import live_loop as live_loop  # noqa: E402
 from ._rich_surface import rich_table as rich_table  # noqa: E402

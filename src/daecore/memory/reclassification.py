@@ -712,7 +712,14 @@ def _execute_classifier_transition_locked(
         nonlocal cutover_started
         if cutover_started:
             return
-        fence.mark_cutover()
+        from daecore.daemon.maintenance.manifest import MaintenancePhase
+
+        if fence.manifest.phase is MaintenancePhase.FENCED:
+            fence.mark_cutover()
+        elif fence.manifest.phase is not MaintenancePhase.CUTOVER:
+            raise RuntimeError(
+                "classifier transition recovery is not at the cutover boundary"
+            )
         from daecore.operations.contract import Authority, Effect
 
         for authority, effect in (
@@ -1005,9 +1012,57 @@ def _execute_classifier_transition_locked(
     return ClassifierTransitionStatus.COMPLETED
 
 
+class _RecoveryFlow:
+    """Silent flow adapter for the package-owned recovery coordinator."""
+
+    def stage(self, *_args, **_kwargs) -> None:
+        return None
+
+    def finish(self, *_args, **_kwargs) -> None:
+        return None
+
+
+def recover_classifier_transition(config, journal_id: str, *, fence) -> None:
+    """Finish the exact classifier obligation named by an adopted journal."""
+    import io
+
+    from daecore.daemon.filelock import acquire_held_lock
+    from daecore.memory.store import MemoryStore
+    from daecore.storage.index_generations import generation_lease
+
+    transition = _owed_classifier_transition(config)
+    if transition is None:
+        return
+    if transition.journal_id != journal_id:
+        raise RuntimeError(
+            "classifier recovery journal does not match the current obligation"
+        )
+    store = MemoryStore(config)
+    try:
+        lock = acquire_held_lock(store.memory_dir / "reclassify.lock")
+        if lock is None:
+            raise RuntimeError("classifier recovery is owned by another writer")
+        with lock, generation_lease(config.index_path):
+            status = _execute_classifier_transition_locked(
+                config=config,
+                store=store,
+                expected_transition=transition,
+                flow=_RecoveryFlow(),
+                fence=fence,
+                stream=io.StringIO(),
+            )
+    finally:
+        store.close()
+    if status is not ClassifierTransitionStatus.COMPLETED:
+        raise RuntimeError("classifier recovery did not complete")
+    if _owed_classifier_transition(config) is not None:
+        raise RuntimeError("classifier recovery left an outstanding obligation")
+
+
 __all__ = [
     'ClassifierTransitionPlan',
     'ClassifierTransitionStatus',
     'classifier_transition_payload',
     'execute_classifier_transition',
+    'recover_classifier_transition',
 ]

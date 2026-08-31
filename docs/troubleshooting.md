@@ -58,7 +58,7 @@ the GPU provider work but leaves Python package metadata broken.
 **Fix:**
 
 ```bash
-daecore doctor --fix --yes
+daecore update --accelerator auto
 ```
 
 To select the execution profile explicitly, use the managed update path:
@@ -371,13 +371,13 @@ repeated consecutive failures latch the role suspect instead of hammering a
 failing device. Under the CPU profile, fusion-only is the designed serving
 posture, not a degradation.
 
-**Fix:** run `daecore doctor`, then `daecore doctor --fix --yes` on a
-supported host. `daecore models prepare` verifies the staged artifact with a
-real maximum-shape inference (a success also clears the breaker), and
-`daecore doctor --verbose` reports the active profile and which realization
-is selected. Model identities come from the Daecore release and cannot be
-overridden in `~/.daecore/daecore.toml`. No profile change or index rebuild
-happens automatically on a steady-state GPU failure.
+**Fix:** run `daecore doctor --verbose` for the exact failed role, then run
+`daecore models prepare`. That command verifies the staged artifact with a
+real maximum-shape inference and clears the breaker on success. If the active
+execution profile itself is wrong, use `daecore update --accelerator auto` (or
+the exact profile Doctor names). Model identities come from the Daecore
+release and cannot be overridden in `~/.daecore/daecore.toml`. No profile
+change or index rebuild happens automatically on a steady-state GPU failure.
 
 ## Schema / index lifecycle
 
@@ -452,14 +452,12 @@ place. Current launchers compare the daemon pidfile and `/health` runtime
 fingerprint against the installed package and replace stale daemons on the
 next MCP attach.
 
-**Fix:** run `daecore doctor --fix`, then reconnect or restart the MCP host
-so it starts a fresh launcher. `doctor --fix` terminates the localhost
-daemon whose `/health.runtime_fingerprint` belongs to an older runtime and
-refreshes host alignment state. If doctor cannot map the listener to an
-owning PID, it reports `prompt-required` instead of pretending the runtime
-was replaced. Source-checkout edits alone should not affect a normal
-non-editable daemon; reinstall or update the package when you want the user
-runtime to absorb OSS changes.
+**Fix:** run `daecore restart`, then reconnect or restart the MCP host so it
+starts a fresh launcher. Current launchers also replace a proven stale local
+daemon automatically on the next attach. If Daecore cannot prove ownership of
+the listener, it leaves it untouched and reports the exact blocker. Source-
+checkout edits alone should not affect a normal non-editable daemon; reinstall
+or update the package when you want the user runtime to absorb source changes.
 
 ### A recall tool returns "(no matching ... found above threshold)"
 
@@ -496,21 +494,22 @@ burning CPU/RAM.
 
 `mcp_connection_closed` is connection-lifecycle telemetry, including sessions
 that the stable relay deliberately replaces before reconnecting. It remains in
-the raw log and live-status history but does not by itself make doctor warn.
+the raw event log, but it is not current status and does not by itself make
+Doctor warn.
 Recent `mcp_connection_failed` and `mcp_tool_timeout_hard_exit` events remain
 actionable; recovered hard-exit history ages out of the default doctor view.
 
-For a live operator view, run:
+For the current operator view, run:
 
 ```bash
-daecore status --live
+daecore status
 ```
 
-The live status view reads daemon `/health`, MCP connection state, and
-recent event summaries. It shows runtime fingerprint, in-flight request
-count, drain state, connected MCP clients, last index duration, and the
-last runtime-update signal without direct log inspection
-for the common case.
+Status takes one bounded snapshot. It reads the daemon pid/heartbeat and at
+most one short local `/health` response, plus bounded workspace, sync, model,
+index, and maintenance owners. It never starts the daemon, tails logs, waits
+for another operation, or changes state. Use `daecore doctor` for explanation
+and `daecore doctor --deep` for complete evidence.
 
 ## Installation maintenance
 
@@ -521,27 +520,18 @@ before it could safely reopen the installation. The durable barrier prevents
 new writes, daemon background mutation, and content serving from racing a
 partially completed restore, import, migration, relocation, or uninstall.
 
-**Fix:** inspect the sealed state first. `maintenance` is an internal verb — it
-never appears in help, not even under `DAECORE_SHOW_DEV=1`, and is meant to be
-run only with the exact action Doctor or a structured refusal names, as below:
+**Fix:** inspect the sealed state first:
 
 ```bash
-daecore maintenance status
-daecore maintenance recover
+daecore status
 ```
 
-The recovery command is a preview unless `--apply` is supplied. Apply only the
-reported evidence-bound action:
-
-```bash
-daecore maintenance recover --apply
-```
-
-If recovery refuses because an artifact is corrupt or belongs to an
-incompatible runtime, preserve the reported files and recover through the
-owning operation's journal, backup, and compatible runtime. Do not delete the
-barrier merely to make commands run; that can expose a partially cut-over
-installation.
+When the journal proves exactly one safe continuation or rollback, the next
+admitted mutation or daemon/MCP demand start applies it automatically before
+doing its own work. If status reports corrupt, ambiguous, or incompatible
+evidence, preserve the files and run the named owning command with the
+compatible runtime. Do not delete the barrier merely to make commands run;
+that can expose a partially cut-over installation.
 
 ## "Everything seems to work but retrieval feels off"
 

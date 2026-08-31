@@ -534,13 +534,46 @@ class HomeRelocationRecoveryTests:
     def test_recovery_config_resolves_source_through_the_target_marker(
         self,
         interrupted_move,
-        tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """After the profile/marker flip, a fresh shell resolves the TARGET
-        home; the target's relocation.json still names the source, and the
-        journal-bound backup next to it proves the resolution."""
-        from daecore.cli.maintenance_commands import _relocation_source_home
+        """A sealed target receipt resolves the journal-bound source home."""
+        from daecore.cli.relocation_state import (
+            payload_tree_sha256,
+            publish_final_receipt,
+        )
+        from daecore.operations.recovery import operation_recovery_config
+
+        _config, source, _backup, target = interrupted_move
+        publish_final_receipt(
+            target,
+            source=source,
+            target=target,
+            journal_id=_JOURNAL_ID,
+            payload_sha256=payload_tree_sha256(target),
+            set_env=False,
+        )
+        monkeypatch.setenv("DAECORE_HOME", str(target))
+        config = operation_recovery_config(
+            operation_type="daecore.cli.store.relocate.apply",
+            journal_kind="home-relocation-v1",
+            journal_id=_JOURNAL_ID,
+        )
+        assert config.repo_root == source
+
+        monkeypatch.setenv("DAECORE_HOME", str(source))
+        config = operation_recovery_config(
+            operation_type="daecore.cli.store.relocate.apply",
+            journal_kind="home-relocation-v1",
+            journal_id=_JOURNAL_ID,
+        )
+        assert config.repo_root == source
+
+    def test_recovery_config_refuses_an_unsealed_target_receipt(
+        self,
+        interrupted_move,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from daecore.operations.recovery import operation_recovery_config
 
         _config, source, _backup, target = interrupted_move
         (target / "relocation.json").write_text(
@@ -548,10 +581,13 @@ class HomeRelocationRecoveryTests:
             encoding="utf-8",
         )
         monkeypatch.setenv("DAECORE_HOME", str(target))
-        assert _relocation_source_home(_JOURNAL_ID) == source
 
-        monkeypatch.setenv("DAECORE_HOME", str(source))
-        assert _relocation_source_home(_JOURNAL_ID) == source
+        with pytest.raises(OperationRecoveryError, match="identity evidence is invalid"):
+            operation_recovery_config(
+                operation_type="daecore.cli.store.relocate.apply",
+                journal_kind="home-relocation-v1",
+                journal_id=_JOURNAL_ID,
+            )
 
     def test_apply_refuses_a_backup_changed_after_adjudication(
         self,

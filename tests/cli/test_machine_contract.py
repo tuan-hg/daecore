@@ -19,10 +19,7 @@ from contextlib import redirect_stdout
 import pytest
 
 from daecore.cli import exit_codes, machine
-from daecore.cli.daemon_commands import cmd_doctor, cmd_status
 from daecore.cli.parser import build_parser
-from daecore.daemon import status as live_status
-from daecore.doctor import repair as doctor_repair
 
 
 def _subparsers_action(parser):
@@ -145,53 +142,18 @@ def test_report_json_help_names_versioned_snapshots():
         assert 'best-effort' not in json_action.help
 
 
-# --- --json mutual exclusivity with mutating/interactive mode flags ---------
-#
-# `--json` promises exactly one machine-readable envelope on stdout and no
-# side effects (canon § 8). `status --live` and `doctor --fix` each mutate
-# state or enter an interactive loop; the mode
-# flag used to be checked BEFORE the `--json` guard, so the mutating/
-# interactive path ran anyway and the machine contract was silently
-# discarded. Each combination must now be rejected with a versioned error
-# envelope + USAGE, and the guarded call must never happen.
-
-
-def _tripwire(label):
-    def _raise(*_a, **_kw):
-        raise AssertionError(f'{label} must not run once --json rejects the combination')
-    return _raise
-
-
-def _status_live_json_case(monkeypatch):
-    monkeypatch.setattr(live_status, 'run_live', _tripwire('run_live'))
-    return cmd_status, argparse.Namespace(live=True, json=True)
-
-
-def _doctor_fix_json_case(monkeypatch):
-    monkeypatch.setattr(
-        doctor_repair,
-        'run_repair_inbox',
-        _tripwire('run_repair_inbox'),
-    )
-    args = argparse.Namespace(
-        json=True, fix=True, all=False, verbose=False,
-        project_root=None, config=None,
-    )
-    return cmd_doctor, args
-
-
-@pytest.mark.parametrize('build_case', [
-    _status_live_json_case, _doctor_fix_json_case,
-], ids=['status --live+--json', 'doctor --fix+--json'])
-def test_json_rejects_mutating_or_interactive_mode_flags(build_case, monkeypatch):
-    fn, args = build_case(monkeypatch)
-
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        code = fn(args)
-    obj = json.loads(buf.getvalue())
-
-    assert code == exit_codes.USAGE
-    assert obj['ok'] is False
-    assert isinstance(obj.get('error'), str) and obj['error']
-    assert 'schema_version' in obj
+@pytest.mark.parametrize(
+    'argv',
+    [
+        ['status', '--live'],
+        ['status', '--refresh'],
+        ['doctor', '--fix'],
+        ['doctor', '--no-repair'],
+        ['doctor', '--yes'],
+        ['doctor', '--dry-run'],
+    ],
+)
+def test_retired_status_and_doctor_modes_do_not_parse(argv):
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(argv)
+    assert exc.value.code == exit_codes.USAGE

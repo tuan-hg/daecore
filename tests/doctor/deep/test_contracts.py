@@ -100,20 +100,18 @@ def test_deep_machine_contract_is_content_free_and_keeps_scan_truth_separate() -
         providers=(record,),
         started_at=datetime(2026, 8, 14, tzinfo=UTC),
         ended_at=datetime(2026, 8, 14, 0, 0, 1, tzinfo=UTC),
-        repair_admission_enabled=True,
     )
     result = DeepDoctorResult(
         completed=True,
         verdict=DoctorVerdict.PASS,
         evidence_persisted=True,
         areas=areas,
-        repairs=(),
         duration_ms=1000,
         scan=scan,
     )
 
     payload = result.as_dict()
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == 4
     assert payload["tier"] == "deep"
     assert payload["scan"]["completeness"] == "complete"
     assert payload["scan"]["providers"][0]["work"] == {

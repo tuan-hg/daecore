@@ -38,7 +38,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "mcp:inspect_memory",
         ),
         persisted_authority_refs=(
-            "authority:meta:chain_anchors",
             "authority:meta:checkpoints",
             "authority:meta:merkle_roots",
             "authority:meta:assurance_ledger",
@@ -49,7 +48,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:meta:assurance_repairs",
             "authority:meta:assurance_breach_state",
             "authority:meta:assurance_scans",
-            "authority:meta:assurance_chain_checkpoints",
         ),
     )
     health = HealthContract(
@@ -64,14 +62,14 @@ def assurance_declarations() -> FeatureDeclarations:
         monitor_policy=MonitorPolicy(60.0, ("assurance.changed",), durable_catch_up=True),
         freshness=FreshnessPolicy(180.0, 120.0, 60.0),
         finding_policy=FindingPolicy("monitoring.repair"),
-        repair_recipe_ids=("monitoring.breach.acknowledge",),
+        repair_recipe_ids=(),
         privacy_class=EvidencePrivacyClass.CONTENT_FREE,
     )
     return FeatureDeclarations(
         capabilities=(capability,),
         health_contracts=(health,),
         provider_ids=(_PROVIDER_ID,),
-        recipe_ids=("monitoring.breach.acknowledge",),
+        recipe_ids=(),
         agent_capabilities=(
             AgentCapabilityDeclaration(
                 family_id="evidence.inspection",

@@ -52,18 +52,11 @@ def assemble_standard_result(
         area_checks = tuple(member for member in members if member.area is area)
         areas.append(AreaResult(area.value, roll_up_area(area_checks), area_checks))
     area_results = tuple(areas)
-    repairs = tuple(
-        repair
-        for area in area_results
-        for check in area.checks
-        for repair in check.repairs
-    )
     return DoctorResult(
         completed=completed,
         verdict=_roll_up_result(area_results, completed=completed),
         evidence_persisted=evidence_persisted,
         areas=area_results,
-        repairs=repairs,
         duration_ms=duration_ms,
     )
 

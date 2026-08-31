@@ -48,6 +48,7 @@ def _activate_scope(
     context: OperationContext,
     *,
     trace_routine_lifecycle: bool = True,
+    trace_failures: bool = True,
 ) -> Iterator[OperationContext]:
     active = ActiveOperation(
         operation_type=context.descriptor.operation_type,
@@ -82,7 +83,9 @@ def _activate_scope(
                 duration_ms=duration_ms,
                 outcome="help",
             )
-        elif not isinstance(exc, SystemExit) or exc.code not in {None, 0}:
+        elif trace_failures and (
+            not isinstance(exc, SystemExit) or exc.code not in {None, 0}
+        ):
             emit_operation_event(
                 "operation.failed",
                 context,
@@ -116,6 +119,7 @@ def operation_scope(
     on_wait: Callable[[], None] | None = None,
     trace_expected_refusals: bool = True,
     trace_routine_lifecycle: bool = True,
+    trace_failures: bool = True,
 ) -> Iterator[OperationContext]:
     """Admit, activate, trace, and release one operation.
 
@@ -133,6 +137,7 @@ def operation_scope(
     with _activate_scope(
         context,
         trace_routine_lifecycle=trace_routine_lifecycle,
+        trace_failures=trace_failures,
     ) as activated:
         yield activated
 

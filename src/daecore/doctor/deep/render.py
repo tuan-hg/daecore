@@ -49,12 +49,19 @@ def render_human(result: DeepDoctorResult, *, verbose: bool = False, stream=None
                 )
             )
     term.block("\n" + "\n".join(lines), stream=output)
+    if result.blocker is not None:
+        term.panel(
+            "blocked evidence",
+            [
+                ("owner", str(result.blocker["owner"])),
+                (
+                    "action",
+                    str(result.blocker.get("action") or "No safe automatic action."),
+                ),
+            ],
+            stream=output,
+        )
     parts = [tally(result.areas), f"scan {result.scan.completeness.value}"]
-    parts.append(
-        "automatic repair enabled"
-        if result.scan.repair_admission_enabled
-        else "automatic repair disabled"
-    )
     term.summary(
         " · ".join(parts),
         elapsed=term._fmt_secs(result.duration_ms / 1000),

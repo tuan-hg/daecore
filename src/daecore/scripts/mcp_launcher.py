@@ -90,7 +90,7 @@ def _env_get(name: str):
 
 def _launcher_action_hint(host: str, port: int) -> str:
     return (
-        "action_hint: run `daecore doctor --fix`, then retry the MCP client. "
+        "action_hint: run `daecore restart`, then retry the MCP client. "
         f"If {host}:{port} is owned by another local process, stop that process "
         "or set DAECORE_DAEMON_PORT to a free localhost port."
     )
@@ -628,24 +628,18 @@ def _runtime_fingerprint_matches(value) -> bool:
 
 
 def _target_has_daecore(target: Path) -> bool:
-    """Return True iff ``target`` (a venv root) contains an importable daecore.
+    """Return True iff ``target`` contains one complete Daecore distribution.
 
     Defense-in-depth: ``install_side_by_side`` flips ``runtime/current`` only
     after ``pip install daecore`` succeeds, so in the standard install flow
     the pointer never references a daecore-less venv. The check guards
     operator edits, partial restores, and third-party flips that bypass the
-    install primitive. Cheap filesystem glob — no subprocess cost on
-    every daemon spawn.
+    install primitive. The identity owner performs a filesystem-only check;
+    no target code is imported or executed on this spawn path.
     """
-    site_packages_init = ("daecore", "__init__.py")
-    if os.name == "nt":
-        return (target / "Lib" / "site-packages" / Path(*site_packages_init)).exists()
-    # POSIX layouts vary by minor version (``lib/python3.12/...``) and by
-    # 64-bit-only distros (``lib64/...``); glob handles both.
-    for base in ("lib", "lib64"):
-        if any((target / base).glob(f"python*/site-packages/{site_packages_init[0]}/{site_packages_init[1]}")):
-            return True
-    return False
+    from daecore.daemon.identity import installed_distribution_is_valid
+
+    return installed_distribution_is_valid(target)
 
 
 def _windows_base_python_for_venv(executable: Path) -> tuple[str, str] | None:
@@ -1206,7 +1200,7 @@ def _wait_for_daemon(
     *,
     explicit_url: bool = False,
     adopt_compatible: bool = False,
-    spawned_process: subprocess.Popen | None = None,
+    spawned_process: object | None = None,
 ) -> bool:
     """Poll until TCP is bound, ownership is trusted, and health responds.
 
@@ -1227,7 +1221,10 @@ def _wait_for_daemon(
             host, port, explicit_url=explicit_url, adopt_compatible=adopt_compatible,
         ):
             return True
-        if spawned_process is not None and spawned_process.poll() is not None:
+        if (
+            spawned_process is not None
+            and spawned_process.poll() is not None  # type: ignore[attr-defined]
+        ):
             # The child can reject configuration or another startup preflight
             # before binding. Waiting the full cold-model budget after its
             # process has already exited only hides the real failure.
@@ -1241,6 +1238,18 @@ def _wait_for_daemon(
             return False
         time.sleep(0.25)
     return False
+
+
+def _is_spawn_process_monitor(value: object) -> bool:
+    """Whether a spawn result can report that its child has exited.
+
+    Direct spawns return ``subprocess.Popen``. A Windows launcher inside a
+    host Job Object uses the WMI broker and returns a PID-backed monitor with
+    the same ``poll()`` boundary. Treating only ``Popen`` as a child made a
+    successful broker spawn look like a maintenance refusal, so the launcher
+    abandoned readiness immediately while the daemon was still starting.
+    """
+    return callable(getattr(value, 'poll', None))
 
 
 def _render_uninstall_spawn_refusal():
@@ -1564,7 +1573,7 @@ def _spawn_and_wait_with_backoff(
                 if install_transaction_id is not None
                 else _spawn_daemon_detached(host, port)
             )
-            if isinstance(spawn_refusal, subprocess.Popen):
+            if _is_spawn_process_monitor(spawn_refusal):
                 spawned_process = spawn_refusal
             elif spawn_refusal is not None:
                 refusal_mode = getattr(spawn_refusal, 'mode', None)
@@ -1587,10 +1596,15 @@ def _spawn_and_wait_with_backoff(
             wait_kwargs['spawned_process'] = spawned_process
         if _wait_for_daemon(host, port, **wait_kwargs):
             return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
-        if spawned_process is not None and spawned_process.poll() is not None:
+        exit_code = (
+            spawned_process.poll()  # type: ignore[attr-defined]
+            if spawned_process is not None
+            else None
+        )
+        if exit_code is not None:
             print(
                 'daecore launcher: daemon exited during startup '
-                f'(exit {spawned_process.returncode}); check '
+                f'(exit {exit_code}); check '
                 f'{_daemon_boot_log_path()} for the startup refusal.',
                 file=sys.stderr,
             )
@@ -1705,6 +1719,14 @@ def ensure_daemon_for_demand(
             f'explicit daemon endpoint {host}:{port} is unavailable'
         )
 
+    from daecore.daemon.maintenance.automatic import (
+        attempt_automatic_maintenance_recovery,
+    )
+
+    attempt_automatic_maintenance_recovery()
+    if _daemon_alive_and_trusted(host, port, explicit_url=False):
+        return url, host, port, explicit_url
+
     lock_timeout = min(5.0, remaining())
     if lock_timeout <= 0:
         raise RuntimeError('daemon demand-start deadline expired before spawn')
@@ -1768,6 +1790,11 @@ def _route_and_run() -> None:
     # instead of appending a misleading "failed to bind" error.
     if _render_uninstall_spawn_refusal() is not None:
         sys.exit(2)
+    from daecore.daemon.maintenance.automatic import (
+        attempt_automatic_maintenance_recovery,
+    )
+
+    attempt_automatic_maintenance_recovery()
     if _render_maintenance_spawn_refusal() is not None:
         sys.exit(2)
 

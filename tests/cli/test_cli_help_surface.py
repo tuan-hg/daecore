@@ -67,7 +67,7 @@ def test_default_help_hides_dev_only_commands() -> None:
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
     assert {'install', 'setup', 'doctor', 'update'} <= commands
-    for hidden in ('restart', 'serve', 'verify', 'models', 'archon'):
+    for hidden in ('restart', 'serve', 'models', 'archon'):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
     # Hidden is not retired: the sync and refresh findings that print
@@ -81,11 +81,9 @@ def test_show_dev_reveals_dev_only_commands() -> None:
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    for visible in (
-        'restart',
-        'verify',
-    ):
-        assert visible in commands
+    assert 'restart' in commands
+    assert 'verify' not in commands
+    assert 'maintenance' not in commands
     assert 'archon' not in commands
 
 
@@ -99,17 +97,16 @@ def test_internal_machine_bridges_never_appear_in_help() -> None:
         # A hand-started `serve` bypasses the spawn guard and lifecycle lease.
         assert 'serve' not in commands
 
-        maintenance = _run_cli('maintenance', '--help', env=env)
-        assert maintenance.returncode == 0
-        maintenance_commands = _screen_commands(maintenance.stdout)
-        assert 'status' not in maintenance_commands
-        assert 'recover' not in maintenance_commands
+        for retired in ('maintenance', 'verify'):
+            command = _run_cli(retired, '--help', env=env)
+            assert command.returncode == 2
+            assert f"unknown command '{retired}'" in command.stderr
 
 
 def test_internal_commands_never_appear_in_typo_suggestions() -> None:
     for argv, hidden in (
         (('maintenanc',), 'maintenance'),
-        (('maintenance', 'statuz'), 'status'),
+        (('verif',), 'verify'),
     ):
         result = _run_cli(*argv)
         assert result.returncode != 0

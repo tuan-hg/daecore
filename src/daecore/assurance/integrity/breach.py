@@ -1,16 +1,15 @@
-"""Fail-closed integrity breach state and operator acknowledgement."""
+"""Fail-closed integrity breach state and trusted-restore resolution."""
 from __future__ import annotations
 
 import hashlib
 import json
-import logging
+import os
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from daecore.time_utils import format_time, utc_now
-
-logger = logging.getLogger(__name__)
 
 BREACH_SENTINEL_FILENAME = '.breach_active'
 """Plaintext sentinel file under ``~/.daecore/``.
@@ -20,6 +19,9 @@ because the breach itself is loud and operator-visible; the sentinel's
 purpose is to survive the encrypted-store being unreadable. No secrets
 stored.
 """
+
+_VOLATILE_BREACHES: dict[str, BreachState] = {}
+_VOLATILE_BREACH_LOCK = threading.RLock()
 
 
 class BreachKind(str):
@@ -41,8 +43,6 @@ class BreachState:
     actual: str | None = None
     affected_paths: tuple[str, ...] = field(default_factory=tuple)
     detail: str | None = None
-    acknowledged_at: str | None = None
-    acknowledged_reason: str | None = None
 
     @classmethod
     def healthy(cls) -> BreachState:
@@ -54,33 +54,80 @@ class BreachState:
         return d
 
 
-class _PageIntegrityChecker(Protocol):
-    """Subset of :mod:`storage.encrypted` used by the page-checksum probe."""
-
-    def __call__(self, conn: Any) -> bool: ...
-
-
 class BreachWatcher:
     """Holds the canonical breach state + dispatches detection.
 
-    The sentinel file is the durable state. Detection is based on verifiable
-    encrypted-page and ledger proofs; file mtimes are not integrity evidence.
+    The home sentinel is the normal durable state; an emergency copy in the
+    external lifecycle-control root carries the same state only when the home
+    cannot publish it. Detection is based on verifiable encrypted-page and
+    ledger proofs; file mtimes are not integrity evidence.
     """
 
-    def __init__(self, home: Path | str):
+    def __init__(
+        self,
+        home: Path | str,
+        *,
+        fallback_path: Path | str | None = None,
+    ):
         self.home = Path(home)
         self.sentinel_path = self.home / BREACH_SENTINEL_FILENAME
+        self._fallback_path_override = (
+            None if fallback_path is None else Path(fallback_path)
+        )
+
+    def _fallback_path(self) -> Path | None:
+        """Return the content-free emergency latch outside the store home."""
+        if self._fallback_path_override is not None:
+            return self._fallback_path_override
+        try:
+            from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+
+            home_key = os.path.normcase(str(self.home.resolve(strict=False)))
+            digest = hashlib.sha256(home_key.encode("utf-8")).hexdigest()[:32]
+            return lifecycle_state_dir() / "breaches" / f"{digest}.json"
+        except (OSError, RuntimeError, ValueError):
+            # Startup already fails closed when the lifecycle-control root is
+            # invalid. Direct read-only callers can still inspect the primary
+            # sentinel without manufacturing a second failure here.
+            return None
+
+    def _volatile_key(self) -> str:
+        return os.path.normcase(str(self.sentinel_path.absolute()))
+
+    def _volatile_state(self) -> BreachState | None:
+        with _VOLATILE_BREACH_LOCK:
+            return _VOLATILE_BREACHES.get(self._volatile_key())
+
+    def _remember_volatile(self, state: BreachState) -> None:
+        with _VOLATILE_BREACH_LOCK:
+            key = self._volatile_key()
+            if state.active:
+                _VOLATILE_BREACHES[key] = state
+            else:
+                _VOLATILE_BREACHES.pop(key, None)
 
     # ------------------------------------------------------------------
     # Persistent state — sentinel file
     # ------------------------------------------------------------------
 
     def current_state(self) -> BreachState:
-        """Read the current breach state from the sentinel file."""
-        if not self.sentinel_path.exists():
-            return BreachState.healthy()
+        """Read the process latch, primary sentinel, or emergency latch."""
+        volatile = self._volatile_state()
+        if volatile is not None:
+            return volatile
+        paths = [self.sentinel_path]
+        fallback = self._fallback_path()
+        if fallback is not None:
+            paths.append(fallback)
+        for path in paths:
+            if path.exists():
+                return self._read_state(path)
+        return BreachState.healthy()
+
+    @staticmethod
+    def _read_state(path: Path) -> BreachState:
         try:
-            payload = json.loads(self.sentinel_path.read_text(encoding='utf-8'))
+            payload = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             # Sentinel exists but is unreadable — TREAT AS active breach.
             # The sentinel must fail visibly; do not silently unblock recall
@@ -92,8 +139,17 @@ class BreachWatcher:
                 detail='breach sentinel exists but is unreadable',
                 detected_at=format_time(utc_now()),
             )
+        if not isinstance(payload, dict):
+            return BreachState(
+                active=True,
+                kind=BreachKind.SCHEMA_VALIDATION,
+                detail='breach sentinel is not an object',
+                detected_at=format_time(utc_now()),
+            )
         return BreachState(
-            active=bool(payload.get('active', True)),
+            # Trusted recovery removes the file. Any surviving sentinel is an
+            # active denial even if its body was altered to claim otherwise.
+            active=True,
             kind=payload.get('kind'),
             stream=payload.get('stream'),
             row_index=payload.get('row_index'),
@@ -102,9 +158,21 @@ class BreachWatcher:
             actual=payload.get('actual'),
             affected_paths=tuple(payload.get('affected_paths') or ()),
             detail=payload.get('detail'),
-            acknowledged_at=payload.get('acknowledged_at'),
-            acknowledged_reason=payload.get('acknowledged_reason'),
         )
+
+    @staticmethod
+    def _write_state(path: Path, state: BreachState) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(state.to_payload(), indent=2, sort_keys=True)
+        temporary = path.with_name(path.name + '.tmp')
+        try:
+            temporary.write_text(payload, encoding='utf-8')
+            os.replace(temporary, path)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _persist_state(self, state: BreachState) -> bool:
         """Write or clear the breach sentinel atomically.
@@ -118,27 +186,44 @@ class BreachWatcher:
 
         The clear path tolerates Windows ``PermissionError`` (another
         process holding the sentinel open for read): a failed unlink
-        leaves the sentinel in place; the next ``acknowledge`` call
-        retries idempotently rather than wedging the operator.
+        leaves the sentinel in place; the next trusted-restore clear attempt
+        retries idempotently rather than silently unblocking reads.
         """
-        import os
-        self.home.mkdir(parents=True, exist_ok=True)
         if state.active:
-            payload = json.dumps(
-                state.to_payload(), indent=2, sort_keys=True
-            )
-            tmp = self.sentinel_path.with_name(self.sentinel_path.name + '.tmp')
-            tmp.write_text(payload, encoding='utf-8')
-            os.replace(tmp, self.sentinel_path)
-            return True
-        elif self.sentinel_path.exists():
+            # Latch the current process before touching disk. If the home is
+            # unwritable, every BreachWatcher for this home still refuses
+            # recall while the publication error is surfaced and retried.
+            self._remember_volatile(state)
             try:
-                self.sentinel_path.unlink()
-            except PermissionError:
-                # Windows: a concurrent reader has the sentinel open.
-                # Leave the file in place; the next acknowledge retry
-                # will idempotently clear it once the reader closes.
-                return False
+                self._write_state(self.sentinel_path, state)
+            except OSError as primary_error:
+                fallback = self._fallback_path()
+                if fallback is not None:
+                    try:
+                        self._write_state(fallback, state)
+                    except OSError:
+                        pass
+                # The emergency latch preserves denial across restart, but the
+                # failed primary publication remains an operator-visible fault.
+                raise primary_error
+            return True
+        cleared = True
+        paths = [self.sentinel_path]
+        fallback = self._fallback_path()
+        if fallback is not None:
+            paths.append(fallback)
+        for path in paths:
+            if not path.exists():
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                # A concurrent reader or permission fault leaves the durable
+                # denial in place; trusted restore retries idempotently.
+                cleared = False
+        if not cleared:
+            return False
+        self._remember_volatile(state)
         return True
 
     def record_integrity_failure(self, reason_code: str) -> BreachState:
@@ -169,47 +254,6 @@ class BreachWatcher:
         return state
 
     # ------------------------------------------------------------------
-    # Detection — page checksum mismatch
-    # ------------------------------------------------------------------
-
-    def check_page_checksum(
-        self,
-        conn: Any,
-        *,
-        verifier: _PageIntegrityChecker | None = None,
-        affected_path: str | None = None,
-    ) -> BreachState:
-        """Run SQLCipher's per-page integrity check via the encrypted module."""
-        if verifier is None:
-            from daecore.storage.encrypted import verify_page_integrity
-            verifier = verify_page_integrity
-        try:
-            ok = verifier(conn)
-        except Exception as exc:
-            new_state = BreachState(
-                active=True,
-                kind=BreachKind.PAGE_CHECKSUM_MISMATCH,
-                affected_paths=(affected_path,) if affected_path else (),
-                detected_at=format_time(utc_now()),
-                detail=(
-                    f'page integrity check raised {type(exc).__name__}: {exc}'
-                ),
-            )
-            self._persist_state(new_state)
-            return new_state
-        if not ok:
-            new_state = BreachState(
-                active=True,
-                kind=BreachKind.PAGE_CHECKSUM_MISMATCH,
-                affected_paths=(affected_path,) if affected_path else (),
-                detected_at=format_time(utc_now()),
-                detail='SQLCipher PRAGMA cipher_integrity_check reported failures',
-            )
-            self._persist_state(new_state)
-            return new_state
-        return self.current_state()
-
-    # ------------------------------------------------------------------
     # Refuse-recall gate
     # ------------------------------------------------------------------
 
@@ -221,86 +265,33 @@ class BreachWatcher:
         raise BreachRefusedError(
             f'recall refused: breach active (kind={state.kind!r}; '
             f'detected_at={state.detected_at}; detail={state.detail!r}). '
-            f'Run `daecore doctor --fix` to review the breach.',
+            'Run `daecore doctor --deep`, then restore a trusted checkpoint '
+            'with `daecore store restore CHECKPOINT` if integrity is not proven.',
             state=state,
         )
 
     # ------------------------------------------------------------------
-    # Acknowledgement flow
+    # Trusted recovery
     # ------------------------------------------------------------------
 
-    def acknowledge_assurance(self, *, ledger: Any) -> BreachState:
-        """Durably acknowledge a reviewed breach through the assurance ledger."""
-        from daecore.assurance.events import AssuranceEventType
-
+    def clear_verified_recovery(self) -> BreachState:
+        """Persist a healthy gate after the integrity owner verifies recovery."""
         previous = self.current_state()
-        projected = ledger.active_breach()
-        if not previous.active and projected is None:
+        if not previous.active:
             return previous
-
-        projected_issue = (
-            str(projected["issue_key"])
-            if projected is not None
-            else "integrity.breach"
-        )
-        facts = {
-            "active": previous.active,
-            "kind": previous.kind,
-            "stream": previous.stream,
-            "row_index": previous.row_index,
-            "detected_at": previous.detected_at,
-            "projected_issue": projected_issue,
-            "projected_sequence": (
-                int(projected["last_event_sequence"])
-                if projected is not None
-                else 0
-            ),
-        }
-        evidence_digest = hashlib.sha256(
-            json.dumps(
-                facts,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
-        acknowledgement_digest = hashlib.sha256(
-            f"assurance-breach-acknowledgement:{evidence_digest}".encode()
-        ).hexdigest()
-        identity = acknowledgement_digest[:40]
-
-        ledger.append(
-            AssuranceEventType.BREACH_ACKNOWLEDGED,
-            {
-                "issue_key": projected_issue,
-                "state": "acknowledged",
-                "reason_code": "operator_reviewed",
-                "evidence_digest": evidence_digest,
-                "acknowledgement_digest": acknowledgement_digest,
-            },
-            correlation_id=f"BR-{identity}",
-            event_id=f"BE-{identity}",
-        )
-        acknowledged = BreachState(
-            active=False,
-            kind=previous.kind,
-            stream=previous.stream,
-            row_index=previous.row_index,
-            detected_at=previous.detected_at,
-            acknowledged_at=format_time(utc_now()),
-            acknowledged_reason="operator_reviewed",
-        )
-        if not self._persist_state(acknowledged):
+        healthy = BreachState.healthy()
+        if not self._persist_state(healthy):
             raise RuntimeError(
-                "breach sentinel remains active after durable acknowledgement"
+                "breach sentinel remains active after trusted restore"
             )
-        return acknowledged
+        return healthy
 
 
 class BreachRefusedError(RuntimeError):
     """Recall refused because a breach is active.
 
-    Caller surfaces this as a structured doctor signal + operator-
-    visible CLI error; clear breach state through the governed Doctor repair.
+    Caller surfaces this as a structured Doctor signal and owner-specific
+    trusted-checkpoint recovery action.
     """
 
     def __init__(self, message: str, *, state: BreachState):

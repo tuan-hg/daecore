@@ -49,16 +49,6 @@ class LedgerHead:
 
 
 @dataclass(frozen=True, slots=True)
-class LedgerChainCheckpoint:
-    checkpoint_id: str
-    timestamp: str
-    ledger_sequence: int
-    ledger_event_hash: str
-    previous_checkpoint_hash: str
-    checkpoint_hash: str
-
-
-@dataclass(frozen=True, slots=True)
 class HeartbeatReceipt:
     heartbeat_hash: str
     anchor_event: AssuranceLedgerEvent | None
@@ -466,6 +456,43 @@ class AssuranceLedger:
                     (limit,),
                 ).fetchall()
                 rows.reverse()
+        return tuple(_event_from_row(row) for row in rows)
+
+    def recent_events_at_boundary(
+        self,
+        *,
+        sequence: int,
+        event_hash: str,
+        limit: int | None = 100,
+    ) -> tuple[AssuranceLedgerEvent, ...]:
+        """Read recent rows from the exact already-verified ledger boundary."""
+        if limit is not None and (
+            not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0
+        ):
+            raise ValueError("audit event limit must be a positive integer or None")
+        expected = LedgerHead(sequence, event_hash)
+        with self._lock:
+            conn = self._connection()
+            try:
+                conn.execute("BEGIN")
+                if self._require_current_tip(conn) != expected:
+                    raise LedgerIntegrityError(
+                        "assurance ledger advanced beyond the verified report boundary"
+                    )
+                if limit is None:
+                    rows = conn.execute(
+                        "SELECT * FROM assurance_ledger ORDER BY sequence"
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM assurance_ledger ORDER BY sequence DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                    rows.reverse()
+                conn.rollback()
+            except Exception:
+                conn.rollback()
+                raise
         return tuple(_event_from_row(row) for row in rows)
 
     def head(self) -> LedgerHead:
@@ -1081,18 +1108,12 @@ class AssuranceLedger:
             (event.scope_ref,),
         ).fetchone()
         opened_at = event.timestamp if existing is None else str(existing["opened_at"])
-        acknowledged_at = (
-            event.timestamp
-            if event.event_type is AssuranceEventType.BREACH_ACKNOWLEDGED
-            else None
-        )
         conn.execute(
             "INSERT INTO assurance_breach_state "
-            "(scope_ref,issue_key,state,opened_at,updated_at,acknowledged_at,"
-            "last_event_sequence,payload) VALUES (?,?,?,?,?,?,?,?) "
+            "(scope_ref,issue_key,state,opened_at,updated_at,"
+            "last_event_sequence,payload) VALUES (?,?,?,?,?,?,?) "
             "ON CONFLICT(scope_ref) DO UPDATE SET issue_key=excluded.issue_key, "
             "state=excluded.state, updated_at=excluded.updated_at, "
-            "acknowledged_at=excluded.acknowledged_at, "
             "last_event_sequence=excluded.last_event_sequence, payload=excluded.payload",
             (
                 event.scope_ref,
@@ -1100,7 +1121,6 @@ class AssuranceLedger:
                 payload["state"],
                 opened_at,
                 event.timestamp,
-                acknowledged_at,
                 event.sequence,
                 _canonical_json(payload),
             ),
@@ -1185,11 +1205,26 @@ class AssuranceLedger:
                 raise
 
     def verify_projection_consistency(self) -> str:
-        """Compare live projections with a replay, leaving durable state untouched."""
+        """Compare live projections with an in-memory replay."""
+        _head, digest, _events = self.verify_projection_consistency_boundary()
+        return digest
+
+    def verify_projection_consistency_boundary(
+        self,
+    ) -> tuple[LedgerHead, str, tuple[AssuranceLedgerEvent, ...]]:
+        """Return one chain-verified projection boundary and its event rows.
+
+        The source connection may be the strict recovery/read-only opener used
+        by reports and standard Doctor. Replaying through a savepoint on that
+        connection still requires database write permission, even though the
+        savepoint is rolled back. Copy only the projection schemas and
+        heartbeat rows into an in-memory SQLite database so this proof cannot
+        mutate the encrypted authority or its WAL.
+        """
         with self._lock:
             conn = self._connection()
             try:
-                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("BEGIN")
                 head = self._verify_integrity_conn(conn)
                 self._verify_heartbeat_journal_conn(conn, ledger_head=head)
                 current = self._projection_digest_conn(conn)
@@ -1199,28 +1234,224 @@ class AssuranceLedger:
                         "SELECT * FROM assurance_ledger ORDER BY sequence"
                     ).fetchall()
                 )
-                conn.execute("SAVEPOINT assurance_projection_verify")
-                for table in self._PROJECTION_TABLES:
-                    conn.execute(f"DELETE FROM {table}")
-                for event in events:
-                    self._apply_projection(conn, event)
-                self._replay_heartbeat_journal_conn(conn)
-                expected = self._projection_digest_conn(conn)
-                conn.execute("ROLLBACK TO assurance_projection_verify")
-                conn.execute("RELEASE assurance_projection_verify")
+                heartbeat_rows = tuple(
+                    conn.execute(
+                        "SELECT * FROM assurance_heartbeat_journal ORDER BY sequence"
+                    ).fetchall()
+                )
                 conn.rollback()
             except Exception:
                 conn.rollback()
                 raise
+            expected = self._replayed_projection_digest(events, heartbeat_rows)
         if current != expected:
             raise LedgerIntegrityError(
                 "assurance projection does not match verified ledger replay"
             )
-        return current
+        return head, current, events
+
+    def _replayed_projection_digest(self, events, heartbeat_rows) -> str:
+        import sqlite3
+
+        from daecore.storage.encrypted_meta_schema import ASSURANCE_DDL
+
+        replay = sqlite3.connect(":memory:")
+        replay.row_factory = sqlite3.Row
+        try:
+            for ddl in ASSURANCE_DDL:
+                replay.execute(ddl)
+            if heartbeat_rows:
+                columns = tuple(heartbeat_rows[0].keys())
+                names = ",".join(f'"{name}"' for name in columns)
+                placeholders = ",".join("?" for _name in columns)
+                replay.executemany(
+                    f"INSERT INTO assurance_heartbeat_journal ({names}) "
+                    f"VALUES ({placeholders})",
+                    tuple(
+                        tuple(row[name] for name in columns)
+                        for row in heartbeat_rows
+                    ),
+                )
+            for event in events:
+                self._apply_projection(replay, event)
+            self._replay_heartbeat_journal_conn(replay)
+            return self._projection_digest_conn(replay)
+        finally:
+            replay.close()
 
     def _read_projection(self, table: str) -> tuple[dict[str, Any], ...]:
         with self._lock:
             return tuple(self._projection_rows(self._connection(), table))
+
+    def projection_snapshot_at_boundary(
+        self,
+        *,
+        sequence: int,
+        event_hash: str,
+        tables: tuple[str, ...],
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        """Read projection tables from one exact consistency-proof boundary."""
+        if not tables or any(table not in self._PROJECTION_TABLES for table in tables):
+            raise ValueError("projection snapshot names an unsupported table")
+        expected = LedgerHead(sequence, event_hash)
+        with self._lock:
+            conn = self._connection()
+            try:
+                conn.execute("BEGIN")
+                if self._require_current_tip(conn) != expected:
+                    raise LedgerIntegrityError(
+                        "assurance projections exceed the verified report boundary"
+                    )
+                snapshot = {
+                    table: tuple(self._projection_rows(conn, table))
+                    for table in tables
+                }
+                conn.rollback()
+            except Exception:
+                conn.rollback()
+                raise
+        return snapshot
+
+    @staticmethod
+    def _expected_monitor_projection(conn, row: dict[str, Any]) -> dict[str, Any]:
+        health_id = str(row["health_id"])
+        scope_ref = str(row["scope_ref"])
+        source = str(row["source_event_type"])
+        sequence = int(row["last_event_sequence"])
+        payload: dict[str, Any]
+        evaluated_at: str
+        if source == AssuranceEventType.OBSERVATION_RECORDED.value:
+            source_row = conn.execute(
+                "SELECT * FROM assurance_ledger WHERE sequence=?",
+                (sequence,),
+            ).fetchone()
+            if source_row is None:
+                raise LedgerIntegrityError("assurance observation source is missing")
+            event = _event_from_row(source_row)
+            if (
+                event.event_type is not AssuranceEventType.OBSERVATION_RECORDED
+                or event.scope_ref != scope_ref
+            ):
+                raise LedgerIntegrityError("assurance observation source is invalid")
+            payload = event.payload
+            evaluated_at = event.timestamp
+        elif source == AssuranceEventType.OBSERVATION_HEARTBEAT.value:
+            heartbeat = conn.execute(
+                "SELECT * FROM assurance_heartbeat_journal "
+                "WHERE health_id=? AND scope_ref=? ORDER BY sequence DESC LIMIT 1",
+                (health_id, scope_ref),
+            ).fetchone()
+            if heartbeat is not None and int(heartbeat["base_ledger_sequence"]) == sequence:
+                raw = json.loads(heartbeat["payload"])
+                payload = validate_event_payload(
+                    AssuranceEventType.OBSERVATION_RECORDED,
+                    raw,
+                )
+                evaluated_at = str(heartbeat["evaluated_at"])
+            else:
+                source_row = conn.execute(
+                    "SELECT * FROM assurance_ledger WHERE sequence=?",
+                    (sequence,),
+                ).fetchone()
+                if source_row is None:
+                    raise LedgerIntegrityError("assurance heartbeat source is missing")
+                event = _event_from_row(source_row)
+                if event.event_type is not AssuranceEventType.OBSERVATION_HEARTBEAT:
+                    raise LedgerIntegrityError("assurance heartbeat source is invalid")
+                matches = [
+                    item
+                    for item in event.payload["observations"]
+                    if item["scope_ref"] == scope_ref
+                    and item["observation"]["health_id"] == health_id
+                ]
+                if len(matches) != 1:
+                    raise LedgerIntegrityError(
+                        "assurance heartbeat observation identity is invalid"
+                    )
+                payload = matches[0]["observation"]
+                evaluated_at = matches[0]["evaluated_at"]
+        else:
+            raise LedgerIntegrityError("assurance observation source type is invalid")
+        return {
+            "health_id": payload["health_id"],
+            "scope_ref": scope_ref,
+            "provider_id": payload["provider_id"],
+            "verdict": payload["verdict"],
+            "evidence_digest": payload["evidence_digest"],
+            "observed_at": payload.get("observed_at", evaluated_at),
+            "evaluated_at": evaluated_at,
+            "source_event_type": source,
+            "last_event_sequence": sequence,
+            "payload": _canonical_json(payload),
+        }
+
+    def verify_standard_projection_links(
+        self,
+        *,
+        snapshots: tuple[Any, ...],
+        findings: tuple[dict[str, Any], ...],
+    ) -> None:
+        """Verify the bounded projection rows Standard Doctor actually renders."""
+        with self._lock:
+            conn = self._connection()
+            head = self._require_current_tip(conn)
+            self._verify_heartbeat_journal_conn(conn, ledger_head=head)
+            for snapshot in snapshots:
+                if int(snapshot.event_sequence) <= 0:
+                    continue
+                row_obj = conn.execute(
+                    "SELECT * FROM assurance_monitor_state "
+                    "WHERE health_id=? AND scope_ref=?",
+                    (snapshot.health_id, snapshot.scope_ref),
+                ).fetchone()
+                if row_obj is None:
+                    raise LedgerIntegrityError("assurance observation projection is missing")
+                row = _row_dict(row_obj)
+                expected = self._expected_monitor_projection(conn, row)
+                if any(row[key] != value for key, value in expected.items()):
+                    raise LedgerIntegrityError(
+                        "assurance observation projection is not linked to its source"
+                    )
+                if (
+                    int(row["last_event_sequence"]) != snapshot.event_sequence
+                    or str(row["provider_id"]) != snapshot.provider_id
+                    or str(row["verdict"]) != snapshot.verdict.value
+                    or str(row["evidence_digest"]) != snapshot.evidence_digest
+                    or str(row["observed_at"]) != format_time(snapshot.observed_at)
+                    or str(row["evaluated_at"]) != format_time(snapshot.evaluated_at)
+                ):
+                    raise LedgerIntegrityError(
+                        "assurance observation changed during Standard Doctor"
+                    )
+            for row in findings:
+                source_row = conn.execute(
+                    "SELECT * FROM assurance_ledger WHERE sequence=?",
+                    (int(row["last_event_sequence"]),),
+                ).fetchone()
+                if source_row is None:
+                    raise LedgerIntegrityError("assurance finding source is missing")
+                event = _event_from_row(source_row)
+                if event.event_type not in {
+                    AssuranceEventType.FINDING_OPENED,
+                    AssuranceEventType.FINDING_CHANGED,
+                }:
+                    raise LedgerIntegrityError("assurance finding source is invalid")
+                payload = event.payload
+                expected = {
+                    "issue_key": payload["issue_key"],
+                    "scope_ref": event.scope_ref,
+                    "occurrence_id": payload["occurrence_id"],
+                    "health_id": payload["health_id"],
+                    "state": payload["state"],
+                    "updated_at": event.timestamp,
+                    "evidence_digest": payload.get("evidence_digest"),
+                    "last_event_sequence": event.sequence,
+                    "payload": _canonical_json(payload),
+                }
+                if any(row[key] != value for key, value in expected.items()):
+                    raise LedgerIntegrityError(
+                        "assurance finding projection is not linked to its source"
+                    )
 
     def _read_one(self, query: str, parameters: tuple[Any, ...]) -> dict[str, Any] | None:
         with self._lock:
@@ -1331,23 +1562,21 @@ class AssuranceLedger:
 
     def has_active_breach(self, scope_ref: str = "global") -> bool:
         validate_scope_ref(scope_ref)
-        terminal = ("acknowledged", "closed", "resolved")
         with self._lock:
             row = self._connection().execute(
                 "SELECT 1 FROM assurance_breach_state "
-                "WHERE scope_ref IN ('global', ?) AND state NOT IN (?, ?, ?) LIMIT 1",
-                (scope_ref, *terminal),
+                "WHERE scope_ref IN ('global', ?) LIMIT 1",
+                (scope_ref,),
             ).fetchone()
         return row is not None
 
     def active_breach(self, scope_ref: str = "global") -> dict[str, Any] | None:
         validate_scope_ref(scope_ref)
-        terminal = ("acknowledged", "closed", "resolved")
         return self._read_one(
             "SELECT * FROM assurance_breach_state "
-            "WHERE scope_ref IN ('global', ?) AND state NOT IN (?, ?, ?) "
+            "WHERE scope_ref IN ('global', ?) "
             "ORDER BY CASE WHEN scope_ref=? THEN 0 ELSE 1 END LIMIT 1",
-            (scope_ref, *terminal, scope_ref),
+            (scope_ref, scope_ref),
         )
 
     def monitor_states(self) -> tuple[dict[str, Any], ...]:
@@ -1377,90 +1606,12 @@ class AssuranceLedger:
             raise LedgerIntegrityError("recovery applicability projection is not singular")
         return rows[0] if rows else None
 
-    def create_chain_checkpoint(self, checkpoint_id: str) -> LedgerChainCheckpoint:
-        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
-        checkpoint_id = validate_opaque_ref(checkpoint_id, field="checkpoint_id")
-        with self._lock:
-            conn = self._connection()
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                head = self._verify_integrity_conn(conn)
-                self._verify_heartbeat_journal_conn(conn, ledger_head=head)
-                previous_row = conn.execute(
-                    "SELECT checkpoint_hash FROM assurance_chain_checkpoints "
-                    "ORDER BY id DESC LIMIT 1"
-                ).fetchone()
-                previous = GENESIS_HASH if previous_row is None else str(previous_row[0])
-                timestamp = format_time(utc_now())
-                material = {
-                    "checkpoint_id": checkpoint_id,
-                    "timestamp": timestamp,
-                    "ledger_sequence": head.sequence,
-                    "ledger_event_hash": head.event_hash,
-                }
-                digest = hashlib.sha256(
-                    previous.encode("ascii") + b"|" + _canonical_json(material).encode("utf-8")
-                ).hexdigest()
-                conn.execute(
-                    "INSERT INTO assurance_chain_checkpoints "
-                    "(checkpoint_id,timestamp,ledger_sequence,ledger_event_hash,"
-                    "previous_checkpoint_hash,checkpoint_hash) VALUES (?,?,?,?,?,?)",
-                    (
-                        checkpoint_id, timestamp, head.sequence, head.event_hash,
-                        previous, digest,
-                    ),
-                )
-                conn.commit()
-                return LedgerChainCheckpoint(
-                    checkpoint_id, timestamp, head.sequence, head.event_hash, previous, digest
-                )
-            except Exception:
-                conn.rollback()
-                raise
-
-    def verify_chain_checkpoints(self) -> None:
-        with self._lock:
-            conn = self._connection()
-            rows = conn.execute(
-                "SELECT * FROM assurance_chain_checkpoints ORDER BY id"
-            ).fetchall()
-            previous = GENESIS_HASH
-            for row in rows:
-                material = {
-                    "checkpoint_id": str(row["checkpoint_id"]),
-                    "timestamp": str(row["timestamp"]),
-                    "ledger_sequence": int(row["ledger_sequence"]),
-                    "ledger_event_hash": str(row["ledger_event_hash"]),
-                }
-                if str(row["previous_checkpoint_hash"]) != previous:
-                    raise LedgerIntegrityError("assurance chain checkpoint link is invalid")
-                expected = hashlib.sha256(
-                    previous.encode("ascii") + b"|" + _canonical_json(material).encode("utf-8")
-                ).hexdigest()
-                if str(row["checkpoint_hash"]) != expected:
-                    raise LedgerIntegrityError("assurance chain checkpoint hash is invalid")
-                event_row = conn.execute(
-                    "SELECT event_hash FROM assurance_ledger WHERE sequence=?",
-                    (material["ledger_sequence"],),
-                ).fetchone()
-                if material["ledger_sequence"] == 0:
-                    anchored = GENESIS_HASH
-                elif event_row is None:
-                    raise LedgerIntegrityError("assurance chain checkpoint anchors a missing event")
-                else:
-                    anchored = str(event_row[0])
-                if anchored != material["ledger_event_hash"]:
-                    raise LedgerIntegrityError("assurance chain checkpoint event hash is invalid")
-                previous = expected
-
-
 __all__ = [
     "AssuranceLedger",
     "DuplicateEventConflictError",
     "GENESIS_HASH",
     "HEARTBEAT_ANCHOR_INTERVAL",
     "HeartbeatReceipt",
-    "LedgerChainCheckpoint",
     "LedgerHead",
     "LedgerIntegrityError",
     "MAX_HEARTBEAT_JOURNAL_ROWS",

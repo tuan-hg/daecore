@@ -47,9 +47,7 @@ BASELINE_COMPONENTS = (
         'daecore.cli.daemon_commands.lifecycle',
         'daecore.cli.daemon_commands.serve',
         'daecore.cli.daemon_commands.status',
-        'daecore.cli.event_commands',
         'daecore.cli.forget_commands',
-        'daecore.cli.maintenance_commands',
         'daecore.cli.memory_commands',
         # The memory_commands package and its remaining domain adapters.
         'daecore.cli.memory_commands.common',
@@ -83,7 +81,6 @@ BASELINE_COMPONENTS = (
         'daecore.cli.retrieval_commands.search',
         'daecore.cli.setup_commands',
         'daecore.cli.update_commands',
-        'daecore.cli.verify_commands',
     }),
     # The server package and its tool modules. Each tool module binds `mcp` at
     # import time for its `@mcp.tool()` decorator, and the package re-exports

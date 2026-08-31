@@ -394,6 +394,45 @@ def _discard_restore_artifacts(rollback_dir: Path, stage: Path) -> None:
     shutil.rmtree(stage, ignore_errors=True)
 
 
+def _clear_breach_after_trusted_restore(home: Path, master_key: bytes | None) -> None:
+    """Resolve the external gate only when the restored ledger proves clean."""
+    from daecore.assurance.integrity.breach import BreachWatcher
+
+    watcher = BreachWatcher(home)
+    if not watcher.current_state().active:
+        return
+    if master_key is None or not (home / "meta.enc").is_file():
+        raise CheckpointError(
+            "the trusted restore did not include verifiable assurance state"
+        )
+    from daecore.storage.meta_store import open_meta_store
+
+    store = open_meta_store(
+        home,
+        master_key,
+        allow_provision=False,
+        read_only=False,
+    )
+    try:
+        from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
+
+        owner = AssuranceIntegrityOwner(
+            home=home,
+            ledger=store.assurance_ledger(),
+            meta_store=store,
+            master_key=master_key,
+            watcher=watcher,
+        )
+        proof = owner.clear_after_trusted_restore()
+        if not proof.ok or watcher.current_state().active:
+            raise CheckpointError(
+                "the restored checkpoint did not pass the complete integrity proof: "
+                f"{proof.reason_code}"
+            )
+    finally:
+        store.close()
+
+
 def _restore_checkpoint_owned(
     config: Any,
     checkpoint: Path,
@@ -452,6 +491,7 @@ def _restore_checkpoint_owned(
                         record_count > 0 or _derived_index_artifacts_exist(config)
                     ),
                 )
+                _clear_breach_after_trusted_restore(home, master_key)
             except BaseException as exc:
                 try:
                     if (rollback_dir / "manifest.json").exists():

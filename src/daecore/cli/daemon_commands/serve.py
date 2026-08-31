@@ -137,6 +137,11 @@ def cmd_serve(args):
             else exit_codes.FAILED
         )
 
+    from daecore.daemon.maintenance.automatic import (
+        attempt_automatic_maintenance_recovery,
+    )
+
+    attempt_automatic_maintenance_recovery()
     durable_maintenance = maintenance_artifact_spawn_refusal()
     if durable_maintenance is not None:
         render_daemon_spawn_refusal(durable_maintenance)
@@ -710,6 +715,7 @@ def _daemon_listener_owned(host: str, port: int, *, expected_pid: int) -> bool:
     singleton preflight and uvicorn startup. Pidfile publication therefore
     waits for the actual `/health` route and binds it to this process PID.
     """
+    import http.client
     import json
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
@@ -725,7 +731,15 @@ def _daemon_listener_owned(host: str, port: int, *, expected_pid: int) -> bool:
             health_identifies_daecore(payload)
             and payload['pid'] == int(expected_pid)
         )
-    except (HTTPError, OSError, TimeoutError, URLError, TypeError, ValueError):
+    except (
+        HTTPError,
+        OSError,
+        TimeoutError,
+        URLError,
+        http.client.HTTPException,
+        TypeError,
+        ValueError,
+    ):
         return False
 
 

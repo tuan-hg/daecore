@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import time
 from collections.abc import Callable
 
 from daecore.cli import exit_codes
@@ -25,14 +24,6 @@ def _cmd_store(args) -> int:
 
 def _cmd_reports(args) -> int:
     return args.reports_func(args)
-
-
-def _cmd_maintenance(args) -> int:
-    return args.maintenance_func(args)
-
-
-def _cmd_verify(args) -> int:
-    return args.verify_func(args)
 
 
 def _cmd_memory(args) -> int:
@@ -72,12 +63,10 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'store': _cmd_store,
         'reports': _cmd_reports,
         'models': _cmd_models,
-        'maintenance': _cmd_maintenance,
         # Host-internal, never advertised.
         '_drift-plan': lazy('drift_commands', 'cmd_drift_plan'),
         # Hidden (DEV_ONLY)
         'serve': lazy('daemon_commands.serve', 'cmd_serve'),
-        'verify': _cmd_verify,
     }
 
 
@@ -124,7 +113,6 @@ def _maybe_release_notice(args) -> None:
 # other modes still work. Display only — the gate itself resolves through
 # `while_disabled_permission`.
 _REFUSAL_DISPLAY = {
-    'daecore.cli.doctor.fix': 'doctor --fix',
     'daecore.cli.models.prepare': 'models prepare',
 }
 
@@ -387,44 +375,22 @@ def _dispatch() -> int:
     # maintenance-fence type, never the shared live lease (posture cannot be
     # rewritten once a live scope has admitted).
     operation_type = _resolve_dispatch_residency(args, operation_type)
-    wait_started: float | None = None
+    from daecore.operations.contract import Idempotency
+    from daecore.operations.registry import descriptor_for
 
-    def _report_admission_wait() -> None:
-        nonlocal wait_started
-        if wait_started is not None:
-            return
-        wait_started = time.monotonic()
-        if _machine_output_requested(args):
-            return
-        from daecore import term
-
-        term.step(
-            "info",
-            "Waiting for current Daecore work to finish",
-            detail="Deep Doctor will start automatically",
-            stream=sys.stdout,
-        )
-
-    on_wait = (
-        _report_admission_wait
-        if operation_type == "daecore.cli.doctor.deep"
-        else None
+    descriptor = descriptor_for(operation_type)
+    observation_only = (
+        descriptor is not None
+        and descriptor.idempotency is Idempotency.READ_ONLY
     )
     with operation_scope(
         operation_type,
         initiator=Initiator.CLI,
-        on_wait=on_wait,
+        timeout_sec=(0.0 if operation_type == "daecore.cli.doctor.deep" else None),
+        trace_expected_refusals=not observation_only,
+        trace_routine_lifecycle=not observation_only,
+        trace_failures=not observation_only,
     ):
-        if wait_started is not None and not _machine_output_requested(args):
-            from daecore import term
-
-            term.step(
-                "ok",
-                "Current Daecore work finished",
-                detail="stable view ready; starting Deep Doctor",
-                elapsed=term._fmt_secs(time.monotonic() - wait_started),
-                stream=sys.stdout,
-            )
         # Claiming the daily release notice rewrites update state. Exempt
         # inspection commands must remain genuinely read-only while the kill
         # switch is set or unreadable, not merely skip the larger autonomous
@@ -510,13 +476,10 @@ def _maybe_capture_drift(args) -> None:
     command; the daemon boot pass owns the full three-axis snapshot.
     Watermark-gated (skips when a fresh snapshot exists) and never raises into
     dispatch. Suppressed for verbs that own their own convergence flow —
-    `update` and `doctor --fix` (a bare `doctor` still detects:
-    surfacing drift is its whole job).
+    `update` (Doctor itself is read-only and only reports drift).
     """
     cmd = getattr(args, 'cmd', None)
     if cmd == 'update':
-        return
-    if cmd == 'doctor' and getattr(args, 'fix', False):
         return
     try:
         from daecore.cli.common import _load_config

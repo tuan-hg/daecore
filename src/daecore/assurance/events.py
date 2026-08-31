@@ -61,7 +61,6 @@ class AssuranceEventType(str, Enum):
     CHECKPOINT_FAILED = "checkpoint.failed"
     RECOVERY_APPLICABILITY_LATCHED = "recovery.applicability_latched"
     BREACH_OPENED = "breach.opened"
-    BREACH_ACKNOWLEDGED = "breach.acknowledged"
     MIGRATION_COMPLETED = "migration.completed"
 
 
@@ -106,7 +105,6 @@ _RECOVERY_POLICY_TYPES = frozenset({
 })
 _BREACH_TYPES = frozenset({
     AssuranceEventType.BREACH_OPENED,
-    AssuranceEventType.BREACH_ACKNOWLEDGED,
 })
 
 _EVENT_FAMILIES = {
@@ -220,9 +218,7 @@ _OPTIONAL_FIELDS = {
     AssuranceEventFamily.RECOVERY_POLICY: frozenset(
         {"reason_code", "evidence_digest"}
     ),
-    AssuranceEventFamily.BREACH: frozenset(
-        {"reason_code", "evidence_digest", "acknowledgement_digest"}
-    ),
+    AssuranceEventFamily.BREACH: frozenset({"reason_code", "evidence_digest"}),
     AssuranceEventFamily.MIGRATION: frozenset({"catalog_digest"}),
 }
 _REFERENCE_FIELDS = frozenset(
@@ -250,7 +246,6 @@ _REFERENCE_FIELDS = frozenset(
 )
 _DIGEST_FIELDS = frozenset(
     {
-        "acknowledgement_digest",
         "baseline_digest",
         "catalog_digest",
         "evidence_digest",
@@ -483,6 +478,8 @@ def validate_event_payload(
                 validate_opaque_ref(counter, field=f"{key} key")
                 if isinstance(count, bool) or not isinstance(count, int) or count < 0:
                     raise ValueError(f"{key} values must be non-negative integers")
+    if kind is AssuranceEventType.BREACH_OPENED and normalized["state"] != "open":
+        raise ValueError("breach.opened state must be open")
     encoded = json.dumps(
         normalized,
         sort_keys=True,

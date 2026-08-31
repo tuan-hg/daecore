@@ -9,7 +9,8 @@ def test_demand_start_holds_the_spawn_lock_and_rechecks_under_it(
     tmp_path,
 ) -> None:
     launcher = load_launcher(monkeypatch, tmp_path)
-    trusted = iter((False, False))
+    # Initial probe, post-recovery probe, then the lock-held convergence probe.
+    trusted = iter((False, False, False))
     released: list[int] = []
     spawned: list[float] = []
     monkeypatch.setattr(

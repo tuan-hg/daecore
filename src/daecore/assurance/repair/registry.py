@@ -47,7 +47,6 @@ class StepAdapter:
     adapter_id: str
     probe: Callable[[RepairInvocation], StepObservation]
     apply: Callable[[RepairInvocation], None]
-    rollback: Callable[[RepairInvocation], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,8 +128,6 @@ class RepairRegistry:
             adapter = binding.steps[step.step_id]
             if adapter.adapter_id != step.adapter_id:
                 raise ValueError(f"repair step adapter mismatch: {step.step_id}")
-            if (adapter.rollback is not None) != step.rollback_supported:
-                raise ValueError(f"repair rollback adapter mismatch: {step.step_id}")
         if binding.verifier.verifier_id != recipe.verifier_id:
             raise ValueError("repair verifier identity does not match the recipe")
         adapter_ids = {

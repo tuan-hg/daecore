@@ -16,17 +16,6 @@ def _stable_id(value: str, *, field: str) -> str:
     return value
 
 
-class RepairClassification(str, Enum):
-    AUTOMATIC_SAFE = "automatic-safe"
-    CONSENT_REQUIRED = "consent-required"
-    MANUAL = "manual"
-
-
-class RepairRecovery(str, Enum):
-    RESUME_OR_BLOCK = "resume-or-block"
-    ROLLBACK = "rollback"
-
-
 class StepObservation(str, Enum):
     APPLIED = "applied"
     NOT_APPLIED = "not-applied"
@@ -37,28 +26,6 @@ class VerificationVerdict(str, Enum):
     PASS = "pass"
     FAIL = "fail"
     INCONCLUSIVE = "inconclusive"
-
-
-@dataclass(frozen=True, slots=True)
-class RepairPresentation:
-    """Stable operator copy for a registered repair; never generated at runtime."""
-
-    title: str
-    summary: str
-    steps: tuple[str, ...]
-    impact: str
-    recovery: str
-
-    def __post_init__(self) -> None:
-        values = (self.title, self.summary, self.impact, self.recovery, *self.steps)
-        if not self.steps or any(
-            not isinstance(value, str)
-            or not value.strip()
-            or value != value.strip()
-            or "\n" in value
-            for value in values
-        ):
-            raise ValueError("repair presentation requires concise non-empty lines")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,10 +83,8 @@ class RepairSafety:
     deterministic: bool
     local_only: bool
     bounded: bool
-    max_duration_seconds: float | None
-    max_disk_mb: int | None
     crash_safe: bool
-    independent_verification: bool
+    post_commit_reobservation: bool
     leaves_non_green: bool
     bounded_pointer_swap: bool = False
     deletes_content: bool = False
@@ -134,12 +99,6 @@ class RepairSafety:
     process_termination: bool = False
     arbitrary_command: bool = False
 
-    def __post_init__(self) -> None:
-        if self.max_duration_seconds is not None and self.max_duration_seconds <= 0:
-            raise ValueError("repair duration cap must be positive")
-        if self.max_disk_mb is not None and self.max_disk_mb < 0:
-            raise ValueError("repair disk cap cannot be negative")
-
     @classmethod
     def automatic_pointer_swap(cls) -> RepairSafety:
         return cls(
@@ -147,10 +106,8 @@ class RepairSafety:
             deterministic=True,
             local_only=True,
             bounded=True,
-            max_duration_seconds=5.0,
-            max_disk_mb=1,
             crash_safe=True,
-            independent_verification=True,
+            post_commit_reobservation=True,
             leaves_non_green=True,
             bounded_pointer_swap=True,
         )
@@ -163,7 +120,6 @@ class RepairStep:
     authorities: tuple[AuthorityClaim, ...]
     commit_boundary: bool
     replay_guarded: bool
-    rollback_supported: bool = False
 
     def __post_init__(self) -> None:
         _stable_id(self.step_id, field="repair step_id")
@@ -183,22 +139,17 @@ class RepairRecipe:
     predicate: FindingPredicate
     operation_type: str
     authorities: tuple[AuthorityClaim, ...]
-    classification: RepairClassification
     safety: RepairSafety
     precondition_adapter_id: str
     steps: tuple[RepairStep, ...]
-    recovery: RepairRecovery
     recovery_owner: str
     max_attempts: int
     verifier_id: str
-    presentation: RepairPresentation
 
     def __post_init__(self) -> None:
         _stable_id(self.recipe_id, field="repair recipe_id")
         _stable_id(self.precondition_adapter_id, field="precondition adapter_id")
         _stable_id(self.verifier_id, field="repair verifier_id")
-        if not isinstance(self.presentation, RepairPresentation):
-            raise TypeError("repair presentation must be a RepairPresentation")
         if not self.owner.strip():
             raise ValueError("repair owner must be non-empty")
         if not self.operation_type.startswith("daecore.repair."):
@@ -216,10 +167,6 @@ class RepairRecipe:
             raise ValueError("repair max_attempts must be finite and between 1 and 10")
         if not self.recovery_owner.strip():
             raise ValueError("repair recovery_owner must be non-empty")
-        if self.recovery is RepairRecovery.ROLLBACK and any(
-            not step.rollback_supported for step in self.steps
-        ):
-            raise ValueError("rollback recipes require rollback support on every step")
         for step in self.steps:
             for claim in step.authorities:
                 if not any(
@@ -251,9 +198,7 @@ _FORBIDDEN_AUTOMATIC_PROPERTIES = (
 
 
 def validate_automatic_safe(recipe: RepairRecipe, descriptor) -> None:
-    """Reject any automatic recipe not proven local, bounded, and reversible."""
-    if recipe.classification is not RepairClassification.AUTOMATIC_SAFE:
-        return
+    """Reject any recipe not proven local, bounded, and replay-safe."""
     safety = recipe.safety
     violations: list[str] = []
     required = {
@@ -262,12 +207,10 @@ def validate_automatic_safe(recipe: RepairRecipe, descriptor) -> None:
         "local_only": safety.local_only,
         "bounded": safety.bounded,
         "crash_safe": safety.crash_safe,
-        "independent_verification": safety.independent_verification,
+        "post_commit_reobservation": safety.post_commit_reobservation,
         "leaves_non_green": safety.leaves_non_green,
     }
     violations.extend(name for name, present in required.items() if not present)
-    if safety.max_duration_seconds is None or safety.max_disk_mb is None:
-        violations.append("resource_cap")
     violations.extend(
         name for name in _FORBIDDEN_AUTOMATIC_PROPERTIES if getattr(safety, name)
     )
@@ -300,10 +243,7 @@ def validate_automatic_safe(recipe: RepairRecipe, descriptor) -> None:
 
 __all__ = [
     "FindingPredicate",
-    "RepairClassification",
-    "RepairPresentation",
     "RepairRecipe",
-    "RepairRecovery",
     "RepairSafety",
     "RepairStep",
     "StepObservation",

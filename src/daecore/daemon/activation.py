@@ -1165,7 +1165,7 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
         if not explicit and _tcp_alive(host, port):
             raise RuntimeError(
                 f"{host}:{port} is live but daemon ownership cannot be proven "
-                "from the installation pidfile; run `daecore doctor --fix` "
+                "from the installation pidfile; run `daecore restart` "
                 "before updating"
             )
         return False
@@ -1178,12 +1178,12 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(
             "daemon pidfile does not carry a valid endpoint; run "
-            "`daecore doctor --fix` before updating"
+            "`daecore restart` before updating"
         ) from exc
     if not host or not (0 < port <= 65535):
         raise RuntimeError(
             "daemon pidfile does not carry a valid endpoint; run "
-            "`daecore doctor --fix` before updating"
+            "`daecore restart` before updating"
         )
     recorded_version = record.fields.get("version")
     if replacement_version:
@@ -1216,7 +1216,7 @@ def request_daemon_stop(*, replacement_version: str | None = None) -> bool:
         if not remove_pidfile(pidfile, expected_pid=record.pid):
             raise RuntimeError(
                 "stale daemon pidfile changed ownership during cleanup; "
-                "run `daecore doctor --fix` before updating"
+                "run `daecore restart` before updating"
             )
         return False
     health = _read_daemon_health(host, port)

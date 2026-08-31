@@ -7,7 +7,6 @@ from typing import Any
 
 from daecore.assurance.events import AssuranceEventType
 from daecore.assurance.integrity.transparency import (
-    canonical_checkpoint_digest,
     derive_signing_seed,
     write_signed_checkpoint,
 )
@@ -41,11 +40,13 @@ class DeepReceiptStore:
         monitor: Any,
         *,
         master_key: bytes,
+        integrity_owner: Any,
         checkpoint_writer: Callable[..., dict[str, Any]] = write_signed_checkpoint,
     ) -> None:
         self._meta_store = meta_store
         self._ledger = ledger
         self._monitor = monitor
+        self._integrity = integrity_owner
         self._signing_seed = derive_signing_seed(bytes(master_key))
         self._checkpoint_writer = checkpoint_writer
         self._scan_id: str | None = None
@@ -95,14 +96,27 @@ class DeepReceiptStore:
             )
 
     def anchor(self) -> dict[str, Any]:
-        latest = self._meta_store.latest_checkpoint()
-        previous = None if latest is None else canonical_checkpoint_digest(latest)
         return self._checkpoint_writer(
             meta_store=self._meta_store,
             ledger=self._ledger,
             signing_seed=self._signing_seed,
-            previous_checkpoint_hash=previous,
         )
+
+    def verify_integrity(self, event_semantics: ProviderResult):
+        """Run the one complete proof after the signed boundary is durable."""
+        proof = self._integrity.prove_full(event_semantics=event_semantics)
+        if not proof.ok:
+            result = ProviderResult(
+                ObservationVerdict.FAIL,
+                proof.evidence_digest,
+                reason_code=proof.reason_code,
+                counts=proof.counts,
+            )
+            self._integrity.reconcile_observation(
+                health_id="monitoring.repair.health",
+                result=result,
+            )
+        return proof
 
     def seal_terminal(
         self,
@@ -152,9 +166,5 @@ class DeepReceiptStore:
             correlation_id=scan.scan_id,
         )
         self._scan_id = None
-
-    def admit_repairs(self, snapshot: Any) -> None:
-        self._monitor.admit_automatic_repairs(snapshot)
-
 
 __all__ = ["DeepReceiptStore"]

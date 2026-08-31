@@ -103,12 +103,22 @@ class _Store:
     def anchor(self):
         self.actions.append(("anchor",))
 
+    def verify_integrity(self, _event_semantics):
+        from daecore.assurance.integrity.proof import (
+            IntegrityProof,
+            IntegrityProofLevel,
+            IntegrityProofVerdict,
+        )
+
+        self.actions.append(("integrity",))
+        return IntegrityProof(
+            IntegrityProofLevel.FULL,
+            IntegrityProofVerdict.PASS,
+            "full_integrity_verified",
+        )
+
     def seal_terminal(self, scan, *, reason_code=None):
         self.actions.append(("terminal", scan.completeness.value, reason_code))
-
-    def admit_repairs(self, snapshot):
-        self.actions.append(("repair", snapshot.health_id))
-
 
 class _Identity:
     def __init__(self, *values):
@@ -166,10 +176,10 @@ def _runner(
     )
 
 
-def test_complete_campaign_runs_catalog_order_and_repairs_only_after_receipt() -> None:
+def test_complete_campaign_runs_catalog_order_and_seals_one_integrity_proof() -> None:
     runner, catalog, calls = _runner()
 
-    result = runner.run(repair_admission_enabled=True)
+    result = runner.run()
 
     expected = [
         health.health_id
@@ -180,14 +190,8 @@ def test_complete_campaign_runs_catalog_order_and_repairs_only_after_receipt() -
     ]
     assert [health_id for action, health_id in calls if action == "observe"] == expected
     assert result.scan.completeness.value == "complete"
-    terminal_index = next(
-        index for index, action in enumerate(runner.store.actions) if action[0] == "terminal"
-    )
-    repair_indexes = [
-        index for index, action in enumerate(runner.store.actions) if action[0] == "repair"
-    ]
-    assert repair_indexes
-    assert all(index > terminal_index for index in repair_indexes)
+    assert runner.store.actions.count(("integrity",)) == 1
+    assert not any(action[0] == "repair" for action in runner.store.actions)
     assert all(dict(record.counts) == {"artifacts": 3} for record in result.scan.providers)
     assert all(
         dict(check.counts) == {"artifacts": 3}
@@ -202,7 +206,7 @@ def test_partial_campaign_seals_valid_observations_before_receipt() -> None:
     missing = build_builtin_catalog().provider_ids[0]
     runner, catalog, _calls = _runner(missing=(missing,))
 
-    result = runner.run(repair_admission_enabled=False)
+    result = runner.run()
 
     assert result.scan.completeness.value == "partial"
     assert result.completed is True
@@ -221,7 +225,7 @@ def test_partial_campaign_seals_valid_observations_before_receipt() -> None:
 def test_changed_identity_invalidates_without_sealing_observation_or_repair() -> None:
     runner, _catalog, _calls = _runner(identity=_Identity("a" * 64, "b" * 64))
 
-    result = runner.run(repair_admission_enabled=True)
+    result = runner.run()
 
     assert result.scan.completeness.value == "invalidated"
     assert result.completed is False
@@ -243,7 +247,7 @@ def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence()
     failed = build_builtin_catalog().provider_ids[0]
     runner, _catalog, _calls = _runner(errors={failed: RuntimeError("boom")})
 
-    result = runner.run(repair_admission_enabled=True)
+    result = runner.run()
 
     record = next(item for item in result.scan.providers if item.provider_id == failed)
     assert result.scan.completeness.value == "partial"
@@ -261,7 +265,7 @@ def test_keyboard_interrupt_seals_interrupted_receipt_without_evidence_or_repair
     interrupted = build_builtin_catalog().provider_ids[0]
     runner, _catalog, _calls = _runner(errors={interrupted: KeyboardInterrupt()})
 
-    result = runner.run(repair_admission_enabled=True)
+    result = runner.run()
 
     assert result.scan.completeness.value == "interrupted"
     assert result.completed is False
@@ -301,7 +305,7 @@ def test_progress_is_created_after_all_plans_with_exact_total_work() -> None:
         progress_calls.append(("factory", total))
         return Progress()
 
-    runner.run(repair_admission_enabled=False, progress_factory=factory)
+    runner.run(progress_factory=factory)
 
     assert progress_calls[0] == (
         "factory",
@@ -326,7 +330,7 @@ def test_deferred_provider_events_seal_before_campaign_receipt() -> None:
     )
     runner, catalog, _calls = _runner(deferred_events=(event,))
 
-    runner.run(repair_admission_enabled=False)
+    runner.run()
 
     deferred = ("deferred", len(catalog.health_contracts))
     assert deferred in runner.store.actions
@@ -337,49 +341,30 @@ def test_deferred_provider_events_seal_before_campaign_receipt() -> None:
     )
 
 
-def test_observation_leases_release_after_receipt_and_before_repair() -> None:
-    actions = []
-    store = _Store()
-
-    def release_leases() -> None:
-        actions.append("released")
-        store.actions.append(("leases-released",))
-
-    runner, _catalog, _calls = _runner(
-        store=store,
-        before_repair=release_leases,
-    )
-
-    runner.run(repair_admission_enabled=True)
-
-    terminal = next(
-        index for index, action in enumerate(store.actions) if action[0] == "terminal"
-    )
-    released = store.actions.index(("leases-released",))
-    repair = next(
-        index for index, action in enumerate(store.actions) if action[0] == "repair"
-    )
-    assert actions == ["released"]
-    assert terminal < released < repair
-
-
 def test_insufficient_scratch_fails_before_any_provider_runs() -> None:
     runner, catalog, calls = _runner(
         scratch_bytes=1,
         scratch_capacity=lambda: 0,
     )
 
-    result = runner.run(repair_admission_enabled=True)
+    result = runner.run()
 
-    assert result.scan.completeness.value == "partial"
-    assert result.evidence_persisted is True
+    assert result.scan.completeness.value == "interrupted"
+    assert result.evidence_persisted is False
     assert not [item for item in calls if item[0] == "observe"]
+    # No provider ran, so the final aggregate proof correctly reports the
+    # stronger terminal cause: event semantics were never established.
     assert all(
-        record.reason_code == "insufficient_scratch_space"
+        record.reason_code == "event_semantics_unverified"
         for record in result.scan.providers
     )
     assert len(result.scan.providers) == len(catalog.health_contracts)
     assert not any(action[0] == "repair" for action in runner.store.actions)
+    assert runner.store.actions[-1] == (
+        "terminal",
+        "interrupted",
+        "event_semantics_unverified",
+    )
 
 
 def test_receipt_write_failure_returns_interrupted_unsealed_result() -> None:
@@ -389,7 +374,7 @@ def test_receipt_write_failure_returns_interrupted_unsealed_result() -> None:
 
     runner, _catalog, _calls = _runner(store=FailingStore())
 
-    result = runner.run(repair_admission_enabled=True)
+    result = runner.run()
 
     assert result.scan.completeness.value == "interrupted"
     assert result.completed is False
@@ -407,7 +392,7 @@ def test_campaign_proof_set_is_exactly_the_registered_health_catalog() -> None:
     # synthetic proof injected beside the catalog to force a red result.
     runner, catalog, _calls = _runner()
 
-    result = runner.run(repair_admission_enabled=False)
+    result = runner.run()
 
     assert result.scan.completeness.value == "complete"
     assert [record.health_id for record in result.scan.providers] == [

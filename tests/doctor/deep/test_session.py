@@ -30,7 +30,7 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
     )
 
 
-def test_session_releases_both_observation_leases_at_runner_boundary(
+def test_session_holds_and_releases_one_campaign_lease(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -51,10 +51,12 @@ def test_session_releases_both_observation_leases_at_runner_boundary(
 
     @contextmanager
     def authority(**_kwargs):
+        integrity = object()
         yield SimpleNamespace(
             key_verdict=SimpleNamespace(key=b"k" * 32, backend="test"),
             ledger=SimpleNamespace(),
             meta_store=SimpleNamespace(),
+            integrity=integrity,
         )
 
     def acquire(path: Path):
@@ -62,13 +64,11 @@ def test_session_releases_both_observation_leases_at_runner_boundary(
         return Lock(path.name)
 
     class Runner:
-        def __init__(self, *_args, before_repair, **_kwargs):
-            self.before_repair = before_repair
+        def __init__(self, *_args, **_kwargs):
+            pass
 
         def run(self, **_kwargs):
             actions.append(("receipt", "sealed"))
-            self.before_repair()
-            actions.append(("repair", "considered"))
             return "deep-result"
 
     monkeypatch.setattr(session, "open_assurance_authority", authority)
@@ -82,6 +82,7 @@ def test_session_releases_both_observation_leases_at_runner_boundary(
         lambda **_kwargs: SimpleNamespace(
             observations=ProviderRegistry(),
             deep=ProviderRegistry(),
+            integrity=object(),
         ),
     )
     monkeypatch.setattr(session, "DeepCampaignRunner", Runner)
@@ -103,32 +104,19 @@ def test_session_releases_both_observation_leases_at_runner_boundary(
     assert result == "deep-result"
     assert actions == [
         ("acquire", "doctor-deep.lock"),
-        ("acquire", "assurance-repair-worker.lock"),
         ("receipt", "sealed"),
-        ("release", "assurance-repair-worker.lock"),
         ("release", "doctor-deep.lock"),
-        ("repair", "considered"),
     ]
 
 
-def test_active_repair_returns_interrupted_and_releases_scan_lease(
+def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     tmp_path,
     monkeypatch,
 ) -> None:
     from daecore.doctor.deep import session
 
-    released = []
-
-    class Lock:
-        def release(self):
-            released.append("scan")
-
-    calls = 0
-
     def acquire(_path):
-        nonlocal calls
-        calls += 1
-        return Lock() if calls == 1 else None
+        return None
 
     @contextmanager
     def authority(**_kwargs):
@@ -156,4 +144,10 @@ def test_active_repair_returns_interrupted_and_releases_scan_lease(
     assert result.scan.completeness.value == "interrupted"
     assert result.completed is False
     assert result.evidence_persisted is False
-    assert released == ["scan"]
+    assert result.blocker == {
+        "reason_code": "deep_scan_busy",
+        "owner": "Deep Doctor campaign",
+        "action": (
+            "Run `daecore doctor --deep` again after the active campaign finishes."
+        ),
+    }

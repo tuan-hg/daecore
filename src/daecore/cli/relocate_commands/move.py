@@ -139,8 +139,8 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             allowed=False,
             reason="source home is missing or is not a real directory",
             action_hint=(
-                "Preserve the target and use `daecore maintenance recover` "
-                "if a relocation was interrupted."
+                "Preserve the target and retry the same relocation command; "
+                "Daecore recovers only from its sealed journal."
             ),
         )
     try:
@@ -151,7 +151,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             target=target,
             allowed=False,
             reason=f"source home has invalid relocation state: {exc}",
-            action_hint="Use `daecore maintenance recover` before relocating again.",
+            action_hint="Retry the same relocation command after reviewing `daecore status`.",
         )
     if source_marker is not None:
         return RelocatePlan(
@@ -159,7 +159,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             target=target,
             allowed=False,
             reason="source home is inert under an interrupted relocation",
-            action_hint="Use `daecore maintenance recover` before relocating again.",
+            action_hint="Retry the same relocation command after reviewing `daecore status`.",
         )
     try:
         residual = classify_relocation_residual(source, target)
@@ -716,7 +716,7 @@ def cmd_relocate_home(args) -> int:
         # getattr: test seams stub `execute()` with plain result objects
         # that predate this field; only real failure results carry it.
         if getattr(result, "recovery_required", False):
-            term.fix_hint("daecore maintenance recover", stream=sys.stderr)
+            term.fix_hint("daecore status", stream=sys.stderr)
             term.step(
                 "info",
                 "if recovery refuses the interrupted relocation, restore the "
@@ -771,16 +771,16 @@ def cmd_relocate_home(args) -> int:
             )
             pending = _maintenance_recovery_pending()
             term.fix_hint(
-                "daecore maintenance recover" if pending else "daecore status",
+                "daecore status",
                 stream=sys.stderr,
             )
             if pending:
-                # Mid-move states have no automatic recovery adapter; the
-                # durable pre-move backup is the documented manual path.
+                # The next admitted operation first tries the journal-bound
+                # recovery adapter. Ambiguous artifacts stay closed.
                 term.step(
                     "info",
-                    "if recovery refuses the interrupted relocation, restore "
-                    "the pre-move backup (<home>.backup-<timestamp>) and rerun",
+                    "Daecore will try the sealed recovery plan on the next "
+                    "attempt; if it refuses, preserve the reported artifacts",
                     stream=sys.stderr,
                 )
             flow.finish(

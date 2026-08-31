@@ -126,7 +126,6 @@ class StorageIntegrityProvider:
         config: Any | None = None,
         findings_supplier: Callable[[], Iterable[Any]] | None = None,
         plaintext_inspector: Callable[[], Any] | None = None,
-        breach_watcher: Any | None = None,
         clock=utc_now,
     ) -> None:
         if home is None:
@@ -146,7 +145,6 @@ class StorageIntegrityProvider:
 
             plaintext_inspector = default_plaintext_inspector
         self._plaintext_inspector = plaintext_inspector
-        self._breach_watcher = breach_watcher
         self._clock = clock
 
     def observe(self, health: HealthContract) -> ProviderResult:
@@ -204,16 +202,6 @@ class StorageIntegrityProvider:
         if counts["warnings"]:
             return self._result(ObservationVerdict.WARN, "storage_probe_degraded", counts)
         return self._result(ObservationVerdict.PASS, "storage_integrity_verified", counts)
-
-    def reconcile_observation(self, result: ProviderResult) -> None:
-        """Persist the fail-closed sentinel only after evidence is durable."""
-        if (
-            self._breach_watcher is not None
-            and result.reason_code == "storage_breach_detected"
-        ):
-            self._breach_watcher.record_page_integrity_failure(
-                "storage_breach_detected"
-            )
 
     @staticmethod
     def _classify(findings: tuple[Any, ...]) -> dict[str, int]:

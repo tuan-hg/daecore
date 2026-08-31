@@ -41,6 +41,7 @@ def test_receipt_store_seals_typed_events_anchors_and_counts(tmp_path) -> None:
         ledger,
         monitor,
         master_key=b"m" * 32,
+        integrity_owner=object(),
         checkpoint_writer=checkpoint_writer,
     )
     try:
@@ -89,7 +90,6 @@ def test_receipt_store_seals_typed_events_anchors_and_counts(tmp_path) -> None:
             providers=(record,),
             started_at=datetime(2026, 8, 14, tzinfo=UTC),
             ended_at=datetime(2026, 8, 14, tzinfo=UTC) + timedelta(seconds=1),
-            repair_admission_enabled=False,
         )
         receipts.seal_terminal(scan)
 

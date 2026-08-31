@@ -33,6 +33,7 @@ class MaintenanceStatus:
     recovery_required: bool
     age_seconds: int | None
     detail: str | None
+    action: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -60,6 +61,32 @@ def _invalid(detail: str, *, operation: str | None = None) -> MaintenanceStatus:
         recovery_required=True,
         age_seconds=None,
         detail=detail,
+        action=_owner_action(operation),
+    )
+
+
+def _owner_action(operation: str | None) -> str:
+    actions = {
+        "daecore.cli.store.restore": (
+            "Retry the same `daecore store restore` command with its trusted checkpoint."
+        ),
+        "daecore.cli.store.relocate.apply": (
+            "Retry `daecore store relocate --to TARGET` from the source installation."
+        ),
+        "daecore.cli.store.import.archive": (
+            "Retry the same `daecore store import archive` command."
+        ),
+        "daecore.cli.memory.reclassify.apply": "Run `daecore memory reclassify`.",
+        "daecore.cli.refresh.offline": "Run `daecore refresh --all`.",
+    }
+    return actions.get(
+        operation,
+        (
+            "Preserve the maintenance artifacts and use the owning command "
+            f"for `{operation}` with its original input."
+            if operation
+            else "Preserve the maintenance artifacts; this runtime cannot identify their owner."
+        ),
     )
 
 
@@ -106,6 +133,7 @@ def read_maintenance_status() -> MaintenanceStatus:
             recovery_required=False,
             age_seconds=None,
             detail=None,
+            action=None,
         )
     if intent is None:
         return _invalid("maintenance operation manifest has no matching intent")
@@ -133,6 +161,7 @@ def read_maintenance_status() -> MaintenanceStatus:
                 if owner_live
                 else "maintenance owner exited before publishing its operation manifest"
             ),
+            action=None if owner_live else _owner_action(intent.operation),
         )
     if (
         manifest.intent_hash != intent.intent_hash
@@ -183,6 +212,9 @@ def read_maintenance_status() -> MaintenanceStatus:
             else "maintenance owner exited while the durable barrier remained armed"
             if not owner_live
             else None
+        ),
+        action=(
+            _owner_action(intent.operation) if recovery_required else None
         ),
     )
 

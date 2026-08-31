@@ -44,12 +44,9 @@ _CLI_PATHS = (
     "reports stats", "reports sources", "reports memory",
     "reports audit", "reports monitoring", "reports telemetry",
     "models prepare",
-    "verify events", "verify chain", "verify inclusion", "verify checkpoint",
-    "verify anchor",
     "sync", "refresh", "absorb", "forget",
     "setup", "install", "uninstall", "disable", "version", "update",
     "restart", "enable", "status", "doctor", "serve", "_drift-plan",
-    "maintenance status", "maintenance recover",
     "search", "remember",
     "memory tier",
     "memory reclassify", "memory revert-correction",
@@ -58,8 +55,7 @@ _CLI_PATHS = (
 _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "store relocate": ("preview", "apply"),
     "memory reclassify": ("preview", "apply"),
-    "doctor": ("standard", "deep", "fix"),
-    "maintenance recover": ("preview", "apply"),
+    "doctor": ("standard", "deep"),
     "uninstall": ("preview", "host", "system"),
     "sync": (
         "manual", "auto", "off", "status",
@@ -148,14 +144,6 @@ INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
 
 _REPAIR_RECIPE_IDS = (
     "runtime.current-pointer.repair",
-    "daemon.pidfile.recover",
-    "daemon.stale-runtime.replace",
-    "host.sentinel-orphans.repair",
-    "host.templates.refresh",
-    "models.prepare",
-    "models.accelerator.promote",
-    "storage.plaintext-residue.purge",
-    "monitoring.breach.acknowledge",
 )
 
 REPAIR_OPERATION_TYPES: Mapping[str, str] = {
@@ -188,63 +176,10 @@ _REPAIR_AUTHORITY: Mapping[str, tuple[AuthorityClaim, ...]] = {
         (Authority.CANONICAL_STORE, Effect.MUTATE),
         (Authority.RUNTIME, Effect.REPLACE),
     ),
-    "daemon.pidfile.recover": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.CONTROL_PLANE, Effect.MUTATE),
-    ),
-    # Stops the proven stale listener; demand-start owns the relaunch from
-    # `runtime/current`. Process replacement remains a RUNTIME effect even
-    # though this recipe does not move the runtime pointer. The
-    # CANONICAL_STORE mutation is the repair engine's ledger commit.
-    "daemon.stale-runtime.replace": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.CONTROL_PLANE, Effect.MUTATE),
-        (Authority.RUNTIME, Effect.REPLACE),
-    ),
-    "host.sentinel-orphans.repair": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.CONFIGURATION, Effect.MUTATE),
-        (Authority.HOST_INTEGRATION, Effect.DESTROY),
-    ),
-    "host.templates.refresh": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.CONFIGURATION, Effect.MUTATE),
-        (Authority.HOST_INTEGRATION, Effect.MUTATE),
-    ),
-    "models.prepare": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.RUNTIME, Effect.MUTATE),
-    ),
-    "models.accelerator.promote": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.CONTROL_PLANE, Effect.MUTATE),
-        (Authority.CONFIGURATION, Effect.MUTATE),
-        (Authority.INDEX_GENERATION, Effect.REPLACE),
-        (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-        (Authority.RUNTIME, Effect.REPLACE),
-        (Authority.KEY_MATERIAL, Effect.OBSERVE),
-        (Authority.HOST_INTEGRATION, Effect.MUTATE),
-    ),
-    "storage.plaintext-residue.purge": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
-    ),
-    "monitoring.breach.acknowledge": _claims(
-        (Authority.CANONICAL_STORE, Effect.MUTATE),
-        (Authority.CONTROL_PLANE, Effect.MUTATE),
-    ),
 }
 
 _REPAIR_RESOURCE_CLASS: Mapping[str, str] = {
     "runtime.current-pointer.repair": "light",
-    "daemon.pidfile.recover": "light",
-    "daemon.stale-runtime.replace": "light",
-    "host.sentinel-orphans.repair": "heavy-io",
-    "host.templates.refresh": "heavy-io",
-    "models.prepare": "model-heavy",
-    "models.accelerator.promote": "model-heavy",
-    "storage.plaintext-residue.purge": "heavy-io",
-    "monitoring.breach.acknowledge": "light",
 }
 _OFFLINE_REPLACE_CLAIMS = _claims(
     (Authority.CONFIGURATION, Effect.OBSERVE),
@@ -360,7 +295,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Safe control-plane surfaces: admissible while maintenance is fenced.
     "version": _SAFE_OBSERVE,
     "status": _SAFE_OBSERVE,
-    "maintenance status": _SAFE_OBSERVE,
     "disable": _SAFE_CONTROL_MUTATE,
     "serve": _SAFE_CONTROL_MUTATE,
     "sync": {
@@ -428,10 +362,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             ),
         },
     },
-    "maintenance recover": {
-        "preview": _SAFE_CONTROL_MUTATE,
-        "apply": _SAFE_CONTROL_MUTATE,
-    },
     # Control-plane writers.
     "enable": _CONTROL_WRITE,
     # Read-only surfaces.
@@ -459,11 +389,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             (Authority.RUNTIME, Effect.MUTATE),
         ),
     },
-    "verify events": _READ,
-    "verify chain": _READ,
-    "verify inclusion": _READ,
-    "verify checkpoint": _READ,
-    "verify anchor": _READ,
     "search": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
@@ -585,11 +510,13 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "standard": {
             "claims": _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
-                (Authority.CANONICAL_STORE, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.OBSERVE),
                 (Authority.INDEX_GENERATION, Effect.OBSERVE),
                 (Authority.RUNTIME, Effect.OBSERVE),
                 (Authority.HOST_INTEGRATION, Effect.OBSERVE),
             ),
+            "safe": True,
+            "idempotency": Idempotency.READ_ONLY,
         },
         "deep": {
             "claims": _claims(
@@ -603,16 +530,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             ),
             "posture": Posture.RESTRICTED_READ,
             "resource": "heavy-io",
-        },
-        "fix": {
-            "claims": _claims(
-                (Authority.CONTROL_PLANE, Effect.MUTATE),
-                (Authority.CONFIGURATION, Effect.REPLACE),
-                (Authority.CANONICAL_STORE, Effect.MUTATE),
-                (Authority.INDEX_GENERATION, Effect.REPLACE),
-                (Authority.RUNTIME, Effect.REPLACE),
-                (Authority.HOST_INTEGRATION, Effect.MUTATE),
-            ),
         },
     },
     # Offline fenced operations.
@@ -1001,28 +918,17 @@ _READ_PERMITTED = _permits(
     (Authority.INDEX_GENERATION, Effect.OBSERVE),
 )
 _KILL_SWITCH_PERMITTED = _permits((Authority.CONTROL_PLANE, Effect.MUTATE))
-# Doctor appends its assurance evidence as it checks, so the read paths carry
-# a governed canonical-store mutation. That append is the record of the
-# inspection an operator runs a fenced installation to get; refusing it would
-# leave the diagnosis unprovable.
 _DOCTOR_STANDARD_PERMITTED = _permits(
     (Authority.CONFIGURATION, Effect.OBSERVE),
-    (Authority.CANONICAL_STORE, Effect.MUTATE),
+    (Authority.CANONICAL_STORE, Effect.OBSERVE),
     (Authority.INDEX_GENERATION, Effect.OBSERVE),
     (Authority.RUNTIME, Effect.OBSERVE),
     (Authority.HOST_INTEGRATION, Effect.OBSERVE),
 )
 _DOCTOR_DEEP_PERMITTED = _DOCTOR_STANDARD_PERMITTED | _permits(
+    (Authority.CANONICAL_STORE, Effect.MUTATE),
     (Authority.RECOVERY_ARTIFACT, Effect.OBSERVE),
     (Authority.KEY_MATERIAL, Effect.OBSERVE),
-)
-_DOCTOR_FIX_PERMITTED = _permits(
-    (Authority.CONTROL_PLANE, Effect.MUTATE),
-    (Authority.CONFIGURATION, Effect.REPLACE),
-    (Authority.CANONICAL_STORE, Effect.MUTATE),
-    (Authority.INDEX_GENERATION, Effect.REPLACE),
-    (Authority.RUNTIME, Effect.REPLACE),
-    (Authority.HOST_INTEGRATION, Effect.MUTATE),
 )
 _UPDATE_WHILE_DISABLED_PERMITTED = _permits(
     (Authority.CONTROL_PLANE, Effect.MUTATE),
@@ -1114,10 +1020,6 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
             _DOCTOR_STANDARD_PERMITTED,
         ),
         "daecore.cli.doctor.deep": WhileDisabledRule(_DOCTOR_DEEP_PERMITTED),
-        # Planning a repair is side-effect-free; executing one is not.
-        "daecore.cli.doctor.fix": WhileDisabledRule(
-            _DOCTOR_FIX_PERMITTED, condition="dry_run_only",
-        ),
         # Runtime replacement is the safe way out when the installed code can
         # no longer open already-upgraded data. Model preparation is part of
         # that replacement and cannot start the daemon or read user content.
@@ -1253,8 +1155,6 @@ def cli_entrypoint_path(args: Any) -> str:
         "store",
         "reports",
         "models",
-        "maintenance",
-        "verify",
         "memory",
     }:
         child = getattr(args, f"{cmd}_cmd", None)
@@ -1291,13 +1191,9 @@ def operation_type_for_cli(args: Any) -> str:
     if path == "memory reclassify":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if path == "doctor":
-        if bool(getattr(args, "fix", False)):
-            return f"{base}.fix"
         if bool(getattr(args, "deep", False)):
             return f"{base}.deep"
         return f"{base}.standard"
-    if path == "maintenance recover":
-        return f"{base}.apply" if bool(getattr(args, "apply", False)) else f"{base}.preview"
     if path == "uninstall":
         if bool(getattr(args, "dry_run", False)):
             return f"{base}.preview"

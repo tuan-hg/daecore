@@ -23,7 +23,7 @@ from daecore.assurance.providers import (
     ProviderResult,
     normalize_counts,
 )
-from daecore.assurance.repair.engine import RepairEngine, RepairSource
+from daecore.assurance.repair.engine import RepairEngine
 from daecore.time_utils import format_time, parse_time, utc_now
 
 
@@ -65,7 +65,7 @@ class AssuranceMonitor:
         intents: IntentRegistry | None = None,
         clock: Callable[[], datetime] = utc_now,
         repair_engine: RepairEngine | None = None,
-        repair_source: RepairSource = RepairSource.MONITOR,
+        integrity_owner: Any | None = None,
     ) -> None:
         self._catalog = catalog
         self._providers = providers
@@ -73,7 +73,7 @@ class AssuranceMonitor:
         self._intents = intents or IntentRegistry(0, {}, ())
         self._clock = clock
         self._repair_engine = repair_engine
-        self._repair_source = repair_source
+        self._integrity_owner = integrity_owner
         self._last_attempt: dict[str, datetime] = {}
         self._ephemeral_pending: set[str] = set()
 
@@ -401,6 +401,9 @@ class AssuranceMonitor:
         try:
             snapshot = self._persist_result(health, result, now=evaluated_at)
         except Exception:
+            # Integrity detection must survive the encrypted authority being
+            # the thing that failed. The owner writes its external sentinel
+            # before attempting the best-effort ledger projection.
             self._reconcile_provider_state(health, result)
             raise
         finding = self._reconcile_finding(health, snapshot)
@@ -495,10 +498,11 @@ class AssuranceMonitor:
         health: HealthContract,
         result: ProviderResult,
     ) -> None:
-        provider = self._providers.get(health.provider_id)
-        hook = getattr(provider, "reconcile_observation", None)
-        if callable(hook):
-            hook(result)
+        if self._integrity_owner is not None:
+            self._integrity_owner.reconcile_observation(
+                health_id=health.health_id,
+                result=result,
+            )
 
     def reconcile_all_freshness(self) -> tuple[HealthSnapshot, ...]:
         return tuple(
@@ -656,7 +660,6 @@ class AssuranceMonitor:
                 else str(payload["reason_code"])
             ),
             scope_ref=snapshot.scope_ref,
-            source=self._repair_source,
         )
 
     def record_event(self, event_name: str) -> tuple[str, ...]:

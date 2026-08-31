@@ -272,8 +272,8 @@ class RowShapeParityTests(unittest.TestCase):
     what the writer stores and what the reader deserialises would be a
     contract break even if both sides are consistent internally.
 
-    Mutation-lite: replacing assurance-ledger events / read_chain_anchors /
-    read_merkle_root with empty results would fail
+    Mutation-lite: replacing assurance-ledger events or read_merkle_root with
+    empty results would fail
     all non-None / len assertions immediately.
     """
 
@@ -298,15 +298,6 @@ class RowShapeParityTests(unittest.TestCase):
         'payload',
         'prev_hash',
         'event_hash',
-    })
-
-    _CHAIN_ANCHOR_KEYS = frozenset({
-        'anchor_id',
-        'timestamp',
-        'reason',
-        'prev_segment_id',
-        'new_segment_id',
-        'operator_note',
     })
 
     _MERKLE_ROOT_KEYS = frozenset({
@@ -363,84 +354,6 @@ class RowShapeParityTests(unittest.TestCase):
         finally:
             store.close()
 
-    def test_chain_anchor_row_has_exactly_documented_keys(self) -> None:
-        """read_chain_anchors returns dicts with exactly the anchor payload keys."""
-        from daecore.storage.meta_store import open_meta_store
-
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_chain_anchor(
-                anchor_id='anch-shape-001',
-                reason='post-forget-all-recovery',
-                new_segment_id='seg-002',
-                prev_segment_id='seg-001',
-                operator_note='test note',
-            )
-            anchors = store.read_chain_anchors()
-            self.assertEqual(len(anchors), 1)
-            actual_keys = frozenset(anchors[0].keys())
-            self.assertEqual(
-                actual_keys,
-                self._CHAIN_ANCHOR_KEYS,
-                f'Extra: {actual_keys - self._CHAIN_ANCHOR_KEYS}; '
-                f'Missing: {self._CHAIN_ANCHOR_KEYS - actual_keys}',
-            )
-        finally:
-            store.close()
-
-    def test_chain_anchor_since_filter_returns_subset(self) -> None:
-        """read_chain_anchors(since=...) filters by timestamp, not a no-op."""
-        from daecore.storage.meta_store import open_meta_store
-
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_chain_anchor(
-                anchor_id='anch-early',
-                reason='first',
-                new_segment_id='seg-001',
-                timestamp='2024-01-01T00:00:00Z',
-            )
-            store.append_chain_anchor(
-                anchor_id='anch-late',
-                reason='second',
-                new_segment_id='seg-002',
-                timestamp='2025-01-01T00:00:00Z',
-            )
-            # All
-            all_anchors = store.read_chain_anchors()
-            self.assertEqual(len(all_anchors), 2)
-            # Filtered: only after 2024-06-01 → should return only the late one
-            recent = store.read_chain_anchors(since='2024-06-01T00:00:00Z')
-            self.assertEqual(len(recent), 1)
-            self.assertEqual(recent[0]['anchor_id'], 'anch-late')
-        finally:
-            store.close()
-
-    def test_merkle_root_row_has_exactly_documented_keys(self) -> None:
-        """read_merkle_root returns a dict with exactly the documented key set."""
-        from daecore.storage.meta_store import open_meta_store
-
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_merkle_root(
-                segment_id='records.proj-x.seg-001',
-                source_table='records',
-                project_id='proj-x',
-                row_count=77,
-                merkle_root='ab' * 32,
-            )
-            result = store.read_merkle_root('records.proj-x.seg-001')
-            self.assertIsNotNone(result)
-            actual_keys = frozenset(result.keys())
-            self.assertEqual(
-                actual_keys,
-                self._MERKLE_ROOT_KEYS,
-                f'Extra: {actual_keys - self._MERKLE_ROOT_KEYS}; '
-                f'Missing: {self._MERKLE_ROOT_KEYS - actual_keys}',
-            )
-        finally:
-            store.close()
-
     def test_merkle_root_missing_returns_none(self) -> None:
         """read_merkle_root for a non-existent segment_id returns None, not an exception."""
         from daecore.storage.meta_store import open_meta_store
@@ -452,56 +365,41 @@ class RowShapeParityTests(unittest.TestCase):
         finally:
             store.close()
 
-    def test_list_merkle_roots_row_keys_match(self) -> None:
-        """list_merkle_roots rows have the same key set as read_merkle_root."""
+    def test_signed_boundary_has_exactly_documented_keys(self) -> None:
+        from daecore.assurance.events import AssuranceEventType
+        from daecore.assurance.integrity.transparency import (
+            derive_signing_seed,
+            write_signed_checkpoint,
+        )
         from daecore.storage.meta_store import open_meta_store
 
         store = open_meta_store(self._tmp, self._master)
         try:
-            store.append_merkle_root(
-                segment_id='events.proj-y.seg-001',
-                source_table='events',
-                project_id='proj-y',
-                row_count=10,
-                merkle_root='cc' * 32,
+            ledger = store.assurance_ledger()
+            ledger.append(
+                AssuranceEventType.DECISION_COMMITTED,
+                {'decision_kind': 'shape-test', 'outcome': 'accepted'},
+                correlation_id='shape-test',
             )
-            rows = store.list_merkle_roots()
-            self.assertEqual(len(rows), 1)
-            actual_keys = frozenset(rows[0].keys())
-            self.assertEqual(actual_keys, self._MERKLE_ROOT_KEYS)
-        finally:
-            store.close()
-
-    def test_checkpoint_row_has_documented_keys(self) -> None:
-        """read_checkpoints rows include segment_hashes as a dict (deserialized)."""
-        from daecore.storage.meta_store import open_meta_store
-
-        store = open_meta_store(self._tmp, self._master)
-        try:
-            store.append_checkpoint(
+            write_signed_checkpoint(
+                meta_store=store,
+                ledger=ledger,
+                signing_seed=derive_signing_seed(self._master),
                 checkpoint_id='ckpt-shape-001',
-                segment_hashes={'records.seg-001': 'a' * 64},
-                signature='ed25519:test-sig',
             )
-            rows = store.read_checkpoints()
-            self.assertEqual(len(rows), 1)
-            row = rows[0]
-            # Keys consumers index (from read_checkpoints + latest_checkpoint users)
-            expected_keys = frozenset({
-                'checkpoint_id',
-                'timestamp',
-                'segment_hashes',
-                'previous_checkpoint_hash',
-                'signature',
-            })
-            actual_keys = frozenset(row.keys())
+            root = store.read_merkle_root('assurance_ledger')
+            self.assertIsNotNone(root)
+            self.assertEqual(frozenset(root), self._MERKLE_ROOT_KEYS)
+            checkpoint = store.latest_checkpoint()
             self.assertEqual(
-                actual_keys, expected_keys,
-                f'Extra: {actual_keys - expected_keys}; Missing: {expected_keys - actual_keys}',
+                frozenset(checkpoint),
+                frozenset({
+                    'checkpoint_id', 'timestamp', 'segment_hashes',
+                    'previous_checkpoint_hash', 'signature',
+                }),
             )
-            # segment_hashes must be deserialized back to a dict
-            self.assertIsInstance(row['segment_hashes'], dict)
-            self.assertEqual(row['segment_hashes']['records.seg-001'], 'a' * 64)
+            self.assertIsInstance(checkpoint['segment_hashes'], dict)
+            self.assertIn('assurance_ledger', checkpoint['segment_hashes'])
         finally:
             store.close()
 

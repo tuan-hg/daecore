@@ -27,6 +27,7 @@ class AssuranceAuthority:
     key_verdict: Any
     meta_store: Any
     ledger: Any
+    integrity: Any
 
 
 def resolve_assurance_home(
@@ -61,8 +62,9 @@ def open_assurance_authority(
     config_override: Any | None = None,
     key_resolver=_resolve_key,
     store_opener=None,
+    read_only: bool = True,
 ) -> Iterator[AssuranceAuthority]:
-    """Open existing assurance state without creating or repairing anything."""
+    """Open existing assurance state without provisioning or repair."""
     home = resolve_assurance_home(home_dir, config_override)
     try:
         exists = (home / "meta.enc").is_file()
@@ -101,6 +103,7 @@ def open_assurance_authority(
             home,
             bytes(master_key),
             allow_provision=False,
+            read_only=read_only,
         )
         ledger = store.assurance_ledger()
         ledger.head()
@@ -113,7 +116,15 @@ def open_assurance_authority(
         ) from exc
 
     try:
-        yield AssuranceAuthority(home, key_verdict, store, ledger)
+        from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
+
+        integrity = AssuranceIntegrityOwner(
+            home=home,
+            ledger=ledger,
+            meta_store=store,
+            master_key=bytes(master_key),
+        )
+        yield AssuranceAuthority(home, key_verdict, store, ledger, integrity)
     finally:
         store.close()
 

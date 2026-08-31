@@ -242,25 +242,44 @@ def clear_daemon_residency_skip(config: Any) -> None:
 
 
 # --- Recovery adapter -------------------------------------------------------
-#
-# An interrupted offline refresh is recovered by attesting the CURRENT durable
-# index as the one proven continuation: the build kernel installs the rebuilt
-# generation with an atomic pointer flip and retains a resumable candidate on
-# failure, so the serving pointer is never torn. Refresh mutates no
-# canonical-store bytes, so there is no operation-owned journal to replay or
-# destroy — the shared journaled-continuation adapter cannot be reused because
-# its per-kind reason table does not (and here should not) carry this kind, so
-# this thin attest-current adapter stands in its place.
 
-_RESOURCE_ESCALATED_REFRESH_REASON = (
-    "a resource-escalated refresh installs the rebuilt index with an atomic "
-    "pointer flip and retains a resumable candidate on failure, so the "
-    "interrupted state is servable; rerun `daecore refresh --all` to converge"
-)
+
+def _verified_served_generation(config: Any) -> int:
+    """Return one schema-current, quick-checked served generation."""
+    from daecore import storage
+    from daecore.operations.recovery import OperationRecoveryError
+    from daecore.storage.index_generations import (
+        generation_path,
+        read_pointer,
+        verify_index_file,
+    )
+
+    pointer = read_pointer(config.index_path)
+    if pointer is None:
+        raise OperationRecoveryError(
+            "offline refresh recovery has no served index generation"
+        )
+    path = generation_path(config.index_path, pointer.generation)
+    try:
+        verify_index_file(path)
+        conn = storage.open_db_readonly(path, allow_wal=True)
+        try:
+            storage.verify_schema(
+                conn,
+                embed_dim=storage.infer_embed_dim(config.embedder_model),
+                embedder_model=config.embedder_model,
+            )
+        finally:
+            conn.close()
+    except Exception as exc:
+        raise OperationRecoveryError(
+            f"served index generation is not verifiable: {exc}"
+        ) from exc
+    return int(pointer.generation)
 
 
 class _ResourceEscalatedRefreshRecoveryAdapter:
-    """Attest the current durable index as the proven continuation."""
+    """Roll back before the flip or finish publication after the flip."""
 
     @staticmethod
     def inspect(config: Any, request):
@@ -277,19 +296,30 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
             OperationRecoveryPlan,
         )
 
+        if (
+            request.operation_type != "daecore.cli.refresh.offline"
+            or request.journal_kind != RESOURCE_ESCALATED_REFRESH_JOURNAL_KIND
+        ):
+            raise OperationRecoveryError(
+                "resource-escalated refresh recovery lineage is invalid"
+            )
         try:
             identity = capture_installation_identity(config)
-        except Exception as exc:  # noqa: BLE001 - surfaced as a recovery error
+        except Exception as exc:
             raise OperationRecoveryError(
                 "resource-escalated refresh recovery could not capture the "
                 f"installation identity: {exc}"
             ) from exc
+        current_identity = installation_identity_sha256(identity)
+        rolled_back = current_identity == request.frozen_identity_sha256
+        generation = None if rolled_back else _verified_served_generation(config)
         lineage = {
             "schema_version": 1,
             "operation_type": request.operation_type,
             "journal_kind": request.journal_kind,
             "journal_id": request.journal_id,
-            "continuation": "attest-current-rerun",
+            "continuation": "frozen-rollback" if rolled_back else "published-generation",
+            "generation": generation,
         }
         artifact_sha256 = hashlib.sha256(
             json.dumps(
@@ -301,15 +331,32 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
         ).hexdigest()
         return OperationRecoveryPlan(
             request=request,
-            disposition="roll_forward",
-            resume_phase="cutover",
-            expected_identity_sha256=installation_identity_sha256(identity),
+            disposition="roll_back" if rolled_back else "roll_forward",
+            resume_phase="rollback" if rolled_back else "cutover",
+            expected_identity_sha256=(
+                request.frozen_identity_sha256 if rolled_back else None
+            ),
             artifact_sha256=artifact_sha256,
-            reason=_RESOURCE_ESCALATED_REFRESH_REASON,
+            reason=(
+                "the serving identity still matches the sealed predecessor; "
+                "the uncommitted build can be rolled back"
+                if rolled_back
+                else "the atomic pointer selects one verified generation; "
+                "recovery finishes its publication and re-observes it"
+            ),
+            verification_mode=(
+                "preselected" if rolled_back else "post_commit_reobservation"
+            ),
         )
 
     @staticmethod
-    def apply(config: Any, plan, *, operation_context) -> None:
+    def apply(
+        config: Any,
+        plan,
+        *,
+        operation_context,
+        recovery_fence,
+    ) -> None:
         from daecore.operations.recovery import OperationRecoveryError
 
         if operation_context.descriptor.operation_type != plan.request.operation_type:
@@ -317,10 +364,60 @@ class _ResourceEscalatedRefreshRecoveryAdapter:
                 "resource-escalated refresh recovery context belongs to "
                 "another operation"
             )
-        # Attest-current: the durable index IS the continuation. The build
-        # kernel already retains the resumable candidate and never tore the
-        # serving pointer, so recovery mutates nothing here.
-        return None
+        del recovery_fence
+        if plan.disposition == "roll_back":
+            return
+        from daecore.retrieval.indexer import complete_interrupted_publication
+        from daecore.workspace.registry import load_registry
+
+        try:
+            outcome = complete_interrupted_publication(config, load_registry())
+        except Exception as exc:
+            raise OperationRecoveryError(
+                f"offline refresh publication recovery failed: {exc}"
+            ) from exc
+        if outcome is not None and not outcome.complete:
+            raise OperationRecoveryError(
+                "offline refresh publication still has unsettled source changes"
+            )
+
+    @staticmethod
+    def verify(config: Any, plan):
+        from daecore.daemon.maintenance.identity import capture_installation_identity
+        from daecore.daemon.maintenance.verification import (
+            installation_identity_sha256,
+            operation_evidence_sha256,
+        )
+        from daecore.operations.recovery import (
+            OperationRecoveryError,
+            OperationRecoveryVerification,
+        )
+
+        current = _ResourceEscalatedRefreshRecoveryAdapter.inspect(
+            config,
+            plan.request,
+        )
+        if (
+            current.disposition != plan.disposition
+            or current.artifact_sha256 != plan.artifact_sha256
+            or current.verification_mode != plan.verification_mode
+        ):
+            raise OperationRecoveryError(
+                "served index generation changed during recovery"
+            )
+        generation = _verified_served_generation(config)
+        identity_sha256 = installation_identity_sha256(
+            capture_installation_identity(config)
+        )
+        evidence = operation_evidence_sha256({
+            "schema_version": 1,
+            "journal_id": plan.request.journal_id,
+            "plan_sha256": plan.evidence_sha256,
+            "outcome": "offline-refresh-publication-converged",
+            "generation": generation,
+            "identity_sha256": identity_sha256,
+        })
+        return OperationRecoveryVerification(identity_sha256, evidence)
 
     @staticmethod
     def finalize(config: Any, plan, *, operation_context) -> None:

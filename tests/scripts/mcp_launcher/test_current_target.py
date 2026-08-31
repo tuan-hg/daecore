@@ -20,9 +20,8 @@ def _make_target_with_interpreter(
 ) -> tuple[Path, Path]:
     """Create a fake runtime target dir with a placeholder interpreter file.
 
-    When ``with_daecore`` is True (default), also creates the
-    ``site-packages/daecore/__init__.py`` marker that ``_target_has_daecore``
-    requires for defense-in-depth validation.
+    When ``with_daecore`` is True (default), also creates one complete
+    installed-distribution shape for defense-in-depth validation.
     """
     target = tmp_path / 'runtime' / label
     target.mkdir(parents=True)
@@ -32,11 +31,16 @@ def _make_target_with_interpreter(
     interp.write_text('#!fake-python\n')
     if with_daecore:
         if os.name == 'nt':
-            sp = target / 'Lib' / 'site-packages' / 'daecore'
+            site = target / 'Lib' / 'site-packages'
         else:
-            sp = target / 'lib' / 'python3.12' / 'site-packages' / 'daecore'
+            site = target / 'lib' / 'python3.12' / 'site-packages'
+        sp = site / 'daecore'
         sp.mkdir(parents=True)
         (sp / '__init__.py').write_text('# fake daecore package\n')
+        dist = site / 'daecore-99.99.99.dist-info'
+        dist.mkdir()
+        (dist / 'METADATA').write_text('Name: daecore\nVersion: 99.99.99\n')
+        (dist / 'RECORD').write_text('daecore/__init__.py,,\n')
     return target, interp
 
 

@@ -400,6 +400,15 @@ def render_daemon_spawn_refusal(
             ),
             **payload,
         }
+        if decision.mode is LifecycleMode.MAINTENANCE:
+            try:
+                from daecore.daemon.maintenance.status import read_maintenance_status
+
+                action = read_maintenance_status().action
+            except Exception:  # diagnostics must not hide the original refusal
+                action = None
+            if action is not None:
+                payload['action'] = action
     from daecore import term
     with term.suspend_live_output(stream=target):
         print(json.dumps(payload, sort_keys=True), file=target)

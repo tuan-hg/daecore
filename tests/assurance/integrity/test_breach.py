@@ -1,4 +1,4 @@
-"""Fail-closed breach sentinel and governed acknowledgement tests."""
+"""Fail-closed breach sentinel and trusted-restore recovery tests."""
 from __future__ import annotations
 
 import json
@@ -33,6 +33,37 @@ def _seed_breach(home: Path):
     return watcher, state
 
 
+def _recoverable_owner(tmp_path: Path):
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.assurance.integrity.proof import AssuranceIntegrityOwner
+    from daecore.assurance.integrity.transparency import (
+        derive_signing_seed,
+        write_signed_checkpoint,
+    )
+
+    store, ledger = _open_ledger(tmp_path)
+    ledger.append(
+        AssuranceEventType.DECISION_COMMITTED,
+        {"decision_kind": "trusted-restore-test", "outcome": "accepted"},
+        correlation_id="trusted-restore-test",
+    )
+    write_signed_checkpoint(
+        meta_store=store,
+        ledger=ledger,
+        signing_seed=derive_signing_seed(b"b" * 32),
+        checkpoint_id="trusted-restore-test",
+    )
+    watcher, _ = _seed_breach(tmp_path)
+    owner = AssuranceIntegrityOwner(
+        home=tmp_path,
+        ledger=ledger,
+        meta_store=store,
+        master_key=b"b" * 32,
+        watcher=watcher,
+    )
+    return store, ledger, watcher, owner
+
+
 def test_default_state_is_healthy_and_recall_is_allowed(tmp_path: Path) -> None:
     from daecore.assurance.integrity.breach import BreachWatcher
 
@@ -53,6 +84,21 @@ def test_unreadable_sentinel_fails_closed(tmp_path: Path) -> None:
 
     assert state.active is True
     assert state.kind == BreachKind.SCHEMA_VALIDATION
+
+
+@pytest.mark.parametrize("payload", ['[]', '{"active": false}'])
+def test_existing_sentinel_cannot_claim_a_healthy_gate(
+    tmp_path: Path,
+    payload: str,
+) -> None:
+    from daecore.assurance.integrity.breach import (
+        BREACH_SENTINEL_FILENAME,
+        BreachWatcher,
+    )
+
+    (tmp_path / BREACH_SENTINEL_FILENAME).write_text(payload, encoding="utf-8")
+
+    assert BreachWatcher(tmp_path).current_state().active is True
 
 
 def test_integrity_failure_records_only_a_stable_reason_code(tmp_path: Path) -> None:
@@ -80,68 +126,120 @@ def test_breach_state_round_trips_through_atomic_sentinel(tmp_path: Path) -> Non
     assert not watcher.sentinel_path.with_name(watcher.sentinel_path.name + ".tmp").exists()
 
 
-@pytest.mark.parametrize("raises", [False, True])
-def test_page_integrity_failure_opens_breach(tmp_path: Path, raises: bool) -> None:
+def test_unwritable_sentinel_latches_the_process_gate(tmp_path: Path) -> None:
+    from daecore.assurance.integrity.breach import (
+        _VOLATILE_BREACH_LOCK,
+        _VOLATILE_BREACHES,
+        BreachRefusedError,
+        BreachWatcher,
+    )
+
+    fallback = tmp_path.parent / "control" / "breach.json"
+    watcher = BreachWatcher(tmp_path, fallback_path=fallback)
+    original_write = Path.write_text
+
+    def refuse_sentinel(path: Path, *args, **kwargs):
+        if path.name == ".breach_active.tmp":
+            raise PermissionError("sentinel is unwritable")
+        return original_write(path, *args, **kwargs)
+
+    with patch("pathlib.Path.write_text", refuse_sentinel):
+        with pytest.raises(PermissionError, match="sentinel is unwritable"):
+            watcher.record_integrity_failure("assurance_integrity_failed")
+
+    replacement = BreachWatcher(tmp_path)
+    assert replacement.current_state().active is True
+    with pytest.raises(BreachRefusedError):
+        replacement.assert_recall_allowed()
+
+    assert fallback.is_file()
+    with _VOLATILE_BREACH_LOCK:
+        _VOLATILE_BREACHES.pop(watcher._volatile_key(), None)
+    restarted = BreachWatcher(tmp_path, fallback_path=fallback)
+    assert restarted.current_state().active is True
+    with pytest.raises(BreachRefusedError):
+        restarted.assert_recall_allowed()
+
+    assert restarted.clear_verified_recovery().active is False
+    assert not fallback.exists()
+    restarted.assert_recall_allowed()
+
+
+def test_page_integrity_failure_opens_breach(tmp_path: Path) -> None:
     from daecore.assurance.integrity.breach import BreachKind, BreachWatcher
 
-    def verifier(_connection):
-        if raises:
-            raise RuntimeError("cipher check failed")
-        return False
-
-    state = BreachWatcher(tmp_path).check_page_checksum(
-        None,
-        verifier=verifier,
-        affected_path="store.enc",
+    state = BreachWatcher(tmp_path).record_page_integrity_failure(
+        "storage_breach_detected",
     )
 
     assert state.kind == BreachKind.PAGE_CHECKSUM_MISMATCH
-    assert state.affected_paths == ("store.enc",)
+    assert state.detail == "storage_breach_detected"
 
 
 def test_active_breach_refuses_recall_with_public_repair_command(tmp_path: Path) -> None:
     from daecore.assurance.integrity.breach import BreachRefusedError
 
     watcher, _ = _seed_breach(tmp_path)
-    with pytest.raises(BreachRefusedError, match=r"daecore doctor --fix"):
+    with pytest.raises(BreachRefusedError, match=r"daecore doctor --deep"):
         watcher.assert_recall_allowed()
 
 
-def test_acknowledgement_is_durable_before_sentinel_is_cleared(tmp_path: Path) -> None:
-    from daecore.assurance.events import AssuranceEventType
-
-    watcher, previous = _seed_breach(tmp_path)
-    store, ledger = _open_ledger(tmp_path)
-    observed_event_counts: list[int] = []
+def test_trusted_restore_clears_only_after_the_restored_ledger_verifies(
+    tmp_path: Path,
+) -> None:
+    store, ledger, watcher, owner = _recoverable_owner(tmp_path)
+    observed_heads: list[int] = []
     original_unlink = Path.unlink
 
     def observe_unlink(path: Path, *args, **kwargs):
-        observed_event_counts.append(len(ledger.events()))
+        observed_heads.append(ledger.verify_integrity().sequence)
         return original_unlink(path, *args, **kwargs)
 
     try:
         with patch("pathlib.Path.unlink", observe_unlink):
-            acknowledged = watcher.acknowledge_assurance(ledger=ledger)
+            proof = owner.clear_after_trusted_restore()
 
-        assert observed_event_counts == [1]
-        assert acknowledged.active is False
-        assert acknowledged.kind == previous.kind
+        assert observed_heads == [1]
+        assert proof.ok
         assert watcher.current_state().active is False
-        events = ledger.events()
-        assert [event.event_type for event in events] == [
-            AssuranceEventType.BREACH_ACKNOWLEDGED
-        ]
-        assert events[0].payload["reason_code"] == "operator_reviewed"
-        ledger.verify_integrity()
+        assert len(ledger.events()) == 1
     finally:
         store.close()
 
 
-def test_failed_sentinel_clear_remains_loud_and_retry_is_idempotent(tmp_path: Path) -> None:
+def test_restored_ledger_with_an_open_breach_keeps_the_sentinel(
+    tmp_path: Path,
+) -> None:
+    from daecore.assurance.events import AssuranceEventType
+
+    store, ledger, watcher, owner = _recoverable_owner(tmp_path)
+    try:
+        ledger.append(
+            AssuranceEventType.BREACH_OPENED,
+            {
+                "issue_key": "integrity.breach",
+                "state": "open",
+                "reason_code": "breach_active",
+                "evidence_digest": "e" * 64,
+            },
+            correlation_id="breach-test",
+        )
+
+        proof = owner.clear_after_trusted_restore()
+
+        assert not proof.ok
+        assert proof.reason_code == "breach_active"
+        assert watcher.current_state().active is True
+    finally:
+        store.close()
+
+
+def test_failed_trusted_restore_clear_remains_loud_and_retry_is_idempotent(
+    tmp_path: Path,
+) -> None:
     from daecore.assurance.integrity.breach import BREACH_SENTINEL_FILENAME
 
-    watcher, _ = _seed_breach(tmp_path)
-    store, ledger = _open_ledger(tmp_path)
+    store, ledger, watcher, owner = _recoverable_owner(tmp_path)
     original_unlink = Path.unlink
 
     def blocked_unlink(path: Path, *args, **kwargs):
@@ -151,11 +249,11 @@ def test_failed_sentinel_clear_remains_loud_and_retry_is_idempotent(tmp_path: Pa
 
     try:
         with patch("pathlib.Path.unlink", blocked_unlink):
-            with pytest.raises(RuntimeError, match="sentinel remains active"):
-                watcher.acknowledge_assurance(ledger=ledger)
+            with pytest.raises(RuntimeError, match="trusted restore"):
+                owner.clear_after_trusted_restore()
         assert watcher.current_state().active is True
 
-        watcher.acknowledge_assurance(ledger=ledger)
+        assert owner.clear_after_trusted_restore().ok
         assert watcher.current_state().active is False
         assert len(ledger.events()) == 1
         ledger.verify_integrity()
@@ -163,13 +261,15 @@ def test_failed_sentinel_clear_remains_loud_and_retry_is_idempotent(tmp_path: Pa
         store.close()
 
 
-def test_acknowledgement_is_a_noop_when_both_states_are_healthy(tmp_path: Path) -> None:
-    from daecore.assurance.integrity.breach import BreachWatcher
-
-    store, ledger = _open_ledger(tmp_path)
+def test_trusted_restore_clear_is_a_noop_when_the_sentinel_is_absent(
+    tmp_path: Path,
+) -> None:
+    store, ledger, watcher, owner = _recoverable_owner(tmp_path)
+    watcher.sentinel_path.unlink()
     try:
-        state = BreachWatcher(tmp_path).acknowledge_assurance(ledger=ledger)
-        assert state.active is False
-        assert not ledger.events()
+        proof = owner.clear_after_trusted_restore()
+        assert proof.ok
+        assert watcher.current_state().active is False
+        assert len(ledger.events()) == 1
     finally:
         store.close()

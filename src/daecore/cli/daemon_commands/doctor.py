@@ -1,11 +1,11 @@
-"""Public Doctor command routing for standard, repair, and Deep tiers."""
+"""Public diagnosis-only routing for standard and Deep Doctor."""
 from __future__ import annotations
 
 import sys
 import time
 
 from daecore import term
-from daecore.cli import data, exit_codes, machine
+from daecore.cli import data, exit_codes
 from daecore.doctor.standard.contracts import (
     DOCTOR_JSON_SCHEMA_VERSION,
     DoctorVerdict,
@@ -19,6 +19,9 @@ def _emit_failed_json(
     *,
     duration_ms: int,
     tier: str = "standard",
+    reason_code: str | None = None,
+    owner: str | None = None,
+    action: str | None = None,
 ) -> None:
     payload = {
         "schema_version": DOCTOR_JSON_SCHEMA_VERSION,
@@ -28,55 +31,66 @@ def _emit_failed_json(
         "verdict": "failed",
         "evidence_persisted": False,
         "areas": [],
-        "repairs": [],
         "duration_ms": max(0, duration_ms),
         "error": str(exc),
     }
+    if reason_code is not None or owner is not None or action is not None:
+        payload["blocker"] = {
+            "reason_code": reason_code,
+            "owner": owner,
+            "action": action,
+        }
+    if tier == "deep":
+        # Admission and outer-boundary failures happen before a campaign can
+        # mint a scan identity. Keep the schema-4 Deep shape stable while
+        # representing that missing identity honestly instead of fabricating
+        # a sealed DeepDoctorResult.
+        payload["scan"] = {
+            "scan_id": None,
+            "completeness": "interrupted",
+            "baseline_digest": None,
+            "seal_digest": None,
+            "providers": [],
+            "started_at": None,
+            "ended_at": None,
+        }
     data.emit_json(payload, stream=sys.stdout)
 
 
-def cmd_doctor(args, *, config_override=None, connected: bool = False) -> int:
-    """Run the fixed nine-area standard Doctor or the explicit repair inbox."""
-    deep = bool(getattr(args, "deep", False))
-    fix = bool(getattr(args, "fix", False))
-    no_repair = bool(getattr(args, "no_repair", False))
-    assume_yes = bool(getattr(args, "yes", False))
-    dry_run = bool(getattr(args, "dry_run", False))
-    usage_error = None
-    if deep and fix:
-        usage_error = "--deep cannot be combined with --fix"
-    elif no_repair and not deep:
-        usage_error = "--no-repair requires --deep"
-    elif assume_yes and not fix:
-        usage_error = "--yes requires --fix"
-    elif dry_run and not fix:
-        usage_error = "--dry-run requires --fix"
-    if usage_error is not None:
-        if bool(getattr(args, "json", False)):
-            machine.emit_error(
-                usage_error,
-                schema_version=DOCTOR_JSON_SCHEMA_VERSION,
+def render_deep_admission_refusal(args, refusal) -> int:
+    """Render a busy Deep campaign as a typed immediate result."""
+    owner = refusal.blocked_by or "operation control"
+    if bool(getattr(args, "json", False)):
+        _emit_failed_json(
+            RuntimeError(refusal.reason),
+            duration_ms=0,
+            tier="deep",
+            reason_code=refusal.code,
+            owner=owner,
+            action=refusal.recovery_action,
+        )
+    else:
+        term.header("Daecore Doctor --deep", stream=sys.stdout)
+        term.step(
+            "warn",
+            "complete diagnosis is unavailable",
+            detail=f"{refusal.reason}; owner: {owner}",
+            stream=sys.stdout,
+        )
+        if refusal.recovery_action:
+            term.step(
+                "info",
+                "action",
+                detail=refusal.recovery_action,
+                stream=sys.stdout,
             )
-        else:
-            term.step("fail", usage_error, stream=sys.stderr)
-        return exit_codes.USAGE
+        term.summary("Deep Doctor did not wait", ok=None, stream=sys.stdout)
+    return exit_codes.FAILED
 
-    if bool(getattr(args, "json", False)) and fix:
-        machine.emit_error(
-            "--fix cannot be combined with --json; run `daecore doctor --fix` "
-            "without --json.",
-            schema_version=DOCTOR_JSON_SCHEMA_VERSION,
-        )
-        return exit_codes.USAGE
-    if fix:
-        from daecore.doctor.repair import run_repair_inbox
 
-        succeeded = run_repair_inbox(
-            config_override=config_override,
-            assume_yes=assume_yes,
-            dry_run=dry_run,
-        )
-        return exit_codes.OK if succeeded else exit_codes.FAILED
+def cmd_doctor(args, *, config_override=None, connected: bool = False) -> int:
+    """Run the fixed nine-area standard Doctor or one complete campaign."""
+    deep = bool(getattr(args, "deep", False))
 
     if deep:
         from daecore.doctor.deep import render_human as render_deep_human
@@ -87,7 +101,6 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False) -> int:
         try:
             result = run_deep_doctor(
                 config_override=config_override,
-                repair_admission_enabled=not no_repair,
                 show_progress=not bool(getattr(args, "json", False)),
             )
         except Exception as exc:  # noqa: BLE001 - preserve one valid CLI boundary
@@ -162,4 +175,4 @@ def cmd_doctor(args, *, config_override=None, connected: bool = False) -> int:
     )
 
 
-__all__ = ["cmd_doctor"]
+__all__ = ["cmd_doctor", "render_deep_admission_refusal"]

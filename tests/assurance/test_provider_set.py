@@ -8,24 +8,23 @@ def test_production_provider_set_exactly_matches_the_compiled_catalog(tmp_path) 
     from daecore.assurance.provider_set import build_assurance_provider_set
     from daecore.observability.assurance_provider import EventSchemaDeepProvider
 
-    class Registry:
-        def ids(self):
-            return ()
-
     catalog = build_builtin_catalog()
+    integrity_owner = SimpleNamespace()
     providers = build_assurance_provider_set(
         home=tmp_path,
         config=SimpleNamespace(index_path=tmp_path / "index.db"),
         key_verdict=SimpleNamespace(key=b"k" * 32),
+        meta_store=SimpleNamespace(),
         ledger=SimpleNamespace(),
         catalog=catalog,
-        repair_registry=Registry(),
         checkpoint_engine=SimpleNamespace(),
+        integrity_owner=integrity_owner,
         workspace_count=0,
     )
 
     assert providers.observations.ids() == catalog.provider_ids
     assert providers.deep.ids() == catalog.provider_ids
+    assert providers.integrity is integrity_owner
     assert isinstance(
         providers.deep.require("observability.event-schema.provider"),
         EventSchemaDeepProvider,
@@ -36,23 +35,21 @@ def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
     from daecore.assurance.builtin import build_builtin_catalog
     from daecore.assurance.provider_set import build_assurance_provider_set
 
-    class Registry:
-        def ids(self):
-            return ()
-
     home = tmp_path / "home"
     store = home / "projects" / "default" / "store.enc"
     store.parent.mkdir(parents=True)
     store.write_bytes(b"encrypted-store")
     catalog = build_builtin_catalog()
+    integrity_owner = SimpleNamespace()
     providers = build_assurance_provider_set(
         home=home,
         config=SimpleNamespace(index_path=home / "index.db"),
         key_verdict=SimpleNamespace(key=b"k" * 32),
+        meta_store=SimpleNamespace(),
         ledger=SimpleNamespace(),
         catalog=catalog,
-        repair_registry=Registry(),
         checkpoint_engine=SimpleNamespace(),
+        integrity_owner=integrity_owner,
         workspace_count=0,
     )
     provider = providers.deep.require("storage.integrity-signals.provider")

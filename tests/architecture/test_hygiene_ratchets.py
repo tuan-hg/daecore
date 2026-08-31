@@ -1,9 +1,8 @@
 """Test-portfolio hygiene ratchets.
 
-Size guard: ordinary test modules may grow up to a 1,200-line ceiling.  The
-baseline contains only inherited files already above that ceiling; those may
-shrink or hold, but never grow.  This keeps genuine legacy debt moving down
-without forcing healthy suites into artificial one-test sibling modules.
+Size observation: test modules above 1,200 lines, or inherited large modules
+that grow past their recorded size, emit a review warning. They do not fail the
+suite or dictate how a cohesive behavioral test should be split.
 
 Placement: every ``tests/<pkg>/`` directory maps to a ``src/daecore/<pkg>``
 package, an infrastructure-tier exemption, or an explicit semantic mapping.
@@ -25,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import json
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,7 +32,7 @@ from tests import conftest as root_conftest
 from tests.architecture import _census
 
 _BASELINE_PATH = Path(__file__).parent / '_baselines' / 'test_file_lines.json'
-TEST_FILE_LINE_CEILING = 1200
+TEST_FILE_REVIEW_THRESHOLD = 1200
 
 INFRASTRUCTURE_EXEMPT_DIRS = frozenset({
     '_helpers',       # shared cross-directory fixtures
@@ -45,38 +45,21 @@ INFRASTRUCTURE_EXEMPT_DIRS = frozenset({
 })
 
 
-def test_file_size_ratchet():
+def test_file_size_observation():
+    """Warn about unusual growth without dictating test-module structure."""
     legacy_oversized = json.loads(_BASELINE_PATH.read_text(encoding='utf-8'))
-    invalid_baseline = {
-        path: limit
-        for path, limit in legacy_oversized.items()
-        if limit <= TEST_FILE_LINE_CEILING
-    }
-    assert not invalid_baseline, (
-        'test-file baseline is only for inherited files above the ordinary '
-        f'{TEST_FILE_LINE_CEILING}-line ceiling: {invalid_baseline}'
-    )
-
     current = _census.physical_line_counts()
-    stale_or_repaid = sorted(
-        path
-        for path in legacy_oversized
-        if path not in current or current[path] <= TEST_FILE_LINE_CEILING
-    )
-    assert not stale_or_repaid, (
-        'remove baseline rows when an oversized test is deleted or repays its '
-        f'debt below {TEST_FILE_LINE_CEILING} lines: {stale_or_repaid}'
-    )
-    over = []
+    growth = []
     for path, lines in sorted(current.items()):
-        limit = legacy_oversized.get(path, TEST_FILE_LINE_CEILING)
+        limit = legacy_oversized.get(path, TEST_FILE_REVIEW_THRESHOLD)
         if lines > limit:
-            over.append(f'{path}: {lines} > {limit}')
-    assert not over, (
-        'test-file size guard: a file crossed the ordinary ceiling or an '
-        'inherited oversized file grew past its recorded limit:\n'
-        + '\n'.join(over)
-    )
+            growth.append(f'{path}: {lines} > {limit}')
+    if growth:
+        warnings.warn(
+            'test-file size observation; review cohesion when convenient:\n'
+            + '\n'.join(growth),
+            stacklevel=1,
+        )
 
 
 def test_directory_placement():
@@ -130,12 +113,6 @@ def test_no_same_scope_duplicate_test_names():
 
 
 DUPLICATE_BODY_DEFERRALS = {
-    (
-        'tests/daemon/test_daemon_status_residency.py::'
-        'test_fmt_model_residency_all_cold',
-        'tests/daemon/test_daemon_status_residency.py::'
-        'test_fmt_model_residency_does_not_count_searcher_as_a_model',
-    ): 'The daemon status and residency presentation pass owns this pair.',
     (
         'tests/eval/test_classifier_workspace_structure.py::'
         'test_classifier_workspace_has_semantic_subpackages',

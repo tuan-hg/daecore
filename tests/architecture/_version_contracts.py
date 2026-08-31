@@ -181,6 +181,19 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_status_doctor_json_contract.py', rows={
+            'src/daecore/status.py:STATUS_SCHEMA_VERSION': 'cli.status-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/assurance/test_reporting.py', rows={
+            'src/daecore/assurance/reporting.py:ASSURANCE_REPORT_SCHEMA_VERSION':
+                'reports.assurance-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_remember_command.py', rows={
             'src/daecore/cli/memory_commands/remember.py:REMEMBER_RESULT_SCHEMA_VERSION':
                 'cli.remember-result',
@@ -392,7 +405,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'assurance.event',
             'src/daecore/assurance/intent.py:INTENT_SCHEMA_VERSION':
                 'assurance.intent',
-            'src/daecore/cli/daemon_commands/status.py:_STATUS_JSON_SCHEMA': 'cli.status',
             'src/daecore/daemon/drift_state.py:SNAPSHOT_SCHEMA_VERSION':
                 'daemon.drift-snapshot',
             'src/daecore/daemon/lifecycle_gate.py:_SCHEMA_VERSION':
@@ -580,16 +592,14 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/assurance/contracts.py:reader:declaration_version=1': 1,
         'src/daecore/assurance/control.py:constructor:declaration_version=1': 1,
         "src/daecore/assurance/control_provider.py:default:provider_version='1'": 1,
-        'src/daecore/assurance/reporting.py:writer:schema_version=1': 2,
         'src/daecore/backup/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/backup/checkpoint/provider.py:default:provider_version='1'": 2,
-        'src/daecore/cli/report_commands/assurance.py:writer:schema_version=1': 1,
         'src/daecore/config/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/config/assurance_provider.py:default:provider_version='1'": 1,
         'src/daecore/daemon/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/daemon/assurance_provider.py:default:provider_version='1'": 2,
         'src/daecore/daemon/maintenance/adjudication.py:writer:schema_version=1': 6,
-        'src/daecore/daemon/maintenance/continuation.py:writer:schema_version=1': 1,
+        'src/daecore/daemon/maintenance/continuation.py:writer:schema_version=1': 2,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='absent'": 1,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='locked'": 1,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='unreadable'": 1,
@@ -604,7 +614,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/observability/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/operations/contract.py:default:schema_version=1': 1,
         'src/daecore/operations/recovery.py:writer:schema_version=1': 2,
-        'src/daecore/operations/resource_posture.py:writer:schema_version=1': 1,
+        'src/daecore/operations/resource_posture.py:writer:schema_version=1': 2,
         'src/daecore/retrieval/assurance.py:constructor:declaration_version=1': 1,
         "src/daecore/retrieval/assurance_provider.py:default:provider_version='2'": 1,
         'src/daecore/setup/assurance.py:constructor:declaration_version=1': 1,

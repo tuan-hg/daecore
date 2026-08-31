@@ -1,4 +1,4 @@
-"""Public standard-Doctor command and schema-3 output contract."""
+"""Public standard-Doctor command and schema-4 output contract."""
 from __future__ import annotations
 
 import json
@@ -13,10 +13,8 @@ from daecore.doctor.standard.engine import assemble_standard_result
 def _args(**overrides) -> Namespace:
     values = {
         "json": True,
-        "fix": False,
         "verbose": False,
-        "yes": False,
-        "dry_run": False,
+        "deep": False,
         "project_root": None,
     }
     values.update(overrides)
@@ -49,7 +47,7 @@ def test_doctor_json_emits_schema_three_without_legacy_ok(monkeypatch, capsys) -
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.OK
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == 4
     assert payload["completed"] is True
     assert payload["verdict"] == "pass"
     assert payload["evidence_persisted"] is True

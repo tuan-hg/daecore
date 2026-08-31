@@ -8,7 +8,7 @@ from enum import Enum
 from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.providers import ObservationVerdict, normalize_counts
 
-DOCTOR_JSON_SCHEMA_VERSION = 3
+DOCTOR_JSON_SCHEMA_VERSION = 4
 
 
 class DoctorVerdict(str, Enum):
@@ -44,15 +44,6 @@ class FindingResult:
 
 
 @dataclass(frozen=True, slots=True)
-class RepairResult:
-    recipe: str
-    state: str
-
-    def as_dict(self) -> dict[str, str]:
-        return {"recipe": self.recipe, "state": self.state}
-
-
-@dataclass(frozen=True, slots=True)
 class CheckResult:
     check_id: str
     name: str
@@ -60,11 +51,11 @@ class CheckResult:
     verdict: DoctorVerdict
     reason_code: str | None = None
     message: str | None = None
+    action: str | None = None
     evidence_digest: str | None = None
     observed_at: str | None = None
     counts: Mapping[str, int] = field(default_factory=dict)
     findings: tuple[FindingResult, ...] = ()
-    repairs: tuple[RepairResult, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.check_id.strip() or not self.name.strip():
@@ -77,11 +68,11 @@ class CheckResult:
             "name": self.name,
             "verdict": self.verdict.value,
             "reason_code": self.reason_code,
+            "action": self.action,
             "evidence_digest": self.evidence_digest,
             "observed_at": self.observed_at,
             "counts": dict(self.counts),
             "findings": [finding.as_dict() for finding in self.findings],
-            "repairs": [repair.as_dict() for repair in self.repairs],
         }
 
 
@@ -105,7 +96,6 @@ class DoctorResult:
     verdict: DoctorVerdict
     evidence_persisted: bool
     areas: tuple[AreaResult, ...]
-    repairs: tuple[RepairResult, ...]
     duration_ms: int
     tier: str = "standard"
 
@@ -129,7 +119,6 @@ class DoctorResult:
             "verdict": self.verdict.value,
             "evidence_persisted": self.evidence_persisted,
             "areas": [area.as_dict() for area in self.areas],
-            "repairs": [repair.as_dict() for repair in self.repairs],
             "duration_ms": self.duration_ms,
         }
 
@@ -141,6 +130,5 @@ __all__ = [
     "DoctorResult",
     "DoctorVerdict",
     "FindingResult",
-    "RepairResult",
     "doctor_verdict",
 ]

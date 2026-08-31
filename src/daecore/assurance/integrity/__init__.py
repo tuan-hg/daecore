@@ -7,6 +7,12 @@ from daecore.assurance.integrity.breach import (
     BreachState,
     BreachWatcher,
 )
+from daecore.assurance.integrity.proof import (
+    AssuranceIntegrityOwner,
+    IntegrityProof,
+    IntegrityProofLevel,
+    IntegrityProofVerdict,
+)
 
 __all__ = [
     "BREACH_SENTINEL_FILENAME",
@@ -14,4 +20,8 @@ __all__ = [
     "BreachRefusedError",
     "BreachState",
     "BreachWatcher",
+    "AssuranceIntegrityOwner",
+    "IntegrityProof",
+    "IntegrityProofLevel",
+    "IntegrityProofVerdict",
 ]

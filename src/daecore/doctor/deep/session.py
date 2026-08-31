@@ -23,8 +23,6 @@ from daecore.assurance.provider_set import (
     build_assurance_provider_set,
     load_assurance_runtime_context,
 )
-from daecore.assurance.repair.builtin import build_builtin_repair_registry
-from daecore.assurance.repair.engine import RepairEngine, RepairSource
 from daecore.backup.checkpoint import CanonicalCheckpointEngine
 from daecore.doctor.deep.contracts import (
     DeepDoctorResult,
@@ -37,6 +35,7 @@ from daecore.doctor.deep.identity import DeepSubjectIdentity
 from daecore.doctor.deep.render import deep_progress_factory
 from daecore.doctor.deep.runner import DeepCampaignRunner
 from daecore.doctor.deep.store import DeepReceiptStore
+from daecore.doctor.guidance import action_for_reason
 from daecore.doctor.standard.contracts import CheckResult, DoctorVerdict
 from daecore.doctor.standard.engine import assemble_standard_result
 from daecore.time_utils import utc_now
@@ -61,8 +60,9 @@ def _unsealed_result(
     *,
     home: Path,
     reason_code: str,
+    owner: str,
+    action: str | None,
     completeness: ScanCompleteness,
-    repair_admission_enabled: bool,
     started_at: datetime,
     started_monotonic: float,
 ) -> DeepDoctorResult:
@@ -101,6 +101,7 @@ def _unsealed_result(
             area=proof.area,
             verdict=DoctorVerdict.FAILED,
             reason_code=reason_code,
+            action=action_for_reason(reason_code),
         )
         for proof in proofs
     )
@@ -128,7 +129,6 @@ def _unsealed_result(
         providers=records,
         started_at=started_at,
         ended_at=ended_at,
-        repair_admission_enabled=repair_admission_enabled,
     )
     completed = completeness is ScanCompleteness.PARTIAL
     return DeepDoctorResult(
@@ -136,9 +136,13 @@ def _unsealed_result(
         verdict=DoctorVerdict.FAILED,
         evidence_persisted=False,
         areas=standard.areas,
-        repairs=(),
         duration_ms=duration_ms,
         scan=scan,
+        blocker={
+            "reason_code": reason_code,
+            "owner": owner,
+            "action": action,
+        },
     )
 
 
@@ -146,7 +150,6 @@ def run_deep_doctor(
     *,
     home_dir: Path | str | None = None,
     config_override: Any | None = None,
-    repair_admission_enabled: bool = True,
     show_progress: bool = True,
     scratch_root: Path | str | None = None,
 ) -> DeepDoctorResult:
@@ -161,6 +164,7 @@ def run_deep_doctor(
         authority_context = open_assurance_authority(
             home_dir=home,
             config_override=config,
+            read_only=False,
         )
         with authority_context as authority:
             from daecore.daemon.filelock import acquire_held_lock
@@ -173,29 +177,16 @@ def run_deep_doctor(
                     catalog,
                     home=home,
                     reason_code="deep_scan_busy",
+                    owner="Deep Doctor campaign",
+                    action=(
+                        "Run `daecore doctor --deep` again after the active "
+                        "campaign finishes."
+                    ),
                     completeness=ScanCompleteness.INTERRUPTED,
-                    repair_admission_enabled=repair_admission_enabled,
                     started_at=started_at,
                     started_monotonic=started_monotonic,
                 )
-            repair_lease = None
             try:
-                repair_lease = acquire_held_lock(
-                    state_dir / "assurance-repair-worker.lock"
-                )
-                if repair_lease is None:
-                    return _unsealed_result(
-                        catalog,
-                        home=home,
-                        reason_code="repair_execution_active",
-                        completeness=ScanCompleteness.INTERRUPTED,
-                        repair_admission_enabled=repair_admission_enabled,
-                        started_at=started_at,
-                        started_monotonic=started_monotonic,
-                    )
-
-                repair_registry = build_builtin_repair_registry()
-                repair_engine = RepairEngine(authority.ledger, repair_registry)
                 checkpoint_engine = CanonicalCheckpointEngine(
                     home,
                     bytes(authority.key_verdict.key),
@@ -204,10 +195,11 @@ def run_deep_doctor(
                     home=home,
                     config=config,
                     key_verdict=authority.key_verdict,
+                    meta_store=authority.meta_store,
                     ledger=authority.ledger,
                     catalog=catalog,
-                    repair_registry=repair_registry,
                     checkpoint_engine=checkpoint_engine,
+                    integrity_owner=authority.integrity,
                     workspace_count=runtime_context.workspace_count,
                     scratch_root=scratch_root,
                 )
@@ -219,14 +211,14 @@ def run_deep_doctor(
                         home,
                         catalog.capabilities.values(),
                     ),
-                    repair_engine=repair_engine,
-                    repair_source=RepairSource.DEEP,
+                    integrity_owner=authority.integrity,
                 )
                 store = DeepReceiptStore(
                     authority.meta_store,
                     authority.ledger,
                     monitor,
                     master_key=bytes(authority.key_verdict.key),
+                    integrity_owner=authority.integrity,
                 )
                 index_base = Path(
                     getattr(config, "index_path", home / "index.db")
@@ -239,13 +231,6 @@ def run_deep_doctor(
                     index_base=index_base,
                 )
 
-                def release_observation_leases() -> None:
-                    nonlocal scan_lease, repair_lease
-                    repair_lease.release()
-                    repair_lease = None
-                    scan_lease.release()
-                    scan_lease = None
-
                 runner = DeepCampaignRunner(
                     catalog,
                     provider_set.deep,
@@ -256,15 +241,11 @@ def run_deep_doctor(
                         catalog.capabilities.values(),
                     ),
                     scratch_capacity=lambda: _scratch_capacity(scratch_root),
-                    before_repair=release_observation_leases,
                 )
                 return runner.run(
-                    repair_admission_enabled=repair_admission_enabled,
                     progress_factory=(deep_progress_factory() if show_progress else None),
                 )
             finally:
-                if repair_lease is not None:
-                    repair_lease.release()
                 if scan_lease is not None:
                     scan_lease.release()
     except AssuranceAuthorityError as exc:
@@ -277,8 +258,9 @@ def run_deep_doctor(
             catalog,
             home=home,
             reason_code=reason_code,
+            owner="assurance authority",
+            action=action_for_reason(reason_code),
             completeness=ScanCompleteness.PARTIAL,
-            repair_admission_enabled=False,
             started_at=started_at,
             started_monotonic=started_monotonic,
         )

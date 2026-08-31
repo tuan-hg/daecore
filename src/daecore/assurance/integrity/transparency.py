@@ -1,10 +1,9 @@
-"""Merkle proofs, signed checkpoints, and offline assurance anchors."""
+"""Merkle proofs and signed assurance checkpoints."""
 from __future__ import annotations
 
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -151,19 +150,21 @@ def sign_checkpoint(
     return f"ed25519:{signature.hex()}"
 
 
-def verify_checkpoint_signature_with_public_key(
+def verify_checkpoint_signature(
     *,
-    public_key_hex: str,
+    signing_seed: bytes,
     checkpoint: dict[str, Any],
 ) -> bool:
     from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     signature = checkpoint.get("signature") or ""
     if not isinstance(signature, str) or not signature.startswith("ed25519:"):
         return False
     try:
-        verifier = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex))
+        verifier = Ed25519PrivateKey.from_private_bytes(
+            bytes(signing_seed)
+        ).public_key()
         signature_bytes = bytes.fromhex(signature.removeprefix("ed25519:"))
         message = canonical_checkpoint_message(
             checkpoint_id=checkpoint["checkpoint_id"],
@@ -175,28 +176,6 @@ def verify_checkpoint_signature_with_public_key(
     except (InvalidSignature, KeyError, TypeError, ValueError):
         return False
     return True
-
-
-def public_key_hex_for_seed(signing_seed: bytes) -> str:
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    public_key = Ed25519PrivateKey.from_private_bytes(bytes(signing_seed)).public_key()
-    return public_key.public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    ).hex()
-
-
-def verify_checkpoint_signature(
-    *,
-    signing_seed: bytes,
-    checkpoint: dict[str, Any],
-) -> bool:
-    return verify_checkpoint_signature_with_public_key(
-        public_key_hex=public_key_hex_for_seed(signing_seed),
-        checkpoint=checkpoint,
-    )
 
 
 def canonical_checkpoint_digest(checkpoint: dict[str, Any]) -> str:
@@ -216,7 +195,6 @@ def write_signed_checkpoint(
     ledger: Any,
     signing_seed: bytes,
     checkpoint_id: str | None = None,
-    previous_checkpoint_hash: str | None = None,
 ) -> dict[str, Any]:
     """Anchor the verified assurance ledger in one signed Merkle checkpoint."""
     ledger.verify_integrity()
@@ -225,20 +203,12 @@ def write_signed_checkpoint(
     root = merkle_root(event_hashes)
     timestamp = format_time(utc_now())
     identity = checkpoint_id or f"ckpt-{uuid4()}"
-    existing = meta_store.read_merkle_root(LEDGER_SEGMENT_ID)
-    if root:
-        values = {
-            "segment_id": LEDGER_SEGMENT_ID,
-            "source_table": "assurance_ledger",
-            "project_id": None,
-            "row_count": len(event_hashes),
-            "merkle_root": root,
-            "timestamp": timestamp,
-        }
-        if existing is None:
-            meta_store.append_merkle_root(**values)
-        else:
-            meta_store.replace_merkle_root(**values)
+    if not root:
+        raise ValueError("cannot sign an empty assurance ledger")
+    latest = meta_store.latest_checkpoint()
+    previous_checkpoint_hash = (
+        None if latest is None else canonical_checkpoint_digest(latest)
+    )
     segment_hashes = {LEDGER_SEGMENT_ID: root}
     signature = sign_checkpoint(
         signing_seed=signing_seed,
@@ -247,74 +217,22 @@ def write_signed_checkpoint(
         segment_hashes=segment_hashes,
         previous_checkpoint_hash=previous_checkpoint_hash,
     )
-    meta_store.append_checkpoint(
-        checkpoint_id=identity,
-        segment_hashes=segment_hashes,
-        signature=signature,
-        previous_checkpoint_hash=previous_checkpoint_hash,
-        timestamp=timestamp,
-    )
-    return {
+    checkpoint = {
         "checkpoint_id": identity,
         "timestamp": timestamp,
         "segment_hashes": segment_hashes,
         "signature": signature,
         "previous_checkpoint_hash": previous_checkpoint_hash,
     }
-
-
-@dataclass(frozen=True, slots=True)
-class AnchorExport:
-    checkpoint: dict[str, Any]
-    public_key_hex: str
-    exported_at: str
-    media: str
-    destination: str
-
-
-def export_anchor_to_file(
-    *,
-    checkpoint: dict[str, Any],
-    public_key_hex: str,
-    destination: Path | str,
-    media: str = "file",
-) -> AnchorExport:
-    if media not in {"file", "usb", "gpg"}:
-        raise ValueError(f"unsupported anchor medium: {media!r}")
-    path = Path(destination)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    exported_at = format_time(utc_now())
-    path.write_text(
-        json.dumps(
-            {
-                "checkpoint": checkpoint,
-                "public_key_hex": public_key_hex,
-                "exported_at": exported_at,
-                "media": media,
-            },
-            indent=2,
-            sort_keys=True,
-        ),
-        encoding="utf-8",
+    meta_store.seal_assurance_checkpoint(
+        checkpoint=checkpoint,
+        row_count=len(event_hashes),
+        merkle_root=root,
     )
-    return AnchorExport(
-        checkpoint,
-        public_key_hex,
-        exported_at,
-        media,
-        str(path),
-    )
-
-
-def load_anchor_from_file(path: Path | str) -> dict[str, Any]:
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError("offline anchor must contain a JSON object")
-    return payload
+    return checkpoint
 
 
 __all__ = [
-    "AnchorExport",
     "CHECKPOINT_SIGNING_HKDF_INFO",
     "CHECKPOINT_SIGNING_HKDF_SALT",
     "InclusionProof",
@@ -324,13 +242,9 @@ __all__ = [
     "canonical_checkpoint_digest",
     "canonical_checkpoint_message",
     "derive_signing_seed",
-    "export_anchor_to_file",
-    "load_anchor_from_file",
     "merkle_root",
-    "public_key_hex_for_seed",
     "sign_checkpoint",
     "verify_checkpoint_signature",
-    "verify_checkpoint_signature_with_public_key",
     "verify_inclusion_proof",
     "write_signed_checkpoint",
 ]

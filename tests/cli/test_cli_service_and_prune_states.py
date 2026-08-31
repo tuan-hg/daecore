@@ -1,7 +1,6 @@
 """Narrow state evidence for CLI leaves that otherwise lack handler tests."""
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -85,18 +84,3 @@ def test_prune_failure_reaches_shared_dispatch_boundary(
 
     with pytest.raises(type(failure), match=str(failure) or None):
         prune_commands.cmd_prune(SimpleNamespace(apply=True))
-
-
-
-
-
-def test_verify_events_empty_home_is_valid_zero_state(tmp_path, capsys):
-    from daecore.cli.event_commands import cmd_verify_events
-
-    assert cmd_verify_events(
-        SimpleNamespace(home=str(tmp_path), format="json")
-    ) == exit_codes.OK
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True
-    assert payload["records_checked"] == 0
-    assert payload["files_checked"] == 0

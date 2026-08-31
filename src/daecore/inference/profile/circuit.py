@@ -157,7 +157,7 @@ def note_success(role: ModelRole) -> None:
 
 
 def reset(role: ModelRole) -> None:
-    """Explicit repair-owner reset (successful prepare, Doctor repair)."""
+    """Explicit preparation-owner reset after a successful model probe."""
     note_success(role)
 
 

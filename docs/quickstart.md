@@ -72,8 +72,9 @@ satisfied and installs the provider runtime last, verifies the provider with
 a real execution check in a fresh process, and prepares the models through
 the candidate runtime before any pointer moves. If installation or
 verification fails, the previous runtime, its models, and the index remain
-active and untouched. Existing installs can run the automatic repair with
-`daecore doctor --fix --yes`.
+active and untouched. Existing installs use the same managed `daecore update
+--accelerator ...` command shown above; Doctor diagnoses and names the owning
+action but never repairs state itself.
 
 Keep Daecore's home on local storage. `daecore install` refuses network,
 cloud-tagged, unknown, and indeterminate filesystems. It also applies a

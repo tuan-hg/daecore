@@ -256,6 +256,74 @@ def _spawn_guards_open(relay, monkeypatch):
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
 
 
+def test_native_maintenance_delegates_recovery_to_package_serve(
+    relay,
+    monkeypatch,
+):
+    monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
+    monkeypatch.setattr(
+        relay,
+        "_native_maintenance_artifact_refusal",
+        lambda: {"kind": "daecore.lifecycle.maintenance"},
+    )
+    monkeypatch.setattr(
+        relay,
+        "_native_lifecycle_state",
+        lambda: pytest.fail("package recovery election must happen first"),
+    )
+    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
+
+    assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "lead"
+
+
+def test_native_maintenance_with_live_lifecycle_owner_is_refused(
+    relay,
+    monkeypatch,
+    capsys,
+):
+    refusal = {
+        "kind": "daecore.lifecycle.maintenance",
+        "active": True,
+        "retryable": True,
+        "reason": "lifecycle maintenance/startup lease is active",
+    }
+    monkeypatch.setattr(relay, "_native_uninstall_spawn_refusal", lambda: None)
+    monkeypatch.setattr(
+        relay,
+        "_native_maintenance_artifact_refusal",
+        lambda: {"kind": "daecore.lifecycle.maintenance"},
+    )
+    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: refusal)
+    monkeypatch.setattr(
+        relay,
+        "_native_lifecycle_state",
+        lambda: pytest.fail("a live owner must refuse before package startup"),
+    )
+
+    assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "refused"
+    assert json.loads(capsys.readouterr().err) == refusal
+
+
+def test_spawn_wait_stops_when_package_recovery_child_exits(
+    relay,
+    monkeypatch,
+):
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_args: False)
+    monkeypatch.setattr(
+        relay.time,
+        "sleep",
+        lambda _seconds: pytest.fail("an exited recovery child must fail fast"),
+    )
+    process = type("Process", (), {"poll": lambda self: 2})()
+
+    assert relay._wait_local_daemon_identity(
+        LOOPBACK,
+        7424,
+        60.0,
+        process=process,
+    ) is False
+
+
 def test_spawn_waits_for_lifecycle_owner_and_adopts_its_daemon(relay, monkeypatch):
     """An enable or competing spawn can hold the lifecycle lease briefly.
 
@@ -278,7 +346,7 @@ def test_spawn_waits_for_lifecycle_owner_and_adopts_its_daemon(relay, monkeypatc
     monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(
         relay,
-        "_daecore_serve_command",
+        "_daecore_serve_commands",
         lambda: pytest.fail("a peer-owned healthy daemon must be adopted"),
     )
 
@@ -300,7 +368,7 @@ def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
         lambda: next(refusals, None),
     )
     monkeypatch.setattr(relay.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(relay, "_daecore_serve_command", lambda: ["daecore"])
+    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda: [["daecore"]])
     monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
     monkeypatch.setattr(
@@ -316,6 +384,76 @@ def test_spawn_waits_for_lifecycle_lease_then_starts_daemon(relay, monkeypatch):
 
     assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
     assert spawned == [True]
+
+
+def test_spawn_retries_the_next_distinct_candidate_after_child_exit(
+    relay,
+    monkeypatch,
+):
+    _spawn_guards_open(relay, monkeypatch)
+    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        relay,
+        "_daecore_serve_commands",
+        lambda: [["broken"], ["broken"], ["safe"]],
+    )
+    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
+    monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
+    spawned = []
+
+    class Process:
+        def __init__(self, exit_code):
+            self.exit_code = exit_code
+
+        def poll(self):
+            return self.exit_code
+
+    def spawn(cmd, **_kwargs):
+        spawned.append(cmd)
+        return True, Process(2 if cmd[0] == "broken" else None)
+
+    waits = iter((False, True))
+    monkeypatch.setattr(relay, "_spawn_daemon_process", spawn)
+    monkeypatch.setattr(
+        relay,
+        "_wait_local_daemon_identity",
+        lambda *_a, **_k: next(waits),
+    )
+
+    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is True
+    assert [cmd[0] for cmd in spawned] == ["broken", "safe"]
+
+
+def test_spawn_does_not_retry_while_the_first_child_is_still_running(
+    relay,
+    monkeypatch,
+):
+    _spawn_guards_open(relay, monkeypatch)
+    monkeypatch.setattr(relay, "_native_lifecycle_spawn_refusal", lambda: None)
+    monkeypatch.setattr(relay, "_local_daemon_identity", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        relay,
+        "_daecore_serve_commands",
+        lambda: [["running"], ["must-not-spawn"]],
+    )
+    monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
+    monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
+    spawned = []
+    process = type("Process", (), {"poll": lambda self: None})()
+    monkeypatch.setattr(
+        relay,
+        "_spawn_daemon_process",
+        lambda cmd, **_kwargs: (spawned.append(cmd) or True, process),
+    )
+    monkeypatch.setattr(
+        relay,
+        "_wait_local_daemon_identity",
+        lambda *_a, **_k: False,
+    )
+
+    assert relay._maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is False
+    assert [cmd[0] for cmd in spawned] == ["running"]
 
 
 def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
@@ -337,7 +475,7 @@ def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch):
         "_local_daemon_identity",
         lambda *_a, **_k: daemon_ready.is_set(),
     )
-    monkeypatch.setattr(relay, "_daecore_serve_command", lambda: ["daecore"])
+    monkeypatch.setattr(relay, "_daecore_serve_commands", lambda: [["daecore"]])
     monkeypatch.setattr(relay, "_windowless_prefix", lambda prefix: prefix)
     monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
 

@@ -721,12 +721,20 @@ def _local_daemon_identity(host: str, port: int) -> bool:
     return True
 
 
-def _wait_local_daemon_identity(host: str, port: int, timeout: float) -> bool:
+def _wait_local_daemon_identity(
+    host: str,
+    port: int,
+    timeout: float,
+    *,
+    process=None,
+) -> bool:
     """Wait for health + pidfile publication, never for model readiness."""
     deadline = time.monotonic() + max(0.0, timeout)
     while time.monotonic() < deadline:
         if _local_daemon_identity(host, port):
             return True
+        if process is not None and process.poll() is not None:
+            return False
         time.sleep(0.1)
     return _local_daemon_identity(host, port)
 
@@ -1137,7 +1145,7 @@ class _ConversationAttachment:
         self._spawn_give_up_reported = True
         print(
             "daecore relay: automatic daemon restart stopped after its "
-            "bounded recovery attempts; run `daecore doctor --fix`, then "
+            "bounded recovery attempts; run `daecore restart`, then "
             "restart the MCP connection.",
             file=sys.stderr,
         )
@@ -2996,6 +3004,8 @@ def _current_runtime_python() -> Path | None:
         target.relative_to(root)
     except (OSError, UnicodeError, ValueError):
         return None
+    if not _runtime_target_has_daecore(target):
+        return None
     candidates = (
         (target / "Scripts" / "pythonw.exe", target / "Scripts" / "python.exe")
         if os.name == "nt"
@@ -3004,8 +3014,47 @@ def _current_runtime_python() -> Path | None:
     return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
-def _daecore_serve_command() -> list[str] | None:
-    """Resolve the argv prefix that starts the daemon, WITHOUT importing daecore.
+def _runtime_target_has_daecore(target: Path) -> bool:
+    """Check one complete distribution layout without importing the runtime."""
+    sites = [target / "Lib" / "site-packages"] if os.name == "nt" else []
+    for base in ("lib", "lib64"):
+        sites.extend(sorted((target / base).glob("python*/site-packages")))
+    installed_sites = [
+        site for site in sites if (site / "daecore" / "__init__.py").is_file()
+    ]
+    if len(installed_sites) != 1:
+        return False
+    dist_dirs = sorted(
+        path
+        for path in installed_sites[0].glob("daecore-*.dist-info")
+        if path.is_dir()
+    )
+    if len(dist_dirs) != 1:
+        return False
+    try:
+        metadata = (dist_dirs[0] / "METADATA").read_text(encoding="utf-8")
+        record = (dist_dirs[0] / "RECORD").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    version = next(
+        (
+            line.partition(":")[2].strip()
+            for line in metadata.splitlines()
+            if line.lower().startswith("version:")
+        ),
+        "",
+    )
+    return bool(version and record.strip())
+
+
+def _command_key(prefix: list[str]) -> tuple[str, ...]:
+    """Return a platform-normalized identity for one spawn prefix."""
+    first = os.path.normcase(os.path.abspath(os.path.expanduser(prefix[0])))
+    return (first, *prefix[1:])
+
+
+def _daecore_serve_commands() -> list[list[str]]:
+    """Resolve ordered daemon argv prefixes without importing ``daecore``.
 
     Resolution order:
 
@@ -3017,27 +3066,39 @@ def _daecore_serve_command() -> list[str] | None:
          rendered into the MCP host env by setup) -> ``[<cli>]``.
       4. A PATH lookup for ``daecore`` -> ``[<cli>]``.
 
-    Returns None when nothing resolves; the relay then refuses to spawn and only
-    proxies an already-running daemon.
+    Every structurally plausible fallback is retained. The spawn coordinator
+    advances only after it can prove the prior child exited, and therefore can
+    recover from a package that exists on disk but fails during import.
     """
+    commands: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
+
+    def add(prefix: list[str]) -> None:
+        key = _command_key(prefix)
+        if key not in seen:
+            seen.add(key)
+            commands.append(prefix)
+
     current_python = _current_runtime_python()
     if current_python is not None:
-        return [str(current_python), "-m", "daecore.cli"]
+        add([str(current_python), "-m", "daecore.cli"])
 
     pidfile = _read_pidfile()
     if pidfile:
         recorded = pidfile.get("python_executable")
         if isinstance(recorded, str) and Path(recorded).expanduser().is_file():
-            return [str(Path(recorded).expanduser()), "-m", "daecore.cli"]
+            add([str(Path(recorded).expanduser()), "-m", "daecore.cli"])
 
     explicit = os.environ.get("DAECORE_CLI", "").strip()
     if explicit and Path(explicit).expanduser().is_file():
-        return [str(Path(explicit).expanduser())]
+        add([str(Path(explicit).expanduser())])
 
     from shutil import which
 
     found = which("daecore")
-    return [found] if found else None
+    if found:
+        add([found])
+    return commands
 
 
 def _windowless_prefix(prefix: list[str] | None) -> list[str] | None:
@@ -3069,6 +3130,7 @@ _SPAWN_REQUEST_ARG = "--daecore-daemon-spawn-request"
 _SPAWN_REQUEST_SCHEMA = 1
 _SPAWN_REQUEST_MAX_BYTES = 1_048_576
 _SPAWN_REQUEST_STALE_SEC = 300.0
+_SPAWN_RESULT_WAIT_SEC = 5.0
 
 
 def _windows_process_in_job() -> bool:
@@ -3153,6 +3215,77 @@ def _write_spawn_request(
     return path
 
 
+def _spawn_result_path(request_path: Path) -> Path:
+    return request_path.with_name(f"{request_path.stem}-result.json")
+
+
+def _write_spawn_result(request_path: Path, *, pid: int | None) -> None:
+    """Publish whether the outside-job broker created a daemon child."""
+    result = _spawn_result_path(request_path)
+    temporary = result.with_name(
+        f"{result.stem}-{uuid.uuid4().hex}.json"
+    )
+    payload = json.dumps(
+        {
+            "schema": _SPAWN_REQUEST_SCHEMA,
+            "accepted": pid is not None,
+            "pid": pid,
+        },
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, result)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+class _WindowsPidProcess:
+    """Minimal ``Popen.poll`` equivalent for an outside-job child PID."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+    def poll(self) -> int | None:
+        if os.name != "nt":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [
+                wintypes.DWORD,
+                wintypes.BOOL,
+                wintypes.DWORD,
+            ]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.WaitForSingleObject.restype = wintypes.DWORD
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            handle = kernel32.OpenProcess(0x00100000, False, self.pid)
+            if not handle:
+                # ERROR_INVALID_PARAMETER means the PID no longer exists.
+                return 0 if ctypes.get_last_error() == 87 else None
+            try:
+                wait = kernel32.WaitForSingleObject(handle, 0)
+                return 0 if wait == 0 else None
+            finally:
+                kernel32.CloseHandle(handle)
+        except (AttributeError, OSError, TypeError, ValueError):
+            # An unverifiable child is treated as running: never double-spawn.
+            return None
+
+
 def _broker_python() -> Path:
     base = getattr(sys, "_base_executable", None)
     executable = (
@@ -3172,7 +3305,7 @@ def _spawn_via_windows_broker(
     env: dict[str, str],
     cwd: str | None,
     boot_log_path: str | None,
-) -> bool:
+) -> tuple[bool, object | None]:
     """Ask WMI to create a broker outside the host's Job Object.
 
     Microsoft documents ``Win32_Process.Create`` children as outside the
@@ -3195,7 +3328,7 @@ def _spawn_via_windows_broker(
     powershell = which("powershell.exe") or which("pwsh.exe")
     if powershell is None:
         request.unlink(missing_ok=True)
-        return False
+        return False, None
     source = (
         "$ErrorActionPreference='Stop';"
         "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
@@ -3219,9 +3352,48 @@ def _spawn_via_windows_broker(
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         accepted = completed.returncode == 0
-        return accepted
+        if not accepted:
+            return False, None
+        result_path = _spawn_result_path(request)
+        deadline = time.monotonic() + _SPAWN_RESULT_WAIT_SEC
+        while time.monotonic() < deadline:
+            try:
+                raw_result = result_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                time.sleep(0.05)
+                continue
+            except (OSError, UnicodeError):
+                try:
+                    result_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return True, None
+            try:
+                result_path.unlink()
+            except OSError:
+                pass
+            try:
+                result = json.loads(raw_result)
+            except ValueError:
+                return True, None
+            if (
+                not isinstance(result, dict)
+                or set(result) != {"schema", "accepted", "pid"}
+                or result.get("schema") != _SPAWN_REQUEST_SCHEMA
+                or type(result.get("accepted")) is not bool
+            ):
+                return True, None
+            if not result["accepted"]:
+                return False, None
+            pid = result.get("pid")
+            if type(pid) is not int or pid <= 0:
+                return True, None
+            return True, _WindowsPidProcess(pid)
+        # WMI accepted the broker but its child result is unknown. Treat that
+        # as a live unobservable process so the caller never double-spawns.
+        return True, None
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return False, None
     finally:
         if not accepted:
             try:
@@ -3293,7 +3465,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
     else:
         kwargs["start_new_session"] = True
     try:
-        subprocess.Popen(cmd, **kwargs)
+        process = subprocess.Popen(cmd, **kwargs)
     except OSError as exc:
         if log_handle is not None:
             try:
@@ -3305,6 +3477,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
                 log_handle.flush()
             except OSError:
                 pass
+        _write_spawn_result(request_path, pid=None)
         return 1
     finally:
         if log_handle is not None:
@@ -3312,6 +3485,7 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
                 log_handle.close()
             except OSError:
                 pass
+    _write_spawn_result(request_path, pid=process.pid)
     return 0
 
 
@@ -3331,15 +3505,14 @@ def _spawn_daemon_process(
         if boot_log is not None:
             boot_log.close()
         try:
-            accepted = _spawn_via_windows_broker(
+            return _spawn_via_windows_broker(
                 cmd,
                 env=child_env,
                 cwd=cwd,
                 boot_log_path=boot_log_path,
             )
         except OSError:
-            accepted = False
-        return accepted, None
+            return False, None
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -3395,8 +3568,14 @@ def _spawn_turn(
             return "refused"
         refusal = _native_maintenance_artifact_refusal()
         if refusal is not None:
-            print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
-            return "refused"
+            lifecycle_refusal = _native_lifecycle_spawn_refusal()
+            if lifecycle_refusal is not None:
+                print(json.dumps(lifecycle_refusal, sort_keys=True), file=sys.stderr)
+                return "refused"
+            # The native-free relay cannot adjudicate encrypted operation
+            # journals. Elect a leader so the package-backed ``serve`` child
+            # can run the one recovery coordinator before daemon startup.
+            return "lead"
         lifecycle = _native_lifecycle_state()
         if lifecycle != "enabled":
             print(
@@ -3449,21 +3628,44 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
         if turn != "lead":
             return False
 
-        prefix = _windowless_prefix(_daecore_serve_command())
-        if prefix is None:
-            return False
-        cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
-        boot_log = _open_daemon_boot_log(cmd)
-        accepted, _process = _spawn_daemon_process(
-            cmd,
-            env=dict(os.environ),
-            cwd=None,
-            boot_log=boot_log,
-        )
-        if not accepted:
-            return False
-        remaining = max(0.0, deadline - time.monotonic())
-        return _wait_local_daemon_identity(host, port, remaining)
+        attempted: set[tuple[str, ...]] = set()
+        for candidate in _daecore_serve_commands():
+            prefix = _windowless_prefix(candidate)
+            if not prefix:
+                continue
+            key = _command_key(prefix)
+            if key in attempted:
+                continue
+            attempted.add(key)
+            if deadline - time.monotonic() <= 0:
+                return False
+            cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
+            boot_log = _open_daemon_boot_log(cmd)
+            accepted, process = _spawn_daemon_process(
+                cmd,
+                env=dict(os.environ),
+                cwd=None,
+                boot_log=boot_log,
+            )
+            if not accepted:
+                continue
+            remaining = max(0.0, deadline - time.monotonic())
+            if _wait_local_daemon_identity(
+                host,
+                port,
+                remaining,
+                process=process,
+            ):
+                return True
+            if process is None:
+                return False
+            try:
+                exit_code = process.poll()
+            except Exception:
+                return False
+            if exit_code is None:
+                return False
+        return _local_daemon_identity(host, port)
     finally:
         _DAEMON_SPAWN_ELECTION.release()
 
@@ -3604,7 +3806,7 @@ def main() -> None:
         if not _maybe_spawn_daemon(host, port, spawn_timeout):
             print(
                 f"daecore relay: no daemon at {host}:{port} and could not start "
-                "one; run `daecore serve` (or `daecore doctor --fix`) and retry.",
+                "one; run `daecore restart` and retry.",
                 file=sys.stderr,
             )
             sys.exit(2)

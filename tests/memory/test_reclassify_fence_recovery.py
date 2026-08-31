@@ -127,3 +127,34 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     assert fence.reopened
     assert fence.evidence['outcome'] == 'restamp-publication-owed'
     assert fence.evidence['error_type'] == 'ValueError'
+
+
+def test_recovery_refuses_an_obligation_that_reappears_before_return(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    transition = memory.ClassifierTransitionPlan("old", "new", "classifier-test")
+    obligations = iter((transition, transition))
+    store = SimpleNamespace(memory_dir=tmp_path, close=lambda: None)
+    monkeypatch.setattr(memory, "_owed_classifier_transition", lambda _cfg: next(obligations))
+    monkeypatch.setattr(
+        memory,
+        "_execute_classifier_transition_locked",
+        lambda **_kwargs: memory.ClassifierTransitionStatus.COMPLETED,
+    )
+    monkeypatch.setattr("daecore.memory.store.MemoryStore", lambda _cfg: store)
+    monkeypatch.setattr(
+        "daecore.daemon.filelock.acquire_held_lock",
+        lambda _path: nullcontext(),
+    )
+    monkeypatch.setattr(
+        "daecore.storage.index_generations.generation_lease",
+        lambda _path: nullcontext(),
+    )
+
+    with pytest.raises(RuntimeError, match="outstanding obligation"):
+        memory.recover_classifier_transition(
+            SimpleNamespace(index_path=tmp_path / "index.db"),
+            "classifier-test",
+            fence=object(),
+        )

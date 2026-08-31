@@ -1,4 +1,4 @@
-"""Noun-group wiring: store, reports, runtime, models, maintenance, verify, and memory.
+"""Noun-group wiring: store, reports, models, and memory.
 
 Each function attaches one group's subcommands to its subparsers handle in the
 group's canonical registration order (the order its help inventory renders in).
@@ -24,12 +24,7 @@ def _positive_days(value: str) -> int:
 
 
 def _wire_group_parents(sub):
-    """Create the noun-group parent parsers (top-level order: store, reports,
-    runtime, models, maintenance, and verify) and the maintenance leaves.
-
-    Maintenance is complete on return — its two leaves are wired here — so its
-    subparsers handle is not part of the returned wiring set.
-    """
+    """Create the store, reports, and models noun-group parents."""
     store_p = sub.add_parser(
         'store',
         help='Back up, restore, export/import, and prune the memory store',
@@ -48,50 +43,7 @@ def _wire_group_parents(sub):
         help='Recover the local model bundles',
     )
     models_sub = models_p.add_subparsers(dest='models_cmd', required=True)
-    maintenance_p = sub.add_parser(
-        'maintenance',
-        help='Inspect or recover an installation maintenance barrier',
-    )
-    maintenance_sub = maintenance_p.add_subparsers(
-        dest='maintenance_cmd',
-        required=True,
-    )
-    maintenance_status_p = maintenance_sub.add_parser(
-        'status',
-        help='Inspect the durable maintenance barrier',
-    )
-    maintenance_status_p.add_argument(
-        '--json',
-        action='store_true',
-        help='Emit a machine-readable maintenance status object',
-    )
-    maintenance_status_p.set_defaults(
-        maintenance_func=lazy('maintenance_commands', 'cmd_maintenance_status'),
-    )
-    maintenance_recover_p = maintenance_sub.add_parser(
-        'recover',
-        help='Derive a recovery action from sealed maintenance evidence',
-    )
-    maintenance_recover_p.add_argument(
-        '--apply',
-        action='store_true',
-        help='Apply the proven action (default only previews it)',
-    )
-    maintenance_recover_p.add_argument(
-        '--json',
-        action='store_true',
-        help='Emit a machine-readable recovery result',
-    )
-    maintenance_recover_p.set_defaults(
-        maintenance_func=lazy('maintenance_commands', 'cmd_maintenance_recover'),
-    )
-    verify_p = sub.add_parser(
-        'verify',
-        help='Verify transparency-log integrity: events, chain, inclusion, '
-             'checkpoint, anchor',
-    )
-    verify_sub = verify_p.add_subparsers(dest='verify_cmd', required=True)
-    return store_sub, reports_sub, models_sub, verify_sub
+    return store_sub, reports_sub, models_sub
 
 
 def _wire_store(store_sub):
@@ -346,92 +298,6 @@ def _wire_models(models_sub):
     models_prepare_p.set_defaults(
         models_func=lazy('models_commands', 'cmd_models_prepare'),
         _skip_autonomous_housekeeping=True,
-    )
-
-
-def _wire_verify(verify_sub):
-    """Verify group, internal order: events, chain, inclusion, checkpoint, anchor."""
-    verify_events_p = verify_sub.add_parser(
-        'events',
-        help='Lint Daecore event logs against semantic conventions',
-    )
-    verify_events_p.add_argument(
-        '--home',
-        help='Daecore home directory (default: DAECORE_HOME or ~/.daecore)',
-    )
-    verify_events_p.add_argument(
-        '--format',
-        choices=['markdown', 'json'],
-        default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    verify_events_p.set_defaults(
-        verify_func=lazy('event_commands', 'cmd_verify_events'),
-    )
-
-    verify_chain_p = verify_sub.add_parser(
-        'chain',
-        help='Verify the encrypted assurance ledger and its projections',
-    )
-    verify_chain_p.add_argument('--home', help='Daecore home directory (default: DAECORE_HOME or ~/.daecore)')
-    verify_chain_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    verify_chain_p.set_defaults(
-        verify_func=lazy('verify_commands', 'cmd_verify_chain'),
-    )
-
-    verify_inclusion_p = verify_sub.add_parser(
-        'inclusion',
-        help='Verify that one assurance event is covered by a signed checkpoint',
-    )
-    verify_inclusion_p.add_argument('--event-id', required=True, help='Assurance event id')
-    verify_inclusion_p.add_argument('--home', help='Daecore home directory')
-    verify_inclusion_p.add_argument(
-        '--against',
-        help='Path to an exported offline anchor JSON to cross-verify the proof root against',
-    )
-    verify_inclusion_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    verify_inclusion_p.set_defaults(
-        verify_func=lazy('verify_commands', 'cmd_verify_inclusion'),
-    )
-
-    verify_checkpoint_p = verify_sub.add_parser(
-        'checkpoint',
-        help='Verify persisted checkpoint signatures (and optionally an offline anchor)',
-    )
-    verify_checkpoint_p.add_argument('--home', help='Daecore home directory')
-    verify_checkpoint_p.add_argument(
-        '--against', help='Path to an exported offline anchor JSON to verify against',
-    )
-    verify_checkpoint_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    verify_checkpoint_p.set_defaults(
-        verify_func=lazy('verify_commands', 'cmd_verify_checkpoint'),
-    )
-
-    verify_anchor_p = verify_sub.add_parser(
-        'anchor',
-        help='Export the latest checkpoint to an offline anchor file',
-    )
-    verify_anchor_p.add_argument(
-        '--to', choices=['file', 'usb', 'gpg'], default='file',
-        help='Export medium (default: file)',
-    )
-    verify_anchor_p.add_argument('--output', required=True, help='Destination path for the anchor bundle')
-    verify_anchor_p.add_argument('--home', help='Daecore home directory')
-    verify_anchor_p.add_argument(
-        '--format', choices=['markdown', 'json'], default='markdown',
-        help=_unstable_json_help('markdown'),
-    )
-    verify_anchor_p.set_defaults(
-        verify_func=lazy('verify_commands', 'cmd_anchor_export'),
     )
 
 

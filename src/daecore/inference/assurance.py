@@ -85,20 +85,17 @@ def assurance_declarations() -> FeatureDeclarations:
                 models,
                 health_id="models.inference.health",
                 provider_id=_MODEL_PROVIDER,
-                repair_recipe_ids=("models.prepare",),
+                repair_recipe_ids=(),
             ),
             _health(
                 acceleration,
                 health_id="models.acceleration.health",
                 provider_id=_ACCELERATION_PROVIDER,
-                repair_recipe_ids=("models.accelerator.promote",),
+                repair_recipe_ids=(),
             ),
         ),
         provider_ids=(_MODEL_PROVIDER, _ACCELERATION_PROVIDER),
-        recipe_ids=(
-            "models.prepare",
-            "models.accelerator.promote",
-        ),
+        recipe_ids=(),
         surface_ownership=tuple(
             SurfaceOwnership(f"model:{model_id}", _MODELS_ID)
             for model_id in sorted(model_ids)

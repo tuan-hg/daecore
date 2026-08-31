@@ -28,7 +28,7 @@ def assurance_declarations() -> FeatureDeclarations:
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,
-        entrypoint_refs=("cli:verify events",),
+        entrypoint_refs=(),
         persisted_authority_refs=(),
     )
     health = HealthContract(

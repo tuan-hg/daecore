@@ -5,20 +5,61 @@ import json
 from typing import Any
 
 from daecore.assurance.builtin import build_builtin_catalog
+from daecore.assurance.integrity.proof import (
+    IntegrityProof,
+    IntegrityProofLevel,
+)
 from daecore.assurance.ledger import AssuranceLedgerEvent, LedgerIntegrityError
 
+ASSURANCE_REPORT_SCHEMA_VERSION = 2
 
-def build_audit_report(ledger, *, limit: int | None = 100) -> dict[str, Any]:
-    head = ledger.head()
-    events = ledger.recent_events(limit=limit)
+
+def _proof_row(proof: IntegrityProof) -> dict[str, Any]:
     return {
-        "schema_version": 1,
+        "level": proof.level.value,
+        "verdict": proof.verdict.value,
+        "reason_code": proof.reason_code,
+        "evidence_digest": proof.evidence_digest,
+        "ledger_sequence": proof.ledger_sequence,
+        "ledger_hash": proof.ledger_hash,
+        "checkpoint_count": proof.checkpoint_count,
+        "covered_sequence": proof.covered_sequence,
+        "covered_root": proof.covered_root,
+    }
+
+
+def _require_proof(proof: IntegrityProof, level: IntegrityProofLevel) -> None:
+    if not isinstance(proof, IntegrityProof) or proof.level is not level:
+        raise TypeError(f"the report requires one {level.value} integrity proof")
+    if not proof.ok:
+        raise LedgerIntegrityError(
+            f"integrity proof failed: {proof.reason_code}"
+        )
+    if proof.ledger_sequence is None or proof.ledger_hash is None:
+        raise LedgerIntegrityError("integrity proof has no ledger boundary")
+
+
+def build_audit_report(
+    ledger,
+    proof: IntegrityProof,
+    *,
+    limit: int | None = 100,
+) -> dict[str, Any]:
+    _require_proof(proof, IntegrityProofLevel.CONSISTENCY)
+    events = ledger.recent_events_at_boundary(
+        sequence=proof.ledger_sequence,
+        event_hash=proof.ledger_hash,
+        limit=limit,
+    )
+    return {
+        "schema_version": ASSURANCE_REPORT_SCHEMA_VERSION,
         "report": "audit",
         "completed": True,
         "ledger_head": {
-            "sequence": head.sequence,
-            "event_hash": head.event_hash,
+            "sequence": proof.ledger_sequence,
+            "event_hash": proof.ledger_hash,
         },
+        "integrity": _proof_row(proof),
         "events": [_event_row(event) for event in events],
     }
 
@@ -34,9 +75,19 @@ def _event_row(event: AssuranceLedgerEvent) -> dict[str, Any]:
     }
 
 
-def build_monitoring_report(ledger) -> dict[str, Any]:
-    ledger.verify_integrity()
-    ledger.verify_projection_consistency()
+def build_monitoring_report(ledger, proof: IntegrityProof) -> dict[str, Any]:
+    _require_proof(proof, IntegrityProofLevel.CONSISTENCY)
+    snapshot = ledger.projection_snapshot_at_boundary(
+        sequence=proof.ledger_sequence,
+        event_hash=proof.ledger_hash,
+        tables=(
+            "assurance_monitor_state",
+            "assurance_findings",
+            "assurance_repairs",
+            "assurance_breach_state",
+            "assurance_scans",
+        ),
+    )
     catalog = build_builtin_catalog()
     names = {
         health_id: (contract.public_name, contract.area.value)
@@ -44,7 +95,7 @@ def build_monitoring_report(ledger) -> dict[str, Any]:
     }
     providers = []
     for row in sorted(
-        ledger.monitor_states(),
+        snapshot["assurance_monitor_state"],
         key=lambda item: (str(item["health_id"]), str(item["scope_ref"])),
     ):
         name, area = names.get(
@@ -64,8 +115,37 @@ def build_monitoring_report(ledger) -> dict[str, Any]:
                 "evaluated_at": str(row["evaluated_at"]),
             }
         )
-    findings = [_finding_row(row, names) for row in ledger.active_findings()]
-    repairs = [_repair_row(row) for row in ledger.active_repairs()]
+    finding_rows = sorted(
+        (
+            row
+            for row in snapshot["assurance_findings"]
+            if row["state"] != "resolved"
+        ),
+        key=lambda row: (
+            int(row["last_event_sequence"]),
+            str(row["issue_key"]),
+            str(row["scope_ref"]),
+        ),
+    )[:256]
+    findings = [
+        _finding_row(row, names)
+        for row in finding_rows
+    ]
+    repair_rows = sorted(
+        (
+            row
+            for row in snapshot["assurance_repairs"]
+            if row["state"] not in {"verified", "blocked", "failed"}
+        ),
+        key=lambda row: (
+            int(row["last_event_sequence"]),
+            str(row["work_id"]),
+        ),
+    )[:256]
+    repairs = [
+        _repair_row(row)
+        for row in repair_rows
+    ]
     breaches = [
         {
             "scope": str(row["scope_ref"]),
@@ -74,19 +154,19 @@ def build_monitoring_report(ledger) -> dict[str, Any]:
             "opened_at": str(row["opened_at"]),
             "updated_at": str(row["updated_at"]),
         }
-        for row in ledger.breach_states()
-        if str(row["state"]) not in {"acknowledged", "closed", "resolved"}
+        for row in snapshot["assurance_breach_state"]
     ]
     scans = sorted(
-        ledger.scans(),
+        snapshot["assurance_scans"],
         key=lambda row: int(row["last_event_sequence"]),
         reverse=True,
     )[:20]
     return {
-        "schema_version": 1,
+        "schema_version": ASSURANCE_REPORT_SCHEMA_VERSION,
         "report": "monitoring",
         "completed": True,
         "catalog_digest": catalog.digest,
+        "integrity": _proof_row(proof),
         "providers": providers,
         "findings": findings,
         "repairs": repairs,
@@ -142,4 +222,8 @@ def _payload(row: dict[str, Any], kind: str) -> dict[str, Any]:
     return payload
 
 
-__all__ = ["build_audit_report", "build_monitoring_report"]
+__all__ = [
+    "ASSURANCE_REPORT_SCHEMA_VERSION",
+    "build_audit_report",
+    "build_monitoring_report",
+]

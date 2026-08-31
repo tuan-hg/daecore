@@ -42,7 +42,7 @@ _EXEMPT_OPERATIONS = frozenset({
     'daecore.cli.reports.monitoring',
     'daecore.cli.reports.telemetry',
 })
-_DRY_RUN_ONLY_OPERATIONS = frozenset({'daecore.cli.doctor.fix'})
+_DRY_RUN_ONLY_OPERATIONS: frozenset[str] = frozenset()
 _UPDATE_CHILD_OPERATIONS = frozenset({
     'daecore.cli.setup',
     'daecore.cli._drift_plan',
@@ -61,7 +61,6 @@ _EXEMPT_ARGV = [
     ['daecore', 'sync', '--off'],
     ['daecore', 'doctor'],
     ['daecore', 'doctor', '--deep'],
-    ['daecore', 'doctor', '--fix', '--dry-run'],
     ['daecore', 'update', '--source', 'C:\\candidate'],
     ['daecore', 'models', 'prepare'],
     ['daecore', 'forget', 'status'],
@@ -208,19 +207,18 @@ def test_blocked_command_refuses_without_running_its_handler(
 @pytest.mark.parametrize(
     ('argv', 'display'),
     [
-        (['daecore', 'doctor', '--fix'], 'doctor --fix'),
         (['daecore', 'sync'], 'sync'),
         (['daecore', 'sync', '--auto'], 'sync'),
     ],
-    ids=['doctor-fix', 'sync', 'sync-auto'],
+    ids=['sync', 'sync-auto'],
 )
 def test_a_mutating_mode_refuses_under_an_otherwise_exempt_verb(
     disabled_home, monkeypatch, capsys, argv, display,
 ):
     """Exemption is per leaf: a verb's read modes never carry its write modes.
 
-    `doctor --fix` executes remediations and a sync catch-up rebuilds the index -- both on a
-    workspace the operator fenced. Runtime update and its model preparation
+    A sync catch-up rebuilds the index on a workspace the operator fenced.
+    Runtime update and its model preparation
     are separately admitted maintenance paths that keep the daemon stopped.
     """
     code = _run(argv, monkeypatch, handlers=_exploding_handlers(argv[1]))
@@ -229,29 +227,10 @@ def test_a_mutating_mode_refuses_under_an_otherwise_exempt_verb(
     assert code == exit_codes.DISABLED
     assert display in captured.err
 
-
-def test_doctor_fix_dry_run_still_dispatches_while_disabled(
-    disabled_home, monkeypatch,
-):
-    # The dry-run plan is read-only and exactly what an operator wants to see
-    # before enabling; the policy admits it on that condition alone.
-    reached: list[str] = []
-
-    code = _run(
-        ['daecore', 'doctor', '--fix', '--dry-run'],
-        monkeypatch,
-        handlers=_reaching_handlers('doctor', reached),
-    )
-
-    assert reached == ['doctor']
-    assert code == exit_codes.OK
-
-
 def test_mutating_leaves_run_when_enabled(enabled_home, monkeypatch):
     # Kills a mutant that refuses the leaves unconditionally instead of only
     # while the sentinel is set (or unreadable).
     for argv in (
-        ['daecore', 'doctor', '--fix'],
         ['daecore', 'models', 'prepare'],
     ):
         reached: list[str] = []
@@ -653,9 +632,10 @@ def test_indeterminate_fence_also_suppresses_housekeeping(
 
 def test_unfenced_dispatch_still_runs_housekeeping(enabled_home, monkeypatch):
     # Kills a mutant that suppresses housekeeping unconditionally: on an
-    # enabled workspace the activation-opportunity contract stands.
+    # enabled workspace the activation-opportunity contract stands. Status is
+    # deliberately excluded because its contract is one read-only observation.
     code, drift, release_notice = _dispatch_observing_housekeeping(
-        ['daecore', 'status'], monkeypatch, command='status',
+        ['daecore', 'remember', 'anything'], monkeypatch, command='remember',
     )
 
     assert code == exit_codes.OK
