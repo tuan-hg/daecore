@@ -17,9 +17,10 @@ from daecore.cli.parser.visibility import _USER_SCOPE_ONLY_COMMANDS
 
 # A daemon-backed command can return just before its server-side operation
 # scope releases the shared lease. Deep Doctor takes the exclusive observation
-# lease, so give that ordinary handoff a short bound without waiting on a real
-# long-running operation.
-_DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC = 2.0
+# lease. Normal watcher batches on a populated installation can hold that
+# shared lease for several seconds, so cover one ordinary batch without
+# waiting on a genuinely long-running operation.
+_DEEP_DOCTOR_ADMISSION_TIMEOUT_SEC = 5.0
 
 
 # Noun-group dispatch: each leaf stamps one deferred handler during parser

@@ -23,6 +23,23 @@ from daecore.daemon import activation, update
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 
+def test_candidate_model_failure_keeps_the_child_diagnostic(
+    monkeypatch, capsys,
+):
+    child = SimpleNamespace(
+        returncode=1,
+        stdout=b'',
+        stderr=b'DirectML provider could not allocate the candidate model',
+    )
+    monkeypatch.setattr(activation.subprocess, 'run', lambda *_a, **_k: child)
+
+    assert activation._default_prepare_models('candidate-python') == 1
+    assert capsys.readouterr().err == (
+        'candidate model preparation failed:\n'
+        'DirectML provider could not allocate the candidate model\n'
+    )
+
+
 def _stage_with_models_rc(
     tmp_path, monkeypatch, models_rc, *, candidate_version='9.9.9',
 ):

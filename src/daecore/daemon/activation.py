@@ -39,6 +39,7 @@ import datetime as _dt
 import json
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -1602,6 +1603,17 @@ def _default_prepare_models(candidate_python: str) -> int:
         check=False,
         **no_window_kwargs(),
     )
+    if proc.returncode not in {0, 4}:
+        raw_detail = proc.stderr or proc.stdout or b""
+        if isinstance(raw_detail, bytes):
+            detail = raw_detail.decode("utf-8", "replace").strip()
+        else:
+            detail = str(raw_detail).strip()
+        if detail:
+            print(
+                "candidate model preparation failed:\n" + detail[-2000:],
+                file=sys.stderr,
+            )
     return proc.returncode
 
 
