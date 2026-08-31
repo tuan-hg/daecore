@@ -180,6 +180,51 @@ class TestLifecycleRail:
         assert "\x1b[" not in out.getvalue()
         assert "\r" not in out.getvalue()
 
+    def test_lifecycle_final_flush_cannot_replace_the_command_result(self, monkeypatch):
+        """A broken terminal at close must not turn completed work into a crash."""
+
+        class FinalFlushFails(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self.flushes = 0
+
+            def flush(self):
+                self.flushes += 1
+                if self.flushes > 1:
+                    raise OSError(22, "Invalid argument")
+
+        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        out = FinalFlushFails()
+
+        with monkeypatch.context() as context:
+            context.setattr(sys, "stdout", out)
+            with term.lifecycle("update") as flow:
+                flow.finish("complete", detail="Daecore is updated")
+
+        assert flow.finished is True
+        assert "Success! -- Daecore is updated" in out.getvalue()
+
+    def test_static_render_final_flush_cannot_replace_the_command_result(self, monkeypatch):
+        class FlushFails(io.StringIO):
+            def flush(self):
+                raise OSError(22, "Invalid argument")
+
+        out = FlushFails()
+
+        with monkeypatch.context() as context:
+            context.setattr(sys, "stdout", out)
+            term.block("diagnosis complete")
+
+        assert out.getvalue() == "diagnosis complete\n"
+
+    def test_redirected_output_failure_is_not_hidden(self):
+        class FlushFails(io.StringIO):
+            def flush(self):
+                raise OSError(22, "Invalid argument")
+
+        with pytest.raises(OSError, match="Invalid argument"):
+            term.block("diagnosis complete", stream=FlushFails())
+
     def test_context_without_finish_closes_as_interrupted(self, monkeypatch):
         monkeypatch.setenv("NO_COLOR", "1")
         monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)

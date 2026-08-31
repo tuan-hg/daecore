@@ -82,3 +82,38 @@ def test_attention_only_keeps_the_public_exit_zero(monkeypatch, capsys) -> None:
     assert "Daecore Doctor" not in rendered
     assert "Runtime & configuration " in rendered
     assert "..." in rendered
+
+
+def test_stale_evidence_is_explained_as_old_proof_not_a_detected_fault(
+    monkeypatch, capsys,
+) -> None:
+    observed_at = "2026-08-30T01:02:03Z"
+    checks = tuple(
+        CheckResult(
+            check_id=f"test.health.{index}",
+            name=f"Proof {index}",
+            area=area,
+            verdict=(DoctorVerdict.FAILED if index == 0 else DoctorVerdict.PASS),
+            reason_code=("evidence_stale" if index == 0 else None),
+            action=("Run daecore doctor --deep for current evidence." if index == 0 else None),
+            observed_at=(observed_at if index == 0 else None),
+        )
+        for index, area in enumerate(AssuranceArea)
+    )
+    result = assemble_standard_result(
+        checks, completed=True, evidence_persisted=True, duration_ms=17,
+    )
+    monkeypatch.setattr(
+        "daecore.cli.daemon_commands.doctor.run_standard_doctor",
+        lambda **_kwargs: result,
+    )
+
+    code = daemon_commands.cmd_doctor(_args(json=False))
+    rendered = capsys.readouterr().out
+
+    assert code == exit_codes.FAILED
+    assert "does not mean this area is broken" in rendered
+    assert f"Last checked: {observed_at}" in rendered
+    assert "Action: Run daecore doctor --deep for current evidence." in rendered
+    assert "1 area could not be proven current" in rendered
+    assert "1 area failed" not in rendered

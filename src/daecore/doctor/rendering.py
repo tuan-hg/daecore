@@ -143,9 +143,16 @@ _REASON_MESSAGES = {
     "continuity_evidence_unavailable": "Tool-transport continuity could not be verified.",
     "continuity_shadow_pending": "A recent tool-transport handoff is still awaiting confirmation.",
     "deep_scan_busy": "Another complete diagnostic scan is already running.",
-    "evidence_missing": "Required evidence has not been recorded.",
-    "evidence_stale": "Required evidence is stale.",
-    "evidence_stale_grace": "Evidence is approaching its freshness limit.",
+    "evidence_missing": (
+        "No current health proof has been recorded. This does not mean this area is broken."
+    ),
+    "evidence_stale": (
+        "The last health proof is too old to confirm current health. "
+        "This does not mean this area is broken."
+    ),
+    "evidence_stale_grace": (
+        "The last health proof is getting old, but remains within its accepted window."
+    ),
     "event_schema_drift": "Some event records do not match the current schema.",
     "event_schema_integrity_failed": "Retained event history could not be verified.",
     "event_schema_patch_required": "Event records need a registered schema repair.",
@@ -283,6 +290,14 @@ def check_lines(
                 "    " + term.style(line, "dim", stream=stream)
                 for line in term._wrap_text(count_detail, max(12, width - 4))
             )
+        if check.observed_at and check.reason_code in {
+            "evidence_stale",
+            "evidence_stale_grace",
+        }:
+            lines.append(
+                "    "
+                + term.style(f"Last checked: {check.observed_at}", "dim", stream=stream)
+            )
         if check.action:
             lines.extend(
                 "    " + term.style(line, "cyan", stream=stream)
@@ -307,14 +322,35 @@ def check_lines(
     return lines
 
 
+def _only_missing_or_stale_evidence(area: AreaResult) -> bool:
+    if area.verdict is not DoctorVerdict.FAILED:
+        return False
+    nonpassing = tuple(
+        check for check in area.checks
+        if check.verdict is not DoctorVerdict.PASS
+    )
+    return bool(nonpassing) and all(
+        check.reason_code in {"evidence_missing", "evidence_stale"}
+        for check in nonpassing
+    )
+
+
 def tally(areas: Iterable[AreaResult]) -> str:
     members = tuple(areas)
-    failed = sum(area.verdict is DoctorVerdict.FAILED for area in members)
+    unproven = sum(_only_missing_or_stale_evidence(area) for area in members)
+    failed = (
+        sum(area.verdict is DoctorVerdict.FAILED for area in members) - unproven
+    )
     attention = sum(area.verdict is DoctorVerdict.ATTENTION for area in members)
     not_applicable = sum(area.verdict is DoctorVerdict.NOT_APPLICABLE for area in members)
     parts: list[str] = []
     if failed:
         parts.append(f"{failed} {'area' if failed == 1 else 'areas'} failed")
+    if unproven:
+        parts.append(
+            f"{unproven} "
+            f"{'area could' if unproven == 1 else 'areas could'} not be proven current"
+        )
     if attention:
         parts.append(f"{attention} {'area needs' if attention == 1 else 'areas need'} attention")
     if not_applicable:

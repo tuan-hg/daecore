@@ -28,6 +28,7 @@ from daecore.term.live_region import (
 )
 from daecore.term.rendering import (
     _align_right,
+    _flush_terminal,
     _fmt_secs,
     _row_width,
     _term_width,
@@ -189,7 +190,7 @@ class LifecycleRail:
             self._live = False
             self._s.write(f'  lifecycle: {self.title}\n')
         _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
-        self._s.flush()
+        _flush_terminal(self._s)
         return self
 
     @property
@@ -275,7 +276,7 @@ class LifecycleRail:
                 self._rich = None
                 self._manual_row = True
                 self._s.write(self._active_line())
-                self._s.flush()
+                _flush_terminal(self._s)
                 return
         rp, task_id = self._rich
         fields = {'description': description}
@@ -288,7 +289,7 @@ class LifecycleRail:
             self._stop_live_row()
             self._manual_row = True
             self._s.write(self._active_line())
-            self._s.flush()
+            _flush_terminal(self._s)
 
     def _erase_active(self) -> None:
         if self._manual_row and not self._suspended:
@@ -342,7 +343,7 @@ class LifecycleRail:
         self._active = None
         self._activities.clear()
         self._transient = None
-        self._s.flush()
+        _flush_terminal(self._s)
 
     def _discard_active(self) -> None:
         self._stop_live_row()
@@ -411,7 +412,7 @@ class LifecycleRail:
             if detail:
                 line += f' {glyph("—", self._s)} {detail}'
             self._s.write(f'{line}  [{elapsed}]\n')
-            self._s.flush()
+            _flush_terminal(self._s)
             _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
             return
         # The last active row is transient. In particular, an approval that
@@ -444,7 +445,7 @@ class LifecycleRail:
         elif detail:
             body += separator + detail
         self._s.write(_align_right(body, elapsed_text, self._s) + '\n')
-        self._s.flush()
+        _flush_terminal(self._s)
         _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s), None)
         if self._owns_live:
             _release_live(self._s)

@@ -11,8 +11,11 @@ verdict must flow into row geometry here.
 """
 from __future__ import annotations
 
+import errno
 import math
+import os
 import re
+import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -72,6 +75,28 @@ def _visible_len(text: str) -> int:
     return len(_ANSI_RE.sub('', text))
 
 
+def _flush_terminal(stream) -> None:
+    """Flush display output without replacing the command's real result.
+
+    Windows can invalidate an inherited console handle while a long-running
+    update is completing.  The text may already have been accepted by the
+    stream when its final flush raises ``EINVAL``.  A dead terminal cannot be
+    repaired by the command, but it also must not turn completed product work
+    into a false command failure.  Real storage errors such as a full output
+    file still propagate.
+    """
+    try:
+        stream.flush()
+    except OSError as exc:
+        vanished_windows_console = (
+            os.name == "nt"
+            and exc.errno == errno.EINVAL
+            and (stream is sys.stdout or stream is sys.stderr)
+        )
+        if not vanished_windows_console:
+            raise
+
+
 def _align_right(left: str, right_part: str, stream) -> str:
     """``left`` + spaces + ``right_part`` pinned at the row edge (≥2-space gap)."""
     gap = _row_width(stream) - _visible_len(left) - _visible_len(right_part)
@@ -83,7 +108,7 @@ def _emit_text(stream, text: str) -> None:
     rail = _suspend_lifecycle_rail(stream)
     try:
         stream.write(text)
-        stream.flush()
+        _flush_terminal(stream)
     finally:
         _resume_lifecycle_rail(rail)
 
