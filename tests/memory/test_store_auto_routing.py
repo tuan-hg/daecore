@@ -96,6 +96,10 @@ class StoreConstructionTests(unittest.TestCase):
 
         def fake_resolve(**kwargs):
             captured.update(kwargs)
+            if kwargs.get('create') is False:
+                return KeystoreVerdict(
+                    backend=KeystoreBackend.UNAVAILABLE, key=None,
+                )
             return KeystoreVerdict(
                 backend=KeystoreBackend.TPM, key=sentinel_master,
             )
@@ -125,6 +129,72 @@ class StoreConstructionTests(unittest.TestCase):
             self.assertIs(captured.get('existing_store'), False)
         finally:
             store.backend.close()
+
+    def test_preprovisioned_master_is_reused_before_store_creation(self) -> None:
+        """A sealed master key can predate the first memory store file."""
+        from daecore.memory.store import _resolve_memory_store_key
+        from daecore.security import sqlcipher_keystore as _keystore
+        from daecore.security.sqlcipher_keystore import (
+            KeystoreBackend,
+            KeystoreVerdict,
+        )
+
+        calls = []
+
+        def fake_resolve(**kwargs):
+            calls.append(kwargs)
+            return KeystoreVerdict(
+                backend=KeystoreBackend.TPM,
+                key=b'\x17' * 32,
+            )
+
+        original = _keystore.resolve_key
+        _keystore.resolve_key = fake_resolve
+        try:
+            store_dir, key = _resolve_memory_store_key(self._config)
+        finally:
+            _keystore.resolve_key = original
+
+        self.assertEqual(store_dir, self._home / 'projects' / 'default')
+        self.assertEqual(len(key), 32)
+        self.assertEqual([call['create'] for call in calls], [False])
+        self.assertIs(calls[0]['existing_store'], False)
+        self.assertFalse((store_dir / 'store.enc').exists())
+
+    def test_machine_derived_probe_does_not_bypass_key_provisioning(self) -> None:
+        """A computed weak key is not evidence of persisted key material."""
+        from daecore.memory.store import _resolve_memory_store_key
+        from daecore.security import sqlcipher_keystore as _keystore
+        from daecore.security.sqlcipher_keystore import (
+            KeystoreBackend,
+            KeystoreVerdict,
+        )
+
+        calls = []
+
+        def fake_resolve(**kwargs):
+            calls.append(kwargs)
+            if kwargs['create'] is False:
+                return KeystoreVerdict(
+                    backend=KeystoreBackend.MACHINE_DERIVED,
+                    key=b'\x18' * 32,
+                )
+            return KeystoreVerdict(
+                backend=KeystoreBackend.TPM,
+                key=b'\x19' * 32,
+            )
+
+        original = _keystore.resolve_key
+        _keystore.resolve_key = fake_resolve
+        try:
+            store_dir, key = _resolve_memory_store_key(self._config)
+        finally:
+            _keystore.resolve_key = original
+
+        self.assertEqual(store_dir, self._home / 'projects' / 'default')
+        self.assertEqual(len(key), 32)
+        self.assertEqual([call['create'] for call in calls], [False, True])
+        self.assertFalse((store_dir / 'store.enc').exists())
 
     def test_create_false_raises_for_unprovisioned_global_store(self) -> None:
         """Read-only construction never provisions the global store."""

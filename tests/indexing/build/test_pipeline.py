@@ -87,7 +87,7 @@ def test_memory_store_open_failure_clears_resumed_candidate_rows(
     candidate.commit()
 
     class _UnavailableStore:
-        def __init__(self, _config):
+        def __init__(self, _config, **_kwargs):
             raise RuntimeError("store unavailable")
 
     monkeypatch.setattr(memory_store, "MemoryStore", _UnavailableStore)
@@ -110,12 +110,54 @@ def test_memory_store_open_failure_clears_resumed_candidate_rows(
     ).fetchone()[0] == 0
 
 
+def test_absent_memory_store_is_an_empty_projection_not_a_degradation(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    candidate = storage.open_db(tmp_path / "candidate.db")
+    storage.init_schema(candidate, embed_dim=3)
+    prior = _memory_record("stale resumed projection")
+    storage.upsert_memory_chunk(
+        candidate,
+        chunk=record_to_chunk(prior),
+        embedding=np.ones(3, dtype=np.float32),
+        now_epoch=1,
+    )
+    candidate.commit()
+
+    class _AbsentStore:
+        def __init__(self, _config, *, create=True):
+            assert create is False
+            raise memory_store.StoreNotProvisionedError("no memory store")
+
+    monkeypatch.setattr(memory_store, "MemoryStore", _AbsentStore)
+
+    result = pipeline._project_memories(
+        candidate,
+        serving=None,
+        root_config=SimpleNamespace(),
+        contract=_contract(),
+        embedder=None,
+        now_epoch=2,
+        reuse_inference_artifacts=True,
+    )
+
+    assert result == build_memory.MemoryProjectionMetrics(
+        projected=0,
+        reused=0,
+        embedded=0,
+    )
+    assert candidate.execute(
+        "SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL"
+    ).fetchone()[0] == 0
+
+
 def test_memory_cleanup_failure_aborts_candidate_pipeline(monkeypatch, tmp_path: Path) -> None:
     candidate = storage.open_db(tmp_path / "candidate.db")
     storage.init_schema(candidate, embed_dim=3)
 
     class _Store:
-        def __init__(self, _config):
+        def __init__(self, _config, **_kwargs):
             pass
 
         def iter_record_batches(self, *, include_inactive=False, batch_size):

@@ -122,7 +122,13 @@ def test_project_memories_reraises_authority_errors_instead_of_degrading(
         def close(self):
             pass
 
-    monkeypatch.setattr(memory_store, 'MemoryStore', lambda _cfg: _Store())
+    seen = []
+
+    def open_store(_cfg, *, create):
+        seen.append(create)
+        return _Store()
+
+    monkeypatch.setattr(memory_store, 'MemoryStore', open_store)
     monkeypatch.setattr(
         pipeline, '_serving_vectors_compatible', lambda *a, **k: False,
     )
@@ -142,3 +148,4 @@ def test_project_memories_reraises_authority_errors_instead_of_degrading(
             now_epoch=1,
             reuse_inference_artifacts=False,
         )
+    assert seen == [False]

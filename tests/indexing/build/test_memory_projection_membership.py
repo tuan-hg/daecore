@@ -139,7 +139,11 @@ def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
 
     # `MemoryStore` is imported inside the function, so the patch has to land on
     # the module it is imported FROM, not on the pipeline module.
-    monkeypatch.setattr(memory_store, 'MemoryStore', lambda _cfg: _Store())
+    def open_store(_cfg, *, create):
+        seen['create'] = create
+        return _Store()
+
+    monkeypatch.setattr(memory_store, 'MemoryStore', open_store)
     monkeypatch.setattr(
         pipeline, 'project_memory_records',
         lambda *a, **kwargs: list(kwargs['record_batches']) and None,
@@ -161,3 +165,4 @@ def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
     assert seen.get('include_inactive') is True, (
         'the build must request every record and let `_projectable` filter'
     )
+    assert seen.get('create') is False

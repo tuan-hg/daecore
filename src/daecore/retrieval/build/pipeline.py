@@ -236,7 +236,7 @@ def _project_memories(
     now_epoch: int,
     reuse_inference_artifacts: bool,
 ) -> MemoryProjectionMetrics:
-    from daecore.memory.store import MemoryStore
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.retrieval import indexer as ix
 
     cache_source = (
@@ -247,7 +247,10 @@ def _project_memories(
     )
     store = None
     try:
-        store = MemoryStore(root_config)
+        # Projection is an observer of canonical memory, never its creator.
+        # A fresh installation with no owned memory contributes an empty
+        # projection and must not create store.enc as a side effect of refresh.
+        store = MemoryStore(root_config, create=False)
         return project_memory_records(
             conn,
             serving=cache_source,
@@ -274,6 +277,9 @@ def _project_memories(
             embed_batch_size=ix.EMBED_BATCH_SIZE,
             now_epoch=now_epoch,
         )
+    except StoreNotProvisionedError:
+        clear_projected_memory_rows(conn)
+        return MemoryProjectionMetrics(projected=0, reused=0, embedded=0)
     except MemoryProjectionCleanupError:
         # Publishing an older projection is less safe than omitting memory
         # rows. If cleanup itself failed, the candidate must not advance.

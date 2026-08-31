@@ -157,7 +157,38 @@ def _resolve_memory_store_key(
         # explicit create=False probes -- fresh provisioning
         # (store_exists=False) still mints normally.
         effective_create = create and not store_exists
+        verdict = None
         if effective_create:
+            # A master key may already be provisioned before the first memory
+            # row or store file exists (install and the index bootstrap both do
+            # this). Resolve that key get-only first. Treating an absent
+            # store.enc as proof that no key exists needlessly asks an offline
+            # read/build path for mutation authority and can mint over a
+            # deliberately pre-provisioned authority.
+            try:
+                existing = _keystore.resolve_key(
+                    config=config_or_root,
+                    encryption_required=True,
+                    create=False,
+                    existing_store=False,
+                )
+            except _keystore.KeystoreUnavailableError:
+                existing = None
+            if (
+                existing is not None
+                and existing.key is not None
+                and existing.backend in {
+                    _keystore.KeystoreBackend.TPM,
+                    _keystore.KeystoreBackend.OS_KEYCHAIN,
+                }
+            ):
+                # Only persisted secure backends prove that installation key
+                # material predates the store. MACHINE_DERIVED is recomputed
+                # on every get-only call, so accepting it here would bypass
+                # the authorized provisioning path on every fresh weak-key
+                # development home.
+                verdict = existing
+        if effective_create and verdict is None:
             with domain_authority_scope(
                 internal_operation_type=(
                     INTERNAL_OPERATION_TYPES["key-material-provision"]
@@ -171,7 +202,7 @@ def _resolve_memory_store_key(
                     create=True,
                     existing_store=False,
                 )
-        else:
+        elif verdict is None:
             verdict = _keystore.resolve_key(
                 config=config_or_root,
                 encryption_required=True,
