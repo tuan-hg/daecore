@@ -1247,13 +1247,27 @@ def _wait_for_daemon(
 
 def _startup_lease_released() -> bool:
     """Whether the local daemon finished its guarded startup publication."""
-    from daecore.daemon.lifecycle_gate import (
-        LifecycleGateError,
-        read_lifecycle_decision,
-    )
-
     try:
-        return not read_lifecycle_decision().active
+        from daecore.daemon.lifecycle_gate import (
+            LifecycleGateError,
+            LifecycleMode,
+            read_lifecycle_decision,
+        )
+    except ImportError:
+        return False
+    try:
+        decision = read_lifecycle_decision()
+        if not decision.active:
+            return True
+        if decision.mode is LifecycleMode.STARTUP:
+            return False
+        if decision.mode in {LifecycleMode.MAINTENANCE, LifecycleMode.HOST_CONFIG}:
+            # The daemon is already identity-verified. A maintenance lease is
+            # not unfinished startup publication; the request path owns the
+            # typed maintenance refusal instead of making the launcher wait
+            # until its cold-start budget expires.
+            return True
+        return False
     except (LifecycleGateError, OSError):
         # Readiness is a positive proof. An unreadable control lease cannot
         # turn a still-starting daemon into a successful restart or MCP route.

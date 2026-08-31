@@ -92,6 +92,36 @@ def test_wait_for_daemon_waits_for_startup_lease_release(monkeypatch, tmp_path):
     assert launcher._wait_for_daemon("127.0.0.1", 7424, timeout_sec=1.0)
 
 
+def test_startup_readiness_waits_only_for_the_startup_lease(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    from daecore.daemon import lifecycle_gate
+
+    for mode, expected in (
+        (lifecycle_gate.LifecycleMode.STARTUP, False),
+        (lifecycle_gate.LifecycleMode.MAINTENANCE, True),
+        (lifecycle_gate.LifecycleMode.HOST_CONFIG, True),
+        (None, False),
+    ):
+        monkeypatch.setattr(
+            lifecycle_gate,
+            "read_lifecycle_decision",
+            lambda mode=mode: lifecycle_gate.MaintenanceDecision(
+                active=True,
+                mode=mode,
+            ),
+        )
+        assert launcher._startup_lease_released() is expected
+
+
+def test_startup_readiness_fails_closed_when_lifecycle_module_is_unavailable(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setitem(sys.modules, "daecore.daemon.lifecycle_gate", None)
+
+    assert launcher._startup_lease_released() is False
+
+
 def test_wait_for_daemon_trusts_explicit_url_after_tcp_bind(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
 
