@@ -80,6 +80,7 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
     assert profiles.resolve("quick").use_model_blob_cache is False
     assert profiles.resolve("quick").allow_weak_encryption is True
     assert profiles.resolve("update").requires_baseline is True
+    assert "baseline_index_ready" in profiles.resolve("update").scenarios
     assert "candidate_deep_doctor" in profiles.resolve("update").scenarios
     assert "candidate_doctor_evidence_current" in profiles.resolve("update").scenarios
     assert profiles.resolve("release").use_model_blob_cache is False
@@ -745,6 +746,8 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
                 '{"ok":true,"items":[{"channel":"memory",'
                 '"excerpt":"promotaris"}]}'
                 if args[:4] == ('search', 'promotaris', '--type', 'memory')
+                else '{"schema_version":1,"ok":true,"index":{"chunks":1}}'
+                if args == ('reports', 'stats', '--json')
                 else ''
             )
             return runner.Outcome(
@@ -773,8 +776,17 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
     )
 
     assert scenarios._seed_update_baseline(Drive(), token='promotaris') is True
-    assert calls[2] == ('search', 'promotaris', '--type', 'memory', '--json')
+    assert calls[0] == (
+        'install', '--yes', '--host', 'codex', '--skip', 'doctor',
+    )
+    assert calls[1] == ('reports', 'stats', '--json')
+    assert calls[3] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-2:] == [('disable',), ('enable',)]
+    assert [name for name, _fields in rows[-3:]] == [
+        'baseline_index_ready',
+        'baseline_memory_readback',
+        'baseline_daemon_quiesced',
+    ]
     assert rows[-1][0] == 'baseline_daemon_quiesced'
     assert rows[-1][1]['status'] == STATUS_PASSED
     assert rows[-1][1]['data']['port_free'] is True

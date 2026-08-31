@@ -360,17 +360,13 @@ def _installed_payload_identity(python: Path | None) -> str | None:
 
 
 def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
-    """Create model-ready durable state without claiming a corpus build."""
+    """Create one complete predecessor installation with durable state."""
     runner.workspace_seed(drive.box.workspace)
     installed = drive.run(
         "install",
         "--yes",
         "--host",
         "codex",
-        "--skip",
-        "absorb",
-        "--skip",
-        "refresh",
         "--skip",
         "doctor",
         timeout=2400,
@@ -381,11 +377,33 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
         name="baseline_host_setup",
         installed=installed,
         proof=(
-            "baseline install converged models and the isolated Codex host "
-            "without claiming a corpus"
+            "baseline install converged its workspace, models, index, and "
+            "isolated Codex host"
         ),
     )
     if not host_ready:
+        return False
+
+
+    stats = drive.run("reports", "stats", "--json", timeout=120)
+    chunk_count = published_index_chunks(stats)
+    if chunk_count is None:
+        drive.retain_for_diagnosis(stats)
+    drive.record(
+        "baseline_index_ready",
+        status=STATUS_PASSED if chunk_count is not None else STATUS_FAILED,
+        detail=(
+            f"the predecessor serves {chunk_count} indexed chunks"
+            if chunk_count is not None
+            else "the predecessor did not publish a readable served index"
+        ),
+        data={
+            **stats.receipt_evidence(operation="reports_stats"),
+            "published_chunks": chunk_count,
+        },
+        duration_ms=stats.duration_ms,
+    )
+    if chunk_count is None:
         return False
 
     remembered = drive.run(
@@ -438,6 +456,7 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
     )
     return bool(
         remembered.ok
+        and chunk_count is not None
         and memory_ok
         and quiesced
     )

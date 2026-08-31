@@ -47,6 +47,7 @@ _PROFILES = {
             "install_exact_wheel:baseline",
             "baseline_update_capability",
             "baseline_host_setup",
+            "baseline_index_ready",
             "baseline_memory_readback",
             "baseline_daemon_quiesced",
             "candidate_source_update",
