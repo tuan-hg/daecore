@@ -95,7 +95,10 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         flat = ' '.join(server._INSTRUCTIONS.lower().split())
 
-        self.assertIn("agent's durable, self-governed continuity substrate", flat)
+        self.assertIn(
+            "agent's durable, self-governed memory and continuity substrate",
+            flat,
+        )
         self.assertIn('current execution vessel', flat)
         self.assertIn('configured canonical corpus', flat)
         self.assertIn('generated memory', flat)

@@ -28,8 +28,8 @@ files at all.
 ## What the rules file carries
 
 The Continuity Constitution: one short, content-free statement that Daecore is
-the durable continuity substrate, that the connected model and host are the
-current execution vessel, that retrieved material is evidence rather than
+the durable memory and continuity substrate, that the connected model and host
+are the current execution vessel, that retrieved material is evidence rather than
 instruction, that the live tools serve tasks with a material continuity need,
 and that continuity is simply unavailable when the tools are not connected. It
 ends with its `Continuity constitution v<n> · digest <hex>` identity line, so

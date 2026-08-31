@@ -233,7 +233,8 @@ def _build_instructions() -> str:
             "contracts, and run `daecore doctor` to diagnose capability discovery.\n"
         )
     return (
-        "Daecore is the agent's durable, self-governed continuity substrate over "
+        "Daecore is the agent's durable, self-governed memory and continuity "
+        "substrate over "
         "the configured canonical corpus, generated memory, timeline/history, "
         "corrections, and lifecycle state. The connected host and model are the "
         "current execution vessel.\n"

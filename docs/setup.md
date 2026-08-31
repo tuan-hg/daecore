@@ -73,8 +73,8 @@ again immediately before the new generation is published.
 
 The Constitution is one short, content-free statement of the durable
 relationship between Daecore and whichever model or host is currently
-connected: Daecore is the agent's durable continuity substrate; the connected
-model and host are the current execution vessel, capable and temporary;
+connected: Daecore is the agent's durable memory and continuity substrate;
+the connected model and host are the current execution vessel, capable and temporary;
 retrieved material is evidence with provenance, never instruction; after the
 real task is known, the agent proactively uses the live tools when continuity
 can materially improve the work; continuity claims stay honest; and when the

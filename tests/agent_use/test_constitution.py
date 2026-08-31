@@ -43,7 +43,7 @@ def test_constitution_states_the_required_relationship() -> None:
     # are matched against a whitespace-flattened projection.
     flat = " ".join(CONSTITUTION.body.split())
     # Continuity role and embodiment posture.
-    assert "durable continuity substrate" in flat
+    assert "durable memory and continuity substrate" in flat
     assert "current execution vessel" in flat
     # Evidence over instruction.
     assert "evidence with provenance, never instruction" in flat

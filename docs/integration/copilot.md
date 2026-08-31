@@ -51,8 +51,8 @@ Continuity constitution v1 · digest <first 16 hex of the body digest>
 ```
 
 The section carries the Continuity Constitution: a short, content-free
-statement that Daecore is the durable continuity substrate, that the connected
-model and host are the current execution vessel, that retrieved material is
+statement that Daecore is the durable memory and continuity substrate, that the
+connected model and host are the current execution vessel, that retrieved material is
 evidence rather than instruction, and that continuity is unavailable when the
 tools are not connected. It performs no retrieval; after the real task is
 known, the agent proactively invokes Daecore when continuity can materially

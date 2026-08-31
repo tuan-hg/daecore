@@ -93,7 +93,9 @@ def test_server_instructions_join_constitution_policy_and_capability_map() -> No
     assert constitution_identity() in instructions
     assert render_agent_use_policy() in instructions
     assert render_compact_capability_summary(snapshot) in instructions
-    assert "durable, self-governed continuity substrate" in instructions
+    assert (
+        "durable, self-governed memory and continuity substrate" in instructions
+    )
     assert "current execution vessel" in instructions
 
 

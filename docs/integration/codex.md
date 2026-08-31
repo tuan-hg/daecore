@@ -19,8 +19,8 @@ project-local `.codex/` directory.
 ```
 
 The `AGENTS.md` section carries the Continuity Constitution: a short,
-content-free statement that Daecore is the durable continuity substrate, that
-the connected model and host are the current execution vessel, that retrieved
+content-free statement that Daecore is the durable memory and continuity
+substrate, that the connected model and host are the current execution vessel, that retrieved
 material is evidence rather than instruction, and that continuity is
 unavailable when the tools are not connected. It ends with its
 `Continuity constitution v<n> · digest <hex>` identity line. Content outside
