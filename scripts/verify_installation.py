@@ -273,7 +273,10 @@ def main(argv: list[str] | None = None) -> int:
     except tooling.ToolingError as exc:
         raise SystemExit(str(exc)) from exc
     box = sandbox.create(retained=args.keep_sandbox)
-    sandbox.write_product_authority(box)
+    sandbox.write_product_authority(
+        box,
+        keep_daemon_running=profile.name == profiles.UPDATE,
+    )
     if args.receipt is None:
         args.receipt = Path('dist') / (
             f'installation-verification-{profile.name}-{box.run_id}.json'

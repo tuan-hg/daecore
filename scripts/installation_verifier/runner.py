@@ -226,10 +226,16 @@ class Runner:
             accept=accept,
         )
 
-    def probe_python(self, script: str, *, timeout: float = 120.0) -> Outcome:
-        """Run a content-free capability probe in the installed baseline."""
+    def probe_python(
+        self,
+        script: str,
+        *,
+        timeout: float = 120.0,
+        python: Path | None = None,
+    ) -> Outcome:
+        """Run a content-free capability probe in one installed runtime."""
         return self._launch(
-            (str(self.box.venv_python), '-c', script),
+            (str(python or self.box.venv_python), '-c', script),
             timeout=timeout,
             cwd=self.box.workspace,
         )

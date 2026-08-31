@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -162,6 +163,16 @@ def test_product_authority_persists_the_run_port_for_host_rendering(box) -> None
         sandbox.write_product_authority(box)
 
 
+def test_update_authority_keeps_only_its_sandbox_daemon_resident(box) -> None:
+    authority = sandbox.write_product_authority(
+        box,
+        keep_daemon_running=True,
+    )
+
+    parsed = tomllib.loads(authority.read_text(encoding='utf-8'))
+    assert parsed['daemon']['keep_running'] is True
+
+
 def test_partial_sandbox_creation_is_reclaimed(tmp_path, monkeypatch) -> None:
     base = tmp_path / 'dt'
     monkeypatch.setattr(sandbox, 'SANDBOX_BASE', base)
@@ -190,6 +201,93 @@ def test_sandbox_refuses_a_foreign_existing_runs_root(tmp_path, monkeypatch) -> 
         sandbox.create()
 
     assert (base / 'operator.txt').read_text(encoding='utf-8') == 'keep'
+
+
+def test_runs_root_sentinel_cannot_override_a_foreign_owner(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    base = tmp_path / 'foreign-owner'
+    base.mkdir()
+    current_sid = 'S-1-5-21-1-2-3-1001'
+    (base / sandbox.BASE_SENTINEL_NAME).write_text(
+        json.dumps({
+            'schema': sandbox.BASE_SENTINEL_SCHEMA,
+            'canonical_path': str(base.resolve(strict=False)),
+            'created_by_pid': os.getpid(),
+            'created_at_unix': 1_800_000_000.0,
+            'user_sid': current_sid,
+        }),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(
+        sandbox,
+        '_windows_path_security',
+        lambda _path: {
+            'owner_sid': 'S-1-5-21-9-8-7-1002',
+            'protected': True,
+            'rules': [],
+        },
+    )
+
+    with pytest.raises(sandbox.SandboxError, match='not owned by the current user'):
+        sandbox._validate_existing_base(base.resolve(strict=False), current_sid)
+
+
+def test_runs_root_refuses_a_weakened_acl(tmp_path, monkeypatch) -> None:
+    base = tmp_path / 'shared-runs'
+    base.mkdir()
+    current_sid = 'S-1-5-21-1-2-3-1001'
+    (base / sandbox.BASE_SENTINEL_NAME).write_text(
+        json.dumps({
+            'schema': sandbox.BASE_SENTINEL_SCHEMA,
+            'canonical_path': str(base.resolve(strict=False)),
+            'created_by_pid': os.getpid(),
+            'created_at_unix': 1_800_000_000.0,
+            'user_sid': current_sid,
+        }),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(
+        sandbox,
+        '_windows_path_security',
+        lambda _path: {
+            'owner_sid': current_sid,
+            'protected': False,
+            'rules': [],
+        },
+    )
+
+    with pytest.raises(sandbox.SandboxError, match='ACL is not private'):
+        sandbox._validate_existing_base(base.resolve(strict=False), current_sid)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows ACL contract')
+def test_existing_runs_root_does_not_reapply_inheritable_acl(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    base = tmp_path / 'owned-runs'
+    base.mkdir()
+    user_sid = sandbox._windows_user_sid()
+    (base / sandbox.BASE_SENTINEL_NAME).write_text(
+        json.dumps({
+            'schema': sandbox.BASE_SENTINEL_SCHEMA,
+            'canonical_path': str(base.resolve(strict=False)),
+            'created_by_pid': os.getpid(),
+            'created_at_unix': 1_800_000_000.0,
+            'user_sid': user_sid,
+        }),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(sandbox, 'SANDBOX_BASE', base)
+    monkeypatch.setattr(
+        sandbox,
+        '_restrict_windows_base',
+        lambda *_args: pytest.fail('an owned populated base must not be rewritten'),
+    )
+
+    assert sandbox._ensure_base() == base.resolve(strict=False)
 
 
 def _age_run_sentinel(box, *, retained: bool = False) -> float:
@@ -369,6 +467,7 @@ def test_running_daemon_proof_matches_pidfile_health_and_sandbox_python(
             'pid': 4312,
             'host': '127.0.0.1',
             'port': box.port,
+            'runtime_fingerprint': 'a' * 32,
             'python_executable': str(python),
             'attach_token': 'run-secret',
         }),
@@ -383,13 +482,19 @@ def test_running_daemon_proof_matches_pidfile_health_and_sandbox_python(
             return None
 
         def read(self):
-            return b'{"pid":4312}'
+            return json.dumps({
+                'pid': 4312,
+                'runtime_fingerprint': 'a' * 32,
+            }).encode('utf-8')
 
     monkeypatch.setattr(sandbox, 'urlopen', lambda *_args, **_kwargs: Response())
 
     assert sandbox.owned_daemon_health(box) == {
         'pidfile_schema': 2,
+        'pid': 4312,
+        'runtime_fingerprint': 'a' * 32,
         'pid_matches_health': True,
+        'fingerprint_matches_health': True,
         'port_matches_sandbox': True,
         'python_inside_sandbox': True,
     }
@@ -401,6 +506,45 @@ def test_a_bare_listener_cannot_prove_daemon_ownership(box, monkeypatch) -> None
         'urlopen',
         lambda *_args, **_kwargs: pytest.fail('health must not run without a pidfile'),
     )
+
+    assert sandbox.owned_daemon_health(box) is None
+
+
+def test_daemon_identity_rejects_a_health_fingerprint_mismatch(
+    box,
+    monkeypatch,
+) -> None:
+    python = box.root / 'runtime' / 'python.exe'
+    python.parent.mkdir()
+    python.touch()
+    (box.home / 'daemon.pid').write_text(
+        json.dumps({
+            'schema': 2,
+            'state': 'running',
+            'pid': 4312,
+            'host': '127.0.0.1',
+            'port': box.port,
+            'runtime_fingerprint': 'a' * 32,
+            'python_executable': str(python),
+            'attach_token': 'run-secret',
+        }),
+        encoding='utf-8',
+    )
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self):
+            return json.dumps({
+                'pid': 4312,
+                'runtime_fingerprint': 'b' * 32,
+            }).encode('utf-8')
+
+    monkeypatch.setattr(sandbox, 'urlopen', lambda *_args, **_kwargs: Response())
 
     assert sandbox.owned_daemon_health(box) is None
 

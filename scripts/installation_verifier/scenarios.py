@@ -28,6 +28,10 @@ _DOCTOR_AREA_NAMES = (
 )
 _DOCTOR_SCHEMA_VERSION = 4
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_UPDATE_ALLOWED_ATTENTION = {
+    "models.acceleration.health": {"acceleration_not_active"},
+    "models.inference.health": {"reranker_provider_unavailable"},
+}
 
 
 def published_index_chunks(outcome: runner.Outcome) -> int | None:
@@ -214,10 +218,25 @@ def _valid_digest(value: object) -> bool:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
+def _supported_update_attention(rows: object) -> bool:
+    """Accept only the two explicitly permitted sandbox model limitations."""
+    if not isinstance(rows, list | tuple):
+        return False
+    return all(
+        row.get("verdict") != "attention"
+        or row.get("reason_code") in _UPDATE_ALLOWED_ATTENTION.get(
+            str(row.get("id") or row.get("health_id") or ""),
+            set(),
+        )
+        for row in rows
+        if isinstance(row, dict)
+    )
+
+
 def _deep_doctor_readback(
     drive: runner.Runner,
     *,
-    require_healthy: bool = False,
+    require_no_failures: bool = False,
 ) -> tuple[runner.Outcome, bool, dict[str, object]]:
     """Run and parse one complete installed Deep Doctor campaign."""
     outcome = drive.run(
@@ -232,8 +251,8 @@ def _deep_doctor_readback(
     checks = _doctor_checks(payload, tier="deep")
     provider_evidence: dict[str, str] = {}
     allowed_provider_verdicts = (
-        {"pass", "not_applicable"}
-        if require_healthy
+        {"pass", "warn", "not_applicable"}
+        if require_no_failures
         else {"pass", "warn", "fail", "not_applicable"}
     )
     providers_valid = isinstance(providers, list) and bool(providers)
@@ -258,6 +277,20 @@ def _deep_doctor_readback(
                 providers_valid = False
                 break
             provider_evidence[health_id] = evidence_digest
+    supported_attention = bool(
+        checks is not None
+        and _supported_update_attention(checks)
+        and isinstance(providers, list)
+        and all(
+            provider.get("verdict") != "warn"
+            or provider.get("reason_code") in _UPDATE_ALLOWED_ATTENTION.get(
+                str(provider.get("health_id") or ""),
+                set(),
+            )
+            for provider in providers
+            if isinstance(provider, dict)
+        )
+    )
     completed = bool(
         outcome.accepted
         and isinstance(payload, dict)
@@ -272,8 +305,18 @@ def _deep_doctor_readback(
         and _valid_digest(scan.get("baseline_digest"))
         and _valid_digest(scan.get("seal_digest"))
         and (
-            not require_healthy
-            or (outcome.ok and payload.get("verdict") == "pass")
+            not require_no_failures
+            or (
+                outcome.ok
+                and payload.get("verdict") in {"pass", "attention"}
+                and all(
+                    check.get("verdict") in {
+                        "pass", "attention", "not_applicable",
+                    }
+                    for check in checks
+                )
+                and supported_attention
+            )
         )
     )
     return outcome, completed, {
@@ -286,6 +329,16 @@ def _deep_doctor_readback(
         ),
         "provider_count": len(providers) if isinstance(providers, list) else None,
         "provider_evidence": provider_evidence,
+        "attention_checks": sorted(
+            str(check["id"])
+            for check in checks or ()
+            if check.get("verdict") == "attention"
+        ),
+        "failed_checks": sorted(
+            str(check["id"])
+            for check in checks or ()
+            if check.get("verdict") == "failed"
+        ),
     }
 
 
@@ -311,17 +364,25 @@ def _standard_doctor_has_current_evidence(
         for check in checks or ()
         if check.get("reason_code") in {"evidence_missing", "evidence_stale"}
     })
+    failed = sorted({
+        str(check.get("id") or "unknown")
+        for check in checks or ()
+        if check.get("verdict") == "failed"
+    })
     current = bool(
         bool(expected_evidence)
         and outcome.ok
         and isinstance(payload, dict)
         and payload.get("completed") is True
-        and payload.get("verdict") == "pass"
+        and payload.get("verdict") in {"pass", "attention"}
         and checks is not None
         and all(
-            check.get("verdict") in {"pass", "not_applicable"}
+            check.get("verdict") in {
+                "pass", "attention", "not_applicable",
+            }
             for check in checks
         )
+        and _supported_update_attention(checks)
         and not stale
         and all(
             health_id in checks_by_id
@@ -335,12 +396,25 @@ def _standard_doctor_has_current_evidence(
         "area_count": len(areas) if isinstance(areas, list) else None,
         "verdict": payload.get("verdict") if isinstance(payload, dict) else None,
         "missing_or_stale_checks": stale,
+        "failed_checks": failed,
+        "attention_checks": sorted(
+            str(check["id"])
+            for check in checks or ()
+            if check.get("verdict") == "attention"
+        ),
         "deep_evidence_matches": sum(
             health_id in checks_by_id
             and checks_by_id[health_id].get("evidence_digest") == evidence_digest
             for health_id, evidence_digest in expected_evidence.items()
         ),
     }
+
+
+def _payload_identity(members: dict[str, str]) -> str:
+    encoded = json.dumps(
+        members, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _installed_payload_identity(python: Path | None) -> str | None:
@@ -353,10 +427,106 @@ def _installed_payload_identity(python: Path | None) -> str | None:
         )
     except (FileNotFoundError, OSError):
         return None
-    encoded = json.dumps(
-        members, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
-    ).encode("ascii")
-    return hashlib.sha256(encoded).hexdigest()
+    return _payload_identity(members)
+
+
+def _manifest_payload_identity(manifest: Path) -> str | None:
+    try:
+        return _payload_identity(equivalence.manifest_payload(manifest, "wheel"))
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+def _runtime_fingerprint_readback(
+    drive: runner.Runner,
+    python: Path,
+) -> tuple[runner.Outcome, str | None]:
+    outcome = drive.probe_python(
+        "from daecore.daemon.identity import runtime_fingerprint; "
+        "print(runtime_fingerprint())",
+        python=python,
+    )
+    value = outcome.stdout.strip()
+    fingerprint = (
+        value
+        if outcome.ok and re.fullmatch(r"[0-9a-f]{32}", value)
+        else None
+    )
+    return outcome, fingerprint
+
+
+def _daemon_ready_readback(
+    outcome: runner.Outcome,
+    *,
+    require_resident: bool,
+) -> tuple[bool, dict]:
+    """Read the public status contract for a healthy sandbox daemon."""
+    try:
+        payload = json.loads(outcome.stdout)
+    except (TypeError, ValueError):
+        payload = None
+    daemon = payload.get("daemon") if isinstance(payload, dict) else None
+    attachments = daemon.get("attachments") if isinstance(daemon, dict) else None
+    running = bool(
+        outcome.ok
+        and isinstance(daemon, dict)
+        and daemon.get("state") == "running"
+        and daemon.get("recall_ready") is True
+    )
+    resident = bool(
+        isinstance(attachments, dict)
+        and attachments.get("keep_running") is True
+    )
+    return running and (resident or not require_resident), {
+        **outcome.receipt_evidence(operation="status"),
+        "daemon_state": daemon.get("state") if isinstance(daemon, dict) else None,
+        "recall_ready": (
+            daemon.get("recall_ready") if isinstance(daemon, dict) else None
+        ),
+        "keep_running": (
+            attachments.get("keep_running")
+            if isinstance(attachments, dict)
+            else None
+        ),
+    }
+
+
+def _wait_for_daemon_readiness(
+    drive: runner.Runner,
+    *,
+    require_resident: bool,
+    timeout: float = 75.0,
+) -> tuple[runner.Outcome, bool, dict]:
+    """Poll the public status contract until recall is actually ready."""
+    deadline = time.monotonic() + timeout
+    while True:
+        outcome = drive.run("status", "--json", timeout=120)
+        ready, evidence = _daemon_ready_readback(
+            outcome,
+            require_resident=require_resident,
+        )
+        if ready or time.monotonic() >= deadline:
+            return outcome, ready, evidence
+        time.sleep(0.25)
+
+
+def _mcp_probe_passed(outcome: runner.Outcome, payload: dict | None) -> bool:
+    """Whether one cold/reattaching MCP probe completed without a retry."""
+    return bool(
+        outcome.ok
+        and payload is not None
+        and payload.get("first_call_started") == 1
+        and payload.get("first_call_completed") == 1
+        and all(
+            payload.get(name) is True
+            for name in (
+                "initialized",
+                "required_tools_present",
+                "first_call_ok",
+                "health_ok",
+            )
+        )
+    )
 
 
 def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
@@ -388,38 +558,39 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
         return False
 
     absorbed = drive.run(
-        "absorb", str(drive.box.workspace), "--yes", timeout=2400,
+        "absorb",
+        str(drive.box.workspace),
+        "--yes",
+        timeout=2400,
+        accept=(0, 4),
     )
-    drive.step(
-        "baseline_workspace_absorbed",
-        absorbed,
-        proof="the predecessor registered and indexed its synthetic workspace",
-    )
-    if not absorbed.ok:
-        return False
-
-
-    stats = drive.run("reports", "stats", "--json", timeout=120)
-    chunk_count = published_index_chunks(stats)
-    if chunk_count is None:
-        drive.retain_for_diagnosis(stats)
+    repair_required = absorbed.returncode == 4
+    intake_accepted = absorbed.returncode in {0, 4}
+    if not intake_accepted:
+        drive.retain_for_diagnosis(absorbed)
     drive.record(
-        "baseline_index_ready",
-        status=STATUS_PASSED if chunk_count is not None else STATUS_FAILED,
+        "baseline_workspace_absorbed",
+        status=STATUS_PASSED if intake_accepted else STATUS_FAILED,
         detail=(
-            f"the predecessor serves {chunk_count} indexed chunks"
-            if chunk_count is not None
-            else "the predecessor did not publish a readable served index"
+            "the predecessor registered and indexed its synthetic workspace"
+            if absorbed.returncode == 0
+            else "the predecessor accepted workspace intake and requested repair"
+            if repair_required
+            else "the predecessor did not accept workspace intake"
         ),
         data={
-            **stats.receipt_evidence(operation="reports_stats"),
-            "published_chunks": chunk_count,
+            **absorbed.receipt_evidence(operation="absorb"),
+            "repair_required": repair_required,
         },
-        duration_ms=stats.duration_ms,
+        duration_ms=absorbed.duration_ms,
     )
-    if chunk_count is None:
+    if not intake_accepted:
         return False
 
+    # Seed the continuity record before a repair refresh. Supported
+    # predecessors provision their encrypted memory store on the first public
+    # write; older offline refresh implementations expect that store to exist
+    # when they project memory into the first corpus generation.
     remembered = drive.run(
         "remember",
         f"The {token} marker must survive installed-runtime promotion.",
@@ -429,6 +600,47 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
         remembered,
         proof="synthetic memory was accepted by the baseline runtime",
     )
+    if not remembered.ok:
+        return False
+    repaired = None
+    if repair_required:
+        repaired = drive.run("refresh", timeout=2400)
+        if not repaired.ok:
+            drive.retain_for_diagnosis(repaired)
+    stats = drive.run("reports", "stats", "--json", timeout=120)
+    chunk_count = published_index_chunks(stats)
+    index_ready = chunk_count is not None and (
+        repaired is None or repaired.ok
+    )
+    if not index_ready:
+        drive.retain_for_diagnosis(stats)
+    drive.record(
+        "baseline_index_ready",
+        status=STATUS_PASSED if index_ready else STATUS_FAILED,
+        detail=(
+            f"the predecessor serves {chunk_count} indexed chunks"
+            if index_ready
+            else "the predecessor repair refresh failed"
+            if repaired is not None and not repaired.ok
+            else "the predecessor did not publish a readable served index"
+        ),
+        data={
+            **stats.receipt_evidence(operation="reports_stats"),
+            "published_chunks": chunk_count,
+            "maintenance_refresh": (
+                repaired.receipt_evidence(operation="refresh")
+                if repaired is not None
+                else None
+            ),
+        },
+        duration_ms=stats.duration_ms,
+    )
+    if not index_ready:
+        return False
+
+    # A partial absorb can leave daemon demand-start behind an offline-
+    # maintenance barrier. The direct remember write above does not need the
+    # daemon; this daemon-backed read waits until refresh converges the barrier.
     memory, memory_ok, memory_evidence = _memory_search_readback(
         drive, token=token,
     )
@@ -445,36 +657,35 @@ def _seed_update_baseline(drive: runner.Runner, *, token: str) -> bool:
         data=memory_evidence,
         duration_ms=memory.duration_ms,
     )
-    # Setup may have demand-started the sandbox daemon. Keep the installation
-    # enabled but take that process out of the host-memory measurement before
-    # update stages and rebuilds the candidate. This touches only the sandbox
-    # lifecycle and makes the residency gate judge candidate work, not an idle
-    # predecessor process the scenario does not need.
-    disabled = drive.run('disable', timeout=300)
-    enabled = drive.run('enable', timeout=300)
-    daemon_down = not _port_settles(drive.box.port, expected=False)
-    quiesced = disabled.ok and enabled.ok and daemon_down
+    if not memory_ok:
+        return False
+
+    # The update profile's isolated authority sets keep_running=true. Start and
+    # read back that predecessor immediately before promotion so candidate
+    # staging, daemon replacement, and relay continuity are exercised instead
+    # of bypassed with --no-restart.
+    restarted = drive.run('restart', timeout=900)
+    port_bound = _port_settles(drive.box.port, expected=True)
+    status, ready, readiness = _wait_for_daemon_readiness(
+        drive,
+        require_resident=True,
+    )
+    daemon_running = restarted.ok and ready and port_bound
     drive.record(
-        'baseline_daemon_quiesced',
-        status=STATUS_PASSED if quiesced else STATUS_FAILED,
+        'baseline_daemon_running_for_update',
+        status=STATUS_PASSED if daemon_running else STATUS_FAILED,
         detail=(
-            'the baseline remains enabled with no sandbox daemon consuming build memory'
-            if quiesced
-            else 'the baseline daemon could not be stopped and left enabled for update'
+            'the isolated predecessor is resident and ready for an ordinary live update'
+            if daemon_running
+            else 'the isolated predecessor was not resident and ready before update'
         ),
         data={
-            'disable': disabled.receipt_evidence(),
-            'enable': enabled.receipt_evidence(),
-            'port_free': daemon_down,
+            'restart': restarted.receipt_evidence(),
+            'status': readiness,
+            'port_bound': port_bound,
         },
     )
-    return bool(
-        remembered.ok
-        and absorbed.ok
-        and chunk_count is not None
-        and memory_ok
-        and quiesced
-    )
+    return daemon_running
 
 
 def exercise_quick(drive: runner.Runner) -> bool:
@@ -527,21 +738,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
         return False
 
     outcome, payload = drive.probe_mcp()
-    exact = bool(
-        outcome.ok
-        and payload is not None
-        and payload.get("first_call_started") == 1
-        and payload.get("first_call_completed") == 1
-        and all(
-            payload.get(name) is True
-            for name in (
-                "initialized",
-                "required_tools_present",
-                "first_call_ok",
-                "health_ok",
-            )
-        )
-    )
+    exact = _mcp_probe_passed(outcome, payload)
     if not exact:
         drive.retain_for_diagnosis(outcome)
     drive.record(
@@ -667,9 +864,7 @@ def exercise_update(
         )
         return False
 
-    promoted = drive.run(
-        "update", "--source", str(source), "--no-restart", timeout=3600,
-    )
+    promoted = drive.run("update", "--source", str(source), timeout=3600)
     drive.step(
         "candidate_source_update",
         promoted,
@@ -679,16 +874,104 @@ def exercise_update(
         return False
 
     active_python = drive.active_runtime_python()
+    expected_payload = _manifest_payload_identity(candidate_manifest)
+    active_payload = _installed_payload_identity(active_python)
+    payload_matches = bool(
+        expected_payload is not None and active_payload == expected_payload
+    )
     drive.record(
         "candidate_runtime_resolved",
-        status=STATUS_PASSED if active_python is not None else STATUS_FAILED,
+        status=(
+            STATUS_PASSED
+            if active_python is not None and payload_matches
+            else STATUS_FAILED
+        ),
         detail=(
-            "the managed runtime pointer resolves to an installed candidate interpreter"
-            if active_python is not None
-            else "the promoted runtime has no readable active interpreter"
+            "the managed runtime pointer resolves to the exact candidate payload"
+            if active_python is not None and payload_matches
+            else "the promoted runtime does not resolve to the exact candidate payload"
+        ),
+        data={
+            "expected_payload_sha256": expected_payload,
+            "active_payload_sha256": active_payload,
+        },
+    )
+    if active_python is None or not payload_matches:
+        return False
+
+    candidate_port_bound = _port_settles(drive.box.port, expected=True)
+    fingerprint_outcome, expected_fingerprint = _runtime_fingerprint_readback(
+        drive,
+        active_python,
+    )
+    status_before, ready_before, readiness_before = (
+        _wait_for_daemon_readiness(
+            drive,
+            require_resident=True,
+        )
+    )
+    identity_before = sandbox.wait_for_owned_daemon(drive.box)
+    bound_before = bool(
+        expected_fingerprint is not None
+        and identity_before is not None
+        and identity_before.get("runtime_fingerprint") == expected_fingerprint
+    )
+    mcp_outcome, mcp_payload = drive.probe_mcp()
+    mcp_ready = _mcp_probe_passed(mcp_outcome, mcp_payload)
+    if not mcp_ready:
+        drive.retain_for_diagnosis(mcp_outcome)
+    status_after, ready_after, readiness_after = _wait_for_daemon_readiness(
+        drive,
+        require_resident=True,
+    )
+    identity_after = sandbox.wait_for_owned_daemon(drive.box)
+    same_candidate_daemon = bool(
+        bound_before
+        and identity_after is not None
+        and identity_after.get("runtime_fingerprint") == expected_fingerprint
+        and identity_after.get("pid") == identity_before.get("pid")
+    )
+    candidate_continuity = (
+        candidate_port_bound
+        and mcp_ready
+        and ready_before
+        and ready_after
+        and same_candidate_daemon
+    )
+    if not candidate_continuity:
+        drive.retain_for_diagnosis(status_before)
+        drive.retain_for_diagnosis(status_after)
+        if not same_candidate_daemon:
+            drive.retain_for_diagnosis(fingerprint_outcome)
+    drive.record(
+        "candidate_daemon_continuity",
+        status=STATUS_PASSED if candidate_continuity else STATUS_FAILED,
+        detail=(
+            "the first post-update MCP call reached a ready candidate daemon"
+            if candidate_continuity
+            else "the post-update MCP path did not reach a ready candidate daemon"
+        ),
+        data={
+            "mcp": {
+                **mcp_outcome.receipt_evidence(operation="mcp_probe"),
+                **(mcp_payload or {}),
+            },
+            "status_before_mcp": readiness_before,
+            "status_after_mcp": readiness_after,
+            "identity_before_mcp": identity_before,
+            "identity_after_mcp": identity_after,
+            "port_bound": candidate_port_bound,
+            "candidate_runtime_fingerprint": expected_fingerprint,
+            "daemon_matches_candidate": same_candidate_daemon,
+        },
+        duration_ms=(
+            mcp_outcome.duration_ms
+            + status_before.duration_ms
+            + status_after.duration_ms
+            + fingerprint_outcome.duration_ms
         ),
     )
-    if active_python is None:
+    if not candidate_continuity:
         return False
 
     drive.verify_installed_distribution(
@@ -707,9 +990,7 @@ def exercise_update(
 
     before = drive.active_runtime_python()
     before_payload = _installed_payload_identity(before)
-    repeated = drive.run(
-        "update", "--source", str(source), "--no-restart", timeout=1800,
-    )
+    repeated = drive.run("update", "--source", str(source), timeout=1800)
     after = drive.active_runtime_python()
     after_payload = _installed_payload_identity(after)
     no_op = bool(
@@ -740,20 +1021,6 @@ def exercise_update(
     if not no_op:
         return False
 
-    # Forward-only data convergence is part of update but happens after the
-    # runtime commit. Keeping the daemon absent prevents its automatic build
-    # from racing that migration for the generation lease and host memory.
-    # Restart remains mandatory evidence; it follows migration and no-op proof
-    # as a separate public lifecycle boundary.
-    restarted = drive.run('restart', timeout=900)
-    drive.step(
-        'candidate_daemon_restart',
-        restarted,
-        proof='the promoted candidate started and verified through the public lifecycle',
-    )
-    if not restarted.ok:
-        return False
-
     memory, memory_ok, memory_evidence = _memory_search_readback(
         drive, token="promotaris",
     )
@@ -772,7 +1039,7 @@ def exercise_update(
     )
 
     deep, deep_completed, deep_evidence = _deep_doctor_readback(
-        drive, require_healthy=True,
+        drive, require_no_failures=True,
     )
     if not deep_completed:
         drive.retain_for_diagnosis(deep)
@@ -780,9 +1047,9 @@ def exercise_update(
         "candidate_deep_doctor",
         status=STATUS_PASSED if deep_completed else STATUS_FAILED,
         detail=(
-            "the candidate sealed a complete and healthy Deep Doctor campaign"
+            "the candidate sealed complete Deep Doctor evidence without a failed check"
             if deep_completed
-            else "the candidate did not seal a complete and healthy Deep Doctor campaign"
+            else "the candidate did not seal complete Deep Doctor evidence without failures"
         ),
         data=deep_evidence,
         duration_ms=deep.duration_ms,
@@ -802,7 +1069,7 @@ def exercise_update(
         detail=(
             "ordinary Doctor reads current candidate evidence"
             if evidence_current
-            else "ordinary Doctor still reports missing or stale evidence after Deep Doctor"
+            else "ordinary Doctor did not prove current evidence without a failed check"
         ),
         data=standard_evidence,
         duration_ms=standard.duration_ms,

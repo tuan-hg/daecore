@@ -101,10 +101,15 @@ the matching profile through `scripts/verify_installation.py`:
   The sandbox predecessor completes workspace and index setup through its
   public install-plus-absorb path and proves a readable served generation
   before update, so the gate never manufactures an invalid baseline and blames
-  the candidate for refusing it.
-  Promotion uses the public `--no-restart` path, proves migration and an
-  identical no-op update with no daemon racing them, then requires a separate
-  public candidate restart. If the cut requires an operator-run migration that
+  the candidate for refusing it. When intake is honestly deferred by the
+  hardware-residency gate, the verifier first proves a public memory write,
+  follows the printed public `refresh` repair, requires a positive served chunk
+  count, and only then proves memory readback.
+  The sandbox keeps only its own predecessor daemon resident, then promotion
+  uses the ordinary public update path. The first post-update MCP call must
+  reattach, wait through candidate warm-up, and leave public status fully ready
+  without a separate restart. It also proves an identical no-op update.
+  If the cut requires an operator-run migration that
   intentionally lives outside the product, rehearse that exact predecessor,
   migration, update, and readback in an isolated home as a separate recorded
   gate. The update profile does not turn an external migration into product

@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -189,6 +190,7 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
         record = json.loads(pidfile.read_text(encoding='utf-8'))
         pid = record.get('pid')
         port = record.get('port')
+        fingerprint = record.get('runtime_fingerprint')
         python = Path(str(record.get('python_executable') or '')).resolve()
         python.relative_to(sandbox.root.resolve())
         if (
@@ -199,6 +201,8 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
             or pid <= 0
             or port != sandbox.port
             or not record.get('attach_token')
+            or not isinstance(fingerprint, str)
+            or re.fullmatch(r'[0-9a-f]{32}', fingerprint) is None
         ):
             return None
         request = Request(
@@ -206,13 +210,20 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
         )
         with urlopen(request, timeout=2.0) as response:  # noqa: S310 - loopback
             payload = json.loads(response.read().decode('utf-8'))
-        if not isinstance(payload, dict) or payload.get('pid') != pid:
+        if (
+            not isinstance(payload, dict)
+            or payload.get('pid') != pid
+            or payload.get('runtime_fingerprint') != fingerprint
+        ):
             return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
     return {
         'pidfile_schema': record['schema'],
+        'pid': pid,
+        'runtime_fingerprint': fingerprint,
         'pid_matches_health': True,
+        'fingerprint_matches_health': True,
         'port_matches_sandbox': True,
         'python_inside_sandbox': True,
     }
@@ -268,6 +279,106 @@ def _windows_user_sid() -> str:
     return sid
 
 
+def _windows_path_security(path: Path) -> dict[str, object]:
+    """Read one directory's owner and DACL without walking descendants."""
+    system_root = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+    powershell = (
+        system_root / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
+    )
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "Import-Module (Join-Path $env:SystemRoot "
+        "'System32\\WindowsPowerShell\\v1.0\\Modules\\"
+        "Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1');"
+        "$path=[Environment]::GetEnvironmentVariable("
+        "'DAECORE_VERIFIER_OWNER_PATH');"
+        "$acl=Get-Acl -LiteralPath $path;"
+        "$owner=$acl.GetOwner("
+        "[System.Security.Principal.SecurityIdentifier]).Value;"
+        "$rules=@($acl.GetAccessRules($true,$true,"
+        "[System.Security.Principal.SecurityIdentifier]) | ForEach-Object {"
+        "[PSCustomObject]@{sid=$_.IdentityReference.Value;"
+        "type=$_.AccessControlType.ToString();"
+        "rights=[int]$_.FileSystemRights;"
+        "inherited=[bool]$_.IsInherited;"
+        "inheritance=[int]$_.InheritanceFlags;"
+        "propagation=[int]$_.PropagationFlags}});"
+        "[PSCustomObject]@{owner_sid=$owner;"
+        "protected=[bool]$acl.AreAccessRulesProtected;rules=$rules} | "
+        "ConvertTo-Json -Compress -Depth 4"
+    )
+    child_env = dict(os.environ)
+    child_env['DAECORE_VERIFIER_OWNER_PATH'] = str(path)
+    try:
+        done = subprocess.run(
+            [
+                str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
+                '-Command', script,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=30,
+            check=False,
+            env=child_env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SandboxError('cannot inspect the Windows verifier root ACL') from exc
+    try:
+        payload = json.loads(done.stdout)
+    except (TypeError, ValueError) as exc:
+        payload = None
+        parse_error = exc
+    else:
+        parse_error = None
+    if (
+        done.returncode != 0
+        or not isinstance(payload, dict)
+        or not str(payload.get('owner_sid') or '').startswith('S-1-')
+        or not isinstance(payload.get('rules'), list)
+    ):
+        detail = done.stderr.strip().replace('\r', ' ').replace('\n', ' ')
+        raise SandboxError(
+            'cannot inspect the Windows verifier root ACL '
+            f'(exit {done.returncode}: {detail[-240:]})'
+        ) from parse_error
+    return payload
+
+
+def _windows_base_acl_is_private(
+    security: dict[str, object],
+    user_sid: str,
+) -> bool:
+    """Whether the run root retains exactly the ACL creation publishes."""
+    if security.get('owner_sid') != user_sid or security.get('protected') is not True:
+        return False
+    rules = security.get('rules')
+    if not isinstance(rules, list):
+        return False
+    allowed = {user_sid, 'S-1-5-18', 'S-1-5-32-544'}
+    seen: set[str] = set()
+    full_control = 0x1F01FF
+    for raw in rules:
+        if not isinstance(raw, dict):
+            return False
+        sid = raw.get('sid')
+        if (
+            not isinstance(sid, str)
+            or sid not in allowed
+            or raw.get('type') != 'Allow'
+            or raw.get('inherited') is not False
+            or raw.get('inheritance') != 3
+            or raw.get('propagation') != 0
+            or not isinstance(raw.get('rights'), int)
+            or (int(raw['rights']) & full_control) != full_control
+        ):
+            return False
+        seen.add(sid)
+    return seen == allowed
+
+
 def _restrict_windows_base(base: Path, user_sid: str) -> None:
     """Remove inherited shared-drive rights before any run data is written."""
     system_root = Path(os.environ.get('SystemRoot', r'C:\Windows'))
@@ -308,6 +419,16 @@ def _validate_existing_base(base: Path, user_sid: str | None) -> Path:
         or payload.get('user_sid') != user_sid
     ):
         raise SandboxError(f'verifier runs sentinel does not own {base}')
+    if user_sid is not None:
+        security = _windows_path_security(base)
+        if security.get('owner_sid') != user_sid:
+            raise SandboxError(
+                f'verifier runs root is not owned by the current user: {base}'
+            )
+        if not _windows_base_acl_is_private(security, user_sid):
+            raise SandboxError(
+                f'verifier runs root ACL is not private to its owner: {base}'
+            )
     return base
 
 
@@ -349,8 +470,11 @@ def _ensure_base() -> Path:
         while not sentinel.is_file() and time.monotonic() < deadline:
             time.sleep(0.05)
     _validate_existing_base(base, user_sid)
-    if user_sid is not None:
-        _restrict_windows_base(base, user_sid)
+    # Creation restricts the ACL before publishing the sentinel; reuse checks
+    # that sentinel plus the protected owner/SYSTEM/Administrators DACL.
+    # Reapplying inheritable
+    # rights to a populated parent makes Windows propagate them through every
+    # retained sandbox, turning startup into an unbounded tree walk.
     return base
 
 
@@ -670,18 +794,29 @@ def assert_no_ambient_leak() -> list[str]:
     return sorted(name for name in os.environ if name.startswith('DAECORE_'))
 
 
-def write_product_authority(sandbox: Sandbox) -> Path:
-    """Persist the run's non-default port through setup's real authority."""
+def write_product_authority(
+    sandbox: Sandbox,
+    *,
+    keep_daemon_running: bool = False,
+) -> Path:
+    """Persist this run's daemon settings through the product authority.
+
+    The update profile keeps its isolated predecessor resident so the verifier
+    exercises the ordinary live update and automatic restart path. Other
+    profiles retain Daecore's demand-lived default.
+    """
     path = sandbox.home / 'daecore.toml'
     if path.exists():
         raise SandboxError(f'sandbox authority already exists: {path}')
-    path.write_text(
+    content = (
         'schema_version = 2\n\n'
         '[setup.daemon]\n'
         f'port = {sandbox.port}\n'
-        'bind_host = "127.0.0.1"\n',
-        encoding='utf-8',
+        'bind_host = "127.0.0.1"\n'
     )
+    if keep_daemon_running:
+        content += '\n[daemon]\nkeep_running = true\n'
+    path.write_text(content, encoding='utf-8')
     return path
 
 

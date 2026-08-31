@@ -126,7 +126,7 @@ def test_update_doctor_readback_rejects_stale_evidence_after_deep() -> None:
     assert evidence["missing_or_stale_checks"] == ["health.0"]
 
 
-def test_update_deep_doctor_rejects_a_complete_but_unhealthy_campaign() -> None:
+def test_update_deep_doctor_rejects_a_complete_but_failed_campaign() -> None:
     class Drive:
         def run(self, *_args, **_kwargs):
             return runner.Outcome(
@@ -139,7 +139,7 @@ def test_update_deep_doctor_rejects_a_complete_but_unhealthy_campaign() -> None:
             )
 
     _outcome, healthy, evidence = scenarios._deep_doctor_readback(
-        Drive(), require_healthy=True,
+        Drive(), require_no_failures=True,
     )
 
     assert healthy is False
@@ -161,11 +161,107 @@ def test_update_deep_doctor_rejects_an_empty_complete_campaign() -> None:
             )
 
     _outcome, healthy, evidence = scenarios._deep_doctor_readback(
-        Drive(), require_healthy=True,
+        Drive(), require_no_failures=True,
     )
 
     assert healthy is False
     assert evidence["provider_count"] == 0
+
+
+def test_update_deep_doctor_accepts_complete_attention_evidence() -> None:
+    payload = _deep_doctor_payload(verdict="attention")
+    payload["areas"][0]["verdict"] = "attention"
+    payload["areas"][0]["checks"][0].update({
+        "id": "models.acceleration.health",
+        "verdict": "attention",
+        "reason_code": "acceleration_not_active",
+    })
+    payload["scan"]["providers"][0].update({
+        "health_id": "models.acceleration.health",
+        "verdict": "warn",
+        "reason_code": "acceleration_not_active",
+    })
+
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("daecore", "doctor", "--deep", "--json"),
+                returncode=0,
+                stdout=json.dumps(payload),
+                stderr="",
+                duration_ms=1.0,
+            )
+
+    _outcome, complete, evidence = scenarios._deep_doctor_readback(
+        Drive(), require_no_failures=True,
+    )
+
+    assert complete is True
+    assert evidence["attention_checks"] == ["models.acceleration.health"]
+
+
+def test_update_deep_doctor_rejects_unapproved_attention() -> None:
+    payload = _deep_doctor_payload(verdict="attention")
+    payload["areas"][0]["verdict"] = "attention"
+    payload["areas"][0]["checks"][0].update({
+        "verdict": "attention",
+        "reason_code": "model_evidence_aging",
+    })
+    payload["scan"]["providers"][0].update({
+        "verdict": "warn",
+        "reason_code": "model_evidence_aging",
+    })
+
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("daecore", "doctor", "--deep", "--json"),
+                returncode=0,
+                stdout=json.dumps(payload),
+                stderr="",
+                duration_ms=1.0,
+            )
+
+    _outcome, complete, _evidence = scenarios._deep_doctor_readback(
+        Drive(), require_no_failures=True,
+    )
+
+    assert complete is False
+
+
+def test_update_standard_doctor_accepts_current_attention_evidence() -> None:
+    areas = _doctor_areas()
+    areas[0]["verdict"] = "attention"
+    areas[0]["checks"][0].update({
+        "id": "models.acceleration.health",
+        "verdict": "attention",
+        "reason_code": "acceleration_not_active",
+    })
+
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return runner.Outcome(
+                command=("daecore", "doctor", "--json"),
+                returncode=0,
+                stdout=json.dumps({
+                    "schema_version": 4,
+                    "command": "doctor",
+                    "tier": "standard",
+                    "completed": True,
+                    "verdict": "attention",
+                    "evidence_persisted": False,
+                    "areas": areas,
+                }),
+                stderr="",
+                duration_ms=1.0,
+            )
+
+    _outcome, current, evidence = scenarios._standard_doctor_has_current_evidence(
+        Drive(), expected_evidence={"models.acceleration.health": f"{1:064x}"},
+    )
+
+    assert current is True
+    assert evidence["attention_checks"] == ["models.acceleration.health"]
 
 
 def test_update_standard_doctor_rejects_a_current_real_fault() -> None:
@@ -200,6 +296,41 @@ def test_update_standard_doctor_rejects_a_current_real_fault() -> None:
 
     assert current is False
     assert evidence["deep_evidence_matches"] == 1
+
+
+def test_daemon_readiness_polls_status_until_recall_is_ready(monkeypatch) -> None:
+    calls = []
+
+    class Drive:
+        def run(self, *args, **_kwargs):
+            calls.append(args)
+            ready = len(calls) > 1
+            return runner.Outcome(
+                command=("daecore", *args),
+                returncode=0,
+                stdout=json.dumps({
+                    "daemon": {
+                        "state": "running",
+                        "recall_ready": ready,
+                        "runtime_fingerprint": "a" * 32,
+                        "attachments": {"keep_running": True},
+                    },
+                }),
+                stderr="",
+                duration_ms=1.0,
+            )
+
+    monkeypatch.setattr(scenarios.time, "sleep", lambda _seconds: None)
+
+    _outcome, ready, evidence = scenarios._wait_for_daemon_readiness(
+        Drive(),
+        require_resident=True,
+        timeout=1.0,
+    )
+
+    assert ready is True
+    assert calls == [("status", "--json"), ("status", "--json")]
+    assert evidence["recall_ready"] is True
 
 
 def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
@@ -731,7 +862,7 @@ def test_update_refuses_a_baseline_without_offline_child_handoff(
     assert calls == [('update', '--help')]
 
 
-def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
+def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -747,15 +878,29 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
                 '{"ok":true,"items":[{"channel":"memory",'
                 '"excerpt":"promotaris"}]}'
                 if args[:4] == ('search', 'promotaris', '--type', 'memory')
+                else json.dumps({
+                    'daemon': {
+                        'state': 'running',
+                        'recall_ready': True,
+                        'attachments': {'keep_running': True},
+                    },
+                })
+                if args == ('status', '--json')
                 else '{"schema_version":1,"ok":true,"totals":{"chunks":1}}'
                 if args == ('reports', 'stats', '--json')
                 else ''
             )
+            deferred = args[:1] == ('absorb',)
             return runner.Outcome(
                 command=('daecore', *args),
-                returncode=0,
+                returncode=4 if deferred else 0,
                 stdout=output,
-                stderr='',
+                stderr=(
+                    'workspace registration retained; index build deferred to '
+                    'offline maintenance; fix: daecore refresh'
+                    if deferred
+                    else ''
+                ),
                 duration_ms=1.0,
             )
 
@@ -773,7 +918,9 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
         scenarios, '_record_host_setup', lambda *_args, **_kwargs: True,
     )
     monkeypatch.setattr(
-        scenarios, '_port_settles', lambda *_args, **_kwargs: False,
+        scenarios,
+        '_port_settles',
+        lambda *_args, **_kwargs: calls.append(('port_probe',)) or True,
     )
 
     assert scenarios._seed_update_baseline(Drive(), token='promotaris') is True
@@ -782,20 +929,32 @@ def test_update_quiesces_only_its_sandbox_daemon_before_promotion(
         '--skip', 'refresh', '--skip', 'doctor',
     )
     assert calls[1] == ('absorb', str(tmp_path), '--yes')
-    assert calls[2] == ('reports', 'stats', '--json')
-    assert calls[4] == ('search', 'promotaris', '--type', 'memory', '--json')
-    assert calls[-2:] == [('disable',), ('enable',)]
+    assert calls[2] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
+    assert calls[3] == ('refresh',)
+    assert calls[4] == ('reports', 'stats', '--json')
+    assert calls[5] == ('search', 'promotaris', '--type', 'memory', '--json')
+    assert calls[-3:] == [
+        ('restart',),
+        ('port_probe',),
+        ('status', '--json'),
+    ]
+    workspace_row = next(
+        fields for name, fields in rows if name == 'baseline_workspace_absorbed'
+    )
+    assert workspace_row['status'] == STATUS_PASSED
+    assert workspace_row['data']['repair_required'] is True
     assert [name for name, _fields in rows[-3:]] == [
         'baseline_index_ready',
         'baseline_memory_readback',
-        'baseline_daemon_quiesced',
+        'baseline_daemon_running_for_update',
     ]
-    assert rows[-1][0] == 'baseline_daemon_quiesced'
+    assert rows[-1][0] == 'baseline_daemon_running_for_update'
     assert rows[-1][1]['status'] == STATUS_PASSED
-    assert rows[-1][1]['data']['port_free'] is True
+    assert rows[-1][1]['data']['port_bound'] is True
+    assert rows[-1][1]['data']['status']['keep_running'] is True
 
 
-def test_update_keeps_the_daemon_down_until_noop_proof_then_checks_doctor(
+def test_update_restarts_the_live_daemon_then_checks_noop_and_doctor(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -806,6 +965,7 @@ def test_update_keeps_the_daemon_down_until_noop_proof_then_checks_doctor(
 
     class Drive:
         receipt = SimpleNamespace(open_claim=lambda **_kwargs: None)
+        box = SimpleNamespace(port=61234)
 
         def run(self, *args, **kwargs):
             calls.append(args)
@@ -815,8 +975,17 @@ def test_update_keeps_the_daemon_down_until_noop_proof_then_checks_doctor(
                 output = "Daecore is already up to date" if len([
                     call for call in calls if call and call[0] == "update"
                 ]) > 2 else "Daecore is updated"
+            elif args == ("status", "--json"):
+                output = json.dumps({
+                    "daemon": {
+                        "state": "running",
+                        "recall_ready": True,
+                        "pid": 4242,
+                        "runtime_fingerprint": "f" * 32,
+                        "attachments": {"keep_running": True},
+                    },
+                })
             elif args == ("search", "promotaris", "--type", "memory", "--json"):
-                assert ("restart",) in calls
                 output = json.dumps({
                     "ok": True,
                     "items": [{"channel": "memory", "excerpt": "promotaris"}],
@@ -852,6 +1021,26 @@ def test_update_keeps_the_daemon_down_until_noop_proof_then_checks_doctor(
                 duration_ms=1.0,
             )
 
+        def probe_mcp(self):
+            calls.append(("probe_mcp",))
+            return (
+                runner.Outcome(
+                    command=("mcp-probe",),
+                    returncode=0,
+                    stdout="{}",
+                    stderr="",
+                    duration_ms=1.0,
+                ),
+                {
+                    "initialized": True,
+                    "required_tools_present": True,
+                    "first_call_started": 1,
+                    "first_call_completed": 1,
+                    "first_call_ok": True,
+                    "health_ok": True,
+                },
+            )
+
         def active_runtime_python(self):
             return active_python
 
@@ -877,6 +1066,34 @@ def test_update_keeps_the_daemon_down_until_noop_proof_then_checks_doctor(
     monkeypatch.setattr(
         scenarios, "_installed_payload_identity", lambda _python: "d" * 64,
     )
+    monkeypatch.setattr(
+        scenarios, "_manifest_payload_identity", lambda _manifest: "d" * 64,
+    )
+    monkeypatch.setattr(
+        scenarios,
+        "_runtime_fingerprint_readback",
+        lambda _drive, _python: (
+            runner.Outcome(
+                command=("python", "-c"),
+                returncode=0,
+                stdout="f" * 32,
+                stderr="",
+                duration_ms=1.0,
+            ),
+            "f" * 32,
+        ),
+    )
+    monkeypatch.setattr(
+        scenarios.sandbox,
+        "wait_for_owned_daemon",
+        lambda _box: {
+            "pid": 4242,
+            "runtime_fingerprint": "f" * 32,
+        },
+    )
+    monkeypatch.setattr(
+        scenarios, "_port_settles", lambda *_args, **_kwargs: True,
+    )
 
     assert scenarios.exercise_update(
         Drive(),
@@ -884,12 +1101,36 @@ def test_update_keeps_the_daemon_down_until_noop_proof_then_checks_doctor(
         candidate_version="0.2.0",
         candidate_source=tmp_path,
     ) is True
+    update_calls = [call for call in calls if call and call[0] == "update"]
+    assert update_calls[1:] == [
+        ("update", "--source", str(tmp_path.resolve())),
+        ("update", "--source", str(tmp_path.resolve())),
+    ]
+    assert ("restart",) not in calls
+    first_update_index = calls.index(update_calls[1])
+    mcp_index = calls.index(("probe_mcp",))
+    status_indexes = [
+        index for index, call in enumerate(calls)
+        if call == ("status", "--json")
+    ]
     repeated_index = max(
         index for index, call in enumerate(calls) if call and call[0] == "update"
     )
-    restart_index = calls.index(("restart",))
     search_index = calls.index(("search", "promotaris", "--type", "memory", "--json"))
-    assert repeated_index < restart_index < search_index
+    assert len(status_indexes) == 2
+    assert (
+        first_update_index
+        < status_indexes[0]
+        < mcp_index
+        < status_indexes[1]
+        < repeated_index
+        < search_index
+    )
+    assert any(name == "candidate_daemon_continuity" for name, _fields in rows)
+    continuity = next(
+        fields for name, fields in rows if name == "candidate_daemon_continuity"
+    )
+    assert continuity["data"]["daemon_matches_candidate"] is True
     assert [name for name, _fields in rows[-3:]] == [
         "post_update_memory_readback",
         "candidate_deep_doctor",

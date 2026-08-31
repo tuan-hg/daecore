@@ -15,3 +15,26 @@ def _unit_sandbox_acl(monkeypatch):
         '_restrict_windows_base',
         lambda _base, _sid: None,
     )
+    monkeypatch.setattr(
+        sandbox,
+        '_windows_path_security',
+        lambda _base: {
+            'owner_sid': 'S-1-5-21-verifier-test',
+            'protected': True,
+            'rules': [
+                {
+                    'sid': sid,
+                    'type': 'Allow',
+                    'rights': 0x1F01FF,
+                    'inherited': False,
+                    'inheritance': 3,
+                    'propagation': 0,
+                }
+                for sid in (
+                    'S-1-5-21-verifier-test',
+                    'S-1-5-18',
+                    'S-1-5-32-544',
+                )
+            ],
+        },
+    )
