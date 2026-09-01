@@ -98,7 +98,7 @@ dependencies = [
     "watchdog>=4.0",
     # SQLCipher driver for encrypted canonical storage. It is a base
     # dependency because the memory authority, retrieval index, backup, and
-    # portable export/import paths all require encrypted storage
+    # continuity-transfer paths all require encrypted storage
     # support reachable without an extras dance.
     "sqlcipher3>=0.6.2",
     # uv ships as a base dependency so `daecore update`'s incremental dep-sync

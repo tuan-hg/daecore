@@ -69,6 +69,7 @@ ALLOWED: dict[str, set[str]] = {
         "setup",
         "storage",
         "sync",
+        "transfer",
     },
     # storage.schema identity/hash primitives (passage_content_hash,
     # stable_qrel_target_id) anchor geometry identity to the persisted layout.
@@ -145,6 +146,9 @@ ALLOWED: dict[str, set[str]] = {
         "sentinel",
     },
     "sync": {"daemon", "memory", "workspace"},
+    # Continuity transfer publishes through the offline fence; its recovery
+    # adapter binds the journal-bound rollback-snapshot primitives.
+    "transfer": {"operations"},
     # operations: canonical-store and recovery-artifact guards on writers.
     "storage": {"assurance", "operations"},
 }

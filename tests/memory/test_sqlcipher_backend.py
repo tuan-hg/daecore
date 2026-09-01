@@ -225,54 +225,6 @@ class SqlcipherBackendTests(unittest.TestCase):
         finally:
             backend.close()
 
-    def test_round_trip_bindings_preserves_raw_locator_ref(self) -> None:
-        backend = self._backend()
-        try:
-            bindings = [
-                {
-                    'binding_id': f'b_{i}',
-                    'record_id': mem_ref(f'test_{i:04d}'),
-                    'source_path': f'docs/example_{i}.md',
-                    'provider': 'daecore_native_tree_sitter',
-                    'created_at': '2026-05-26T12:00:00Z',
-                    'updated_at': '2026-05-26T12:00:00Z',
-                    'schema_version': 1,
-                    'raw_locator_ref': {'kind': 'tree_sitter', 'node_id': i},
-                }
-                for i in range(3)
-            ]
-            backend.write_bindings(bindings)
-            loaded = backend.read_bindings()
-            self.assertEqual(len(loaded), len(bindings))
-            for orig, got in zip(bindings, loaded, strict=False):
-                # raw_locator_ref is a non-column field; survives via payload.
-                self.assertEqual(got['raw_locator_ref'], orig['raw_locator_ref'])
-                self.assertEqual(got['binding_id'], orig['binding_id'])
-        finally:
-            backend.close()
-
-    def test_round_trip_conversations(self) -> None:
-        backend = self._backend()
-        try:
-            convos = [
-                {
-                    'conversation_id': f'c_{i}',
-                    'created_at': '2026-05-26T15:00:00Z',
-                    'updated_at': '2026-05-26T15:30:00Z',
-                    'schema_version': 1,
-                    'messages': [{'role': 'user', 'text': f'msg {i}'}],
-                }
-                for i in range(3)
-            ]
-            backend.write_conversations(convos)
-            loaded = backend.read_conversations()
-            self.assertEqual(len(loaded), len(convos))
-            for orig, got in zip(convos, loaded, strict=False):
-                self.assertEqual(got['conversation_id'], orig['conversation_id'])
-                self.assertEqual(got['messages'], orig['messages'])
-        finally:
-            backend.close()
-
     def test_lock_semantics_block_concurrent_write(self) -> None:
         """Two writers racing on the same rows serialize without corruption."""
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
@@ -646,6 +598,109 @@ class SqlcipherBackendTests(unittest.TestCase):
                 f'expected 2 events within {max_bytes}-byte budget '
                 f'(newest-first payload sizes={sizes}); got {len(result)}',
             )
+        finally:
+            backend.close()
+
+    def test_transfer_emptiness_includes_every_memory_bound_residue(self) -> None:
+        backend = self._backend()
+        try:
+            conn = backend._connection()
+            self.assertTrue(backend.transfer_population_is_empty())
+            conn.execute(
+                'INSERT INTO conversations('
+                'conversation_id, created_at, updated_at, schema_version, payload'
+                ') VALUES (?,?,?,?,?)',
+                ('conversation-1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1, '{}'),
+            )
+            conn.commit()
+            self.assertFalse(backend.transfer_population_is_empty())
+            conn.execute('DELETE FROM conversations')
+            conn.execute(
+                'INSERT INTO memory_source_bindings('
+                'binding_id, record_id, source_path, provider, created_at, '
+                'updated_at, schema_version, payload) VALUES (?,?,?,?,?,?,?,?)',
+                (
+                    'binding-1', mem_ref('transfer-binding'), 'source.md', 'test',
+                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1, '{}',
+                ),
+            )
+            conn.commit()
+            self.assertFalse(backend.transfer_population_is_empty())
+            conn.execute('DELETE FROM memory_source_bindings')
+            record_id = mem_ref('transfer-residue')
+            conn.execute(
+                'INSERT INTO stamp_ledger(ts, record_id, payload) VALUES (?,?,?)',
+                ('2026-01-01T00:00:00Z', record_id, '{}'),
+            )
+            conn.commit()
+            self.assertFalse(backend.transfer_population_is_empty())
+            conn.execute('DELETE FROM stamp_ledger')
+            conn.execute(
+                'INSERT INTO mirror_reconcile_state(record_id) VALUES (?)',
+                (record_id,),
+            )
+            conn.commit()
+            self.assertFalse(backend.transfer_population_is_empty())
+            conn.execute('DELETE FROM mirror_reconcile_state')
+            conn.execute(
+                'INSERT INTO query_result_links('
+                'occurrence_id, memory_id, kind, final_rank, lifecycle_credit'
+                ') VALUES (?,?,?,?,?)',
+                ('occ-transfer-residue', record_id, 'owned_memory', 1, 0),
+            )
+            conn.commit()
+            self.assertFalse(backend.transfer_population_is_empty())
+            conn.execute('DELETE FROM query_result_links')
+            conn.commit()
+            self.assertTrue(backend.transfer_population_is_empty())
+        finally:
+            backend.close()
+
+    def test_transfer_snapshot_refuses_event_and_edge_column_payload_mismatch(self) -> None:
+        from daecore.memory.backend_errors import MemoryStoreIntegrityError
+
+        records = [_make_record(0), _make_record(1)]
+        edge = _make_edge(records[0].id, records[1].id)
+        backend = self._backend()
+        try:
+            commit_test_records(backend, records, edges={edge.id: edge})
+            conn = backend._connection()
+            conn.execute(
+                'UPDATE events SET event_id = ? WHERE rowid = '
+                '(SELECT MIN(rowid) FROM events)',
+                ('evt_' + 'a' * 64,),
+            )
+            conn.commit()
+            with self.assertRaisesRegex(MemoryStoreIntegrityError, 'payload disagrees with its indexed identity'):
+                list(backend.iter_transfer_snapshot())
+            conn.execute(
+                "UPDATE events SET event_id = json_extract(payload, '$.event_id')"
+            )
+            conn.execute(
+                'UPDATE events SET record_id = ?',
+                (records[1].id,),
+            )
+            conn.commit()
+            with self.assertRaisesRegex(MemoryStoreIntegrityError, 'payload disagrees with its indexed identity'):
+                list(backend.iter_transfer_snapshot())
+            conn.execute(
+                "UPDATE events SET record_id = json_extract(payload, '$.record_id')"
+            )
+            conn.execute(
+                'UPDATE coactivation_edges SET edge_id = ?',
+                ('edge_' + 'b' * 64,),
+            )
+            conn.commit()
+            with self.assertRaisesRegex(MemoryStoreIntegrityError, 'payload disagrees with its indexed identity'):
+                list(backend.iter_transfer_snapshot())
+            conn.execute(
+                "UPDATE coactivation_edges SET edge_id = json_extract(payload, '$.id'), "
+                'source_id = ?',
+                (edge.target_id,),
+            )
+            conn.commit()
+            with self.assertRaisesRegex(MemoryStoreIntegrityError, 'payload disagrees with its indexed identity'):
+                list(backend.iter_transfer_snapshot())
         finally:
             backend.close()
 

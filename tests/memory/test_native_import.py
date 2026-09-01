@@ -331,6 +331,37 @@ def test_import_reattributes_prior_claude_records_when_root_registered(
     assert records[0].metadata['_daecore_source_path'].endswith('feedback_rules.md')
 
 
+def test_a_moved_native_directory_re_anchors_once_and_keeps_identity(tmp_path, monkeypatch):
+    import shutil
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text('A stable raw memory.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    first = import_native_memory_sources(cfg, [source])
+    before = MemoryStore(cfg).list_records(include_inactive=True)[0]
+
+    moved_root = tmp_path / 'codex-elsewhere'
+    shutil.move(str(fake_home / '.codex'), str(moved_root))
+    monkeypatch.setenv('CODEX_HOME', str(moved_root))
+    moved_source = discover_native_memory_sources(fake_home)[0]
+    assert moved_source.path != source.path
+    second = import_native_memory_sources(cfg, [moved_source])
+    third = import_native_memory_sources(cfg, [moved_source])
+
+    records = MemoryStore(cfg).list_records(include_inactive=True)
+    assert first.records_imported == 1
+    assert second.records_updated == 1 and second.skipped_unchanged == 0
+    assert third.skipped_unchanged == 1
+    assert len(records) == 1
+    assert records[0].id == before.id
+    assert records[0].incarnation_id == before.incarnation_id
+    assert records[0].metadata['_daecore_source_path'].startswith(str(moved_root))
+
+
 def test_import_idempotency_updates_changed_content(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'

@@ -10,7 +10,6 @@ from daecore.memory.coordinates import Origin
 from daecore.memory.record_holds import payload_sha256
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import format_time
-from tests._helpers.operation_authority import offline_store_operation
 from tests._helpers.records import make_created_event, make_record
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -235,23 +234,6 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation)
     occurrence = store.delivered_query(f'occ-{mutation}')
     assert occurrence is not None
     assert [link['memory_id'] for link in occurrence['links']] == [survivor.id]
-
-
-def test_portable_replacement_clears_query_links_and_occurrences_together(tmp_path) -> None:
-    store = MemoryStore(tmp_path)
-    record = _remember(store, 'portable replacement source record')
-    _settle(store, 'occ-portable', [record])
-
-    with offline_store_operation('daecore.cli.store.restore'):
-        store.backend.commit_portable_import(
-            records={record.id: record},
-            events=store.list_events(),
-            edges={},
-            bindings=[],
-            conversations=[],
-        )
-
-    assert store.delivered_query('occ-portable') is None
 
 
 def test_erasing_other_records_preserves_links_to_held_records_that_still_exist(

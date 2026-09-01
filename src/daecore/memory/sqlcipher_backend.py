@@ -4,8 +4,6 @@ Public API matches the public surface used by :class:`MemoryStore` and
 the final-erasure engine:
 
   - ``read_records()`` / ``read_events()`` / ``read_edges()``
-  - ``read_bindings()`` / ``write_bindings(bindings)``  (Memory Anchors)
-  - ``read_conversations()`` / ``write_conversations(conversations)``
   - ``commit_record_events(records, events, edges=None)`` — the one ordinary
     lifecycle mutation: records, their typed events, optional topology, and
     projection obligations in a single transaction
@@ -13,8 +11,8 @@ the final-erasure engine:
     audited tier change whose fields do not enter the retrieval projection
   - the specialized atomic transactions (remember, correction, delivery
     settlement, mirror reconciliation, native-mirror removal, permanent erasure,
-    portable import), each of which touches additional tables or carries its
-    own idempotency and recovery contract
+    continuity-transfer publication), each of which touches additional tables
+    or carries its own idempotency and recovery contract
   - ``list_events()`` / ``list_edges()`` / ``last_observed_at()``
 
 There is no general whole-table record, event, or edge writer: a semantic
@@ -732,46 +730,6 @@ class SqlcipherBackend:
             ).fetchall()
         ]
 
-    def _write_records_core(
-        self, conn: Any, records: dict[str, MemoryRecord]
-    ) -> None:
-        """DELETE+INSERT all records on an ALREADY-OPEN transaction.
-
-        Multi-table atomic operations own the surrounding ``BEGIN IMMEDIATE``;
-        this helper deliberately does not open or commit a nested transaction.
-        """
-        from daecore.memory.validation import validate_record
-
-        ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
-        for record in ordered:
-            validate_record(record)
-        payloads = [(record, record.to_dict()) for record in ordered]
-        conn.execute(
-            "DELETE FROM durable_reference_index WHERE owner_kind = 'record' "
-            'AND owner_id NOT IN (SELECT record_id FROM record_holds)'
-        )
-        conn.execute(
-            'DELETE FROM records '
-            'WHERE id NOT IN (SELECT record_id FROM record_holds)'
-        )
-        conn.executemany(
-            _RECORD_INSERT_SQL,
-            (_record_row(record, payload=payload) for record, payload in payloads),
-        )
-        reference_rows = [
-            ('record', record.id, target_id)
-            for record, payload in payloads
-            for target_id in sorted(owned_record_references(payload))
-        ]
-        if reference_rows:
-            conn.executemany(
-                'INSERT INTO durable_reference_index('
-                'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
-                reference_rows,
-            )
-        self._invalidate_classifier_anchor_for_incomplete_records(conn, ordered)
-        self._advance_record_revision_core(conn)
-
     @staticmethod
     def _record_references(record: MemoryRecord) -> set[str]:
         return owned_record_references(record.to_dict())
@@ -1477,26 +1435,16 @@ class SqlcipherBackend:
         conn: Any,
         *,
         memory_ids: list[str] | tuple[str, ...] | set[str] | None = None,
-        all_links: bool = False,
     ) -> None:
         """Delete result links and only the occurrences those deletes orphan.
 
-        The caller owns the surrounding transaction.  Targeted removals first
-        capture the affected occurrence ids through the indexed memory-id
-        lookup, delete the requested links, and then delete an occurrence only
-        when an indexed existence probe finds no surviving link.  Work scales
-        with links being removed; ordinary mutation never scans the full
-        occurrence table.
+        The caller owns the surrounding transaction.  Removals first capture
+        the affected occurrence ids through the indexed memory-id lookup,
+        delete the requested links, and then delete an occurrence only when an
+        indexed existence probe finds no surviving link.  Work scales with
+        links being removed; ordinary mutation never scans the full occurrence
+        table.
         """
-        if all_links:
-            if memory_ids is not None:
-                raise ValueError(
-                    'query-link deletion cannot combine all_links with memory ids'
-                )
-            conn.execute('DELETE FROM query_result_links')
-            conn.execute('DELETE FROM query_occurrences')
-            return
-
         ordered = tuple(dict.fromkeys(str(value) for value in memory_ids or ()))
         if not ordered:
             return
@@ -1779,36 +1727,6 @@ class SqlcipherBackend:
             (record_id, op, format_time(utc_now())),
         )
 
-    def _rebuild_projection_outbox_core(
-        self,
-        conn: Any,
-        *,
-        old_ids: set[str],
-        remaining_ids: set[str],
-    ) -> None:
-        """Rebuild obligations from the exact post-replacement store state.
-
-        Held rows remain in ``records`` for recovery but are not readable or
-        projectable. They therefore need a delete obligation after a full
-        outbox reset; omitting them can leave pre-hold content served forever.
-        """
-        held_ids = {
-            str(row['record_id'])
-            for row in conn.execute(
-                'SELECT h.record_id FROM record_holds AS h '
-                'JOIN records AS r ON r.id = h.record_id'
-            ).fetchall()
-        }
-        conn.execute('DELETE FROM projection_outbox')
-        for record_id in sorted(old_ids - remaining_ids):
-            self._enqueue_projection_core(conn, record_id, 'delete')
-        for record_id in sorted(remaining_ids):
-            self._enqueue_projection_core(
-                conn,
-                record_id,
-                'delete' if record_id in held_ids else 'upsert',
-            )
-
     @_requires_store_effect(Effect.MUTATE)
     def enqueue_projection(self, record_id: str, op: str = 'upsert') -> None:
         conn = self._connection()
@@ -2012,20 +1930,6 @@ class SqlcipherBackend:
             ).fetchall()
         ]
 
-    def _write_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
-        """Replace exact current event state inside a larger transaction.
-
-        Portable import and exact fixture seeding preserve every current event
-        supplied by their already-validated payloads. Non-current vocabulary
-        cannot construct ``MemoryEvent`` and therefore never reaches this
-        writer.
-        """
-        conn.execute(
-            "DELETE FROM durable_reference_index WHERE owner_kind = 'event'"
-        )
-        conn.execute('DELETE FROM events')
-        self._insert_events_core(conn, events)
-
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
         """Return recent events for the engine's intake-pressure check.
 
@@ -2173,152 +2077,186 @@ class SqlcipherBackend:
         return list(self._read_edges().values())
 
     # ------------------------------------------------------------------
-    # Public API — bindings (Memory Anchors; raw-payload round-trip)
+    # Continuity transfer: one coherent read-only snapshot, one empty-store publication.
     # ------------------------------------------------------------------
 
-    def read_bindings(self) -> list[dict[str, Any]]:
+    # The families a transfer publishes plus the state that only exists for
+    # them (holds, obligations, references, classifier stamps, and mirror
+    # reconciliation). Query occurrences and delivery receipts are retrieval
+    # history that a registered corpus workspace can produce without a memory
+    # record, so they do not make the destination non-empty. Result links are
+    # allowed only when they name corpus evidence.
+    _TRANSFER_EMPTY_TABLES = (
+        'records', 'events', 'coactivation_edges', 'record_holds',
+        'projection_outbox', 'durable_reference_index',
+        'conversations', 'memory_source_bindings',
+        'stamp_ledger', 'mirror_reconcile_state',
+    )
+
+    def transfer_population_is_empty(self) -> bool:
+        """Whether every canonical family that a transfer publishes is empty."""
         conn = self._connection()
-        return [
-            json.loads(row['payload'])
-            for row in conn.execute(
-                'SELECT payload FROM memory_source_bindings'
-            ).fetchall()
-        ]
+        tables_empty = all(
+            int(conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]) == 0
+            for table in self._TRANSFER_EMPTY_TABLES
+        )
+        if not tables_empty:
+            return False
+        memory_links = int(conn.execute(
+            "SELECT COUNT(*) FROM query_result_links WHERE "
+            "substr(memory_id, 1, 4) IN ('mem_', 'imp_')"
+        ).fetchone()[0])
+        return memory_links == 0
 
-    @_requires_store_effect(Effect.MUTATE)
-    def write_bindings(self, bindings: list[dict[str, Any]]) -> None:
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            self._write_bindings_core(conn, bindings)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
+    def iter_transfer_snapshot(self) -> Iterable[tuple[str, Any]]:
+        """Yield one coherent snapshot of the transferable families.
 
-    def _write_bindings_core(
-        self, conn: Any, bindings: list[dict[str, Any]]
-    ) -> None:
-        """DELETE+INSERT all bindings on an ALREADY-OPEN transaction (see
-        :meth:`_write_records_core` for the spanning-transaction rationale)."""
-        conn.execute('DELETE FROM memory_source_bindings')
-        for binding in bindings:
-            payload_json = json.dumps(binding, sort_keys=True)
-            conn.execute(
-                'INSERT INTO memory_source_bindings ('
-                'binding_id, record_id, source_path, provider, '
-                'created_at, updated_at, schema_version, payload'
-                ') VALUES (?,?,?,?,?,?,?,?)',
-                (
-                    str(binding.get('binding_id', '')),
-                    str(binding.get('record_id', '')),
-                    str(binding.get('source_path', '')),
-                    binding.get('provider'),
-                    str(binding.get('created_at', '')),
-                    str(binding.get('updated_at', '')),
-                    int(binding.get('schema_version', 1)),
-                    payload_json,
-                ),
-            )
-
-    # ------------------------------------------------------------------
-    # Public API — conversations
-    # ------------------------------------------------------------------
-
-    def read_conversations(self) -> list[dict[str, Any]]:
-        conn = self._connection()
-        return [
-            json.loads(row['payload'])
-            for row in conn.execute(
-                'SELECT payload FROM conversations'
-            ).fetchall()
-        ]
-
-    @_requires_store_effect(Effect.MUTATE)
-    def write_conversations(self, conversations: list[dict[str, Any]]) -> None:
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            self._write_conversations_core(conn, conversations)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-
-    def _write_conversations_core(
-        self, conn: Any, conversations: list[dict[str, Any]],
-    ) -> None:
-        """Replace conversations on an already-open spanning transaction."""
-        conn.execute('DELETE FROM conversations')
-        for convo in conversations:
-            payload_json = json.dumps(convo, sort_keys=True)
-            conn.execute(
-                'INSERT INTO conversations ('
-                'conversation_id, created_at, updated_at, schema_version, payload'
-                ') VALUES (?,?,?,?,?)',
-                (
-                    str(convo.get('conversation_id', convo.get('id', ''))),
-                    str(convo.get('created_at', '')),
-                    str(convo.get('updated_at', '')),
-                    int(convo.get('schema_version', 1)),
-                    payload_json,
-                ),
-            )
-
-    @_requires_store_effect(Effect.REPLACE)
-    def commit_portable_import(
-        self,
-        *,
-        records: dict[str, MemoryRecord],
-        events: list[MemoryEvent],
-        edges: dict[str, MemoryEdge],
-        bindings: list[dict[str, Any]],
-        conversations: list[dict[str, Any]],
-        erasure_generation: int = 0,
-    ) -> None:
-        """Replace every portable memory table as one crash-atomic unit.
-
-        The audit table is deliberately retained: importing memory must not
-        erase local security history. Classifier stamps and non-schema store
-        metadata describe the replaced dataset, so they are cleared. The
-        projection outbox is rebuilt to delete vanished or held ids and upsert
-        every readable resulting record.
+        Every row is read inside a single read transaction, so a concurrent
+        writer cannot make the members disagree with each other. A held row
+        refuses the whole read, and a malformed row raises rather than being
+        quarantined: transfer opens the source read-only and never mutates it.
+        Yields ``('meta', dict)`` first, then ``('record', MemoryRecord)`` in
+        ``(created_at, id)`` order, ``('event', MemoryEvent)`` in stored order,
+        and ``('edge', MemoryEdge)`` in ``(created_at, id)`` order.
         """
         conn = self._connection()
+        conn.execute('BEGIN')
+        try:
+            held_count = int(
+                conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
+            )
+            if held_count:
+                raise MemoryStoreIntegrityError(
+                    f'complete memory read refused: {held_count} held record(s); '
+                    'run `daecore doctor --verbose`'
+                )
+            counts = {
+                table: int(conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0])
+                for table in ('records', 'events', 'coactivation_edges')
+            }
+            yield ('meta', {
+                'record_count': counts['records'],
+                'event_count': counts['events'],
+                'edge_count': counts['coactivation_edges'],
+            })
+            for row in conn.execute(
+                'SELECT id, payload FROM records ORDER BY created_at, id'
+            ):
+                payload = _decode_transfer_member('record', row['id'], row['payload'], dict)
+                if payload.get('id') != row['id']:
+                    raise MemoryStoreIntegrityError(
+                        f'record {row["id"]!r} payload names another identity'
+                    )
+                yield ('record', _decode_transfer_member('record', row['id'], payload, MemoryRecord.from_dict))
+            for row in conn.execute(
+                'SELECT rowid, event_id, record_id, event_type, payload '
+                'FROM events ORDER BY rowid ASC'
+            ):
+                event = _decode_transfer_member(
+                    'event', row['rowid'], row['payload'], MemoryEvent.from_dict,
+                )
+                if (
+                    event.event_id != row['event_id']
+                    or event.record_id != row['record_id']
+                    or event.event_type.value != row['event_type']
+                ):
+                    raise MemoryStoreIntegrityError(
+                        f'event {row["event_id"]!r} payload disagrees with its indexed identity'
+                    )
+                yield ('event', event)
+            for row in conn.execute(
+                'SELECT edge_id, source_id, target_id, edge_type, payload '
+                'FROM coactivation_edges ORDER BY created_at, edge_id'
+            ):
+                edge = _decode_transfer_member(
+                    'edge', row['edge_id'], row['payload'], MemoryEdge.from_dict,
+                )
+                if (
+                    edge.id != row['edge_id']
+                    or edge.source_id != row['source_id']
+                    or edge.target_id != row['target_id']
+                    or edge.edge_type.value != row['edge_type']
+                ):
+                    raise MemoryStoreIntegrityError(
+                        f'edge {row["edge_id"]!r} payload disagrees with its indexed identity'
+                    )
+                yield ('edge', edge)
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
+
+    @_requires_store_effect(Effect.REPLACE)
+    def publish_transfer(
+        self,
+        members: Iterable[tuple[str, Any]],
+        *,
+        erasure_generation: int,
+    ) -> dict[str, int]:
+        """Publish one validated transfer into an empty store as one transaction.
+
+        The store must still be empty inside the transaction: a destination
+        that gained memory since the emptiness check refuses instead of being
+        replaced. Every record receives one projection obligation so the
+        derived index can be regenerated; the erasure floor is re-armed from
+        the destination's own permanent authority.
+        """
+        from daecore.memory.validation import validate_record
+
+        conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            old_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
-            }
-            self._write_records_core(conn, records)
-            self._write_events_core(conn, events)
-            self._write_edges_core(conn, edges)
-            self._write_bindings_core(conn, bindings)
-            self._write_conversations_core(conn, conversations)
-            remaining_ids = {
-                str(row['id'])
-                for row in conn.execute('SELECT id FROM records').fetchall()
-            }
-            self._rebuild_projection_outbox_core(
-                conn,
-                old_ids=old_ids,
-                remaining_ids=remaining_ids,
-            )
-            conn.execute('DELETE FROM stamp_ledger')
-            # The replaced dataset's delivered-query evidence describes records
-            # that no longer exist here; the settlement ledger is cleared with
-            # it because a pre-import receipt can never be validly re-acked
-            # against the imported dataset.
-            self._delete_query_result_links_core(conn, all_links=True)
-            conn.execute('DELETE FROM delivery_receipts')
-            # The erasure generation survives replacement. It proves which
-            # permanent authority generation this store has applied; a fresh
-            # dataset cannot move that proof backward.
-            conn.execute(
-                'DELETE FROM daecore_meta WHERE key NOT IN (?, ?)',
-                ('encrypted_schema_version', _ERASURE_FLOOR_KEY),
-            )
+            for table in self._TRANSFER_EMPTY_TABLES:
+                populated = int(
+                    conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+                )
+                if populated:
+                    raise MemoryStoreIntegrityError(
+                        f'destination store is not empty: {table} holds {populated} row(s)'
+                    )
+            memory_links = int(conn.execute(
+                "SELECT COUNT(*) FROM query_result_links WHERE "
+                "substr(memory_id, 1, 4) IN ('mem_', 'imp_')"
+            ).fetchone()[0])
+            if memory_links:
+                raise MemoryStoreIntegrityError(
+                    'destination store is not empty: query_result_links holds '
+                    f'{memory_links} memory-valued row(s)'
+                )
+            counts = {'records': 0, 'events': 0, 'edges': 0}
+            for kind, item in members:
+                if kind == 'record':
+                    validate_record(item)
+                    payload = item.to_dict()
+                    conn.execute(_RECORD_INSERT_SQL, _record_row(item, payload=payload))
+                    self._replace_reference_index_core(
+                        conn,
+                        owner_kind='record',
+                        owner_id=item.id,
+                        references=owned_record_references(payload),
+                    )
+                    self._enqueue_projection_core(
+                        conn, item.id, 'upsert' if item.is_current else 'delete',
+                    )
+                    self._invalidate_classifier_anchor_for_incomplete_records(
+                        conn, (item,),
+                    )
+                    counts['records'] += 1
+                elif kind == 'event':
+                    self._insert_event_core(conn, item)
+                    counts['events'] += 1
+                elif kind == 'edge':
+                    conn.execute(
+                        'INSERT INTO coactivation_edges ('
+                        'edge_id, source_id, target_id, edge_type, weight, '
+                        'activation_count, created_at, updated_at, last_activated_at, '
+                        'schema_version, payload'
+                        ') VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                        _edge_row(item),
+                    )
+                    counts['edges'] += 1
+                else:
+                    raise ValueError(f'unknown transfer member kind {kind!r}')
+            self._advance_record_revision_core(conn)
             conn.execute(
                 'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
                 'ON CONFLICT(key) DO UPDATE SET value = excluded.value '
@@ -2330,6 +2268,7 @@ class SqlcipherBackend:
         except BaseException:
             conn.rollback()
             raise
+        return counts
 
     # ------------------------------------------------------------------
     # Internal whole-store operations used by the lifecycle engine.
@@ -2381,6 +2320,26 @@ class SqlcipherBackend:
 # Row-builders — explicit-column projection from dataclass.to_dict()
 # ----------------------------------------------------------------------
 
+
+
+def _decode_transfer_member(kind: str, identity: Any, payload: Any, factory: Any) -> Any:
+    """Decode one stored row for transfer, naming a malformed row as integrity damage.
+
+    ``payload`` is the stored JSON text or an already-decoded object;
+    ``factory`` is ``dict`` for the JSON step alone or a ``from_dict`` for the
+    typed step. Transfer opens the source read-only, so a row that cannot be
+    decoded is reported for repair rather than quarantined in place.
+    """
+    try:
+        decoded = json.loads(payload) if isinstance(payload, str) else payload
+        if not isinstance(decoded, dict):
+            raise TypeError('payload is not an object')
+        return decoded if factory is dict else factory(decoded)
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+        raise MemoryStoreIntegrityError(
+            f'{kind} {identity!r} payload is malformed ({type(exc).__name__}); '
+            'run `daecore doctor --verbose`'
+        ) from exc
 
 def _record_row(
     record: MemoryRecord,

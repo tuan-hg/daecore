@@ -47,7 +47,7 @@ search box.
   through the index writer.
 - **Adaptive generated memory** — MCP `remember` and `daecore remember` / `daecore memory ...` add memory records to one installation-global SQLCipher `store.enc` authority under the Daecore home. Generated and imported memory is global under every corpus workspace pin; `workspace_id` is provenance only. `remember` acknowledges only after the canonical record and encrypted projection obligation commit together with FULL durability. Lifecycle is **derived from typed events and exact deadlines** — no strength, no half-life, no decay sweep, no population cap. A revision becomes dormant a fixed interval after its latest qualifying event (30 days short, 180 long); current qualifying events are creation, receipt-backed delivery of that exact revision at a visible top-five rank, and exact-duplicate reaffirmation. Repeated top-five delivery on three distinct days inside a rolling month promotes an automatic revision to long for a year. Every new revision starts in automatic mode, and lifecycle policy alone may promote it. Being surfaced is not evidence: only an acknowledged delivery earns credit. Dormant memory stays fully searchable with a visible attention label — dormancy means outside the active working set, never erased. An annotation adds attributed context to a coherent memory without changing its content, lifecycle, tier, or ranking. Exact result references expand through `inspect_memory` without rerunning relevance search or mutating memory.
 - **Cross-runtime native memory import** — a closed provider catalog currently supports Claude Code and Codex. `daecore install` runs first discovery and asks for consent; it never guesses at arbitrary agent directories. All Claude memory directories that belong to one registered Daecore workspace form one logical source, while Codex is one user-wide source. The importer skips tables of contents, rollout summaries, skills, extensions, binaries, unknown filenames, and oversized files. Imported files are normalized through the universal parser, then stored as generated-memory records with explicit imported provenance and parser/chunk metadata. Daemon startup refreshes only already-consented roots so startup stays bounded. Native-file events keep those roots current, bare `daecore sync` performs an immediate full provider discovery, and the default-on daily pass detects newly installed supported agents. Newly detected sources remain unconsented and `sync status` prints their exact `daecore sync connect SOURCE` action. Removed native chunks are archived immediately and hard-pruned after three days unless the native source reappears first. Native imports are consumed through generated-memory recall; they are not embedded into the corpus index during import.
-- **Portable memory export/import** — `daecore store export --format portable FILE` is the cross-machine generated-memory path. It produces an inspectable tar.gz with the global store's records, events, edges, bindings, conversations, and audit log after TTY confirmation and keychain re-authentication. `daecore store import archive FILE` restores and refreshes the index; `--force` is required before replacing a non-empty global memory store and does not delete unrelated project-scoped audit stores.
+- **Direct continuity transfer** — moving memory to another machine is one authenticated, encrypted connection between two installations, never a decrypted file. On an empty destination, `daecore store import RECEIVE_FILE --listen HOST[:PORT]` creates a small single-use receive file (a request identity, an expiry, the endpoint, and a pinned certificate — no secret), shows the recipient fingerprint, and waits. On the source, `daecore store export RECEIVE_FILE` validates that file, asks the operator to confirm the same fingerprint before any memory is read, then streams one coherent snapshot of owned and consented imported memory with its history over TLS 1.3 pinned to that certificate. The destination shows a transfer fingerprint both terminals can compare, stages the payload encrypted, publishes it transactionally under the maintenance fence, rebuilds its index, verifies the result from a fresh process, and only then consumes the request and deletes its private key. There is no relay, account, discovery, password, reusable key, offline bundle, merge, or replacement of a non-empty destination.
 - **Canonical checkpoint and restore** — `daecore store backup DIR` captures encrypted canonical memory, assurance state, wrapped key envelopes, and minimal identity while excluding rebuildable index generations. `daecore store restore DIR` states what the checkpoint holds before asking for approval, verifies it, holds the installation maintenance boundary, cold-rebuilds the derived index, and rolls the canonical/index pair back together if any step fails. If automatic rollback itself fails, the journal-bound recovery snapshot is retained and the refusal reports the owning recovery action.
 - **Exact evidence inspection** — MCP `inspect_memory` and `daecore search --inspect REFERENCE` share one read-only core. An owned-memory reference expands into its revision lineage, classifier evidence, derived lifecycle basis, delivered-query occurrences, and typed events; an imported-memory reference shows source ownership and owned annotations; a source-projection reference expands into the exact current chunk and surrounding source context. Neither surface records delivery or changes lifecycle state; the MCP assurance entrypoint appends one bounded content-free read-audit event.
 - **Final delayed erasure** — `daecore forget MEM_REF` schedules permanent erasure of one owned memory together with its superseded revision history; `--workspace` covers attributed owned memory and `--all` covers the whole owned population. Daecore renders the exact impact, requires typed confirmation (`--yes` approves the same impact), stores the request only in its encrypted erasure authority, waits a fixed 24 hours, and allows `forget undo REQUEST` until execution begins. `forget status [REQUEST]` is read-only; status and undo remain available while Daecore is disabled. Execution marks the exact stored incarnations before deleting them, so restore, import, replay, and rebuild cannot revive that history, while deliberately remembering the same content later creates a new admissible incarnation. Copies managed outside Daecore are unaffected. Imported and corpus evidence remain source-owned. Forget is terminal-only and never exposed through MCP.
@@ -190,27 +190,44 @@ filesystem. Doctor keeps reporting the persistent
 </details>
 
 <details>
-<summary>Backups: portable memory and same-installation checkpoint restore</summary>
+<summary>Moving to another machine, and same-installation checkpoint restore</summary>
 
-Use `daecore store export --format portable memory-archive` as the supported
-cross-machine backup for generated memory. It writes a tar.gz archive
-containing the global store's records, events, edges, bindings,
-conversations, and audit log after TTY confirmation and keychain
-re-authentication. The archive intentionally excludes the retrieval index,
-daemon pidfiles, model caches, and runtime sidecars.
+Moving memory to a new machine is a direct transfer between two installed
+Daecores on the same LAN or VPN; nothing is written to a decrypted file.
 
-Restore with:
+On the new machine, install Daecore and register a workspace, but transfer
+before consenting to that machine's detected Claude or Codex sources or writing
+new memory. The destination must still be empty because transfer never merges.
+Then run (a registered workspace is required because received memory is
+projected into the retrieval index):
 
 ```bash
-daecore store import archive memory-archive
+daecore store import receive.json --listen 192.168.1.20
 ```
 
-Import refuses to replace a non-empty memory store unless you pass
-`--force`. After a successful import, Daecore runs `daecore refresh`
-so the local index is rebuilt under the destination config. Import restores
-its exact pre-operation destination snapshot on failure or interruption. If
-that automatic rollback fails, the snapshot is preserved and its path is
-reported for operator recovery.
+This creates `receive.json`, prints the address it is listening on and a
+**recipient fingerprint**, and waits. Copy `receive.json` to the source
+machine and run:
+
+```bash
+daecore store export receive.json
+```
+
+Export shows the same recipient fingerprint and asks you to confirm it
+before it reads any memory. Once both terminals show the same **transfer
+fingerprint** and the destination confirms it, the transfer streams over an
+encrypted connection pinned to that request, is published as one
+transaction, verified from a fresh process, and the request is consumed.
+Re-running `store import` with the same receive file resumes an interrupted
+transfer; a request expires after 24 hours. Imported native-agent memory
+arrives as searchable, pathless history. It is never rebound to files on the
+new machine: native sources discovered there are consented and mirrored as
+separate sources, so their different Claude or Codex history cannot overwrite
+what was transferred.
+
+After transfer completes, run `daecore sync status` and connect the new
+machine's native sources normally. They remain separate from the transferred
+historical families.
 
 Use `daecore store backup daecore-backup/` to create an encrypted checkpoint
 of canonical generated memory, assurance state, and the wrapped key material
@@ -290,8 +307,8 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, models, host setup, workspace intake (`absorb`), refresh, and doctor; verifies daemon + MCP before reporting readiness |
 | `daecore setup` | Connect or repair Daecore in selected AI agent hosts; all managed integration is user-scoped and no project files are written |
 | `daecore sync [--auto \| --off]` / `daecore sync status` / `daecore sync connect SOURCE` / `daecore sync disconnect SOURCE` | Catch up every enabled corpus workspace and consented native-memory mirror, inspect source state, or control automatic synchronization and later consent |
-| `daecore store export --format portable FILE` | Export a portable generated-memory archive |
-| `daecore store import archive FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
+| `daecore store import RECEIVE_FILE --listen HOST[:PORT]` | Wait for another installation's memory on an empty destination |
+| `daecore store export RECEIVE_FILE` | Send this installation's memory to the waiting destination |
 | `daecore store backup DIR` | Create an encrypted canonical-state checkpoint at an unoccupied destination |
 | `daecore store restore DIR` | Restore a canonical checkpoint and rebuild the derived index |
 | `daecore forget MEM_REF \| --workspace WORKSPACE \| --all [--yes]` | Permanently erase owned memory after exact typed confirmation and a fixed 24-hour delay; executed erasure cannot be restored by any Daecore path |
@@ -376,10 +393,11 @@ diagnostic/control plane and refuses content-bearing tools and resources.
 Retired plaintext-store artifacts are reported and refused, never opened as a
 second backend. Daemon control state and local query/event logs remain
 plaintext and are not part of the memory/index encryption claim. Operators
-retain control via `daecore store export --format portable` (a decrypted,
-inspectable archive with TTY confirmation and keychain re-authentication) and
-`daecore store backup` (a same-host encrypted backup). No data leaves the
-machine; the operator's keychain is the trust root.
+retain control via `daecore store backup` (a same-host encrypted backup),
+`daecore store import` / `store export` (a direct, fingerprint-confirmed
+transfer to another installation that never writes a decrypted file), and
+`daecore forget`. Nothing leaves the machine except through that explicit
+transfer; the operator's keychain is the trust root.
 
 ## License
 

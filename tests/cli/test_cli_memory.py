@@ -119,16 +119,16 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
             {'cmd': 'memory', 'memory_cmd': 'revert-correction', 'correction_id': corr_ref('123'), 'reason': 'oops'},
         ),
         (
-            ['daecore', 'store', 'export', '--format', 'portable', 'backup.jsonl'],
+            ['daecore', 'store', 'export', 'receive.json'],
             'cmd_export',
-            {'cmd': 'store', 'store_cmd': 'export', 'format': 'portable', 'archive': 'backup.jsonl'},
+            {'cmd': 'store', 'store_cmd': 'export', 'receive_file': 'receive.json', 'json': False},
         ),
         (
-            ['daecore', 'store', 'import', 'archive', 'backup.jsonl', '--force'],
+            ['daecore', 'store', 'import', 'receive.json', '--listen', '192.0.2.10:7700'],
             'cmd_import',
             {
-                'cmd': 'store', 'store_cmd': 'import', 'import_cmd': 'archive',
-                'archive': 'backup.jsonl', 'force': True,
+                'cmd': 'store', 'store_cmd': 'import', 'receive_file': 'receive.json',
+                'listen': '192.0.2.10:7700', 'json': False,
             },
         ),
         (

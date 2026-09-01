@@ -63,7 +63,6 @@ BASELINE_COMPONENTS = (
         'daecore.cli.parser.dispatch',
         'daecore.cli.parser.groups',
         'daecore.cli.parser.suggest',
-        'daecore.cli.portable_commands',
         'daecore.cli.prune_commands',
         'daecore.cli.drift_commands',
         'daecore.cli.relocate_commands',

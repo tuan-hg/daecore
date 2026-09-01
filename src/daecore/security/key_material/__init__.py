@@ -44,6 +44,7 @@ from daecore.security.key_material._derivation import (
     derive_meta_key,
     derive_project_key,
     derive_telemetry_key,
+    derive_transfer_key,
 )
 from daecore.security.key_material._errors import (
     KeyMaterialUnavailableError,
@@ -1029,6 +1030,7 @@ __all__ = [
     'derive_meta_key',
     'derive_project_key',
     'derive_telemetry_key',
+    'derive_transfer_key',
     'encrypted_artifacts_present',
     'encrypted_artifacts_present_for_config',
     'execute_key_deletion',

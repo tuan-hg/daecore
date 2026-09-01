@@ -73,8 +73,9 @@ def _owner_action(operation: str | None) -> str:
         "daecore.cli.store.relocate.apply": (
             "Retry `daecore store relocate --to TARGET` from the source installation."
         ),
-        "daecore.cli.store.import.archive": (
-            "Retry the same `daecore store import archive` command."
+        "daecore.internal.continuity.transfer.publication": (
+            "Run the same `daecore store import RECEIVE_FILE --listen HOST[:PORT]` "
+            "command again; it resumes the pending transfer."
         ),
         "daecore.cli.memory.reclassify.apply": "Run `daecore memory reclassify`.",
         "daecore.cli.refresh.offline": "Run `daecore refresh --all`.",

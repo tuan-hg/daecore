@@ -55,7 +55,7 @@ def test_rich_is_declared_as_base_runtime_dependency() -> None:
 
 
 def test_sqlcipher_driver_is_declared_as_base_runtime_dependency() -> None:
-    """SQLCipher is a base dep — the migrate verb, backup, and portable
+    """SQLCipher is a base dep — the memory authority, backup, and transfer
     paths import it unconditionally; a default install needs it
     reachable without an extras dance.
     """

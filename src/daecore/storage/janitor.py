@@ -390,6 +390,9 @@ _TMP_FILE_RE = re.compile(r'\.(\d+)(?:\.[0-9a-fA-F]+)?\.tmp$')
 # Encrypted-store staging sidecars from backup.core.backup_encrypted_store /
 # restore_encrypted_store -- no PID embedded.
 _PARTIAL_FILE_RE = re.compile(r'\.partial(-wal|-shm)?$')
+_TRANSFER_SEND_FILE_RE = re.compile(
+    r'^send-[0-9a-f]{64}-(\d+)-[0-9a-f]{16}\.enc(?:-wal|-shm)?$'
+)
 
 
 def _match_crash_orphan_dir(name: str) -> tuple[int | None, bool]:
@@ -407,6 +410,9 @@ def _match_crash_orphan_file(name: str) -> tuple[int | None, bool]:
         return int(m.group(1)), True
     if _PARTIAL_FILE_RE.search(name):
         return None, True
+    transfer = _TRANSFER_SEND_FILE_RE.fullmatch(name)
+    if transfer:
+        return int(transfer.group(1)), True
     return None, False
 
 

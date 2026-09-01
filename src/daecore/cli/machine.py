@@ -117,6 +117,11 @@ DIRECT_CONTRACTED: frozenset[str] = frozenset({
     'store backup',
     'store restore',
     'store relocate',
+    # Continuity transfer renders the engine's typed outcome on both
+    # terminals; it is one record of what was requested, sent, refused, or
+    # published and verified.
+    'store export',
+    'store import',
 })
 """Stable command-owned schemas that deliberately do not use the shared
 envelope helpers."""

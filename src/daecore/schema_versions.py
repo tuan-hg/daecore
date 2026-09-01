@@ -9,8 +9,9 @@
 # MEMORY_SCHEMA_VERSION 10 gives each durable record incarnation an opaque
 # identity. A re-created content-derived ``mem_`` reference can then be
 # distinguished from the historical incarnation a permanent erasure fenced,
-# without relying on wall-clock ordering. Portable archives gate imports on
-# this value, so a predecessor payload is refused before any row is applied.
+# without relying on wall-clock ordering. Continuity transfer carries this
+# value in its manifest and the destination refuses any other before a member
+# is decoded.
 
 INDEX_SCHEMA_VERSION = 20
 MEMORY_SCHEMA_VERSION = 10

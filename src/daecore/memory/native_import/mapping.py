@@ -225,20 +225,34 @@ def _import_chunk(
     # record is unchanged. Check them before model inference: a periodic sync
     # of stable native memories must be cheap and must not exercise an
     # accelerator merely to discard the result below.
-    if (
+    bytes_unchanged = bool(
         existing
         and existing.is_current
         and existing.metadata.get('_daecore_content_hash') == content_hash
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
-        and existing.workspace_id == source.workspace_id
         and existing.content == stored_content
+    )
+    if (
+        bytes_unchanged
+        and existing.metadata.get('_daecore_source_path') == source_path
+        and existing.workspace_id == source.workspace_id
     ):
         report.skipped_unchanged += 1
         return True
-
-    routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
-        chunk.content, classifier,
-    )
+    if bytes_unchanged:
+        # Same bytes under a different local anchor or workspace attribution:
+        # one already-consented local source moved without changing content.
+        # Re-anchor its own mirror in place — same identity, same incarnation,
+        # and the classification it already carries — without touching the
+        # model. Transferred historical families never enter this import path.
+        routing_types = list(existing.content_types)
+        facet_posteriors = dict(existing.facet_posteriors or {})
+        classifier_version = existing.classifier_version
+        tau_version = existing.tau_version
+    else:
+        routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
+            chunk.content, classifier,
+        )
     source_uid = _native_source_uid(source, item, chunk)
     metadata = {
         'type': item.memory_type,
@@ -297,6 +311,7 @@ def _import_chunk(
     # their content and liveness, so they carry no Daecore tier, attention,
     # or lifecycle deadline. The schema layer enforces that; nothing is
     # stamped here.
+    identity = {'incarnation_id': prior.incarnation_id} if bytes_unchanged else {}
     record = MemoryRecord(
         id=record_id,
         content=stored_content,
@@ -304,6 +319,7 @@ def _import_chunk(
         origin_subtype=source.kind,
         content_types=routing_types,
         workspace_id=source.workspace_id,
+        **identity,
         tags=['imported', source.kind, item.prefix],
         evidence={
             'source_path': source_path,

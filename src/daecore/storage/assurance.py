@@ -31,7 +31,7 @@ def assurance_declarations() -> FeatureDeclarations:
         activation_probe_id=_PROVIDER_ID,
         entrypoint_refs=(
             "cli:store export",
-            "cli:store import archive",
+            "cli:store import",
             "cli:store prune",
             "cli:store relocate",
             "cli:store restore",

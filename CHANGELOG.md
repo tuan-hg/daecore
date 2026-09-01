@@ -6,6 +6,31 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: moving memory to another machine is now a direct authenticated
+  transfer; the decrypted portable archive is gone (2026-09-01).** On an empty
+  destination, `daecore store import RECEIVE_FILE --listen HOST[:PORT]`
+  creates a single-use, content-free receive file and waits; on the source,
+  `daecore store export RECEIVE_FILE` validates it, has the operator confirm
+  the recipient fingerprint before any memory is read, and streams one
+  coherent snapshot of owned and consented imported memory with its history
+  over TLS 1.3 pinned to the request. The destination confirms a transfer
+  fingerprint both terminals show, stages the payload encrypted, publishes it
+  as one journaled offline operation, rebuilds its index, verifies the result
+  in a fresh process, then consumes the request and deletes its private key.
+  Interrupted transfers resume by re-running the same command; the same
+  request accepts only the same snapshot; permanent erasures on the
+  destination are honored. Transferred native-agent memory stays searchable
+  as pathless history under new historical `imp_` identities. Native sources
+  discovered on the new device are consented and mirrored separately, so its
+  different Claude or Codex history cannot overwrite the old device's evidence.
+  `store export --format portable`, `--exclude-conversations`, `--non-interactive`,
+  `--confirm-decrypt-export`, `store import archive`, `--force`, and
+  `--confirm-decrypt-import` are unparseable; tar archives, decrypted
+  manifests, merge, and replacement of a non-empty destination are removed
+  with no alias. The native-source consent ledger moves to schema 3; a
+  reviewed operator-only conversion outside tracked and shipped source
+  precedes promotion.
+
 - **Fixed: update and Doctor now preserve the real command result when a
   Windows terminal handle disappears (2026-08-31).** A final console flush can
   no longer turn completed work into an unrelated `OSError`. Standard Doctor

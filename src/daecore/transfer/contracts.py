@@ -1,0 +1,445 @@
+"""Versioned contracts, limits, and typed results for continuity transfer.
+
+Three independently serialized contracts carry their own version: the public
+receive-request file, the encrypted wire and its manifest, and the machine
+result envelope. Each has one current writer and one current reader; an
+unknown version is refused rather than translated. Every value here is
+content-free by construction so it can appear in receipts and error output.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+RECEIVE_REQUEST_FORMAT = 'daecore.transfer.receive-request'
+RECEIVE_REQUEST_VERSION = 1
+"""Public receive-request file contract."""
+
+TRANSFER_WIRE_VERSION = 1
+"""Encrypted transfer wire, framing, and manifest contract."""
+
+TRANSFER_RESULT_SCHEMA_VERSION = 1
+"""Public machine-result envelope for both transfer commands."""
+
+TRANSFER_STATE_SCHEMA = 1
+"""Persisted stamp of the destination's private request state."""
+
+PUBLICATION_RECEIPT_SCHEMA_VERSION = 1
+"""Encrypted publication record and derived plaintext receipt."""
+
+PUBLICATION_JOURNAL_KIND = 'continuity-transfer-publication-v1'
+"""Maintenance journal kind owned by destination publication recovery."""
+
+REQUEST_LIFETIME = timedelta(hours=24)
+
+MAX_FRAME_BYTES = 8 * 1024 * 1024
+MAX_CHUNK_BYTES = 1024 * 1024
+MAX_MEMBER_BYTES = 1024 * 1024
+MAX_JSON_NESTING = 128
+MAX_CHUNKS = 1_048_576
+MAX_TOTAL_BYTES = 64 * 1024 * 1024 * 1024
+MAX_VALIDATION_FACTS = 1_000_000
+"""Hard bound on identities and references retained during validation."""
+SEND_WINDOW = 4
+DISK_SAFETY_MARGIN_BYTES = 256 * 1024 * 1024
+
+_HEX64 = re.compile(r'^[0-9a-f]{64}$')
+
+
+class TransferRefusal(Exception):
+    """A typed, content-free refusal that ends one transfer attempt."""
+
+    def __init__(self, code: str, reason: str, *, repair: str | None = None) -> None:
+        super().__init__(reason)
+        self.code = str(code)
+        self.reason = str(reason)
+        self.repair = repair
+
+
+class TransferError(RuntimeError):
+    """The transfer engine could not complete safely; nothing canonical changed."""
+
+
+class TransferRecoveryRequired(TransferError):
+    """Publication failed and its journal-bound rollback could not complete."""
+
+
+def canonical_json(value: Any) -> bytes:
+    """Deterministic UTF-8 JSON for digests and wire headers."""
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(',', ':'),
+        ensure_ascii=False,
+    ).encode('utf-8')
+
+
+def bounded_json_loads(
+    encoded: bytes,
+    *,
+    code: str,
+    subject: str,
+) -> Any:
+    """Decode hostile JSON under one stable nesting bound.
+
+    The standard decoder's recursion behavior varies across Python versions,
+    so every transfer boundary applies this scanner first. Brackets inside a
+    JSON string do not contribute to nesting.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in encoded:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == ord('\\'):
+                escaped = True
+            elif byte == ord('"'):
+                in_string = False
+            continue
+        if byte == ord('"'):
+            in_string = True
+        elif byte in (ord('{'), ord('[')):
+            depth += 1
+            if depth > MAX_JSON_NESTING:
+                raise TransferRefusal(
+                    code,
+                    f'{subject} is nested too deeply to validate safely',
+                )
+        elif byte in (ord('}'), ord(']')):
+            depth -= 1
+            if depth < 0:
+                raise TransferRefusal(code, f'{subject} is not valid JSON')
+    try:
+        return json.loads(encoded.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise TransferRefusal(code, f'{subject} is not valid JSON') from exc
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def is_hex64(value: object) -> bool:
+    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
+
+
+def render_fingerprint(digest_hex: str) -> str:
+    """Render a 64-hex digest as sixteen groups of four for side-by-side comparison."""
+    if not is_hex64(digest_hex):
+        raise ValueError('fingerprint must be a 64-character lowercase hex digest')
+    return ' '.join(digest_hex[index:index + 4] for index in range(0, 64, 4))
+
+
+def format_utc(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def parse_utc(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.endswith('Z'):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + '+00:00')
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    host: str
+    port: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {'host': self.host, 'port': self.port}
+
+    def __str__(self) -> str:
+        return f'[{self.host}]:{self.port}' if ':' in self.host else f'{self.host}:{self.port}'
+
+
+@dataclass(frozen=True)
+class ReceiveRequest:
+    """The public half of one receive request, exactly as published."""
+
+    request_id: str
+    expires_at: datetime
+    endpoint: Endpoint
+    certificate_der: bytes
+    certificate_sha256: str
+    recipient_fingerprint: str
+
+    def fingerprint_material(self) -> dict[str, Any]:
+        return {
+            'format': RECEIVE_REQUEST_FORMAT,
+            'version': RECEIVE_REQUEST_VERSION,
+            'request_id': self.request_id,
+            'expires_at': format_utc(self.expires_at),
+            'endpoint': self.endpoint.as_dict(),
+            'certificate_sha256': self.certificate_sha256,
+        }
+
+    def expected_fingerprint(self) -> str:
+        return sha256_hex(canonical_json(self.fingerprint_material()))
+
+    def is_expired(self, *, now: datetime | None = None) -> bool:
+        current = now or datetime.now(tz=UTC)
+        return current >= self.expires_at
+
+
+def transfer_fingerprint(request_id: str, session_tag: str, manifest_digest: str) -> str:
+    """The value both terminals render after the manifest is exchanged."""
+    return sha256_hex(
+        canonical_json({
+            'domain': 'daecore.transfer.session.v1',
+            'request_id': request_id,
+            'session_tag': session_tag,
+            'manifest_digest': manifest_digest,
+        })
+    )
+
+
+TRANSFER_COUNT_KEYS = (
+    'records',
+    'owned_records',
+    'imported_records',
+    'events',
+    'edges',
+    'source_families',
+)
+
+
+@dataclass(frozen=True)
+class ChunkEntry:
+    index: int
+    bytes: int
+    sha256: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {'index': self.index, 'bytes': self.bytes, 'sha256': self.sha256}
+
+
+@dataclass(frozen=True)
+class TransferManifest:
+    """Deterministic description of one serialized snapshot."""
+
+    request_id: str
+    recipient_fingerprint: str
+    memory_schema_version: int
+    encrypted_schema_version: int
+    counts: dict[str, int]
+    chunks: tuple[ChunkEntry, ...]
+    payload_sha256: str
+
+    @property
+    def chunk_count(self) -> int:
+        return len(self.chunks)
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(entry.bytes for entry in self.chunks)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            'wire_version': TRANSFER_WIRE_VERSION,
+            'request_id': self.request_id,
+            'recipient_fingerprint': self.recipient_fingerprint,
+            'memory_schema_version': self.memory_schema_version,
+            'encrypted_schema_version': self.encrypted_schema_version,
+            'counts': {key: int(self.counts[key]) for key in TRANSFER_COUNT_KEYS},
+            'chunk_count': self.chunk_count,
+            'total_bytes': self.total_bytes,
+            'chunks': [entry.as_dict() for entry in self.chunks],
+            'payload_sha256': self.payload_sha256,
+        }
+
+    def digest(self) -> str:
+        return sha256_hex(canonical_json(self.as_dict()))
+
+    @classmethod
+    def from_dict(cls, value: object) -> TransferManifest:
+        if not isinstance(value, dict):
+            raise TransferRefusal('manifest_invalid', 'manifest is not an object')
+        # Version first: a manifest from another wire version may legitimately
+        # have another shape, and the operator should hear "version", not
+        # "malformed".
+        if value.get('wire_version') != TRANSFER_WIRE_VERSION:
+            raise TransferRefusal(
+                'protocol_version_unsupported',
+                f'transfer wire version {value.get("wire_version")!r} is not supported',
+            )
+        expected_keys = {
+            'wire_version', 'request_id', 'recipient_fingerprint',
+            'memory_schema_version', 'encrypted_schema_version', 'counts',
+            'chunk_count', 'total_bytes', 'chunks', 'payload_sha256',
+        }
+        if set(value) != expected_keys:
+            raise TransferRefusal('manifest_invalid', 'manifest fields do not match the contract')
+        if not is_hex64(value['request_id']) or not is_hex64(value['recipient_fingerprint']):
+            raise TransferRefusal('manifest_invalid', 'manifest identities are malformed')
+        if not is_hex64(value['payload_sha256']):
+            raise TransferRefusal('manifest_invalid', 'manifest payload digest is malformed')
+        for key in ('memory_schema_version', 'encrypted_schema_version', 'chunk_count', 'total_bytes'):
+            if type(value[key]) is not int or value[key] < 0:
+                raise TransferRefusal('manifest_invalid', f'manifest {key} is invalid')
+        counts = value['counts']
+        if not isinstance(counts, dict) or set(counts) != set(TRANSFER_COUNT_KEYS):
+            raise TransferRefusal('manifest_invalid', 'manifest counts are invalid')
+        for key in TRANSFER_COUNT_KEYS:
+            if type(counts[key]) is not int or counts[key] < 0:
+                raise TransferRefusal('manifest_invalid', f'manifest count {key} is invalid')
+        if counts['owned_records'] + counts['imported_records'] != counts['records']:
+            raise TransferRefusal(
+                'manifest_invalid',
+                'manifest owned and imported counts do not add up to its record count',
+            )
+        validation_facts = (
+            counts['records'] * 2
+            + counts['events']
+            + counts['edges'] * 3
+            + counts['source_families']
+        )
+        if validation_facts > MAX_VALIDATION_FACTS:
+            raise TransferRefusal(
+                'limit_exceeded',
+                'manifest contains too many identities to validate safely',
+            )
+        raw_chunks = value['chunks']
+        if not isinstance(raw_chunks, list) or len(raw_chunks) != value['chunk_count']:
+            raise TransferRefusal('manifest_invalid', 'manifest chunk table does not match its count')
+        if len(raw_chunks) > MAX_CHUNKS:
+            raise TransferRefusal('limit_exceeded', 'manifest exceeds the chunk-count limit')
+        chunks: list[ChunkEntry] = []
+        total = 0
+        for position, raw in enumerate(raw_chunks):
+            if (
+                not isinstance(raw, dict)
+                or set(raw) != {'index', 'bytes', 'sha256'}
+                or type(raw['index']) is not int
+                or raw['index'] != position
+                or type(raw['bytes']) is not int
+                or raw['bytes'] < 1
+                or not is_hex64(raw['sha256'])
+            ):
+                raise TransferRefusal('manifest_invalid', f'manifest chunk {position} is invalid')
+            if raw['bytes'] > MAX_CHUNK_BYTES:
+                raise TransferRefusal('limit_exceeded', f'manifest chunk {position} exceeds the chunk size limit')
+            chunks.append(ChunkEntry(raw['index'], raw['bytes'], raw['sha256']))
+            total += raw['bytes']
+        if total != value['total_bytes']:
+            raise TransferRefusal('manifest_invalid', 'manifest total bytes do not match its chunks')
+        if total > MAX_TOTAL_BYTES:
+            raise TransferRefusal('limit_exceeded', 'manifest exceeds the total-byte limit')
+        manifest = cls(
+            request_id=value['request_id'],
+            recipient_fingerprint=value['recipient_fingerprint'],
+            memory_schema_version=value['memory_schema_version'],
+            encrypted_schema_version=value['encrypted_schema_version'],
+            counts={key: int(counts[key]) for key in TRANSFER_COUNT_KEYS},
+            chunks=tuple(chunks),
+            payload_sha256=value['payload_sha256'],
+        )
+        if manifest.as_dict() != value:
+            raise TransferRefusal('manifest_invalid', 'manifest is not canonical')
+        return manifest
+
+
+@dataclass(frozen=True)
+class TransferOutcome:
+    """Everything both the human and machine renderings derive from."""
+
+    ok: bool
+    role: str
+    detail: str
+    request_id: str | None = None
+    refusal_code: str | None = None
+    endpoint: str | None = None
+    receive_file: str | None = None
+    recipient_fingerprint: str | None = None
+    transfer_fingerprint: str | None = None
+    manifest_digest: str | None = None
+    offered_counts: dict[str, int] | None = None
+    counts: dict[str, int] | None = None
+    chunk_count: int | None = None
+    total_bytes: int | None = None
+    erasure_withheld: int = 0
+    index_chunk_count: int | None = None
+    verified: bool = False
+    request_consumed: bool = False
+    cleanup_incomplete: tuple[str, ...] = field(default_factory=tuple)
+    source_families: tuple[str, ...] = field(default_factory=tuple)
+    timings_ms: dict[str, float] | None = None
+    recovery_command: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'schema_version': TRANSFER_RESULT_SCHEMA_VERSION,
+            'ok': self.ok,
+            'role': self.role,
+            'detail': self.detail,
+            'request_id': self.request_id,
+            'refusal_code': self.refusal_code,
+            'endpoint': self.endpoint,
+            'receive_file': self.receive_file,
+            'recipient_fingerprint': self.recipient_fingerprint,
+            'transfer_fingerprint': self.transfer_fingerprint,
+            'manifest_digest': self.manifest_digest,
+            'offered_counts': (
+                dict(self.offered_counts) if self.offered_counts is not None else None
+            ),
+            'counts': dict(self.counts) if self.counts is not None else None,
+            'chunk_count': self.chunk_count,
+            'total_bytes': self.total_bytes,
+            'erasure_withheld': self.erasure_withheld,
+            'index_chunk_count': self.index_chunk_count,
+            'verified': self.verified,
+            'request_consumed': self.request_consumed,
+            'cleanup_incomplete': list(self.cleanup_incomplete),
+            'source_families': list(self.source_families),
+            'timings_ms': dict(self.timings_ms) if self.timings_ms is not None else None,
+            'recovery_command': self.recovery_command,
+        }
+
+
+__all__ = [
+    'DISK_SAFETY_MARGIN_BYTES',
+    'MAX_CHUNKS',
+    'MAX_CHUNK_BYTES',
+    'MAX_FRAME_BYTES',
+    'MAX_JSON_NESTING',
+    'MAX_MEMBER_BYTES',
+    'MAX_TOTAL_BYTES',
+    'MAX_VALIDATION_FACTS',
+    'PUBLICATION_JOURNAL_KIND',
+    'PUBLICATION_RECEIPT_SCHEMA_VERSION',
+    'RECEIVE_REQUEST_FORMAT',
+    'RECEIVE_REQUEST_VERSION',
+    'REQUEST_LIFETIME',
+    'SEND_WINDOW',
+    'TRANSFER_RESULT_SCHEMA_VERSION',
+    'TRANSFER_COUNT_KEYS',
+    'TRANSFER_STATE_SCHEMA',
+    'TRANSFER_WIRE_VERSION',
+    'ChunkEntry',
+    'Endpoint',
+    'ReceiveRequest',
+    'TransferError',
+    'TransferManifest',
+    'TransferOutcome',
+    'TransferRecoveryRequired',
+    'TransferRefusal',
+    'bounded_json_loads',
+    'canonical_json',
+    'format_utc',
+    'is_hex64',
+    'parse_utc',
+    'render_fingerprint',
+    'sha256_hex',
+    'transfer_fingerprint',
+]

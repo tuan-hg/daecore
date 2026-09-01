@@ -62,7 +62,9 @@ from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 from daecore.paths import home
 
 CONSENT_FILENAME = 'external_imports.json'
-CONSENT_SCHEMA_VERSION = 2
+# Schema 3 adds the ``transferred`` lifecycle: searchable historical evidence
+# from another installation, with no local-source grant or reconnection path.
+CONSENT_SCHEMA_VERSION = 3
 # Source-FILE intake ceiling. A separate policy from the per-record content
 # ceiling, bounded by it: admitting a file larger than one record could hold
 # would guarantee refused chunks. Section parsing can still amplify an admitted

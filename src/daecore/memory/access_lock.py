@@ -7,7 +7,7 @@ delete. This lease sits at the home root instead, outside every artifact the
 destructive operations touch, and is the only authority both sides share:
 
   * every canonical mutation holds it for the duration of its write;
-  * restore, portable import, and rekey hold it across their entire
+  * restore and continuity-transfer publication hold it across their entire
     snapshot -> replace -> verify -> rollback sequence.
 
 Without it, an operation that snapshots for rollback and then replaces the

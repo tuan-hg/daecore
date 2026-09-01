@@ -1,0 +1,672 @@
+"""Receive requests: the public receive file and the destination's private state.
+
+The public file is content-free and published atomically without clobbering.
+The private half — the request's TLS private key, the bound manifest, the
+staged chunks, and the phase — lives in one SQLCipher database under a
+transfer-domain key derived from the destination's installation master, so
+the request key is never written in the clear except for the millisecond a
+TLS server context needs a key file.
+"""
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import os
+import secrets
+import shutil
+import stat
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from daecore.transfer.contracts import (
+    RECEIVE_REQUEST_FORMAT,
+    RECEIVE_REQUEST_VERSION,
+    REQUEST_LIFETIME,
+    TRANSFER_STATE_SCHEMA,
+    Endpoint,
+    ReceiveRequest,
+    TransferError,
+    TransferManifest,
+    TransferRefusal,
+    canonical_json,
+    format_utc,
+    is_hex64,
+    parse_utc,
+    sha256_hex,
+)
+
+TRANSFER_DIRNAME = 'transfer'
+STATE_FILENAME = 'state.enc'
+RECEIPT_DIRNAME = 'receipts'
+_MAX_RECEIVE_FILE_BYTES = 16 * 1024
+
+
+def transfer_root(home: Path) -> Path:
+    return Path(home) / TRANSFER_DIRNAME
+
+
+def request_dir(home: Path, request_id: str) -> Path:
+    if not is_hex64(request_id):
+        raise TransferError('transfer request id is invalid')
+    return transfer_root(home) / request_id
+
+
+def state_path(home: Path, request_id: str) -> Path:
+    return request_dir(home, request_id) / STATE_FILENAME
+
+
+def receipt_path(home: Path, request_id: str) -> Path:
+    if not is_hex64(request_id):
+        raise TransferError('transfer request id is invalid')
+    return transfer_root(home) / RECEIPT_DIRNAME / f'{request_id}.json'
+
+
+# ---------------------------------------------------------------------------
+# Request identity
+# ---------------------------------------------------------------------------
+
+
+def certificate_common_name(request_id: str) -> str:
+    return f'daecore-transfer-{request_id[:16]}'
+
+
+def generate_request_identity(
+    request_id: str,
+    *,
+    expires_at: datetime,
+    now: datetime | None = None,
+) -> tuple[bytes, bytes]:
+    """Return ``(private_key_pem, certificate_der)`` for one request."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.x509.oid import NameOID
+
+    current = now or datetime.now(tz=UTC)
+    key = ed25519.Ed25519PrivateKey.generate()
+    name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, certificate_common_name(request_id)),
+    ])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(current - timedelta(minutes=5))
+        .not_valid_after(expires_at)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, algorithm=None)
+    )
+    private_key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return private_key_pem, certificate.public_bytes(serialization.Encoding.DER)
+
+
+def certificate_pem(certificate_der: bytes) -> bytes:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    certificate = x509.load_der_x509_certificate(certificate_der)
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def new_receive_request(
+    *,
+    endpoint: Endpoint,
+    now: datetime | None = None,
+) -> tuple[ReceiveRequest, bytes]:
+    """Mint one request: returns the public request and its private key PEM."""
+    current = now or datetime.now(tz=UTC)
+    request_id = secrets.token_hex(32)
+    expires_at = current + REQUEST_LIFETIME
+    private_key_pem, certificate_der = generate_request_identity(
+        request_id, expires_at=expires_at, now=current,
+    )
+    partial = ReceiveRequest(
+        request_id=request_id,
+        expires_at=expires_at,
+        endpoint=endpoint,
+        certificate_der=certificate_der,
+        certificate_sha256=sha256_hex(certificate_der),
+        recipient_fingerprint='0' * 64,
+    )
+    request = ReceiveRequest(
+        request_id=request_id,
+        expires_at=expires_at,
+        endpoint=endpoint,
+        certificate_der=certificate_der,
+        certificate_sha256=partial.certificate_sha256,
+        recipient_fingerprint=partial.expected_fingerprint(),
+    )
+    return request, private_key_pem
+
+
+# ---------------------------------------------------------------------------
+# Public receive file
+# ---------------------------------------------------------------------------
+
+
+def receive_file_bytes(request: ReceiveRequest) -> bytes:
+    payload = {
+        'format': RECEIVE_REQUEST_FORMAT,
+        'version': RECEIVE_REQUEST_VERSION,
+        'request_id': request.request_id,
+        'expires_at': format_utc(request.expires_at),
+        'endpoint': request.endpoint.as_dict(),
+        'certificate': base64.b64encode(request.certificate_der).decode('ascii'),
+        'certificate_sha256': request.certificate_sha256,
+        'recipient_fingerprint': request.recipient_fingerprint,
+    }
+    return (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8')
+
+
+def publish_receive_file(path: Path, request: ReceiveRequest) -> str:
+    """Publish the receive file atomically; refuse to replace anything.
+
+    The content is written and fsynced under a temporary name in the target
+    directory and then hard-linked into place, so the final name either does
+    not exist or holds the complete file. Returns the published SHA-256.
+    """
+    target = Path(path)
+    if target.exists() or target.is_symlink():
+        raise TransferRefusal(
+            'receive_file_exists',
+            f'{target} already exists; choose a path that does not exist',
+        )
+    parent = target.parent
+    if not parent.is_dir():
+        raise TransferRefusal(
+            'receive_file_location_invalid',
+            f'{parent} is not an existing directory',
+        )
+    payload = receive_file_bytes(request)
+    digest = sha256_hex(payload)
+    temp = parent / f'.{target.name}.{secrets.token_hex(8)}.tmp'
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(temp, target)
+        except FileExistsError as exc:
+            raise TransferRefusal(
+                'receive_file_exists',
+                f'{target} appeared before the receive file was published',
+            ) from exc
+        except OSError as exc:
+            raise TransferRefusal(
+                'receive_file_location_invalid',
+                f'{parent} cannot publish a receive file atomically: {exc}',
+            ) from exc
+    finally:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+    return digest
+
+
+def read_receive_file(path: Path) -> tuple[ReceiveRequest, str]:
+    """Parse and strictly validate one receive file; returns it with its SHA-256."""
+    target = Path(path)
+    handle: int | None = None
+    try:
+        before = target.lstat()
+        if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+            raise TransferRefusal('receive_file_invalid', f'{target} is not a regular receive file')
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        handle = os.open(target, flags)
+        opened = os.fstat(handle)
+        if not stat.S_ISREG(opened.st_mode):
+            raise TransferRefusal('receive_file_invalid', f'{target} is not a regular receive file')
+        if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
+            raise TransferRefusal('receive_file_modified', f'{target} changed while it was opened')
+        pieces: list[bytes] = []
+        remaining = _MAX_RECEIVE_FILE_BYTES + 1
+        while remaining:
+            piece = os.read(handle, remaining)
+            if not piece:
+                break
+            pieces.append(piece)
+            remaining -= len(piece)
+        raw = b''.join(pieces)
+        if len(raw) > _MAX_RECEIVE_FILE_BYTES:
+            raise TransferRefusal('receive_file_invalid', f'{target} is too large to be a receive file')
+    except FileNotFoundError as exc:
+        raise TransferRefusal('receive_file_missing', f'{target} does not exist') from exc
+    except OSError as exc:
+        raise TransferRefusal('receive_file_invalid', f'{target} cannot be read: {exc}') from exc
+    finally:
+        if handle is not None:
+            os.close(handle)
+    digest = sha256_hex(raw)
+    return parse_receive_request(raw), digest
+
+
+def parse_receive_request(raw: bytes) -> ReceiveRequest:
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise TransferRefusal('receive_file_invalid', 'receive file is not valid JSON') from exc
+    expected_keys = {
+        'format', 'version', 'request_id', 'expires_at', 'endpoint',
+        'certificate', 'certificate_sha256', 'recipient_fingerprint',
+    }
+    if not isinstance(payload, dict) or set(payload) != expected_keys:
+        raise TransferRefusal('receive_file_invalid', 'receive file fields do not match the contract')
+    if payload['format'] != RECEIVE_REQUEST_FORMAT:
+        raise TransferRefusal('receive_file_invalid', 'file is not a Daecore receive request')
+    if payload['version'] != RECEIVE_REQUEST_VERSION:
+        raise TransferRefusal(
+            'protocol_version_unsupported',
+            f'receive-request version {payload["version"]!r} is not supported by this Daecore',
+        )
+    request_id = payload['request_id']
+    if not is_hex64(request_id):
+        raise TransferRefusal('receive_file_invalid', 'request id is malformed')
+    expires_at = parse_utc(payload['expires_at'])
+    if expires_at is None:
+        raise TransferRefusal('receive_file_invalid', 'expiry is malformed')
+    endpoint_raw = payload['endpoint']
+    if (
+        not isinstance(endpoint_raw, dict)
+        or set(endpoint_raw) != {'host', 'port'}
+        or not isinstance(endpoint_raw['host'], str)
+        or not endpoint_raw['host'].strip()
+        or type(endpoint_raw['port']) is not int
+        or not 1 <= endpoint_raw['port'] <= 65535
+    ):
+        raise TransferRefusal('receive_file_invalid', 'endpoint is malformed')
+    try:
+        endpoint_address = ipaddress.ip_address(endpoint_raw['host'].split('%', 1)[0])
+    except ValueError as exc:
+        raise TransferRefusal(
+            'receive_file_invalid',
+            'endpoint must be one unicast IP address',
+        ) from exc
+    if endpoint_address.is_unspecified or endpoint_address.is_multicast:
+        raise TransferRefusal(
+            'receive_file_invalid',
+            'endpoint must be one unicast IP address',
+        )
+    endpoint = Endpoint(endpoint_raw['host'], endpoint_raw['port'])
+    try:
+        certificate_der = base64.b64decode(payload['certificate'], validate=True)
+    except (TypeError, ValueError) as exc:
+        raise TransferRefusal('receive_file_invalid', 'certificate is malformed') from exc
+    if not is_hex64(payload['certificate_sha256']) or not is_hex64(payload['recipient_fingerprint']):
+        raise TransferRefusal('receive_file_invalid', 'fingerprints are malformed')
+    if sha256_hex(certificate_der) != payload['certificate_sha256']:
+        raise TransferRefusal('receive_file_modified', 'certificate does not match its digest')
+    _validate_certificate(certificate_der, request_id=request_id, expires_at=expires_at)
+    request = ReceiveRequest(
+        request_id=request_id,
+        expires_at=expires_at,
+        endpoint=endpoint,
+        certificate_der=certificate_der,
+        certificate_sha256=payload['certificate_sha256'],
+        recipient_fingerprint=payload['recipient_fingerprint'],
+    )
+    if request.expected_fingerprint() != request.recipient_fingerprint:
+        raise TransferRefusal(
+            'receive_file_modified',
+            'recipient fingerprint does not match the request it names',
+        )
+    return request
+
+
+def _validate_certificate(certificate_der: bytes, *, request_id: str, expires_at: datetime) -> None:
+    from cryptography import x509
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.x509.oid import NameOID
+
+    try:
+        certificate = x509.load_der_x509_certificate(certificate_der)
+    except ValueError as exc:
+        raise TransferRefusal('receive_file_invalid', 'certificate cannot be parsed') from exc
+    names = certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    if len(names) != 1 or names[0].value != certificate_common_name(request_id):
+        raise TransferRefusal('receive_file_modified', 'certificate does not name this request')
+    if not isinstance(certificate.public_key(), ed25519.Ed25519PublicKey):
+        raise TransferRefusal('receive_file_invalid', 'certificate key type is not supported')
+    if certificate.not_valid_after_utc != expires_at.replace(microsecond=0):
+        raise TransferRefusal('receive_file_modified', 'certificate validity does not match the expiry')
+
+
+# ---------------------------------------------------------------------------
+# Private destination state
+# ---------------------------------------------------------------------------
+
+_STATE_DDL = (
+    'CREATE TABLE IF NOT EXISTS transfer_meta ('
+    'key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS chunks ('
+    'idx INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, '
+    'payload BLOB NOT NULL)',
+)
+
+PHASE_LISTENING = 'listening'
+PHASE_BOUND = 'bound'
+PHASE_RECEIVED = 'received'
+PHASE_PUBLISHED = 'published'
+
+
+class ReceiveRequestState:
+    """One request's encrypted private state on the destination."""
+
+    def __init__(
+        self,
+        path: Path,
+        key: bytes,
+        *,
+        mode: str = 'active',
+        initialize: bool = False,
+    ) -> None:
+        from daecore.storage.encrypted import open_encrypted_db
+
+        self.path = Path(path)
+        self._conn = open_encrypted_db(
+            self.path,
+            key,
+            mode=mode,
+            durability='full',
+        )
+        if initialize:
+            for statement in _STATE_DDL:
+                self._conn.execute(statement)
+            self._conn.commit()
+
+    # -- lifecycle ---------------------------------------------------------
+
+    @classmethod
+    def create(
+        cls,
+        home: Path,
+        key: bytes,
+        *,
+        request: ReceiveRequest,
+        private_key_pem: bytes,
+        receive_file: Path,
+        receive_file_sha256: str,
+    ) -> ReceiveRequestState:
+        target = state_path(home, request.request_id)
+        if target.exists():
+            raise TransferError('transfer request state already exists')
+        target.parent.mkdir(parents=True, exist_ok=False)
+        try:
+            os.chmod(target.parent, 0o700)
+        except OSError:
+            pass
+        state = cls(target, key, initialize=True)
+        state._set_many({
+            'schema_version': str(TRANSFER_STATE_SCHEMA),
+            'request_id': request.request_id,
+            'expires_at': format_utc(request.expires_at),
+            'host': request.endpoint.host,
+            'port': str(request.endpoint.port),
+            'certificate_der': base64.b64encode(request.certificate_der).decode('ascii'),
+            'certificate_sha256': request.certificate_sha256,
+            'recipient_fingerprint': request.recipient_fingerprint,
+            'private_key_pem': private_key_pem.decode('ascii'),
+            'receive_file_path': str(Path(receive_file).resolve(strict=False)),
+            'receive_file_sha256': receive_file_sha256,
+            'phase': PHASE_LISTENING,
+        })
+        return state
+
+    @classmethod
+    def open(cls, home: Path, key: bytes, request_id: str) -> ReceiveRequestState:
+        target = state_path(home, request_id)
+        if not target.is_file():
+            raise TransferRefusal(
+                'request_unknown',
+                'this installation holds no private state for that receive request',
+            )
+        # Read the version without applying writable PRAGMAs or current DDL.
+        # An older runtime must not alter a newer request merely by refusing it.
+        state = cls(target, key, mode='recovery-ro')
+        try:
+            stamp = state._get('schema_version')
+        except Exception as exc:
+            state.close()
+            raise TransferError(
+                'transfer request state is incomplete and has no readable schema stamp'
+            ) from exc
+        if stamp is None:
+            state.close()
+            raise TransferError('transfer request state is incomplete and has no schema stamp')
+        if stamp != str(TRANSFER_STATE_SCHEMA):
+            state.close()
+            raise TransferRefusal(
+                'request_state_version_unsupported',
+                f'transfer request state schema {stamp!r} is not supported; '
+                'the private state was left unchanged',
+            )
+        objects = {
+            (str(row['type']), str(row['name']))
+            for row in state._conn.execute(
+                "SELECT type, name FROM sqlite_master "
+                "WHERE name NOT LIKE 'sqlite_%'"
+            )
+        }
+        expected_objects = {('table', 'transfer_meta'), ('table', 'chunks')}
+        if objects != expected_objects:
+            state.close()
+            raise TransferError('transfer request state schema objects are incomplete or unexpected')
+        state.close()
+        state = cls(target, key)
+        if state._get('schema_version') != str(TRANSFER_STATE_SCHEMA):
+            state.close()
+            raise TransferRefusal(
+                'request_state_version_unsupported',
+                'transfer request state changed while it was opened; it was left unchanged',
+            )
+        if state._get('request_id') != request_id:
+            state.close()
+            raise TransferError('transfer request state names another request')
+        return state
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self) -> ReceiveRequestState:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    # -- meta ----------------------------------------------------------------
+
+    def _get(self, key: str) -> str | None:
+        row = self._conn.execute(
+            'SELECT value FROM transfer_meta WHERE key = ?', (key,),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def _set_many(self, values: dict[str, str]) -> None:
+        self._conn.executemany(
+            'INSERT INTO transfer_meta(key, value) VALUES (?, ?) '
+            'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+            list(values.items()),
+        )
+        self._conn.commit()
+
+    def request(self) -> ReceiveRequest:
+        return ReceiveRequest(
+            request_id=str(self._get('request_id')),
+            expires_at=parse_utc(self._get('expires_at')) or datetime.min.replace(tzinfo=UTC),
+            endpoint=Endpoint(str(self._get('host')), int(str(self._get('port')))),
+            certificate_der=base64.b64decode(str(self._get('certificate_der'))),
+            certificate_sha256=str(self._get('certificate_sha256')),
+            recipient_fingerprint=str(self._get('recipient_fingerprint')),
+        )
+
+    def private_key_pem(self) -> bytes:
+        return str(self._get('private_key_pem')).encode('ascii')
+
+    def receive_file_record(self) -> tuple[Path, str]:
+        return Path(str(self._get('receive_file_path'))), str(self._get('receive_file_sha256'))
+
+    @property
+    def phase(self) -> str:
+        return str(self._get('phase'))
+
+    def bound_manifest(self) -> tuple[TransferManifest | None, str | None]:
+        raw = self._get('bound_manifest')
+        digest = self._get('bound_manifest_digest')
+        if raw is None or digest is None:
+            return None, None
+        manifest = TransferManifest.from_dict(json.loads(raw))
+        if manifest.digest() != digest:
+            raise TransferError('bound manifest does not match its recorded digest')
+        return manifest, digest
+
+    def bind_manifest(self, manifest: TransferManifest) -> None:
+        digest = manifest.digest()
+        current, current_digest = self.bound_manifest()
+        if current is not None:
+            if current_digest != digest:
+                raise TransferRefusal(
+                    'manifest_already_bound',
+                    'this request is bound to a different snapshot; create a new '
+                    'receive request for a changed source',
+                )
+            return
+        self._set_many({
+            'bound_manifest': canonical_json(manifest.as_dict()).decode('utf-8'),
+            'bound_manifest_digest': digest,
+            'phase': PHASE_BOUND,
+        })
+
+    def mark_received(self) -> None:
+        self._set_many({'phase': PHASE_RECEIVED})
+
+    def mark_published(
+        self,
+        *,
+        publication_identity_sha256: str,
+        receipt: dict[str, Any],
+    ) -> None:
+        """Record the publication and its typed result in one write.
+
+        The encrypted state is the authority for "this request was published";
+        the plaintext receipt file is derived from what is stored here and can
+        be regenerated from it.
+        """
+        self._set_many({
+            'phase': PHASE_PUBLISHED,
+            'published_identity_sha256': publication_identity_sha256,
+            'published_receipt': json.dumps(receipt, sort_keys=True),
+        })
+
+    def published_identity_sha256(self) -> str | None:
+        return self._get('published_identity_sha256')
+
+    def published_receipt(self) -> dict[str, Any] | None:
+        stored = self._get('published_receipt')
+        if stored is None:
+            return None
+        document = json.loads(stored)
+        if not isinstance(document, dict):
+            raise TransferError('transfer request state holds an invalid receipt')
+        return document
+
+    # -- chunks -------------------------------------------------------------
+
+    def next_chunk_index(self) -> int:
+        """The count of contiguous staged chunks starting at zero."""
+        expected = 0
+        for row in self._conn.execute('SELECT idx FROM chunks ORDER BY idx'):
+            if int(row[0]) != expected:
+                raise TransferError('staged chunks are not contiguous')
+            expected += 1
+        return expected
+
+    def store_chunk(self, index: int, sha256: str, payload: bytes) -> None:
+        self._conn.execute(
+            'INSERT INTO chunks(idx, sha256, bytes, payload) VALUES (?, ?, ?, ?)',
+            (int(index), sha256, len(payload), payload),
+        )
+        self._conn.commit()
+
+    def iter_chunks(self) -> Iterator[tuple[int, str, bytes]]:
+        cursor = self._conn.execute('SELECT idx, sha256, payload FROM chunks ORDER BY idx')
+        while True:
+            row = cursor.fetchone()
+            if row is None:
+                return
+            yield int(row[0]), str(row[1]), bytes(row[2])
+
+    def chunk_count(self) -> int:
+        return int(self._conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0])
+
+
+def remove_request_state(home: Path, request_id: str) -> None:
+    """Delete one request's private directory (key, staging, phase)."""
+    shutil.rmtree(request_dir(home, request_id), ignore_errors=False)
+
+
+def find_request_states(home: Path) -> list[str]:
+    root = transfer_root(home)
+    if not root.is_dir():
+        return []
+    return sorted(
+        entry.name
+        for entry in root.iterdir()
+        if entry.is_dir() and is_hex64(entry.name) and (entry / STATE_FILENAME).is_file()
+    )
+
+
+def remove_receive_file_if_owned(path: Path, expected_sha256: str) -> bool:
+    """Remove the receive file only when it is still the exact published file."""
+    target = Path(path)
+    try:
+        _request, digest = read_receive_file(target)
+        if digest != expected_sha256:
+            return False
+        target.unlink()
+    except (OSError, TransferRefusal):
+        return False
+    return True
+
+
+def receipt_payload(outcome_dict: dict[str, Any]) -> bytes:
+    return (json.dumps(outcome_dict, indent=2, sort_keys=True) + '\n').encode('utf-8')
+
+
+__all__ = [
+    'PHASE_BOUND',
+    'PHASE_LISTENING',
+    'PHASE_PUBLISHED',
+    'PHASE_RECEIVED',
+    'RECEIPT_DIRNAME',
+    'STATE_FILENAME',
+    'TRANSFER_DIRNAME',
+    'ReceiveRequestState',
+    'certificate_pem',
+    'find_request_states',
+    'generate_request_identity',
+    'new_receive_request',
+    'parse_receive_request',
+    'publish_receive_file',
+    'read_receive_file',
+    'receipt_path',
+    'receipt_payload',
+    'receive_file_bytes',
+    'remove_receive_file_if_owned',
+    'remove_request_state',
+    'request_dir',
+    'state_path',
+    'transfer_root',
+]

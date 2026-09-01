@@ -10,8 +10,8 @@ def rollback_preserved_message(
 ) -> str:
     """One message shape for 'rollback failed; snapshot preserved' faults.
 
-    Every destructive restore path (full-backup restore, portable import)
-    reports the preserved recovery-snapshot path through this formatter so
+    Every destructive replacement path (checkpoint restore, continuity-transfer
+    publication) reports the preserved recovery-snapshot path through this formatter so
     operators and runbooks can rely on a single wording, and a fix to the
     preserve-on-double-failure behavior lands everywhere at once.
     """

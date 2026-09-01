@@ -8,7 +8,8 @@ actually shipped, so a new command cannot be half-registered.
 Three failure modes drove this out of ``builder``:
 
 - help finalization was a positional call per group, so a group added without a
-  matching call kept argparse's ``{a,b,c}`` brace wall (``store import`` did);
+  matching call kept argparse's ``{a,b,c}`` brace wall (a retired nested store
+  group did);
 - a leaf under a group whose parent carries a ``*_func`` default inherited that
   handler, so an unwired leaf silently dispatched to its sibling; and
 - an unclassified command defaulted to operator-visible, so forgetting a
@@ -121,7 +122,7 @@ def _own_handler(parser: argparse.ArgumentParser, path: tuple[str, ...]):
     default. Only an own declaration counts.
 
     The key must also be the one its own group dispatches. Every route under a
-    group — nested ones included, so ``store import archive`` uses
+    group — nested ones included, so ``store relocate`` uses
     ``store_func`` — is invoked as ``args.<group>_func``, so a leaf wired with
     a sibling group's key (an easy copy-paste) is registered nowhere: accepting
     any ``*_func`` spelling would pass construction and raise ``AttributeError``

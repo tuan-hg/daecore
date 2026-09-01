@@ -26,9 +26,9 @@ def _isolate_daemon_endpoint(monkeypatch):
 _OWNED_MODULES = (
     "backup_commands.py",
     "forget_commands.py",
-    "portable_commands.py",
     "prune_commands.py",
     "relocate_commands",
+    "transfer_commands.py",
 )
 
 
@@ -132,86 +132,6 @@ def test_forget_prompt_interrupts_before_scheduling(monkeypatch):
         forget_commands.cmd_forget(_forget_args(workspace='repo'))
 
     assert scheduled == []
-
-
-def test_encrypted_export_confirmation_uses_term_prompt(monkeypatch, tmp_path):
-    from daecore.cli import portable_commands
-
-    calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(portable_commands, "_stdout_is_tty", lambda: True)
-    monkeypatch.setattr(portable_commands, "_stdin_is_tty", lambda: True)
-    monkeypatch.setattr(
-        portable_commands, "_daecore_home_dir", lambda _config: tmp_path,
-    )
-    monkeypatch.setattr(
-        portable_commands,
-        "resolve_master",
-        lambda **_kwargs: SimpleNamespace(key=b"k" * 32),
-    )
-    monkeypatch.setattr(
-        portable_commands.term,
-        "typed_confirm",
-        lambda prompt, expected, **_kwargs: calls.append((prompt, expected)) or False,
-    )
-
-    rc = portable_commands._cmd_export_encrypted(
-        SimpleNamespace(
-            archive=str(tmp_path / "export.tar.gz"),
-            non_interactive=False,
-            confirm_decrypt_export=False,
-            exclude_conversations=False,
-        ),
-        SimpleNamespace(),
-        flow=SimpleNamespace(stage=lambda *_args, **_kwargs: None),
-    )
-
-    assert rc == exit_codes.FAILED
-    assert calls == [
-        ("Authorize decrypted portable export", portable_commands.EXPORT_CONFIRMATION_SENTENCE)
-    ]
-    assert not (tmp_path / "export.tar.gz").exists()
-
-
-def test_encrypted_export_prompt_interrupts_before_archive_build(monkeypatch, tmp_path):
-    from daecore.cli import portable_commands
-
-    built: list[object] = []
-    archive = tmp_path / "export.tar.gz"
-    monkeypatch.setattr(portable_commands, "_stdout_is_tty", lambda: True)
-    monkeypatch.setattr(portable_commands, "_stdin_is_tty", lambda: True)
-    monkeypatch.setattr(
-        portable_commands, "_daecore_home_dir", lambda _config: tmp_path,
-    )
-    monkeypatch.setattr(
-        portable_commands,
-        "resolve_master",
-        lambda **_kwargs: SimpleNamespace(key=b"k" * 32),
-    )
-    monkeypatch.setattr(
-        portable_commands.term,
-        "typed_confirm",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(KeyboardInterrupt),
-    )
-    monkeypatch.setattr(
-        portable_commands,
-        "_build_encrypted_archive",
-        lambda **_kwargs: built.append(object()),
-    )
-
-    with pytest.raises(KeyboardInterrupt):
-        portable_commands._cmd_export_encrypted(
-            SimpleNamespace(
-                archive=str(archive),
-                non_interactive=False,
-                confirm_decrypt_export=False,
-                exclude_conversations=False,
-            ),
-            SimpleNamespace(),
-            flow=SimpleNamespace(stage=lambda *_args, **_kwargs: None),
-        )
-
-    assert built == []
-    assert not archive.exists()
 
 
 def _relocate_args(tmp_path, **overrides):

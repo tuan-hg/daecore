@@ -142,3 +142,18 @@ def derive_telemetry_key(master_key: bytes) -> bytes:
         salt=b'daecore-installation-telemetry-v1',
         info=b'daecore-telemetry-log-key-v1',
     )
+
+
+def derive_transfer_key(master_key: bytes) -> bytes:
+    """Derive the key protecting continuity-transfer private state.
+
+    A receive request's TLS private key, its bound manifest, and the staged
+    chunks are content-bearing and short-lived. They get their own domain so
+    the request key can never be read with a store, index, or ledger key, and
+    so the transfer key never leaves this installation.
+    """
+    return _derive_key32(
+        master_key,
+        salt=b'daecore-installation-transfer-v1',
+        info=b'daecore-continuity-transfer-state-key-v1',
+    )

@@ -57,66 +57,40 @@ def _wire_store(store_sub):
         help='Execute the plan (default only prints it)',
     )
     prune_p.set_defaults(store_func=lazy('prune_commands', 'cmd_prune'))
-    # --- Data portability & backup -------------------------------------------
+    # --- Continuity transfer & backup ----------------------------------------
     export_p = store_sub.add_parser(
         'export',
-        help='Export generated memory as a portable archive',
+        help='Send this installation\'s memory to a waiting destination',
     )
     export_p.add_argument(
-        '--format',
-        choices=['portable'],
-        default='portable',
-        help='Export format (default: portable)',
-    )
-    export_p.add_argument('archive', help='Output portable archive path')
-    export_p.add_argument(
-        '--exclude-conversations',
-        action='store_true',
-        help='Omit conversations.jsonl from the encrypted archive '
-             '(conversations are included by default)',
+        'receive_file',
+        help='Receive file created by `daecore store import` on the destination',
     )
     export_p.add_argument(
-        '--non-interactive',
-        action='store_true',
-        help='Skip TTY check + confirmation prompt; must be paired with '
-             '--confirm-decrypt-export for CI use',
+        '--json', action='store_true',
+        help='Emit one stable machine-readable result object',
     )
-    export_p.add_argument(
-        '--confirm-decrypt-export',
-        action='store_true',
-        help='Acknowledge that the archive contains decrypted memory '
-             'content; must be paired with --non-interactive',
-    )
-    export_p.set_defaults(store_func=lazy('portable_commands', 'cmd_export'))
+    export_p.set_defaults(store_func=lazy('transfer_commands', 'cmd_export'))
     import_p = store_sub.add_parser(
         'import',
-        help='Import a portable generated-memory archive',
+        help='Receive memory from another installation into this empty one',
     )
-    import_sub = import_p.add_subparsers(dest='import_cmd', required=True)
-    import_archive_p = import_sub.add_parser(
-        'archive',
-        help='Import a portable generated-memory archive and refresh',
+    import_p.add_argument(
+        'receive_file',
+        help='Path where the receive file is created; it must not exist yet',
     )
-    import_archive_p.add_argument('archive', help='Portable archive path')
-    import_archive_p.add_argument(
-        '--force',
-        action='store_true',
-        help='Replace existing generated-memory records',
+    import_p.add_argument(
+        '--listen',
+        required=True,
+        metavar='HOST[:PORT]',
+        help='Address of this machine that the source can reach; the port is '
+             'chosen by the system when omitted',
     )
-    import_archive_p.add_argument(
-        '--non-interactive',
-        action='store_true',
-        help='Skip TTY check + confirmation prompt; must be paired with '
-             '--confirm-decrypt-import for CI use',
+    import_p.add_argument(
+        '--json', action='store_true',
+        help='Emit one stable machine-readable result object',
     )
-    import_archive_p.add_argument(
-        '--confirm-decrypt-import',
-        action='store_true',
-        help='Acknowledge that the import will overwrite local memory and '
-             're-encrypt foreign content under the local master key; must '
-             'be paired with --non-interactive',
-    )
-    import_archive_p.set_defaults(store_func=lazy('portable_commands', 'cmd_import'))
+    import_p.set_defaults(store_func=lazy('transfer_commands', 'cmd_import'))
     backup_p = store_sub.add_parser(
         'backup',
         help='Create an encrypted canonical-state checkpoint directory',

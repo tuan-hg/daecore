@@ -14,12 +14,14 @@ import pytest
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.memory.coordinate_runtime import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.coordinates import Origin
-from daecore.memory.record_holds import payload_sha256
 from daecore.memory.schema import (
+    MemoryEdge,
+    MemoryEdgeType,
     MemoryEvent,
     MemoryEventType,
     MemoryRecord,
     TierMode,
+    memory_edge_id,
     memory_id,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
@@ -234,30 +236,6 @@ def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) ->
     assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
 
 
-@pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_portable_import_refuses_an_underived_record_atomically(tmp_path) -> None:
-    from daecore.memory.validation import RecordIdentityMismatchError
-
-    backend = _backend(tmp_path)
-    record = _record()
-    event = _event(record)
-    record.content = 'different content under the original identity'
-
-    with pytest.raises(RecordIdentityMismatchError, match='must derive'):
-        backend.commit_portable_import(
-            records={record.id: record},
-            events=[event],
-            edges={},
-            bindings=[],
-            conversations=[],
-        )
-
-    conn = backend._connection()
-    assert conn.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 0
-    assert conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0
-    assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
-
-
 def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
     memory_dir = tmp_path / 'memory'
 
@@ -303,34 +281,6 @@ def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch) -
     assert backend.get_record(record.id) is None
     assert backend.list_events() == []
     assert backend.pending_projection() == []
-
-
-@pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_portable_import_replacement_is_one_transaction(tmp_path, monkeypatch) -> None:
-    backend = _backend(tmp_path)
-    old = _record('old durable state')
-    backend.commit_remember(old, _event(old))
-    new = _record('new imported state')
-
-    def fail(_conn, _conversations):
-        raise RuntimeError('fault after earlier table families')
-
-    monkeypatch.setattr(backend, '_write_conversations_core', fail, raising=False)
-    with pytest.raises(RuntimeError, match='earlier table families'):
-        backend.commit_portable_import(
-            records={new.id: new},
-            events=[_event(new)],
-            edges={},
-            bindings=[{'binding_id': 'binding-new', 'record_id': new.id}],
-            conversations=[{'conversation_id': 'conversation-new'}],
-        )
-
-    assert backend.get_record(old.id) is not None
-    assert backend.get_record(new.id) is None
-    assert [event.record_id for event in backend.list_events()] == [old.id]
-    assert [(item.record_id, item.op) for item in backend.pending_projection()] == [
-        (old.id, 'upsert'),
-    ]
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -689,65 +639,83 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
     assert journal.calls == 2
 
 
-@pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_portable_replacement_rebuilds_outbox_from_current_records(tmp_path) -> None:
-    backend = _backend(tmp_path)
-    old = _record('old body')
-    new = _record('replacement body')
-    backend.commit_remember(old, _event(old))
 
-    backend.commit_portable_import(
-        records={new.id: new},
-        events=[],
-        edges={},
-        bindings=[],
-        conversations=[],
+
+@pytest.mark.usefixtures('offline_store_replacement_authority')
+def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_path) -> None:
+    backend = _backend(tmp_path)
+    first = _record('first transferred body')
+    second = _record('second transferred body')
+    edge = MemoryEdge(
+        id=memory_edge_id(first.id, second.id, MemoryEdgeType.COACTIVATED),
+        source_id=first.id,
+        target_id=second.id,
+        edge_type=MemoryEdgeType.COACTIVATED,
+        weight=1.0,
+        activation_count=1,
+        created_at=first.created_at,
+        updated_at=first.created_at,
+        metadata={},
     )
 
-    assert backend.get_record(old.id) is None
-    assert backend.get_record(new.id) is not None
+    counts = backend.publish_transfer(
+        [
+            ('record', first), ('record', second),
+            ('event', _event(first)), ('event', _event(second)),
+            ('edge', edge),
+        ],
+        erasure_generation=3,
+    )
+
+    assert counts == {'records': 2, 'events': 2, 'edges': 1}
+    assert backend.get_record(first.id).content == first.content
+    assert [event.record_id for event in backend.list_events()] == [first.id, second.id]
+    assert set(backend.read_edges()) == {edge.id}
     assert [(item.record_id, item.op) for item in backend.pending_projection()] == [
-        (old.id, 'delete'),
-        (new.id, 'upsert'),
+        (first.id, 'upsert'),
+        (second.id, 'upsert'),
+    ]
+    assert backend.erasure_generation_floor() == 3
+
+
+@pytest.mark.usefixtures('offline_store_replacement_authority')
+def test_transfer_publication_refuses_a_populated_store_before_writing(tmp_path) -> None:
+    from daecore.memory.backend_errors import MemoryStoreIntegrityError
+
+    backend = _backend(tmp_path)
+    existing = _record('already here')
+    backend.commit_remember(existing, _event(existing))
+    incoming = _record('transferred body')
+
+    with pytest.raises(MemoryStoreIntegrityError, match='not empty'):
+        backend.publish_transfer([('record', incoming), ('event', _event(incoming))], erasure_generation=0)
+
+    assert backend.get_record(incoming.id) is None
+    assert [event.record_id for event in backend.list_events()] == [existing.id]
+    assert [(item.record_id, item.op) for item in backend.pending_projection()] == [
+        (existing.id, 'upsert'),
     ]
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
-def test_full_replacement_requeues_a_delete_for_each_held_survivor(
-    tmp_path,
-) -> None:
+def test_transfer_publication_rolls_back_everything_on_fault(tmp_path, monkeypatch) -> None:
     backend = _backend(tmp_path)
-    held = _record('portable held body')
-    replacement_record = _record('portable visible replacement')
-    backend.commit_remember(held, _event(held))
-    conn = backend._connection()
-    raw_payload = conn.execute(
-        'SELECT payload FROM records WHERE id = ?', (held.id,),
-    ).fetchone()[0]
-    conn.execute(
-        'INSERT INTO record_holds ('
-        'record_id, payload_sha256, hold_type, reason_code, '
-        'validator_identity, runtime_identity, record_schema_version, '
-        'created_at, last_checked_at'
-        ") VALUES (?, ?, 'quarantined', 'test_hold', 'prior-validator', "
-        "'test-runtime', 5, '2026-01-01T00:00:00Z', "
-        "'2026-01-01T00:00:00Z')",
-        (held.id, payload_sha256(raw_payload)),
-    )
-    conn.commit()
+    first = _record('first transferred body')
+    second = _record('second transferred body')
 
-    backend.commit_portable_import(
-        records={replacement_record.id: replacement_record},
-        events=[],
-        edges={},
-        bindings=[],
-        conversations=[],
-    )
+    def fail(_conn, record_id, _op):
+        if record_id == second.id:
+            raise RuntimeError('fault after the first record')
 
-    pending = {
-        item.record_id: item.op for item in backend.pending_projection()
-    }
-    assert pending == {
-        held.id: 'delete',
-        replacement_record.id: 'upsert',
-    }
+    monkeypatch.setattr(backend, '_enqueue_projection_core', fail)
+    with pytest.raises(RuntimeError, match='fault after the first record'):
+        backend.publish_transfer(
+            [('record', first), ('record', second), ('event', _event(first))],
+            erasure_generation=0,
+        )
+
+    assert backend.get_record(first.id) is None
+    assert backend.get_record(second.id) is None
+    assert backend.list_events() == []
+    assert backend.pending_projection() == []
+    assert backend.erasure_generation_floor() == 0

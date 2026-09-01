@@ -38,7 +38,7 @@ REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
 
 
 _CLI_PATHS = (
-    "store prune", "store export", "store import archive",
+    "store prune", "store export", "store import",
     "store backup", "store restore",
     "store relocate",
     "reports stats", "reports sources", "reports memory",
@@ -140,6 +140,13 @@ INTERNAL_OPERATION_TYPES: Mapping[str, str] = {
     "key-material-management": _op("internal", "key material management"),
     "recovery-checkpoint-create": _op("internal", "recovery checkpoint create"),
     "recovery-checkpoint-verify": _op("internal", "recovery checkpoint verify"),
+    # Destination publication of one received continuity transfer. The live
+    # receive command stages and validates; publication is the separately
+    # admitted offline unit because it changes posture and owns its own
+    # journal-led recovery.
+    "continuity-transfer-publication": _op(
+        "internal", "continuity transfer publication",
+    ),
 }
 
 _REPAIR_RECIPE_IDS = (
@@ -364,8 +371,31 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     },
     # Control-plane writers.
     "enable": _CONTROL_WRITE,
+    # Continuity transfer. The source reads its store and key custody and
+    # uses the network; the destination mints its key custody on a fresh home,
+    # observes emptiness, and listens. Publication itself is the separate
+    # internal offline operation the destination admits after staging.
+    "store export": {
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.OBSERVE),
+            (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            (Authority.KEY_MATERIAL, Effect.OBSERVE),
+            (Authority.NETWORK, Effect.MUTATE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+        ),
+        "resource": "heavy-io",
+    },
+    "store import": {
+        "claims": _claims(
+            (Authority.CONFIGURATION, Effect.OBSERVE),
+            (Authority.CANONICAL_STORE, Effect.OBSERVE),
+            (Authority.KEY_MATERIAL, Effect.MUTATE),
+            (Authority.NETWORK, Effect.MUTATE),
+            (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+        ),
+        "resource": "heavy-io",
+    },
     # Read-only surfaces.
-    "store export": _READ,
     "reports stats": _READ,
     "reports sources": _READ,
     "reports memory": _READ,
@@ -527,7 +557,6 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         },
     },
     # Offline fenced operations.
-    "store import archive": _offline_spec("store import archive"),
     "store restore": _offline_spec("store restore", resource="model-heavy"),
     "store relocate": {
         "preview": _READ,
@@ -840,6 +869,24 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         claims=_claims((Authority.CONFIGURATION, Effect.MUTATE)),
     )
     descriptors[
+        INTERNAL_OPERATION_TYPES["continuity-transfer-publication"]
+    ] = _descriptor(
+        INTERNAL_OPERATION_TYPES["continuity-transfer-publication"],
+        initiator=Initiator.INTERNAL,
+        **_offline_spec(
+            "transfer.publication",
+            claims=_claims(
+                (Authority.CONFIGURATION, Effect.MUTATE),
+                (Authority.CANONICAL_STORE, Effect.REPLACE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+                (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
+                (Authority.KEY_MATERIAL, Effect.OBSERVE),
+                (Authority.CONTROL_PLANE, Effect.MUTATE),
+            ),
+            resource="model-heavy",
+        ),
+    )
+    descriptors[
         INTERNAL_OPERATION_TYPES["host-configuration-mutation"]
     ] = _descriptor(
         INTERNAL_OPERATION_TYPES["host-configuration-mutation"],
@@ -1147,8 +1194,6 @@ def cli_entrypoint_path(args: Any) -> str:
         "memory",
     }:
         child = getattr(args, f"{cmd}_cmd", None)
-        if cmd == "store" and child == "import":
-            child = f"import {getattr(args, 'import_cmd', '')}".strip()
         return f"{cmd} {child}".strip()
     return cmd
 

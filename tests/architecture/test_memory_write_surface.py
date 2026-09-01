@@ -7,8 +7,8 @@ sit beside that contract are gone, and this census refuses their return —
 including through a test fixture, which is how the last ones survived.
 
 Specialized transactions (creation, delivery settlement, correction, mirror
-reconciliation, native-mirror removal, forget, portable import, snapshot
-replacement/restore) are deliberately NOT covered here: they touch additional
+reconciliation, native-mirror removal, forget, continuity-transfer publication,
+snapshot replacement/restore) are deliberately NOT covered here: they touch additional
 tables and carry their own idempotency and recovery contracts.
 """
 
@@ -41,8 +41,8 @@ RETIRED_WRITE_SURFACE = (
 
 # A retired name only matters where it is REACHED: called as an attribute, or
 # named as a string for reflection or monkeypatching. Matching bare substrings
-# instead would flag `_write_records_core` (a surviving shared half of the
-# specialized transactions) and any local helper that borrows the wording.
+# instead would flag private transaction helpers and any local helper that
+# borrows the wording without protecting the actual product boundary.
 _REACHES = tuple(
     (name, re.compile(rf'\.{name}\s*\(|["\']{name}["\']'))
     for name in RETIRED_WRITE_SURFACE

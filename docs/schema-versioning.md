@@ -55,9 +55,10 @@ Current machine-output owners include `STATUS_SCHEMA_VERSION = 5` for
 `ASSURANCE_REPORT_SCHEMA_VERSION = 2` for assurance audit and monitoring
 reports. These version rendered contracts, not database layouts.
 
-Protocol envelopes, backups, portable archives, and evaluation artifacts own
-their own versions near their serializers. They are not aliases for the live
-storage schemas above.
+Protocol envelopes, backups, continuity-transfer contracts (the receive file,
+the wire, the private request state, the publication receipt, and the typed
+result), and evaluation artifacts own their own versions near their
+serializers. They are not aliases for the live storage schemas above.
 
 The current runtime declares retrieval-index `SCHEMA_VERSION` **20**,
 canonical-store `ENCRYPTED_SCHEMA_VERSION` **11**, memory-payload
@@ -93,6 +94,17 @@ preview-first converter binds schema 1 to schema 2 and is removed after the
 supported installation is converted. `REGISTRY_SIGNATURE_VERSION` separately
 owns the corpus-membership digest recipe, so adding registry metadata does not
 re-key an unchanged workspace population.
+
+Native-consent schema 3 adds the `transferred` lifecycle that continuity
+transfer writes for pathless historical families. Those families remain
+searchable but never reconnect to destination-native files; a local Claude or
+Codex source is a separate consent unit. The runtime reads only schema 3: a
+schema-2 ledger is refused with the conversion named and left unchanged, and
+any other stamp is refused as unsupported. The reviewed operator-only
+converter rewrites a schema-2 ledger in place as schema 3, refusing any other
+stamp and leaving the file unchanged on failure. It remains outside tracked
+and shipped source, runs before this runtime is promoted over an existing
+installation, and is deleted after the supported installation is converted.
 
 Record-hold validation has a separate validator revision. Changing parser or
 validator semantics can therefore recheck held rows without pretending the

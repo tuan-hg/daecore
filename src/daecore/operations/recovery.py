@@ -225,9 +225,9 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
         "home-relocation-v1",
     ): ("daecore.cli.relocate_commands", "HOME_RELOCATION_RECOVERY_ADAPTER"),
     (
-        "daecore.cli.store.import.archive",
-        "portable-encrypted-import-v1",
-    ): ("daecore.cli.portable_commands", "ENCRYPTED_IMPORT_RECOVERY_ADAPTER"),
+        "daecore.internal.continuity.transfer.publication",
+        "continuity-transfer-publication-v1",
+    ): ("daecore.transfer.recovery", "TRANSFER_PUBLICATION_RECOVERY_ADAPTER"),
     (
         "daecore.cli.memory.reclassify.apply",
         "classifier-restamp-v1",

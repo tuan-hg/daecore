@@ -463,11 +463,39 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'storage-custody.relocate-result',
         },
     ),
+    # Continuity transfer: the public receive file and the authenticated wire
+    # are exchanged between two installations and are read only at exactly
+    # their own version; the private request state never leaves the
+    # destination; the typed result is the command's machine output.
     **_group(
-        kind='transfer-schema', compatibility=None, disposition='transfer',
-        test_owner=None, rows={
-            'src/daecore/cli/portable_commands.py:ARCHIVE_SCHEMA_VERSION':
-                'transfer.portable-archive',
+        kind='transfer-schema', compatibility='exact', disposition='current',
+        test_owner='tests/transfer/test_receive_request.py', rows={
+            'src/daecore/transfer/contracts.py:RECEIVE_REQUEST_VERSION':
+                'transfer.receive-request',
+        },
+    ),
+    **_group(
+        kind='transfer-schema', compatibility='exact', disposition='current',
+        test_owner='tests/transfer/test_transfer_round_trip.py', rows={
+            'src/daecore/transfer/contracts.py:TRANSFER_WIRE_VERSION':
+                'transfer.wire',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/transfer/test_receive_request.py', rows={
+            'src/daecore/transfer/contracts.py:TRANSFER_STATE_SCHEMA':
+                'transfer.request-state',
+            'src/daecore/transfer/contracts.py:PUBLICATION_RECEIPT_SCHEMA_VERSION':
+                'transfer.publication-receipt',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='additive-only',
+        disposition='current',
+        test_owner='tests/transfer/test_transfer_round_trip.py', rows={
+            'src/daecore/transfer/contracts.py:TRANSFER_RESULT_SCHEMA_VERSION':
+                'transfer.result',
         },
     ),
     **_group(
@@ -567,6 +595,9 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.service-assurance-subject.v1': 'assurance-maintenance',
     'daecore.storage-assurance-subject.v2': 'assurance-maintenance',
     'daecore.transport-assurance-subject.v1': 'assurance-maintenance',
+    'daecore.transfer.session.v1': 'current',
+    'daecore.transfer.imported.v1': 'current',
+    'daecore.transfer.source-family.v1': 'current',
     'qrel-target.corpus-passage.v1': 'retrieval-evaluation',
     'qrel-target.corpus.v1': 'retrieval-evaluation',
     'qrel-target.memory.v1': 'retrieval-evaluation',
@@ -582,6 +613,9 @@ ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
     'daecore.model-artifact-manifest.v1': 'tests/inference/test_model_assets.py',
     'daecore.model-bundle-verified.v2': 'tests/inference/test_model_assets.py',
     'daecore.native-source.v1': 'tests/cli/test_sync_identity.py',
+    'daecore.transfer.session.v1': 'tests/transfer/test_transfer_round_trip.py',
+    'daecore.transfer.imported.v1': 'tests/transfer/test_transfer_adoption.py',
+    'daecore.transfer.source-family.v1': 'tests/transfer/test_transfer_adoption.py',
     'query_result_withdrawal.v1.': 'tests/memory/test_projection_outbox.py',
 }
 
@@ -683,14 +717,18 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='source-sync', rows={
         'src/daecore/cli/retrieval_commands/refresh.py:writer:schema_version=1': 4,
         'src/daecore/config/application.py:writer:schema_version=1': 2,
-        'src/daecore/memory/native_import/consent.py:reader:stored_schema=1': 1,
+        # The one predecessor stamp the one-time consent converter accepts.
+        'src/daecore/memory/native_import/consent.py:reader:stored_schema=2': 1,
         'src/daecore/setup/install/planning.py:reader:schema_version=2': 2,
         'src/daecore/setup/plan_file.py:default:version=1': 1,
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
         'src/daecore/workspace/registry.py:reader:raw_version=1': 1,
     }),
     **_literal_group(disposition='transfer', rows={
-        'src/daecore/cli/portable_commands.py:writer:schema_version=1': 3,
+        # The sealed receipt and the two maintenance-evidence documents.
+        'src/daecore/transfer/publish.py:writer:schema_version=1': 2,
+        # The journal-bound rollback manifest.
+        'src/daecore/transfer/recovery.py:writer:schema_version=1': 2,
     }),
     **_literal_group(disposition='external', rows={
         "src/daecore/scripts/mcp_relay.py:writer:version='0'": 1,

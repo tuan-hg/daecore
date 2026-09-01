@@ -458,6 +458,22 @@ def undo_forget(
         raise ForgetError(str(exc)) from exc
 
 
+def unresolved_forget_requests(config) -> tuple[Any, ...]:
+    """Erasure requests that are scheduled or executing but not yet applied.
+
+    Read-only: a caller that must not mutate the store (continuity transfer
+    opens the source read-only) uses this to refuse rather than converge.
+    """
+    if not erasure_ledger_path(_home(config)).exists():
+        return ()
+    with ErasureAuthority.open(
+        _home(config),
+        key_config=config,
+        read_only=True,
+    ) as authority:
+        return tuple(authority.requests())
+
+
 def forget_watermark(config, *, now: datetime | None = None) -> bool:
     """Whether encrypted state proves work is due now."""
 

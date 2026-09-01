@@ -5,11 +5,10 @@ commits its lifecycle event in the same transaction. That is the right
 product contract and the wrong tool for building a fixture that must be
 dormant, superseded, mirrored, fixed-id, or stamped at a chosen time.
 
-This helper is the one place a test may install such a state. It composes the
-same table-replacement cores portable import commits — one crash-atomic
-transaction, projection obligations rebuilt from the result — so a seeded
-store is a state the product could hold, not a half-written one no code path
-can produce.
+This helper is the one place a test may install such a state. Its low-level
+replacement SQL stays in tests rather than creating a general product writer.
+The operation is one crash-atomic transaction with projection obligations
+rebuilt from the result, so the seeded store is a state the product could hold.
 
 It is fixture construction, never evidence. A test that claims product
 behavior must still cross ``MemoryStore``'s interface after setup.
@@ -26,6 +25,78 @@ from tests._helpers.operation_authority import offline_store_operation
 def _store_replacement_authority():
     """One admitted fenced-phase capability for exact fixture state."""
     return offline_store_operation('daecore.cli.store.restore')
+
+
+def _rebuild_projection_outbox(
+    backend,
+    conn,
+    *,
+    old_ids: set[str],
+    remaining_ids: set[str],
+) -> None:
+    """Rebuild obligations from the exact post-replacement store state.
+
+    Held rows remain in ``records`` for recovery but are not readable or
+    projectable, so they need a delete obligation after a full outbox reset;
+    omitting them can leave pre-hold content served forever.
+    """
+    held_ids = {
+        str(row['record_id'])
+        for row in conn.execute(
+            'SELECT h.record_id FROM record_holds AS h '
+            'JOIN records AS r ON r.id = h.record_id'
+        ).fetchall()
+    }
+    conn.execute('DELETE FROM projection_outbox')
+    for record_id in sorted(old_ids - remaining_ids):
+        backend._enqueue_projection_core(conn, record_id, 'delete')
+    for record_id in sorted(remaining_ids):
+        backend._enqueue_projection_core(
+            conn,
+            record_id,
+            'delete' if record_id in held_ids else 'upsert',
+        )
+
+
+def _replace_records_for_fixture(backend, conn, records: dict[str, MemoryRecord]) -> None:
+    from daecore.memory.reference_cleanup import owned_record_references
+    from daecore.memory.sqlcipher_backend import _RECORD_INSERT_SQL, _record_row
+    from daecore.memory.validation import validate_record
+
+    ordered = sorted(records.values(), key=lambda record: (record.created_at, record.id))
+    for record in ordered:
+        validate_record(record)
+    payloads = [(record, record.to_dict()) for record in ordered]
+    conn.execute(
+        "DELETE FROM durable_reference_index WHERE owner_kind = 'record' "
+        'AND owner_id NOT IN (SELECT record_id FROM record_holds)'
+    )
+    conn.execute(
+        'DELETE FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
+    )
+    conn.executemany(
+        _RECORD_INSERT_SQL,
+        (_record_row(record, payload=payload) for record, payload in payloads),
+    )
+    references = [
+        ('record', record.id, target_id)
+        for record, payload in payloads
+        for target_id in sorted(owned_record_references(payload))
+    ]
+    if references:
+        conn.executemany(
+            'INSERT INTO durable_reference_index('
+            'owner_kind, owner_id, target_id) VALUES (?, ?, ?)',
+            references,
+        )
+    backend._invalidate_classifier_anchor_for_incomplete_records(conn, ordered)
+    backend._advance_record_revision_core(conn)
+
+
+def _replace_events_for_fixture(backend, conn, events: Sequence[MemoryEvent]) -> None:
+    conn.execute("DELETE FROM durable_reference_index WHERE owner_kind = 'event'")
+    conn.execute('DELETE FROM events')
+    backend._insert_events_core(conn, list(events))
 
 
 def seed_exact_state(
@@ -54,14 +125,15 @@ def seed_exact_state(
                 str(row['id'])
                 for row in conn.execute('SELECT id FROM records').fetchall()
             }
-            backend._write_records_core(conn, by_id)
-            backend._write_events_core(conn, list(events))
+            _replace_records_for_fixture(backend, conn, by_id)
+            _replace_events_for_fixture(backend, conn, events)
             backend._write_edges_core(conn, edge_map)
             remaining_ids = {
                 str(row['id'])
                 for row in conn.execute('SELECT id FROM records').fetchall()
             }
-            backend._rebuild_projection_outbox_core(
+            _rebuild_projection_outbox(
+                backend,
                 conn,
                 old_ids=old_ids,
                 remaining_ids=remaining_ids,

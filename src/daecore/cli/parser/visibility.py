@@ -96,12 +96,6 @@ _STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'relocate': VisibilityClass.INTERNAL,
 }
 
-# `store import` is a group of its own. It had no policy until the surface
-# census required one, which is why its help rendered argparse's brace wall.
-_STORE_IMPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'archive': VisibilityClass.OPERATOR,
-}
-
 _REPORTS_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
     'sources': VisibilityClass.OPERATOR,
@@ -132,7 +126,6 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
 _GROUP_VISIBILITY: Mapping[tuple[str, ...], Mapping[str, VisibilityClass]] = {
     (): _TOP_LEVEL_VISIBILITY,
     ('store',): _STORE_COMMAND_VISIBILITY,
-    ('store', 'import'): _STORE_IMPORT_COMMAND_VISIBILITY,
     ('reports',): _REPORTS_COMMAND_VISIBILITY,
     ('models',): _MODELS_COMMAND_VISIBILITY,
     ('memory',): _MEMORY_COMMAND_VISIBILITY,

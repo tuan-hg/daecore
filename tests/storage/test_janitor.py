@@ -169,6 +169,29 @@ def test_crash_orphan_file_tmp_shape_dead_pid_pruned(tmp_path, monkeypatch):
     assert two_part in pruned_paths
 
 
+def test_dead_continuity_sender_staging_is_pruned_but_live_staging_is_not(
+    tmp_path, monkeypatch,
+):
+    now = 1_800_000_000.0
+    dead = _write(tmp_path / f'send-{"a" * 64}-999999-{"b" * 16}.enc', 'encrypted')
+    live_pid = os.getpid()
+    live = _write(tmp_path / f'send-{"c" * 64}-{live_pid}-{"d" * 16}.enc', 'encrypted')
+    _age_mtime(dead, now, age_days=2)
+    _age_mtime(live, now, age_days=2)
+    real_pid_alive = janitor._pid_alive
+    monkeypatch.setattr(
+        janitor,
+        '_pid_alive',
+        lambda pid: False if pid == 999999 else real_pid_alive(pid),
+    )
+
+    actions = janitor.plan_prune(tmp_path, now=now)
+    pruned = {action.path for action in actions}
+
+    assert dead in pruned
+    assert live not in pruned
+
+
 def test_crash_orphan_partial_file_no_pid_uses_seven_day_threshold(tmp_path):
     now = 1_800_000_000.0
 

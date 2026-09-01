@@ -69,10 +69,7 @@ APPROVED_INTERNAL: frozenset[str] = frozenset({
 })
 """Machinery with a proved production caller and no human-facing inventory."""
 
-APPROVED_RETIREMENTS: frozenset[str] = frozenset({
-    # Storage: transfer replaces archives
-    'store import archive',
-})
+APPROVED_RETIREMENTS: frozenset[str] = frozenset()
 """Live spellings that become unparseable in the phase that replaces them."""
 
 __all__ = [
